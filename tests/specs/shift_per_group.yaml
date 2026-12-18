@@ -1,0 +1,9 @@
+# `take` capped by `level`, pinned at `cap`, a per-period `lead` back within its period; a snapshot in no period has no predecessor.
+dimensions: {t: {dtype: int, ordered: true}, period: {dtype: int, ordered: true}}
+relations: {period_of: {key: t, values: period, missing: absent}}
+parameters: {lead: {dims: [period], dtype: int}, cap: {dims: [t]}}
+variables:
+  level: {dims: [t], bounds: {lower: cap, upper: cap}}
+  take: {dims: [t], bounds: {lower: 0, upper: 100}}
+constraints: {link: {dims: [t], expression: 'take <= shift(level, along=t, offset=lead, within=period_of[period], edge=0)'}}
+objective: {sense: maximize, expression: sum(take)}

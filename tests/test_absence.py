@@ -6,88 +6,42 @@ import re
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
+from tests.helpers import by_coordinate, in_coordinate_order, named_spec
 from tests.models import GROUPED_CONSTANT
 
 #: ``x`` capped by a sparse ``c`` through a sparse coefficient ``w``, both of which read a missing row as 0.
-SPARSE_COEFFICIENT = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  c: {dims: [t], missing: 0}
-  w: {dims: [t], missing: 0}
-variables:
-  x: {dims: [t], bounds: {lower: 0, upper: 10}}
-constraints:
-  cap: {dims: [t], expression: w * x <= c}
-objective: {sense: maximize, expression: 'sum(x, over=t)'}
-""")
-
+SPARSE_COEFFICIENT = named_spec(
+    'over_t',
+    {
+        'parameters': {'c': {'dims': ['t'], 'missing': 0}, 'w': {'dims': ['t'], 'missing': 0}},
+        'constraints': {'cap': {'dims': ['t'], 'expression': 'w * x <= c'}},
+        'objective': {'sense': 'maximize'},
+    },
+)
 
 #: ``x`` kept under a share of ``size``, which exists only where ``gate`` holds.
-ABSENT_VARIABLE = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  gate: {dims: [f], dtype: bool, missing: false}
-  relmax: {dims: [f]}
-  cost: {dims: [f]}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 100}}
-  size: {dims: [f], where: gate, bounds: {lower: 0, upper: 50}}
-constraints:
-  envelope: {dims: [f], expression: x - relmax * size <= 0}
-objective: {sense: maximize, expression: 'sum(x * cost, over=f)'}
-""")
+ABSENT_VARIABLE = named_spec(
+    'relational_envelope',
+    {
+        'parameters': {'gate': {'dims': ['f'], 'dtype': 'bool', 'missing': False}},
+        'variables': {'size': {'where': 'gate'}},
+    },
+)
 
-#: A budget row read with a scalar ``slack`` that exists only past a budget of 1000.
-ABSENT_SCALAR = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  cost: {dims: [f]}
-  budget: {dims: []}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 100}}
-  slack: {dims: [], where: budget > 1000, bounds: {lower: 0, upper: 10}}
-constraints:
-  cap: {dims: [], expression: 'sum(x, over=f) - slack <= budget'}
-objective: {sense: maximize, expression: sum(x * cost)}
-""")
+ABSENT_SCALAR = named_spec('absence_scalar_slack')
 
-#: A balance per node and carrier of what each installed technology produces.
-BROADCAST_INTO_A_REDUCTION = spec_mapping("""
-dimensions:
-  node: {dtype: str}
-  tech: {dtype: str}
-  carrier: {dtype: str}
-parameters:
-  produces: {dims: [tech, carrier], missing: 0}
-  demand: {dims: [node, carrier]}
-  cost: {dims: [tech]}
-  installed: {dims: [node, tech]}
-variables:
-  p: {dims: [node, tech], where: installed > 0, bounds: {lower: 0, upper: installed}}
-constraints:
-  balance: {dims: [node, carrier], expression: 'sum(p * produces, over=tech) == demand'}
-objective: {sense: minimize, expression: sum(p * cost)}
-""")
-
-#: A row per ``f`` that sums ``size`` over ``t``, ``size`` existing where ``gate`` holds.
-GATED_SUM = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-  t: {dtype: int}
-parameters:
-  gate: {dims: [f, t], dtype: bool, missing: false}
-variables:
-  size: {dims: [f, t], where: gate, bounds: {lower: 0, upper: 5}}
-constraints:
-  each: {dims: [f], expression: 'sum(size, over=t) >= 1'}
-objective: {sense: minimize, expression: sum(size)}
-""")
+#: A row per ``g`` that sums ``x`` over ``t``, ``x`` existing where ``gate`` holds.
+GATED_SUM = named_spec(
+    'over_g_t',
+    {
+        'parameters': {'gate': {'dims': ['g', 't'], 'dtype': 'bool', 'missing': False}},
+        'variables': {'x': {'where': 'gate'}},
+        'constraints': {'each': {'dims': ['g'], 'expression': 'sum(x, over=t) >= 1'}},
+    },
+)
 
 
 def _sparse_sources(**replaced) -> dict:
@@ -115,7 +69,6 @@ def _gated_sources() -> dict:
         'f': ['a', 'b'],
         'gate': pl.DataFrame({'f': ['a'], 'value': [True]}),
         'relmax': pl.DataFrame({'f': ['a', 'b'], 'value': [0.5, 0.5]}),
-        'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 1.0]}),
     }
 
 
@@ -138,7 +91,7 @@ class TestContract:
             """A missing value of 0 makes c 0 at t=0 in a constant too; c holds 4 and 5, x stops at 10 (#1465, #1521)."""
             from tests.differential import differential
 
-            spec = override(SPARSE_COEFFICIENT, **{'constraints.cap.expression': expression})
+            spec = override(SPARSE_COEFFICIENT, [{'constraints': {'cap': {'expression': expression}}}])
             with differential(spec, _sparse_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'c reads as its declared 0 at t=0'
@@ -148,14 +101,16 @@ class TestContract:
             """Without a missing value, the same data is refused at attach rather than read as anything."""
             from tests.differential import both_lanes_refuse
 
-            spec = override(SPARSE_COEFFICIENT, **{'parameters.c': {'dims': ['t']}})
+            spec = override(SPARSE_COEFFICIENT, [{'parameters': {'c': {'missing': None}}}])
             both_lanes_refuse(spec, _sparse_sources(), re.escape("parameter 'c' has no row at t=0"))
 
         def test_a_where_on_the_constant_side_drops_the_row_its_missing_row_would_cap(self):
             """A where on c drops the row at t=0, so x runs to its bound there rather than to the 0 that c reads as."""
             from tests.differential import differential
 
-            with differential(override(SPARSE_COEFFICIENT, **{'constraints.cap.where': 'c'}), _sparse_sources()) as run:
+            with differential(
+                override(SPARSE_COEFFICIENT, [{'constraints': {'cap': {'where': 'c'}}}]), _sparse_sources()
+            ) as run:
                 assert run.result.objective == pytest.approx(19.0, rel=1e-9, abs=1e-9), (
                     'x runs to its bound of 10 at t=0, where the where drops the row'
                 )
@@ -184,7 +139,7 @@ class TestContract:
             """Inside a sum a missing row of a parameter whose missing value is 0 adds 0, so the sum of c is 9 on either side."""
             from tests.differential import differential
 
-            spec = override(SPARSE_COEFFICIENT, **{'constraints.cap': {'dims': [], 'expression': expression}})
+            spec = override(SPARSE_COEFFICIENT, [{'constraints': {'cap': {'dims': [], 'expression': expression}}}])
             with differential(spec, _sparse_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the sum of c is 9, its missing row adding 0'
@@ -199,7 +154,7 @@ class TestContract:
                 'envelope_sized': {'dims': ['f'], 'where': 'size', 'expression': 'x - relmax * size <= 0'},
                 'envelope_unsized': {'dims': ['f'], 'where': 'NOT size', 'expression': 'x <= 0'},
             }
-            spec = override(ABSENT_VARIABLE, constraints=constraints)
+            spec = override(ABSENT_VARIABLE, [{'constraints': constraints}])
             with differential(spec, _gated_sources(), lp=True) as run:
                 assert by_coordinate(run.result.primal('x')) == pytest.approx(
                     {('a',): 25.0, ('b',): 0.0}, rel=1e-9, abs=1e-9
@@ -218,18 +173,8 @@ class TestContract:
             """What is missing at b is the parameter and not the variable, so nothing propagates and the row x <= 0 is built."""
             from tests.differential import differential
 
-            spec = override(
-                ABSENT_VARIABLE,
-                **{
-                    'parameters': {'relmax': {'dims': ['f'], 'missing': 0}, 'cost': {'dims': ['f']}},
-                    'variables.size': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 50}},
-                },
-            )
-            sources = {
-                'f': ['a', 'b'],
-                'relmax': pl.DataFrame({'f': ['a'], 'value': [0.5]}),
-                'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 1.0]}),
-            }
+            spec = named_spec('relational_envelope', {'parameters': {'relmax': {'missing': 0}}})
+            sources = {'f': ['a', 'b'], 'relmax': pl.DataFrame({'f': ['a'], 'value': [0.5]})}
             with differential(spec, sources, lp=True) as run:
                 assert by_coordinate(run.result.primal('x')) == pytest.approx(
                     {('a',): 25.0, ('b',): 0.0}, rel=1e-9, abs=1e-9
@@ -243,7 +188,8 @@ class TestEdgeCases:
             from tests.differential import differential
 
             spec = override(
-                SPARSE_COEFFICIENT, **{'parameters.s': {'dims': []}, 'constraints.cap.expression': 'w * x <= s * c'}
+                SPARSE_COEFFICIENT,
+                [{'parameters': {'s': {'dims': []}}, 'constraints': {'cap': {'expression': 'w * x <= s * c'}}}],
             )
             with differential(spec, _sparse_sources(s=2.0)) as run:
                 assert run.result.objective == pytest.approx(18.0, rel=1e-9, abs=1e-9), 'x stops at 0, 8 and 10'
@@ -252,7 +198,7 @@ class TestEdgeCases:
             """w stands with a variable, so its missing row is a zero and x runs to its bound; c alone is owed rows (#1521)."""
             from tests.differential import differential
 
-            spec = override(SPARSE_COEFFICIENT, **{'constraints.cap.expression': 'w * x + c <= 100'})
+            spec = override(SPARSE_COEFFICIENT, [{'constraints': {'cap': {'expression': 'w * x + c <= 100'}}}])
             sources = _sparse_sources(
                 w=pl.DataFrame({'t': [1, 2], 'value': [1.0, 1.0]}),
                 c=pl.DataFrame({'t': [0, 1, 2], 'value': [5.0, 4.0, 5.0]}),
@@ -281,13 +227,15 @@ class TestEdgeCases:
 
             spec = override(
                 GROUPED_CONSTANT,
-                **{
-                    'dimensions.snapshot': {'dtype': 'int', 'ordered': True},
-                    'parameters': {'capacity': {'dims': ['snapshot', 'generator']}},
-                    'variables': {'imports': {'dims': ['snapshot', 'bus'], 'bounds': {'lower': 0, 'upper': 100}}},
-                    'constraints.import_limit.dims': ['snapshot', 'bus'],
-                    'objective.expression': 'sum(sum(imports, over=bus), over=snapshot)',
-                },
+                [
+                    {
+                        'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}},
+                        'parameters': {'capacity': {'dims': ['snapshot', 'generator']}},
+                        'variables': {'imports': {'dims': ['snapshot', 'bus'], 'bounds': {'lower': 0, 'upper': 100}}},
+                        'constraints': {'import_limit': {'dims': ['snapshot', 'bus']}},
+                        'objective': {'expression': 'sum(sum(imports, over=bus), over=snapshot)'},
+                    }
+                ],
             )
             capacity = pl.DataFrame(
                 {'snapshot': [0, 0, 1, 1], 'generator': ['g1', 'g2', 'g1', 'g2'], 'value': [3.0, 4.0, 1.0, 1.0]}
@@ -306,7 +254,7 @@ class TestEdgeCases:
             """A group short of a label's value sums the labels it has, so north holds g1's 3 and south the empty sum."""
             from tests.differential import differential
 
-            spec = override(GROUPED_CONSTANT, **{'parameters.capacity.missing': 0})
+            spec = override(GROUPED_CONSTANT, [{'parameters': {'capacity': {'missing': 0}}}])
             sources = _grouped_sources(capacity=pl.DataFrame({'generator': ['g1'], 'value': [3.0]}))
             with differential(spec, sources) as run:
                 assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), (
@@ -317,19 +265,7 @@ class TestEdgeCases:
             """A combination of two groups that no label sits at holds the empty sum, where a relation maps to two columns."""
             from tests.differential import differential
 
-            spec = override(
-                GROUPED_CONSTANT,
-                **{
-                    'dimensions.technology': {'dtype': 'str'},
-                    'relations': {'gen_placement': {'key': 'generator', 'values': ['bus', 'technology']}},
-                    'variables': {'imports': {'dims': ['bus', 'technology'], 'bounds': {'lower': 0, 'upper': 100}}},
-                    'constraints.import_limit': {
-                        'dims': ['bus', 'technology'],
-                        'expression': 'imports <= sum(capacity, over=generator, by=gen_placement[bus, technology])',
-                    },
-                    'objective.expression': 'sum(sum(imports, over=bus), over=technology)',
-                },
-            )
+            spec = named_spec('absence_grouped_onto_a_pair')
             sources = {
                 'bus': ['north', 'south'],
                 'technology': ['wind', 'solar'],
@@ -368,7 +304,8 @@ class TestEdgeCases:
             from tests.differential import differential
 
             spec = override(
-                ABSENT_SCALAR, **{'constraints.cap.expression': 'slack <= budget', 'variables.slack.missing': 0}
+                ABSENT_SCALAR,
+                [{'constraints': {'cap': {'expression': 'slack <= budget'}}, 'variables': {'slack': {'missing': 0}}}],
             )
             with differential(spec, _scalar_sources()) as run:
                 metrics = run.relational.metrics()
@@ -381,7 +318,7 @@ class TestEdgeCases:
             """`slack` is absent and `each` holds no other variable, so `each` has no row at any `f`, although `slack` is keyed by no dimension of it."""
             from tests.differential import differential
 
-            spec = override(ABSENT_SCALAR, constraints={'each': {'dims': ['f'], 'expression': 'slack <= cost'}})
+            spec = override(ABSENT_SCALAR, [{'constraints': {'each': {'dims': ['f'], 'expression': 'slack <= cost'}}}])
             with differential(spec, _scalar_sources()) as run:
                 metrics = run.relational.metrics()
                 assert (metrics.columns, metrics.rows) == (2, 0), 'the two x and no row of each'
@@ -416,17 +353,17 @@ class TestEdgeCases:
                     {'node': ['n1', 'n1', 'n2', 'n2'], 'tech': ['t1', 't2', 't1', 't2'], 'value': [100.0] * 4}
                 ),
             }
-            with differential(BROADCAST_INTO_A_REDUCTION, sources) as run:
+            with differential(named_spec('absence_broadcast_into_a_reduction'), sources) as run:
                 assert run.result.objective == pytest.approx(100.0, rel=1e-9, abs=1e-9), (
                     't1 meets the electricity and t2 the heat at both nodes'
                 )
 
         def test_a_sum_whose_every_term_is_absent_keeps_its_row(self):
-            """size is absent at every t of b, so the sum leaves every term out and the row at b is 0 >= 1, which makes the model infeasible rather than a row short (#2314)."""
+            """x is absent at every t of b, so the sum leaves every term out and the row at b is 0 >= 1, which makes the model infeasible rather than a row short (#2314)."""
             sources = {
-                'f': ['a', 'b'],
+                'g': ['a', 'b'],
                 't': [0, 1],
-                'gate': pl.DataFrame({'f': ['a', 'a'], 't': [0, 1], 'value': [True, True]}),
+                'gate': pl.DataFrame({'g': ['a', 'a'], 't': [0, 1], 'value': [True, True]}),
             }
             with sps.solve(GATED_SUM, sources) as result:
                 assert result.metrics.rows == 2, 'a row of each at a and at b'

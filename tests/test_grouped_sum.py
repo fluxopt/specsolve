@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import override, to_spec
 from mathspec.program import (
     Add,
     ExpressionReference,
@@ -24,7 +25,7 @@ from mathspec.program import (
 import specsolve as sps
 from specsolve.errors import DataError
 from tests.differential import RTOL, differential
-from tests.helpers import EXAMPLES_DIR, override, schema_of, spec_mapping
+from tests.helpers import EXAMPLES_DIR, named_spec
 from tests.models import BROADCAST_OBJECTIVE, TIMINGS_GROUPED, transport_data
 from tests.oracle import pd, transport_linopy_objective
 
@@ -63,7 +64,7 @@ def _flatten(expr):
 
 
 def _relationally(data):
-    sps.build(schema_of(TRANSPORT_YAML), data).close()
+    sps.build(to_spec(TRANSPORT_YAML), data).close()
 
 
 def monthly():
@@ -94,52 +95,27 @@ def monthly():
     )
 
 
-#: `tap` has no labels, so the angle each bus reads is a sum over nothing that
-#: still keeps the bus it is read at.
-SUM_OVER_NOTHING = {
-    'dimensions': {'bus': {'dtype': 'str'}, 'tap': {'dtype': 'str'}},
-    'parameters': {'angle': {'dims': ['bus', 'tap']}},
-    'variables': {'g': {'dims': ['bus'], 'bounds': {'lower': 0}}},
-    'constraints': {'floor': {'dims': ['bus'], 'expression': 'g >= sum(angle, over=tap) + 1'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(g)'},
-}
+#: `tap` has no labels, so the angle each `g` reads is a sum over nothing that still keeps the `g` it is read at.
+SUM_OVER_NOTHING = named_spec(
+    'over_g',
+    {
+        'dimensions': {'tap': {'dtype': 'str'}},
+        'parameters': {'angle': {'dims': ['g', 'tap']}},
+        'constraints': {'floor': {'dims': ['g'], 'expression': 'x >= sum(angle, over=tap) + 1'}},
+    },
+)
 
+#: Generators grouped onto a bus each, through a relation that may leave a generator out.
+GROUPED_ITEMS = override(TIMINGS_GROUPED, [{'relations': {'gen_bus': {'missing': 'absent'}}}])
 
-#: A load counts toward its bus only where it is active, and stands at zero where not.
-ACTIVE_LOADS = spec_mapping("""
-dimensions:
-  bus: {dtype: str}
-  load: {dtype: str}
-relations:
-  load_bus: {key: load, values: bus}
-parameters:
-  p_set: {dims: [load]}
-  active: {dims: [load], dtype: bool, missing: false}
-variables:
-  g: {dims: [bus], bounds: {lower: 0}}
-expressions:
-  demand: {dims: [load], cases: {'on': {when: active, expression: p_set}}, otherwise: 0}
-constraints:
-  balance: {dims: [bus], expression: 'g == sum(demand, over=load, by=load_bus[bus])'}
-objective: {sense: minimize, expression: sum(g)}
-""")
-
-#: Items grouped onto a target each, through a relation that may leave an item out.
-GROUPED_ITEMS = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-  item: {dtype: str}
-relations:
-  grp: {key: item, values: g, missing: absent}
-parameters:
-  cap: {dims: [item]}
-  target: {dims: [g]}
-variables:
-  x: {dims: [item], bounds: {lower: 0, upper: cap}}
-constraints:
-  meet: {dims: [g], expression: 'sum(x, over=item, by=grp[g]) >= target'}
-objective: {sense: minimize, expression: 'sum(x, over=item)'}
-""")
+BUDGET = named_spec(
+    'over_g_t',
+    {
+        'parameters': {'p_max': {'dims': ['g']}, 'cost': {'dims': ['g']}, 'cap': {'dims': []}},
+        'variables': {'x': {'bounds': {'upper': 'p_max'}}},
+        'objective': {'sense': 'maximize'},
+    },
+)
 
 
 BUDGET_SNAPSHOTS = [0, 1]
@@ -149,32 +125,22 @@ BUDGET_GENERATORS = ['wind', 'gas']
 #: Bare and nested say the same reduction: the nest names the two dimensions the
 #: operand carries, in either order, and the bare form takes both unnamed.
 BARE_AND_NESTED = {
-    'bare': 'sum(p * cost)',
-    'nested': 'sum(sum(p * cost, over=generator), over=snapshot)',
-    'nested-the-other-way': 'sum(sum(p * cost, over=snapshot), over=generator)',
+    'bare': 'sum(x * cost)',
+    'nested': 'sum(sum(x * cost, over=g), over=t)',
+    'nested-the-other-way': 'sum(sum(x * cost, over=t), over=g)',
 }
 
 
 def _budget_spec(budget: str) -> dict:
-    return {
-        'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
-        'parameters': {
-            'p_max': {'dims': ['generator']},
-            'cost': {'dims': ['generator']},
-            'cap': {'dims': []},
-        },
-        'variables': {'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-        'constraints': {'budget': {'dims': [], 'expression': f'{budget} <= cap'}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
-    }
+    return override(BUDGET, [{'constraints': {'budget': {'dims': [], 'expression': f'{budget} <= cap'}}}])
 
 
 def _budget_sources(p_max: list[float]) -> dict[str, pl.DataFrame]:
     return {
-        'snapshot': pl.DataFrame({'snapshot': BUDGET_SNAPSHOTS}),
-        'generator': BUDGET_GENERATORS,
-        'p_max': pl.DataFrame({'generator': BUDGET_GENERATORS, 'value': p_max}),
-        'cost': pl.DataFrame({'generator': BUDGET_GENERATORS, 'value': [1.0, 4.0]}),
+        't': pl.DataFrame({'t': BUDGET_SNAPSHOTS}),
+        'g': BUDGET_GENERATORS,
+        'p_max': pl.DataFrame({'g': BUDGET_GENERATORS, 'value': p_max}),
+        'cost': pl.DataFrame({'g': BUDGET_GENERATORS, 'value': [1.0, 4.0]}),
         'cap': pl.DataFrame({'value': [60.0]}),
     }
 
@@ -302,11 +268,11 @@ class TestContract:
         def test_a_partial_coordinate_places_its_orphans_nowhere(self):
             """`i2` is in no group, so `sum` places its terms nowhere and only `i0` and `i1` can meet the target of 3; `i2` stays 0."""
             sources = {
-                'item': ['i0', 'i1', 'i2'],
-                'grp': pl.DataFrame({'item': ['i0', 'i1'], 'g': ['g0', 'g0']}),
-                'g': ['g0'],
-                'cap': pl.DataFrame({'item': ['i0', 'i1', 'i2'], 'value': [5.0, 5.0, 5.0]}),
-                'target': pl.DataFrame({'g': ['g0'], 'value': [3.0]}),
+                'generator': ['i0', 'i1', 'i2'],
+                'gen_bus': pl.DataFrame({'generator': ['i0', 'i1'], 'bus': ['g0', 'g0']}),
+                'bus': ['g0'],
+                'p_max': pl.DataFrame({'generator': ['i0', 'i1', 'i2'], 'value': [5.0, 5.0, 5.0]}),
+                'load': pl.DataFrame({'bus': ['g0'], 'value': [3.0]}),
             }
             with differential(GROUPED_ITEMS, sources) as run:
                 assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'i0 and i1 meet the target of 3'
@@ -333,7 +299,7 @@ class TestContract:
 
         def test_a_bare_sum_skips_the_coordinates_its_operand_does_not_reach(self):
             """A reduction skips absent coordinates, so with gas absent the budget row is wind's two terms and does not bind."""
-            spec = override(_budget_spec('sum(p * cost)'), **{'variables.p.where': 'p_max > 0'})
+            spec = override(_budget_spec('sum(x * cost)'), [{'variables': {'x': {'where': 'p_max > 0'}}}])
             with differential(spec, _budget_sources([20.0, 0.0])) as run:
                 assert run.result.objective == pytest.approx(40.0, rel=1e-9, abs=1e-9), (
                     'wind at its 20 in both snapshots, under the budget of 60'
@@ -357,7 +323,7 @@ class TestContract:
 class TestEdgeCases:
     class TestTheTransportModel:
         def test_sum_lowers_to_one_node_per_injection_term(self):
-            program = schema_of(TRANSPORT_YAML).program
+            program = to_spec(TRANSPORT_YAML).program
 
             (c,) = program.constraints.values()
             assert c.dims == ('bus', 'snapshot'), 'the dimensions sorted by name'
@@ -383,9 +349,9 @@ class TestEdgeCases:
         def test_a_sum_over_a_dimension_with_no_labels_is_zero(self):
             """`sum(angle, over=tap)` with no tap is the empty sum, so each bus floors at one."""
             sources = {
-                'bus': ['north', 'south'],
+                'g': ['north', 'south'],
                 'tap': pd.Index([], name='tap', dtype=str),
-                'angle': pd.DataFrame({'bus': pd.Series([], dtype=str), 'tap': pd.Series([], dtype=str), 'value': []}),
+                'angle': pd.DataFrame({'g': pd.Series([], dtype=str), 'tap': pd.Series([], dtype=str), 'value': []}),
             }
             with differential(SUM_OVER_NOTHING, sources) as run:
                 assert float(run.result.objective) == pytest.approx(2.0, rel=RTOL), 'two buses at one each'
@@ -399,7 +365,7 @@ class TestEdgeCases:
                 'p_set': pl.DataFrame({'load': ['a', 'b'], 'value': [3.0, 4.0]}),
                 'active': pl.DataFrame({'load': ['a', 'b'], 'value': [True, True]}),
             }
-            with differential(ACTIVE_LOADS, sources) as run:
+            with differential(named_spec('grouped_sum_active_loads'), sources) as run:
                 assert run.result.objective == pytest.approx(7.0, rel=1e-9, abs=1e-9), 'the two loads, 3 and 4'
 
     class TestWhereAGroupedSumLands:
@@ -433,7 +399,7 @@ class TestEdgeCases:
     class TestAGroupingOntoAPairIsOneProgramNode:
         def test_two_columns_lower_to_one_node_and_not_to_a_composition(self):
             """One grouping is one program node, where a composition would consume `generator` twice."""
-            limit = schema_of(PLACEMENT).program.constraints['technology_at_bus']
+            limit = to_spec(PLACEMENT).program.constraints['technology_at_bus']
             assert isinstance(limit.lhs, Sum)
             assert isinstance(limit.lhs.operand, Join)
             assert limit.lhs.operand.operand == VariableReference('p', dims=('generator',))

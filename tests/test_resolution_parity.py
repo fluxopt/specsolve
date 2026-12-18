@@ -11,12 +11,12 @@ import datetime
 import numpy as np
 import polars as pl
 import pytest
-import yaml as pyyaml
+from mathspec import override
 
 import specsolve as sps
 from specsolve.errors import LanguageError
 from tests.differential import differential
-from tests.helpers import in_coordinate_order, override, spec_mapping
+from tests.helpers import in_coordinate_order, named_spec
 from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -42,22 +42,6 @@ COVERED_ELSEWHERE = {
 }
 
 
-def _shaped(relations: dict, expression: str, dims: list[str]) -> dict:
-    """A model whose one constraint joins through *relations*, both ends named where the entry leaves a choice."""
-    declared = {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}, 'period': {'dtype': 'int', 'ordered': True}}
-    sides = [side for r in relations.values() for side in (r['key'], r.get('values', []))]
-    over = [d for s in sides for d in (s.values() if isinstance(s, dict) else [s] if isinstance(s, str) else s)]
-    used = {'generator', 'period', *dims, *over}
-    return {
-        'dimensions': {name: dtype for name, dtype in declared.items() if name in used},
-        'relations': relations,
-        'parameters': {'load': {'dims': dims}},
-        'variables': {'p': {'dims': ['generator', 'period'], 'bounds': {'lower': 0, 'upper': 10}}},
-        'constraints': {'bal': {'dims': dims, 'expression': expression}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-    }
-
-
 def _both_lanes(spec, data) -> tuple[tuple[str, str], tuple[int, int]]:
     """Each lane's termination condition and rows, ``(linopy, relational)``; the linopy lane keeps a zero's row."""
     m = specsolve_linopy.build(spec, data)
@@ -71,18 +55,13 @@ def _empty(**columns: str) -> pd.DataFrame:
 
 
 #: A floor on `x` where the bool parameter `active` holds.
-FLOORED_WHERE_ACTIVE = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  active: {dims: [t], dtype: bool, missing: false}
-  cap: {dims: [t]}
-variables:
-  x: {dims: [t], bounds: {lower: 0, upper: cap}}
-constraints:
-  floor: {dims: [t], expression: x >= cap, where: active}
-objective: {sense: minimize, expression: 'sum(x, over=t)'}
-""")
+FLOORED_WHERE_ACTIVE = named_spec(
+    'over_t',
+    {
+        'parameters': {'active': {'dims': ['t'], 'dtype': 'bool', 'missing': False}, 'cap': {'dims': ['t']}},
+        'constraints': {'floor': {'dims': ['t'], 'expression': 'x >= cap', 'where': 'active'}},
+    },
+)
 
 
 def _scalar_row_sources() -> dict:
@@ -94,52 +73,26 @@ def _scalar_row_sources() -> dict:
     }
 
 
-#: A voltage law per cycle and snapshot, whose rows a network with no cycles leaves with no coordinate.
-OVER_NO_CYCLES = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-  cycle: {dtype: str}
-  line: {dtype: str}
-parameters:
-  cost: {dims: [line]}
-variables:
-  s: {dims: [t, line], bounds: {lower: 0, upper: 10}}
-  f: {dims: [t, cycle], bounds: {lower: 0, upper: 1}}
-constraints:
-  kvl: {dims: [t, cycle], expression: 'f + sum(s, over=line) == 1'}
-objective: {sense: minimize, expression: sum(cost * s)}
-""")
+OVER_NO_CYCLES = named_spec('resolution_parity_no_cycles')
 
-#: The same model the language's own expansion suite expands, copied rather
-#: than imported: that suite travels with the language and this one does not.
-EXPANSION_YAML = """
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  generator: {dtype: str}
-parameters:
-  p_max: {dims: [generator]}
-  cost: {dims: [generator]}
-  load: {dims: [snapshot]}
-expressions:
-  total_generation: sum(p, over=generator)
-macros:
-  weighted_sum:
-    args: [array, weights]
-    kwargs: [over]
-    template: sum(array * weights, over=over)
-variables:
-  p:
-    dims: [snapshot, generator]
-    where: "p_max > 0"
-    bounds: {lower: 0, upper: p_max}
-constraints:
-  balance:
-    dims: [snapshot]
-    expression: total_generation == load
-objective:
-  sense: minimize
-  expression: sum(weighted_sum(p, cost, over=generator))
-"""
+#: A macro and a named expression, standing in for dispatch's balance and its cost.
+EXPANDED = override(
+    DISPATCH_SPEC,
+    [
+        {
+            'expressions': {'total_generation': 'sum(p, over=generator)'},
+            'macros': {
+                'weighted_sum': {
+                    'args': ['array', 'weights'],
+                    'kwargs': ['over'],
+                    'template': 'sum(array * weights, over=over)',
+                }
+            },
+            'constraints': {'balance': {'expression': 'total_generation == load'}},
+            'objective': {'expression': 'sum(weighted_sum(p, cost, over=generator))'},
+        }
+    ],
+)
 
 
 class TestContract:
@@ -171,7 +124,7 @@ class TestContract:
         def test_a_constraint_row_left_with_no_variables(self, tmp_path):
             """A variable left absent at the first snapshot leaves ``0 == demand`` in a sum there, which neither lane drops."""
             statuses, rows = _both_lanes(
-                dispatch_spec_path(tmp_path, **{'variables.p.where': 'snapshot > 0'}), dispatch_spec_inputs()
+                dispatch_spec_path(tmp_path, variables={'p': {'where': 'snapshot > 0'}}), dispatch_spec_inputs()
             )
             assert rows[0] == rows[1], f'the lanes build {rows} rows'
             assert statuses == ('infeasible', 'infeasible'), 'demand at the first snapshot has no generator to meet it'
@@ -192,7 +145,7 @@ class TestContract:
             }
             labels = {'snapshot': pd.RangeIndex(n_s, name='snapshot'), 'generator': list(DISPATCH_GENERATORS)}
 
-            with differential(EXPANSION_YAML, data | labels):
+            with differential(EXPANDED, data | labels):
                 pass
 
 
@@ -202,36 +155,42 @@ class TestRefusals:
             ('patch', 'match'),
             [
                 pytest.param(
-                    {'variables.p.where': 'typo_name > 0'}, "'typo_name' not found", id='a-name-nothing-declares'
+                    {'variables': {'p': {'where': 'typo_name > 0'}}},
+                    "'typo_name' not found",
+                    id='a-name-nothing-declares',
                 ),
                 pytest.param(
-                    {'variables.p.where': 'generator == snapshot'},
+                    {'variables': {'p': {'where': 'generator == snapshot'}}},
                     'compares against dimension',
                     id='a-dimension-on-the-right',
                 ),
                 pytest.param(
-                    {'variables.p.where': 'nonexistent'}, "'nonexistent' not found", id='a-bare-name-nothing-declares'
+                    {'variables': {'p': {'where': 'nonexistent'}}},
+                    "'nonexistent' not found",
+                    id='a-bare-name-nothing-declares',
                 ),
                 pytest.param(
-                    {'variables.p.where': 'snapshot'},
+                    {'variables': {'p': {'where': 'snapshot'}}},
                     'bare dimension name is true at every coordinate',
                     id='a-bare-dimension-name',
                 ),
                 pytest.param(
-                    {'constraints.balance.expression': 'p_max <= 1'},
+                    {'constraints': {'balance': {'expression': 'p_max <= 1'}}},
                     'decides nothing',
                     id='a-comparison-that-carries-no-variable-1171',
                 ),
                 pytest.param(
-                    {'objective.expression': 'sum(p) * sum(p)'},
+                    {'objective': {'expression': 'sum(p) * sum(p)'}},
                     'sums of more than one term',
                     id='two-reductions-multiplied-even-in-the-objective',
                 ),
                 pytest.param(
-                    {'objective.expression': 'sum(cost / p)'}, 'divisor contains variables', id='a-variable-divisor'
+                    {'objective': {'expression': 'sum(cost / p)'}},
+                    'divisor contains variables',
+                    id='a-variable-divisor',
                 ),
                 pytest.param(
-                    {'objective.expression': 'sum(p ** 2)'},
+                    {'objective': {'expression': 'sum(p ** 2)'}},
                     'has a variable in its base or exponent',
                     id='a-power-over-a-variable',
                 ),
@@ -251,10 +210,10 @@ class TestRefusals:
             ('relations', 'expression', 'dims', 'match'),
             [
                 pytest.param(
-                    {'season_of': {'key': ['generator', 'period'], 'values': 'bus'}},
-                    'shift(p, along=period, offset=1, edge=0, within=season_of[bus]) >= load',
-                    ['generator', 'period'],
-                    r"a partition by 'season_of' groups by a map keyed by \['generator', 'period'\]",
+                    {'season_of': {'key': ['g', 't'], 'values': 'bus'}},
+                    'shift(x, along=t, offset=1, edge=0, within=season_of[bus]) >= load',
+                    ['g', 't'],
+                    r"a partition by 'season_of' groups by a map keyed by \['g', 't'\]",
                     id='a-partition-by-a-conditioned-map',
                 ),
             ],
@@ -263,7 +222,15 @@ class TestRefusals:
             self, relations: dict, expression: str, dims: list[str], match: str
         ) -> None:
             """An `OracleCannotBuildError` as the linopy lane starts, before any data is read, names the relational lane."""
-            spec = _shaped(relations, expression, dims)
+            spec = named_spec(
+                'over_g_t',
+                {
+                    'dimensions': {'bus': {'dtype': 'str'}},
+                    'relations': relations,
+                    'parameters': {'load': {'dims': dims}},
+                    'constraints': {'bal': {'dims': dims, 'expression': expression}},
+                },
+            )
             sps.check(spec)
             with pytest.raises(loader.OracleCannotBuildError, match=match) as caught:
                 specsolve_linopy.build(spec, {})
@@ -281,7 +248,7 @@ class TestEdgeCases:
         )
         def test_a_narrowed_scalar_variable_takes_its_row_with_it(self, where, objective, dual):
             """Absence spreads through arithmetic at no dimension too, so the budget decides whether the row exists (#340)."""
-            spec = override(SCALAR_ROW, **{'variables.slack.where': where})
+            spec = override(SCALAR_ROW, [{'variables': {'slack': {'where': where}}}])
             with differential(spec, _scalar_row_sources()) as run:
                 assert run.result.objective == objective
                 assert in_coordinate_order(run.result.dual('budget_row')) == dual, 'the row has a price where it exists'
@@ -292,7 +259,7 @@ class TestEdgeCases:
             import dataclasses
             from typing import get_args
 
-            from mathspec import program, to_spec
+            from mathspec import program
 
             expected = set(get_args(program.Condition))
             covered: set[type] = set()
@@ -307,7 +274,7 @@ class TestEdgeCases:
                         walk(child)
 
             for where in RESOLUTION_PARITY_ACCEPTED:
-                mask = to_spec(override(DISPATCH_SPEC, **{'variables.p.where': where})).program.variables['p'].where
+                mask = override(DISPATCH_SPEC, [{'variables': {'p': {'where': where}}}]).program.variables['p'].where
                 walk(None if mask is None else mask.root)
             covered |= {t for t in expected if t.__name__ in COVERED_ELSEWHERE}
 
@@ -320,31 +287,17 @@ class TestEdgeCases:
         def test_a_datetime_boundary_is_sayable_on_both_lanes(self, tmp_path):
             """A quoted ISO date in a `where` names a boundary on a datetime dimension (#460)."""
             after = "snapshot > '2030-01-02'"
-            path = tmp_path / 'm.yaml'
-            path.write_text(
-                pyyaml.safe_dump(
-                    {
-                        'dimensions': {
-                            'snapshot': {'dtype': 'datetime', 'ordered': True},
-                            'generator': {'dtype': 'str'},
-                        },
-                        'parameters': {'cost': {'dims': ['generator']}, 'load': {'dims': ['snapshot']}},
-                        'variables': {'p': {'dims': ['snapshot', 'generator'], 'where': after, 'bounds': {'lower': 0}}},
-                        'constraints': {
-                            'bal': {
-                                'dims': ['snapshot'],
-                                'where': after,
-                                'expression': 'sum(p, over=generator) == load',
-                            }
-                        },
-                        'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-                    }
-                )
+            path = dispatch_spec_path(
+                tmp_path,
+                dimensions={'snapshot': {'dtype': 'datetime', 'ordered': True}},
+                variables={'p': {'where': after}},
+                constraints={'balance': {'where': after}},
             )
             days = [datetime.date(2030, 1, d) for d in (1, 2, 3)]
             linopy_lane = specsolve_linopy.build(
                 path,
                 {
+                    'p_max': pd.Series({'wind': 100.0, 'gas': 100.0}),
                     'cost': pd.Series({'wind': 1.0, 'gas': 5.0}),
                     'load': pd.Series([10.0, 20.0, 30.0], index=pd.Index(days, name='snapshot')),
                     'snapshot': pd.Index(days, name='snapshot'),
@@ -353,6 +306,7 @@ class TestEdgeCases:
             )
             linopy_lane.solve(solver_name='highs')
             tables = {
+                'p_max': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [100.0, 100.0]}),
                 'cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [1.0, 5.0]}),
                 'load': pl.DataFrame({'snapshot': days, 'value': [10.0, 20.0, 30.0]}),
                 'snapshot': pl.DataFrame({'snapshot': days}),
@@ -388,16 +342,15 @@ class TestEdgeCases:
         )
         def test_a_row_over_a_dimension_with_no_members_compares_its_constants(self, sense: str, status: str):
             """A sum over a dimension with no labels is 0, so each row is ``0 {sense} 1``, built on both lanes (#1108)."""
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}, 'k': {'dtype': 'int'}},
-                'parameters': {'exists': {'dims': ['g', 'k'], 'dtype': 'bool', 'missing': False}},
-                'variables': {
-                    'w': {'dims': ['g', 'k'], 'where': 'exists', 'bounds': {'lower': 0, 'upper': 1}},
-                    'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+            spec = named_spec(
+                'over_g',
+                {
+                    'dimensions': {'k': {'dtype': 'int'}},
+                    'parameters': {'exists': {'dims': ['g', 'k'], 'dtype': 'bool', 'missing': False}},
+                    'variables': {'w': {'dims': ['g', 'k'], 'where': 'exists', 'bounds': {'lower': 0, 'upper': 1}}},
+                    'constraints': {'convex': {'dims': ['g'], 'expression': f'sum(w, over=k) {sense} 1'}},
                 },
-                'constraints': {'convex': {'dims': ['g'], 'expression': f'sum(w, over=k) {sense} 1'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
-            }
+            )
             data = {
                 'g': pd.Index(['a', 'b'], name='g'),
                 'k': pd.Index([], name='k', dtype='int64'),
@@ -409,17 +362,13 @@ class TestEdgeCases:
 
         def test_a_constraint_ranging_over_a_dimension_with_no_members_is_not_built_on_either_lane(self):
             """PyPSA's voltage law on a network with no cycles: the rows range over the empty dimension, so none is built."""
-            spec = {
-                'dimensions': {
-                    't': {'dtype': 'int', 'ordered': True},
-                    'cycle': {'dtype': 'str'},
-                    'line': {'dtype': 'str'},
+            spec = named_spec(
+                'resolution_parity_no_cycles',
+                {
+                    'parameters': {'w': {'dims': ['cycle', 'line'], 'missing': 0}},
+                    'constraints': {'kvl': {'expression': 'sum(w * s, over=line) == 0'}},
                 },
-                'parameters': {'w': {'dims': ['cycle', 'line'], 'missing': 0}, 'cost': {'dims': ['line']}},
-                'variables': {'s': {'dims': ['t', 'line'], 'bounds': {'lower': 0, 'upper': 10}}},
-                'constraints': {'kvl': {'dims': ['t', 'cycle'], 'expression': 'sum(w * s, over=line) == 0'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(cost * s)'},
-            }
+            )
             data = {
                 't': pd.Index([0, 1], name='t', dtype='int64'),
                 'cycle': pd.Index([], name='cycle', dtype='object'),

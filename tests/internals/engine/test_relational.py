@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import override
 from mathspec.program import (
     Add,
     Axis,
@@ -31,7 +33,6 @@ from mathspec.program import (
     VariableReference,
 )
 from mathspec.program import Dimension as DeclaredDimension
-from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._attached import AttachedSources, Dimension, Positions
@@ -47,19 +48,33 @@ from specsolve._sinks.tables import ranges
 from specsolve._sources import tidy_sources
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 from tests.differential import RTOL, differential
-from tests.helpers import build_program, override, primal_by_coordinate, solve_written_file, spec_mapping
-from tests.models import BUS_PAIRS, GROUPED_CONSTANT, SOLVER_VECTOR_LOAD, SOLVER_VECTOR_SPEC, transport_data
+from tests.helpers import build_program, named_spec, primal_by_coordinate, solve_written_file
+from tests.models import (
+    BUS_PAIRS,
+    GROUPED_CONSTANT,
+    SOLVER_VECTOR_LOAD,
+    SOLVER_VECTOR_SPEC,
+    TIMINGS_GROUPED,
+    transport_data,
+)
 from tests.oracle import linopy, pd, transport_linopy_objective, xr
 
-#: The smallest model with a parameter in the constant: `x >= rhs` over
-#: two coordinates, `x` minimized and unbounded above.
-RHS_SPEC = {
-    'dimensions': {'i': {'dtype': 'int'}},
-    'parameters': {'rhs': {'dims': ['i']}},
-    'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 0}}},  # no upper: +inf
-    'constraints': {'c': {'dims': ['i'], 'expression': 'x >= rhs'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=i)'},
-}
+if TYPE_CHECKING:
+    from mathspec.spec import Spec
+
+AT_A_FLOOR = named_spec(
+    'over_t', {'parameters': {'lb': {'dims': ['t']}}, 'variables': {'x': {'bounds': {'lower': 'lb'}}}}
+)
+
+#: The smallest model with a parameter in the constant: `x >= rhs` over two steps, `x` minimized and unbounded above.
+RHS_SPEC = named_spec(
+    'over_t',
+    {
+        'parameters': {'rhs': {'dims': ['t']}},
+        'variables': {'x': {'bounds': {'lower': 0, 'upper': None}}},
+        'constraints': {'c': {'dims': ['t'], 'expression': 'x >= rhs'}},
+    },
+)
 
 
 def relational_dispatch_program() -> Program:
@@ -104,14 +119,14 @@ def relational_dispatch_sources(gens: pd.DataFrame, load: pd.DataFrame) -> dict:
     }
 
 
-#: The smallest string-dimension model: `x` bounded by `cap` over `node`, forced to it by `k`, minimized.
-RELATIONAL_NODE_CAP_SPEC = {
-    'dimensions': {'node': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['node']}},
-    'variables': {'x': {'dims': ['node'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'k': {'dims': ['node'], 'expression': 'x >= cap'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=node)'},
-}
+NODE_CAP_SPEC = named_spec(
+    'over_g',
+    {
+        'parameters': {'cap': {'dims': ['g']}},
+        'variables': {'x': {'bounds': {'upper': 'cap'}}},
+        'constraints': {'k': {'dims': ['g'], 'expression': 'x >= cap'}},
+    },
+)
 
 
 def relational_total_cost() -> Sum:
@@ -255,24 +270,6 @@ EMPTY_GROUP_SOURCES = {
 }
 
 
-#: `on` gates the variable `x`, the constraint `limit` and the region of `used` that `floor` reads.
-SHARED_CONDITION_SPEC = {
-    'dimensions': {'g': {}, 't': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'on': {'dims': ['g'], 'dtype': 'bool'}, 'cap': {'dims': ['g']}},
-    'variables': {
-        'x': {'dims': ['g', 't'], 'where': 'on', 'bounds': {'lower': 0, 'upper': 'cap'}},
-        'y': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 1}},
-    },
-    'expressions': {
-        'used': {'dims': ['g', 't'], 'cases': {'running': {'when': 'on', 'expression': 'x'}}, 'otherwise': 'y'}
-    },
-    'constraints': {
-        'limit': {'dims': ['g', 't'], 'where': 'on', 'expression': 'x <= cap'},
-        'floor': {'dims': ['g', 't'], 'expression': 'used >= 1'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(y)'},
-}
-
 SHARED_CONDITION_SOURCES = {
     'g': ['a', 'b', 'c'],
     't': [0, 1],
@@ -296,20 +293,27 @@ def _conditions_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Mask, tuple[
     return read
 
 
-def _under_a_condition(where: str | None, reads: tuple[str, ...]) -> tuple[dict, dict]:
+def _under_a_condition(where: str | None, reads: tuple[str, ...]) -> tuple[Spec, dict]:
     """`x` and the constraint `c` over ``(a, b, c)`` under *where*, which reads `level` over *reads*.
 
     `level` is 1 or 2, by the parity of the coordinate's sum, so ``level > 1`` keeps half the coordinates.
     """
     sizes = {'a': 3, 'b': 4, 'c': 5}
-    entry = {'dims': ['c', 'a', 'b']} | ({'where': where} if where else {})
-    spec = {
-        'dimensions': {d: {'dtype': 'int'} for d in sizes},
-        'parameters': {'level': {'dims': list(reads)}} if where else {},
-        'variables': {'x': entry | {'bounds': {'lower': 0}}, 'y': {'dims': ['a', 'b', 'c'], 'bounds': {'lower': 0}}},
-        'constraints': {'c': entry | {'expression': 'x + 2 * y + x * y <= 1'}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(y)'},
-    }
+    conditioned = (
+        {'parameters': {'level': {'dims': list(reads)}}, 'variables': {'x': {'where': where}}} if where else {}
+    )
+    spec = named_spec(
+        'relational_over_abc',
+        conditioned,
+        {
+            'variables': {'y': {'dims': ['a', 'b', 'c'], 'bounds': {'lower': 0}}},
+            'constraints': {
+                'c': {'dims': ['c', 'a', 'b'], 'expression': 'x + 2 * y + x * y <= 1'}
+                | ({'where': where} if where else {})
+            },
+            'objective': {'expression': 'sum(x) + sum(y)'},
+        },
+    )
     sources: dict[str, object] = {d: list(range(n)) for d, n in sizes.items()}
     if where:
         sources['level'] = pl.DataFrame(
@@ -330,87 +334,64 @@ def _objective_table(program, sources):
     ), obj.height
 
 
-def _network(ends: tuple[str, str]) -> tuple[dict, dict]:
-    """A balance of flows in minus flows out; `ends` is the second line's endpoints."""
-    spec = {
-        'dimensions': {
-            'snapshot': {'dtype': 'int', 'ordered': True},
-            'bus': {'dtype': 'str'},
-            'line': {},
-        },
-        'relations': {
-            'from': {'key': 'line', 'values': 'bus'},
-            'to': {'key': 'line', 'values': 'bus'},
-        },
-        'parameters': {'cap': {'dims': ['line']}, 'load': {'dims': ['snapshot', 'bus']}},
-        'variables': {'f': {'dims': ['snapshot', 'line'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-        'constraints': {
-            'balance': {
-                'dims': ['snapshot', 'bus'],
-                'expression': 'sum(f, over=line, by=to[bus]) - sum(f, over=line, by=from[bus]) == load',
-            }
-        },
-        'objective': {'sense': 'minimize', 'expression': 'sum(sum(f, over=line), over=snapshot)'},
-    }
-    sources = {
-        'snapshot': [0, 1],
+def _network(ends: tuple[str, str]) -> dict:
+    """Two lines between two buses at no load; `ends` is the second line's endpoints."""
+    return {
         'bus': ['b0', 'b1'],
         'line': pl.DataFrame({'line': ['l0', 'l1']}),
         'from': pl.DataFrame({'line': ['l0', 'l1'], 'bus': ['b0', ends[0]]}),
         'to': pl.DataFrame({'line': ['l0', 'l1'], 'bus': ['b1', ends[1]]}),
         'cap': pl.DataFrame({'line': ['l0', 'l1'], 'value': [10.0, 10.0]}),
-        'load': pl.DataFrame(
-            {'snapshot': [0, 0, 1, 1], 'bus': ['b0', 'b1', 'b0', 'b1'], 'value': [0.0, 0.0, 0.0, 0.0]}
-        ),
+        'load': pl.DataFrame({'bus': ['b0', 'b1'], 'value': [0.0, 0.0]}),
     }
-    return spec, sources
 
 
 #: `a` spells its sparsity out as zeros rather than as absent rows, which is
 #: what a caller handing over a dense table does. `i=1` is zero throughout, so
 #: that row asserts `0 >= 10` and is infeasible.
-SPELLED_ZEROS_LABELS = {'i': [0, 1], 'j': [0, 1, 2, 3]}
+SPELLED_ZEROS_LABELS = {'i': [0, 1], 't': [0, 1, 2, 3]}
 
-SPELLED_ZEROS_SPEC = {
-    'dimensions': {'i': {'dtype': 'int'}, 'j': {'dtype': 'int'}},
-    'parameters': {'a': {'dims': ['i', 'j'], 'missing': 0}},
-    'variables': {'x': {'dims': ['j'], 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {'c': {'dims': ['i'], 'expression': 'sum(a * x, over=j) >= 10'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=j)'},
-}
+SPELLED_ZEROS_SPEC = named_spec(
+    'over_t',
+    {
+        'dimensions': {'i': {'dtype': 'int'}},
+        'parameters': {'a': {'dims': ['i', 't'], 'missing': 0}},
+        'constraints': {'c': {'dims': ['i'], 'expression': 'sum(a * x, over=t) >= 10'}},
+    },
+)
 
 
 def _spelled_zeros(rows: list[list[float]]) -> pl.DataFrame:
     return pl.DataFrame(
         {
             'i': [i for i, r in enumerate(rows) for _ in r],
-            'j': [j for r in rows for j, _ in enumerate(r)],
+            't': [t for r in rows for t, _ in enumerate(r)],
             'value': [v for r in rows for v in r],
         }
     )
 
 
-#: Two dimensions on purpose (see the test below): a single-dimension index table is a scan
-#: and cannot come out of order.
-POSITIONAL_COLS_SPEC = {
-    'dimensions': {'i': {'dtype': 'int'}, 'j': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['i', 'j']}},
-    'variables': {'x': {'dims': ['i', 'j'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'c': {'dims': ['i', 'j'], 'expression': 'x <= cap'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(sum(x, over=j), over=i)'},
-}
+#: Two dimensions on purpose (see the test below): a one-dimension index table is a scan and cannot come out of order.
+POSITIONAL_COLS_SPEC = named_spec(
+    'over_g_t',
+    {
+        'parameters': {'cap': {'dims': ['g', 't']}},
+        'variables': {'x': {'bounds': {'upper': 'cap'}}},
+        'objective': {'sense': 'maximize'},
+    },
+)
 
-
-#: A bound parameter dense over the whole variable product — a profile per
-#: node, per hour. `p`'s upper bound spans exactly `p`'s dimensions, so alignment
-#: is read by position rather than by join (`AttachedSources.dense_values`).
-DENSE_BOUND_SPEC = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'n': {'dtype': 'str'}},
-    'parameters': {'avail': {'dims': ['t', 'n']}, 'cost': {'dims': ['n']}},
-    'variables': {'p': {'dims': ['t', 'n'], 'bounds': {'lower': 0, 'upper': 'avail'}}},
-    'constraints': {'cap': {'dims': ['t'], 'expression': 'sum(p, over=n) <= 100'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(p * cost)'},
-}
+#: A bound parameter dense over the whole variable product — a profile per `g`, per step. `x`'s upper bound spans
+#: exactly `x`'s dimensions, so alignment is read by position rather than by join (`AttachedSources.dense_values`).
+DENSE_BOUND_SPEC = named_spec(
+    'over_g_t',
+    {
+        'parameters': {'avail': {'dims': ['g', 't']}},
+        'variables': {'x': {'bounds': {'upper': 'avail'}}},
+        'constraints': {'cap': {'dims': ['t'], 'expression': 'sum(x, over=g) <= 100'}},
+        'objective': {'sense': 'maximize'},
+    },
+)
 
 
 #: The same numbers the linopy lane sees, with the coordinates deliberately out of
@@ -419,17 +400,15 @@ DENSE_BOUND_SPEC = {
 SHUFFLED_BOUND = pl.DataFrame(
     {
         't': [2, 0, 1, 2, 0, 1],
-        'n': ['b', 'b', 'a', 'a', 'a', 'b'],
+        'g': ['b', 'b', 'a', 'a', 'a', 'b'],
         'value': [6.0, 2.0, 3.0, 5.0, 1.0, 4.0],
     }
 )
 
 
-FLAT_COST = pl.DataFrame({'n': ['a', 'b'], 'value': [1.0, 1.0]})
-
 #: The labels those two carry, which every build of them has to be handed.
-DENSE_BOUND_LABELS = {'t': [0, 1, 2], 'n': ['a', 'b']}
-FLAT_LABELS = {'n': ['a', 'b', 'c']}
+DENSE_BOUND_LABELS = {'t': [0, 1, 2], 'g': ['a', 'b']}
+FLAT_LABELS = {'g': ['a', 'b', 'c']}
 
 
 def _aligned_for(spec, data, monkeypatch):
@@ -445,19 +424,23 @@ def _aligned_for(spec, data, monkeypatch):
     # the decision is recorded while the plan is built, before it runs
     with contextlib.suppress(SpecsolveError):
         sps.build(spec, data).close()
-    bounds = {b for v in spec['variables'].values() for b in v.get('bounds', {}).values() if isinstance(b, str)}
+    bounds = {
+        b for v in spec.variables.values() if v.bounds for b in (v.bounds.lower, v.bounds.upper) if isinstance(b, str)
+    }
     return {name: name in read for name in bounds}
 
 
-#: One dimension, so the linopy lane can take it: the linopy loader wants a
-#: `pd.Series` for a 1-D parameter and refuses a polars table for a 2-D one.
-FLAT_SPEC = {
-    'dimensions': {'n': {'dtype': 'str'}},
-    'parameters': {'avail': {'dims': ['n']}, 'cost': {'dims': ['n']}},
-    'variables': {'p': {'dims': ['n'], 'bounds': {'lower': 0, 'upper': 'avail'}}},
-    'constraints': {'cap': {'dims': [], 'expression': 'sum(p, over=n) <= 100'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(p * cost)'},
-}
+#: One dimension, so the linopy lane can take it: the linopy loader wants a `pd.Series` for a 1-D parameter and refuses
+#: a polars table for a 2-D one.
+FLAT_SPEC = named_spec(
+    'over_g',
+    {
+        'parameters': {'avail': {'dims': ['g']}},
+        'variables': {'x': {'bounds': {'upper': 'avail'}}},
+        'constraints': {'cap': {'dims': [], 'expression': 'sum(x, over=g) <= 100'}},
+        'objective': {'sense': 'maximize'},
+    },
+)
 
 
 #: Asymmetric, so a transposition changes the answer rather than hiding in it.
@@ -469,22 +452,10 @@ def _tidy_cap(names):
     import pandas as pd
 
     wide = pd.DataFrame([(a, b, v) for (a, b), v in CAPS.items()], columns=[*names, 'value'])
-    schema = Spec(**BUS_PAIRS)
     buses = {'from_bus': ['n1', 'n2'], 'to_bus': ['n1', 'n2']}
-    table = tidy_sources(schema.program, {'cap': wide, **buses})['cap']
+    table = tidy_sources(BUS_PAIRS.program, {'cap': wide, **buses})['cap']
     columns = table.to_dict(as_series=False)
     return dict(zip(zip(columns['from_bus'], columns['to_bus'], strict=True), columns['value'], strict=True))
-
-
-#: A dimension, a relation and a parameter, so each kind of source can come short of a column.
-MAPPED = {
-    'dimensions': {'g': {'dtype': 'str'}, 'b': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'g', 'values': 'b'}},
-    'parameters': {'p_max': {'dims': ['g']}},
-    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=gen_bus[b]) <= 10'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
 
 
 def _share(keys: tuple[str, ...], cells: list[tuple[int, ...]], coefficients: list[float]) -> pl.DataFrame:
@@ -508,27 +479,21 @@ class TestContract:
         """Settled at attach, before a solver is opened, where the only inputs are the model and the shape of the data."""
 
         def test_a_parquet_labels_table_short_of_its_column_is_refused_by_name(self, tmp_path):
-            spec = spec_mapping("""
-        dimensions: {g: {dtype: str}}
-        parameters: {p_max: {dims: [g]}}
-        variables: {x: {dims: [g], bounds: {lower: 0, upper: p_max}}}
-        objective: {sense: maximize, expression: sum(x)}
-        """)
-            given = {'g': {'gg': ['w', 's']}, 'p_max': {'g': ['w', 's'], 'value': [5.0, 5.0]}}
+            given = {'g': {'gg': ['w', 's']}}
             paths = {key: str(tmp_path / f'{key}.parquet') for key in given}
             for key, path in paths.items():
                 pl.DataFrame(given[key]).write_parquet(path)
             with pytest.raises(DataError, match="without a 'g' column"):
-                tidy_sources(Spec(**spec).program, paths)
+                tidy_sources(named_spec('over_g').program, paths)
 
         @pytest.mark.parametrize(
             'dtype', [pytest.param(pl.Categorical, id='categorical'), pytest.param(pl.Enum(['c', 'b', 'a']), id='enum')]
         )
         def test_a_dictionary_encoded_label_the_dimension_lacks_is_refused(self, dtype):
             """A stray label is refused whatever dictionary its column arrived with."""
-            cap = pl.DataFrame({'node': ['a', 'c'], 'value': [3.0, 4.0]}).with_columns(pl.col('node').cast(dtype))
+            cap = pl.DataFrame({'g': ['a', 'c'], 'value': [3.0, 4.0]}).with_columns(pl.col('g').cast(dtype))
             with pytest.raises(DataError, match="not labels of it: 'c'"):
-                sps.build(RELATIONAL_NODE_CAP_SPEC, {'node': ['a', 'b'], 'cap': cap})
+                sps.build(NODE_CAP_SPEC, {'g': ['a', 'b'], 'cap': cap})
 
         @pytest.mark.parametrize(
             'dtype',
@@ -540,12 +505,12 @@ class TestContract:
         )
         def test_a_dictionary_encoded_source_column_binds_like_a_plain_one(self, dtype):
             """A dimension column with a dictionary of its own is a source encoding, re-encoded at attach into the dimension's own."""
-            plain = pl.DataFrame({'node': ['a', 'b'], 'value': [3.0, 4.0]})
-            encoded = plain.with_columns(pl.col('node').cast(dtype))
+            plain = pl.DataFrame({'g': ['a', 'b'], 'value': [3.0, 4.0]})
+            encoded = plain.with_columns(pl.col('g').cast(dtype))
 
-            with sps.build(RELATIONAL_NODE_CAP_SPEC, {'node': ['a', 'b'], 'cap': encoded}) as model:
+            with sps.build(NODE_CAP_SPEC, {'g': ['a', 'b'], 'cap': encoded}) as model:
                 from_encoded = model.solve().objective
-            with sps.build(RELATIONAL_NODE_CAP_SPEC, {'node': ['a', 'b'], 'cap': plain}) as model:
+            with sps.build(NODE_CAP_SPEC, {'g': ['a', 'b'], 'cap': plain}) as model:
                 from_plain = model.solve().objective
 
             assert from_encoded == pytest.approx(7.0), 'the two nodes at their caps of 3 and 4'
@@ -581,14 +546,15 @@ class TestContract:
         )
         def test_an_integer_dimension_out_of_ascending_order_keeps_each_row_on_its_label(self, labels):
             """Integer labels that are a run only once sorted are placed by their declared order, each on its own row."""
-            spec = {
-                'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-                'parameters': {'cap': {'dims': ['t']}},
-                'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}},
-                'constraints': {'k': {'dims': ['t'], 'expression': 'x <= cap'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x, over=t)'},
-            }
-            cap = {label: 10.0 * label + 1.0 for label in labels}
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'cap': {'dims': ['t']}},
+                    'constraints': {'k': {'dims': ['t'], 'expression': 'x <= cap'}},
+                    'objective': {'sense': 'maximize'},
+                },
+            )
+            cap = {label: 2.0 * label + 1.0 for label in labels}
             data = {'t': labels, 'cap': pl.DataFrame({'t': list(cap), 'value': list(cap.values())})}
 
             with sps.solve(spec, data) as result:
@@ -602,33 +568,20 @@ class TestContract:
             """An `Enum` column will not concatenate against other categories, and a sweep joins slices of other labels."""
             tables = []
             for members in (['a', 'b'], ['a', 'c']):
-                cap = pl.DataFrame({'node': members, 'value': [1.0, 2.0]})
-                with sps.build(
-                    RELATIONAL_NODE_CAP_SPEC, {'node': pl.DataFrame({'node': members}), 'cap': cap}
-                ) as model:
+                cap = pl.DataFrame({'g': members, 'value': [1.0, 2.0]})
+                with sps.build(NODE_CAP_SPEC, {'g': pl.DataFrame({'g': members}), 'cap': cap}) as model:
                     tables.append(model.solve().primal('x'))
 
             assert pl.concat(tables).height == 4
 
         def test_a_condition_a_missing_value_can_satisfy_keeps_the_rows_with_no_value(self):
             """Under `not` or `or` a missing value is what makes the condition true, so its join may not drop the row."""
-            spec = {
-                'dimensions': {'i': {'dtype': 'int'}},
-                'parameters': {'a': {'dims': ['i'], 'missing': 'absent'}, 'b': {'dims': ['i'], 'missing': 'absent'}},
-                'variables': {
-                    'absent': {'dims': ['i'], 'where': 'not a', 'bounds': {'lower': 0, 'upper': 1}},
-                    'either': {'dims': ['i'], 'where': 'a > 0 or b > 0', 'bounds': {'lower': 0, 'upper': 1}},
-                    'both': {'dims': ['i'], 'where': 'a and a > 0', 'bounds': {'lower': 0, 'upper': 1}},
-                    'mixed': {'dims': ['i'], 'where': 'a and not b', 'bounds': {'lower': 0, 'upper': 1}},
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(absent, over=i)'},
-            }
             sources = {
                 'i': [0, 1, 2, 3],
                 'a': pl.DataFrame({'i': [0, 1], 'value': [5.0, -1.0]}),
                 'b': pl.DataFrame({'i': [2], 'value': [7.0]}),
             }
-            with sps.build(spec, sources) as model:
+            with sps.build(named_spec('relational_missing_satisfies'), sources) as model:
                 surviving = {
                     name: sorted(model._built.variables[name].table.select('i').collect().to_series().to_list())
                     for name in ('absent', 'either', 'both', 'mixed')
@@ -645,8 +598,8 @@ class TestContract:
 
         def test_a_variable_appearing_twice_in_a_row_is_summed_not_duplicated(self):
             """`x + 2 * x` is two terms on one solver column, so the row holds one coefficient of 3 for it."""
-            spec = override(RHS_SPEC, **{'constraints.c.expression': 'x + 2 * x >= rhs'})
-            sources = {'i': [0, 1], 'rhs': pl.DataFrame({'i': [0, 1], 'value': [6.0, 9.0]})}
+            spec = override(RHS_SPEC, [{'constraints': {'c': {'expression': 'x + 2 * x >= rhs'}}}])
+            sources = {'t': [0, 1], 'rhs': pl.DataFrame({'t': [0, 1], 'value': [6.0, 9.0]})}
             with sps.build(spec, sources) as model:
                 matrix = model._built.tables.matrix
                 assert matrix.height == 2, 'one coefficient per row, not one per term'
@@ -667,13 +620,15 @@ class TestContract:
             """Two terms over disjoint variables come out untouched, and two over one variable are summed onto its cell."""
             spec = override(
                 RHS_SPEC,
-                **{
-                    'variables.y': {'dims': ['i'], 'bounds': {'lower': 0}},
-                    'objective.expression': 'sum(x, over=i) + sum(y, over=i)',
-                    'constraints.c.expression': expression,
-                },
+                [
+                    {
+                        'variables': {'y': {'dims': ['t'], 'bounds': {'lower': 0}}},
+                        'objective': {'expression': 'sum(x, over=t) + sum(y, over=t)'},
+                        'constraints': {'c': {'expression': expression}},
+                    }
+                ],
             )
-            sources = {'i': [0, 1], 'rhs': pl.DataFrame({'i': [0, 1], 'value': [4.0, 6.0]})}
+            sources = {'t': [0, 1], 'rhs': pl.DataFrame({'t': [0, 1], 'value': [4.0, 6.0]})}
 
             with sps.build(spec, sources) as model:
                 matrix = model._built.tables.matrix
@@ -695,7 +650,7 @@ class TestContract:
         def test_a_row_of_only_zeros_stays_the_infeasibility_it_is(self):
             """Zeros are pruned after termless rows are dropped, so `0 >= 10` stays a row and the model infeasible."""
             a = _spelled_zeros([[1.0, 1.0], [0.0, 0.0]])
-            with sps.build(SPELLED_ZEROS_SPEC, {'i': [0, 1], 'j': [0, 1], 'a': a}) as model:
+            with sps.build(SPELLED_ZEROS_SPEC, {'i': [0, 1], 't': [0, 1], 'a': a}) as model:
                 tables = model._built.tables
                 assert tables.row_count == 2, 'the all-zero row was dropped instead of kept'
                 assert list(np.diff(tables.row_starts)) == [2, 0], 'the all-zero row should own no coefficients'
@@ -712,11 +667,11 @@ class TestContract:
         @pytest.mark.parametrize(
             ('name', 'short', 'match'),
             [
-                pytest.param('g', {'gg': ['w', 's']}, "without a 'g' column", id='a-labels-table'),
+                pytest.param('generator', {'gg': ['w', 's']}, "without a 'generator' column", id='a-labels-table'),
                 pytest.param(
                     'gen_bus',
-                    {'g': ['w', 's'], 'bus': ['n', 'e']},
-                    r"must carry a column per column it declares, \['g', 'b'\]",
+                    {'generator': ['w', 's'], 'node': ['n', 'e']},
+                    r"must carry a column per column it declares, \['generator', 'bus'\]",
                     id='a-relation',
                 ),
                 pytest.param('p_max', {'gg': ['w', 's'], 'value': [5.0, 5.0]}, 'is missing columns', id='a-parameter'),
@@ -725,10 +680,11 @@ class TestContract:
         def test_a_parquet_path_short_of_a_column_is_refused_by_name(self, tmp_path, name, short, match):
             """All parquet paths are read in one pass, and a file short of a column is left to the reader that names it."""
             sources = {
-                'g': pl.DataFrame({'g': ['w', 's']}),
-                'b': pl.DataFrame({'b': ['n', 'e']}),
-                'gen_bus': pl.DataFrame({'g': ['w', 's'], 'b': ['n', 'e']}),
-                'p_max': pl.DataFrame({'g': ['w', 's'], 'value': [5.0, 5.0]}),
+                'generator': pl.DataFrame({'generator': ['w', 's']}),
+                'bus': pl.DataFrame({'bus': ['n', 'e']}),
+                'gen_bus': pl.DataFrame({'generator': ['w', 's'], 'bus': ['n', 'e']}),
+                'p_max': pl.DataFrame({'generator': ['w', 's'], 'value': [5.0, 5.0]}),
+                'load': pl.DataFrame({'bus': ['n', 'e'], 'value': [1.0, 1.0]}),
             }
             paths = {}
             for key, table in {**sources, name: pl.DataFrame(short)}.items():
@@ -736,7 +692,7 @@ class TestContract:
                 paths[key] = str(path)
 
             with pytest.raises(DataError, match=match):
-                tidy_sources(Spec(**MAPPED).program, paths)
+                tidy_sources(TIMINGS_GROUPED.program, paths)
 
 
 class TestRefusals:
@@ -762,16 +718,18 @@ class TestRefusals:
         def test_a_table_as_tall_as_its_product_that_misses_a_coordinate_is_refused_rather_than_read(self):
             """`encoded` refuses a repeated coordinate, so only a caller of the engine can hold one; read by position, the gap would take another coordinate's bound."""
             program = sps.check(
-                {
-                    'dimensions': {'i': {'dtype': 'int'}},
-                    'parameters': {'a': {'dims': ['i']}},
-                    'variables': {'x': {'dims': ['i'], 'bounds': {'upper': 'a'}}},
-                    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-                }
+                named_spec(
+                    'over_t',
+                    {
+                        'parameters': {'a': {'dims': ['t']}},
+                        'variables': {'x': {'bounds': {'upper': 'a'}}},
+                        'objective': {'sense': 'maximize'},
+                    },
+                )
             )
             data = AttachedSources(
-                parameters={'a': pl.LazyFrame({'i': [0, 0, 2], 'value': [1.0, 2.0, 3.0]})},
-                dimensions={'i': Dimension.of('i', pl.Series('i', [0, 1, 2]))},
+                parameters={'a': pl.LazyFrame({'t': [0, 0, 2], 'value': [1.0, 2.0, 3.0]})},
+                dimensions={'t': Dimension.of('t', pl.Series('t', [0, 1, 2]))},
                 relations={},
                 parameter_rows={'a': 3},
                 program=program,
@@ -789,13 +747,10 @@ class TestRefusals:
         ])  # fmt: skip
         def test_a_constant_beside_a_term_is_a_lane_gap_not_a_language_error(self, expression):
             """`check` passes and linopy builds it, so the refusal names the rewrite and is no `LanguageError` (#1137)."""
-            spec = spec_mapping("""
-        dimensions: {t: {dtype: int, ordered: true}, r: {dtype: str}}
-        relations: {r_of: {key: t, values: r}}
-        parameters: {k: {dims: [t]}, d: {dims: []}, load: {dims: []}}
-        variables: {x: {dims: [t], where: t != 2, bounds: {lower: 0}}}
-        objective: {sense: minimize, expression: 'sum(x, over=t)'}
-        """) | {'constraints': {'bal': {'dims': [], 'expression': expression}}}
+            spec = named_spec(
+                'relational_constant_beside_a_term',
+                {'parameters': {'d': {'dims': []}}, 'constraints': {'bal': {'dims': [], 'expression': expression}}},
+            )
             sources = {'k': [1.0, 1.0, 1.0], 'load': 10.0, 't': [0, 1, 2], 'd': 1.0, 'r': ['n', 's']}
             sources |= {'r_of': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']})}
             sps.check(spec)
@@ -867,7 +822,7 @@ class TestEdgeCases:
             odd.mkdir()
             pl.DataFrame({'t': [0, 1], 'value': [1.0, 2.0]}).write_parquet(odd / 'load.parquet')
             pl.DataFrame({'t': [0, 1]}).write_parquet(odd / 'labels.parquet')
-            spec = override(SOLVER_VECTOR_SPEC, **{'objective.expression': 'sum(x, over=t)'})
+            spec = override(SOLVER_VECTOR_SPEC, [{'objective': {'expression': 'sum(x, over=t)'}}])
             sources = {'load': str(odd / 'load.parquet'), 't': str(odd / 'labels.parquet')}
             sps.write(spec, sources, odd / 'model.lp')
             assert sps.solve(spec, sources, archive=odd / 'solution').objective == pytest.approx(3.0), (
@@ -878,16 +833,16 @@ class TestEdgeCases:
     class TestTheConstantSideOfAConstraint:
         def test_a_rhs_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
             """An update splices a constraint's rows over the ones it owns with no sort of its own, so they are handed over in row order."""
-            i = [0, 1, 2]
+            t = [0, 1, 2]
             constant_query = assembly.constant_query
 
             def backwards(*args):
                 query, gaps = constant_query(*args)
                 return query.sort(InternalColumn.ROW, descending=True), gaps
 
-            with sps.build(RHS_SPEC, {'i': i, 'rhs': pl.DataFrame({'i': i, 'value': [1.0, 2.0, 3.0]})}) as model:
+            with sps.build(RHS_SPEC, {'t': t, 'rhs': pl.DataFrame({'t': t, 'value': [1.0, 2.0, 3.0]})}) as model:
                 monkeypatch.setattr(assembly, 'constant_query', backwards)
-                model.update({'rhs': pl.DataFrame({'i': i, 'value': [5.0, 6.0, 7.0]})})
+                model.update({'rhs': pl.DataFrame({'t': t, 'value': [5.0, 6.0, 7.0]})})
                 rows = model._built.tables.rows
             assert rows.select(InternalColumn.ROW, InternalColumn.CONSTANT).rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], (
                 'each row beside its own new value'
@@ -900,7 +855,7 @@ class TestEdgeCases:
             """A variable, a constraint and a region under one condition each read it off the data, three reads for one answer."""
             read = _conditions_read(monkeypatch)
             on = Mask(ParameterDefined('on', ('g',)))
-            with sps.build(SHARED_CONDITION_SPEC, SHARED_CONDITION_SOURCES) as model:
+            with sps.build(named_spec('relational_shared_condition'), SHARED_CONDITION_SOURCES) as model:
                 metrics = model.metrics()
                 assert (metrics.columns, metrics.rows) == (10, 10), '`on` holds at two of three `g`, each over two `t`'
             assert [dims for where, dims in read if where == on] == [('g',)], (
@@ -909,65 +864,33 @@ class TestEdgeCases:
 
         def test_a_narrowed_variable_is_indexed_row_major_over_its_dimensions_sorted_by_name(self):
             """InternalColumn indices are contiguous over what the condition leaves, row-major over the dimensions in name order."""
-            spec = {
-                'dimensions': {
-                    'snapshot': {'dtype': 'int', 'ordered': True},
-                    'node': {'dtype': 'str'},
-                    'tech': {'dtype': 'str'},
-                },
-                'parameters': {'cap': {'dims': ['node', 'tech']}, 'load': {'dims': ['snapshot']}},
-                'variables': {
-                    'p': {
-                        'dims': ['snapshot', 'node', 'tech'],
-                        'where': 'cap > 0',
-                        'bounds': {'lower': 0, 'upper': 'cap'},
-                    }
-                },
-                'constraints': {
-                    'balance': {
-                        'dims': ['snapshot', 'node'],
-                        'expression': 'sum(p, over=tech) >= load',
-                    }
-                },
-                'objective': {
-                    'sense': 'minimize',
-                    'expression': 'sum(sum(sum(p, over=tech), over=node), over=snapshot)',
-                },
-            }
-            caps = [
+            spec = named_spec(
+                'relational_over_abc',
                 {
-                    'node': n,
-                    'tech': t,
-                    'value': 0.0 if (n, t) in {('a', 'gas'), ('c', 'coal'), ('b', 'hydro')} else 10.0,
-                }
-                for n in ['a', 'b', 'c']
-                for t in ['wind', 'gas', 'coal', 'hydro']
-            ]
+                    'parameters': {'cap': {'dims': ['a', 'c']}, 'load': {'dims': ['b']}},
+                    'variables': {'x': {'where': 'cap > 0', 'bounds': {'upper': 'cap'}}},
+                    'constraints': {'balance': {'dims': ['b', 'a'], 'expression': 'sum(x, over=c) >= load'}},
+                },
+            )
+            zero = {(0, 1), (2, 2), (1, 3)}
+            caps = [{'a': a, 'c': c, 'value': 0.0 if (a, c) in zero else 10.0} for a in range(3) for c in range(4)]
             sources = {
-                'snapshot': list(range(5)),
-                'node': ['a', 'b', 'c'],
-                'tech': ['wind', 'gas', 'coal', 'hydro'],
+                'a': list(range(3)),
+                'b': list(range(5)),
+                'c': list(range(4)),
                 'cap': pl.DataFrame(caps),
-                'load': pl.DataFrame({'snapshot': list(range(5)), 'value': [1.0] * 5}),
+                'load': pl.DataFrame({'b': list(range(5)), 'value': [1.0] * 5}),
             }
-
-            zero = {('a', 'gas'), ('c', 'coal'), ('b', 'hydro')}
-            expected = [
-                (s, n, t)
-                for n in ['a', 'b', 'c']
-                for s in range(5)
-                for t in ['wind', 'gas', 'coal', 'hydro']
-                if (n, t) not in zero
-            ]
+            expected = [(a, b, c) for a in range(3) for b in range(5) for c in range(4) if (a, c) not in zero]
 
             with sps.build(spec, sources) as model:
-                indexed = model._built.variables['p'].table.collect()
+                indexed = model._built.variables['x'].table.collect()
 
             assert indexed[InternalColumn.COL].to_list() == list(range(len(expected))), (
                 'column indices must be contiguous and ascending'
             )
-            assert list(indexed.select('snapshot', 'node', 'tech').iter_rows()) == expected, (
-                'row-major over node, snapshot, tech, the dimensions sorted by name'
+            assert list(indexed.select('a', 'b', 'c').iter_rows()) == expected, (
+                'row-major over a, b, c, the dimensions sorted by name'
             )
 
         @pytest.mark.parametrize(
@@ -988,12 +911,13 @@ class TestEdgeCases:
             sizes = {'a': 3, 'b': 4, 'c': 5}
             coords = list(np.ndindex(*(sizes[d] for d in reads)))
             live = {k: sum(k) % 3 != 0 for k in coords}
-            spec = {
-                'dimensions': {d: {'dtype': 'int'} for d in sizes},
-                'parameters': {'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}},
-                'variables': {'x': {'dims': ['c', 'a', 'b'], 'where': 'live', 'bounds': {'lower': 0, 'upper': 1}}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-            }
+            spec = named_spec(
+                'relational_over_abc',
+                {
+                    'parameters': {'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}},
+                    'variables': {'x': {'where': 'live', 'bounds': {'upper': 1}}},
+                },
+            )
             sources = {d: list(range(n)) for d, n in sizes.items()} | {
                 'live': pl.DataFrame([dict(zip(reads, k, strict=True)) | {'value': v} for k, v in live.items()])
             }
@@ -1064,11 +988,16 @@ class TestEdgeCases:
         ):
             """A row whose terms are all absent is not built, and an absent `x` reads only `b`: the rows are the survivors over the dimensions read, once per coordinate of the rest, and the full product is never narrowed."""
             spec, sources = _under_a_condition('level > 1', ('b',))
-            spec['parameters']['share'] = {'dims': ['a']}
-            sources['share'] = pl.DataFrame({'a': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})
-            spec['constraints']['c'] = {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1'} | (
-                {'where': where} if where else {}
+            spec = override(
+                spec,
+                [
+                    {
+                        'parameters': {'share': {'dims': ['a']}},
+                        'constraints': {'c': {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1', 'where': where}},
+                    }
+                ],
             )
+            sources['share'] = pl.DataFrame({'a': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})
             narrowed: list[set[str]] = []
             real = conditions.where_present
 
@@ -1093,7 +1022,9 @@ class TestEdgeCases:
         def test_a_constraint_its_terms_narrow_is_present_at_its_own_rows(self):
             """A row every term of which is absent is not built, which no condition says, so the presence is the rows themselves."""
             spec, sources = _under_a_condition('level > 1', ('b',))
-            spec['constraints']['c'] = {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1'}
+            spec = override(
+                spec, [{'constraints': {'c': {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1', 'where': None}}}]
+            )
             with sps.build(spec, sources) as model:
                 held = model._built.constraints['c']
                 assert held.present is not None, 'the rows where `x` is absent are not built'
@@ -1102,16 +1033,16 @@ class TestEdgeCases:
 
         def test_a_string_dimension_is_enum_encoded_up_to_the_read_back(self):
             """A string dimension is an ``Enum`` in label order for the whole build, and ``String`` once handed back."""
-            cap = pl.DataFrame({'node': ['a', 'b', 'c'], 'value': [1.0, 2.0, 3.0]})
+            cap = pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [1.0, 2.0, 3.0]})
             declared = pl.Enum(['c', 'a', 'b'])
 
-            with sps.build(RELATIONAL_NODE_CAP_SPEC, {'node': ['c', 'a', 'b'], 'cap': cap}) as model:
-                assert model._built.variables['x'].table.collect_schema()['node'] == declared
+            with sps.build(NODE_CAP_SPEC, {'g': ['c', 'a', 'b'], 'cap': cap}) as model:
+                assert model._built.variables['x'].table.collect_schema()['g'] == declared
                 primal = model.solve().primal('x')
 
-            assert primal.schema['node'] == pl.String, 'what leaves is what a caller can join against'
-            assert primal['node'].to_list() == ['c', 'a', 'b'], 'read-back follows label order, not source order'
-            assert primal.join(cap, on='node').height == 3, "the caller's own table is String, and it joins"
+            assert primal.schema['g'] == pl.String, 'what leaves is what a caller can join against'
+            assert primal['g'].to_list() == ['c', 'a', 'b'], 'read-back follows label order, not source order'
+            assert primal.join(cap, on='g').height == 3, "the caller's own table is String, and it joins"
 
         def test_a_condition_that_removes_nothing_indexes_exactly_like_no_condition(self):
             """A vacuous `where` shifts no solver index, so the two index tables are identical and not merely as long."""
@@ -1128,22 +1059,20 @@ class TestEdgeCases:
 
         def test_every_entry_owns_a_contiguous_run_of_solver_indices(self):
             """An entry's share of a solver vector is a slice, so its indices are one contiguous run and the runs tile."""
-            spec = {
-                'dimensions': {'i': {'dtype': 'int'}, 'j': {'dtype': 'str'}},
-                'parameters': {'cap': {'dims': ['i']}},
-                'variables': {
-                    'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 'cap'}},
-                    'y': {'dims': ['i', 'j'], 'bounds': {'lower': 0}},
-                    'z': {'dims': ['j'], 'bounds': {'lower': 0}},
+            spec = named_spec(
+                'over_g_t',
+                {
+                    'variables': {
+                        'y': {'dims': ['t'], 'bounds': {'lower': 0}},
+                        'z': {'dims': ['g'], 'bounds': {'lower': 0}},
+                    },
+                    'constraints': {
+                        'c1': {'dims': ['t'], 'expression': 'y >= 0'},
+                        'c2': {'dims': ['g', 't'], 'expression': 'x >= 0'},
+                    },
                 },
-                'constraints': {
-                    'c1': {'dims': ['i'], 'expression': 'x >= cap'},
-                    'c2': {'dims': ['i', 'j'], 'expression': 'y >= 0'},
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(x, over=i)'},
-            }
-            listed = {'i': [0, 1, 2], 'j': ['a', 'b']}
-            with sps.build(spec, listed | {'cap': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})}) as model:
+            )
+            with sps.build(spec, {'g': ['a', 'b'], 't': [0, 1, 2]}) as model:
                 built = model._built
                 tables = built.tables
                 for names, total, held, index in (
@@ -1168,17 +1097,20 @@ class TestEdgeCases:
         )
         def test_a_dimension_with_no_labels_keeps_its_declared_dtype(self, declared, dtype, grown):
             """polars infers `Null` from no labels and a `Null` key joins nothing, so an empty dimension keeps its dtype."""
-            spec = {
-                'dimensions': {'cut': declared},
-                'parameters': {'c': {'dims': ['cut']}},
-                'variables': {'x': {'dims': ['cut'], 'bounds': {'lower': 0}}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(x * c)'},
-            }
-            empty = pl.DataFrame(schema={'cut': dtype, 'value': pl.Float64})
-            with sps.build(spec, {'c': empty} | {'cut': []}) as model:
+            spec = named_spec(
+                'scalar',
+                {
+                    'dimensions': {'t': declared},
+                    'parameters': {'c': {'dims': ['t']}},
+                    'variables': {'x': {'dims': ['t']}},
+                    'objective': {'expression': 'sum(x * c)'},
+                },
+            )
+            empty = pl.DataFrame(schema={'t': dtype, 'value': pl.Float64})
+            with sps.build(spec, {'c': empty} | {'t': []}) as model:
                 assert model._built.tables.column_count == 0
 
-            with sps.build(spec, {'c': pl.DataFrame({'cut': grown, 'value': [1.0, 2.0]})} | {'cut': grown}) as model:
+            with sps.build(spec, {'c': pl.DataFrame({'t': grown, 'value': [1.0, 2.0]})} | {'t': grown}) as model:
                 assert model._built.tables.column_count == 2
 
     class TestWhatReachesTheSolverAsACoefficient:
@@ -1227,19 +1159,18 @@ class TestEdgeCases:
             """Whatever the variable's condition reads, the coefficients computed in the constraint's row order are the ones joining and sorting give."""
             sizes = {'a': 3, 'b': 4, 'c': 5}
             constraint = {'dims': dims, 'expression': expression} | ({'where': where} if where else {})
-            spec = {
-                'dimensions': {d: {'dtype': 'int'} for d in sizes},
-                'parameters': {
-                    'open': {'dims': ['b'], 'dtype': 'bool', 'missing': False},
-                    'cap': {'dims': ['b']},
-                }
-                | ({'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}} if reads else {}),
-                'variables': {
-                    'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if reads else {})
+            conditioned = (
+                {'parameters': {'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}}} if reads else {}
+            )
+            spec = named_spec(
+                'relational_over_abc',
+                {
+                    'parameters': {'open': {'dims': ['b'], 'dtype': 'bool', 'missing': False}, 'cap': {'dims': ['b']}},
+                    'constraints': {'c': constraint},
                 },
-                'constraints': {'c': constraint},
-                'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-            }
+                conditioned,
+                {'variables': {'x': {'where': 'live'}}} if reads else {},
+            )
             live = [
                 dict(zip(reads, k, strict=True)) | {'value': not removes or sum(k) % 3 != 0}
                 for k in np.ndindex(*(sizes[d] for d in reads))
@@ -1313,15 +1244,19 @@ class TestEdgeCases:
         ):
             """`sum(x, over=a)` on every `(b, c)`, on either side or under a minus, is computed in row order, so it skips the step that joins and sorts terms."""
             sizes = {'a': 3, 'b': 4, 'c': 5}
-            spec = {
-                'dimensions': {d: {'dtype': 'int'} for d in sizes},
-                'parameters': {'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}} if reads else {},
-                'variables': {
-                    'x': {'dims': ['c', 'a', 'b'], 'bounds': {'lower': 0}} | ({'where': 'live'} if reads else {})
-                },
-                'constraints': {'c': {'dims': ['b', 'c'], 'expression': expression}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-            }
+            conditioned = (
+                {
+                    'parameters': {'live': {'dims': list(reads), 'dtype': 'bool', 'missing': False}},
+                    'variables': {'x': {'where': 'live'}},
+                }
+                if reads
+                else {}
+            )
+            spec = named_spec(
+                'relational_over_abc',
+                conditioned,
+                {'constraints': {'c': {'dims': ['b', 'c'], 'expression': expression}}},
+            )
             sources = {d: list(range(n)) for d, n in sizes.items()}
             if reads:
                 (d,) = reads
@@ -1343,13 +1278,9 @@ class TestEdgeCases:
 
         def test_a_sum_of_a_variable_with_no_column_lists_no_position(self, monkeypatch: pytest.MonkeyPatch):
             """A variable over a dimension with no label has no coefficient, and listing positions over its other dimensions first would hold their whole product in memory (#2339)."""
-            spec = {
-                'dimensions': {d: {'dtype': 'int'} for d in 'abc'},
-                'parameters': {},
-                'variables': {'x': {'dims': ['a', 'b', 'c'], 'bounds': {'lower': 0}}},
-                'constraints': {'c': {'dims': ['a'], 'expression': 'sum(x, over=[b, c]) <= 1'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-            }
+            spec = named_spec(
+                'relational_over_abc', {'constraints': {'c': {'dims': ['a'], 'expression': 'sum(x, over=[b, c]) <= 1'}}}
+            )
             listed: list[tuple[str, ...]] = []
             grid = Positions.grid
 
@@ -1366,14 +1297,8 @@ class TestEdgeCases:
 
         def test_an_objective_naming_a_variable_twice_sums_its_coefficients(self):
             """Same argument, one dimension down: the objective is a column vector."""
-            spec = {
-                'dimensions': {'i': {'dtype': 'int'}},
-                'parameters': {'lb': {'dims': ['i']}},
-                'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 'lb'}}},
-                'constraints': {'c': {'dims': ['i'], 'expression': 'x >= lb'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(4 * x)'},
-            }
-            with sps.build(spec, {'i': [0], 'lb': pl.DataFrame({'i': [0], 'value': [2.0]})}) as model:
+            spec = override(AT_A_FLOOR, [{'objective': {'expression': 'sum(x) + sum(4 * x)'}}])
+            with sps.build(spec, {'t': [0], 'lb': pl.DataFrame({'t': [0], 'value': [2.0]})}) as model:
                 assert model._built.tables.obj.height == 1
                 assert model._built.tables.obj[InternalColumn.COEFFICIENT].to_list() == [5.0], (
                     'one coefficient of 1 + 4 on the column'
@@ -1389,9 +1314,9 @@ class TestEdgeCases:
         )
         def test_two_sums_of_one_variable_collide_only_where_the_coordinates_meet(self, ends):
             """`by=to` and `by=from` reach one cell only on a line to itself, where `+f - f` lands twice and collapses."""
-            spec, sources = _network(ends)
-            with sps.build(spec, sources) as model:
-                program = Spec(**spec).program
+            spec = named_spec('relational_lines')
+            with sps.build(spec, _network(ends)) as model:
+                program = spec.program
                 built = model._built
                 builder = QueryBuilder(Scope(built.attached.program, built.attached, built.variables))
                 terms = builder.expression(next(iter(program.constraints.values())).lhs, 'test').linear
@@ -1404,63 +1329,56 @@ class TestEdgeCases:
         @pytest.mark.parametrize(
             ('expression', 'expected'),
             [
-                pytest.param('sum(p * cost)', {0: 2.0, 1: 3.0}, id='one-term-one-row-per-column'),
-                pytest.param('sum(p * cost) + sum(p * cost)', {0: 4.0, 1: 6.0}, id='two-terms-summed-onto-one-column'),
+                pytest.param('sum(x * cost)', {0: 2.0, 1: 3.0}, id='one-term-one-row-per-column'),
+                pytest.param('sum(x * cost) + sum(x * cost)', {0: 4.0, 1: 6.0}, id='two-terms-summed-onto-one-column'),
             ],
         )
         def test_the_objective_sums_the_coefficients_that_land_on_one_column(self, expression, expected):
-            """`sum(p * cost)` is one row per column; the same twice over is two, summed."""
-            base = {
-                'dimensions': {'i': {'dtype': 'int'}},
-                'parameters': {'cost': {'dims': ['i']}, 'lb': {'dims': ['i']}},
-                'variables': {'p': {'dims': ['i'], 'bounds': {'lower': 'lb'}}},
-                'constraints': {'c': {'dims': ['i'], 'expression': 'p >= lb'}},
-                'objective': {'sense': 'minimize', 'expression': expression},
-            }
-            sources = {
-                'i': pl.DataFrame({'i': [0, 1]}),
-                'cost': pl.DataFrame({'i': [0, 1], 'value': [2.0, 3.0]}),
-                'lb': pl.DataFrame({'i': [0, 1], 'value': [1.0, 1.0]}),
-            }
-            assert _objective_table(Spec(**base).program, sources) == (expected, 2), (
-                'the objective table and its row count'
+            """`sum(x * cost)` is one row per column; the same twice over is two, summed."""
+            spec = override(
+                AT_A_FLOOR, [{'parameters': {'cost': {'dims': ['t']}}, 'objective': {'expression': expression}}]
             )
+            sources = {
+                't': pl.DataFrame({'t': [0, 1]}),
+                'cost': pl.DataFrame({'t': [0, 1], 'value': [2.0, 3.0]}),
+                'lb': pl.DataFrame({'t': [0, 1], 'value': [1.0, 1.0]}),
+            }
+            assert _objective_table(spec.program, sources) == (expected, 2), 'the objective table and its row count'
 
         def test_the_objective_aggregate_survives_a_reduction_that_hides_extra_rows(self):
-            """`sum(q * price)` with `q` over snapshot alone has a row a generator on one column, and `obj` sums them."""
-            spec = {
-                'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
-                'parameters': {'price': {'dims': ['snapshot', 'generator']}, 'load': {'dims': ['snapshot']}},
-                'variables': {'q': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 10}}},
-                'constraints': {'floor': {'dims': ['snapshot'], 'expression': 'q >= load'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(q * price)'},
-            }
+            """`sum(x * price)` with `x` over `t` alone has a row a `g` on one column, and `obj` sums them."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'dimensions': {'g': {'dtype': 'str'}},
+                    'parameters': {'price': {'dims': ['t', 'g']}},
+                    'objective': {'expression': 'sum(x * price)'},
+                },
+            )
             sources = {
-                'snapshot': pl.DataFrame({'snapshot': [0, 1]}),
-                'generator': pl.DataFrame({'generator': ['g0', 'g1', 'g2']}),
+                't': pl.DataFrame({'t': [0, 1]}),
+                'g': pl.DataFrame({'g': ['g0', 'g1', 'g2']}),
                 'price': pl.DataFrame(
-                    {'snapshot': [0, 0, 0, 1, 1, 1], 'generator': ['g0', 'g1', 'g2'] * 2, 'value': [1.0, 2.0, 3.0] * 2}
+                    {'t': [0, 0, 0, 1, 1, 1], 'g': ['g0', 'g1', 'g2'] * 2, 'value': [1.0, 2.0, 3.0] * 2}
                 ),
-                'load': pl.DataFrame({'snapshot': [0, 1], 'value': [5.0, 5.0]}),
             }
-            assert _objective_table(Spec(**spec).program, sources) == ({0: 6.0, 1: 6.0}, 2), (
+            assert _objective_table(spec.program, sources) == ({0: 6.0, 1: 6.0}, 2), (
                 'one row per column, each carrying the summed price — not three rows of one'
             )
 
         def test_a_quadratic_row_of_only_zeros_stays_the_infeasibility_it_is(self):
             """`0·x·y >= 10` is as infeasible as `0·x >= 10`, so a row of only zero pairs is still built."""
-            spec = {
-                'dimensions': {'i': {'dtype': 'int'}},
-                'parameters': {'a': {'dims': ['i']}},
-                'variables': {
-                    'x': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}},
-                    'y': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}},
+            spec = named_spec(
+                'scalar',
+                {
+                    'dimensions': {'t': {'dtype': 'int'}},
+                    'parameters': {'a': {'dims': ['t']}},
+                    'variables': {'y': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}}},
+                    'constraints': {'c': {'dims': ['t'], 'expression': 'a * x * y >= 10'}},
                 },
-                'constraints': {'c': {'dims': ['i'], 'expression': 'a * x * y >= 10'}},
-                'objective': {'sense': 'minimize', 'expression': 'x + y'},
-            }
-            a = pl.DataFrame({'i': [0, 1], 'value': [1.0, 0.0]})
-            with sps.build(spec, {'i': [0, 1], 'a': a}) as model:
+            )
+            a = pl.DataFrame({'t': [0, 1], 'value': [1.0, 0.0]})
+            with sps.build(spec, {'t': [0, 1], 'a': a}) as model:
                 tables = model._built.tables
                 assert tables.row_count == 2, 'the all-zero quadratic row was dropped instead of kept'
                 assert tables.qmatrix.height == 1, 'the zero pair reached the quadratic matrix'
@@ -1468,10 +1386,15 @@ class TestEdgeCases:
         def test_a_zero_objective_coefficient_is_not_handed_to_the_solver(self):
             """A cost of zero and no cost at all are the same instruction."""
             a = _spelled_zeros([[1.0, 1.0]])
-            spec = override(SPELLED_ZEROS_SPEC, objective={'sense': 'minimize', 'expression': 'sum(x * cost)'})
-            spec['parameters'] = {**spec['parameters'], 'cost': {'dims': ['j'], 'missing': 0}}
-            cost = pl.DataFrame({'j': [0, 1], 'value': [0.0, 5.0]})
-            with sps.build(spec, {'i': [0], 'j': [0, 1], 'a': a, 'cost': cost}) as model:
+            spec = override(
+                SPELLED_ZEROS_SPEC,
+                [
+                    {'objective': {'sense': 'minimize', 'expression': 'sum(x * cost)'}},
+                    {'parameters': {'cost': {'dims': ['t'], 'missing': 0}}},
+                ],
+            )
+            cost = pl.DataFrame({'t': [0, 1], 'value': [0.0, 5.0]})
+            with sps.build(spec, {'i': [0], 't': [0, 1], 'a': a, 'cost': cost}) as model:
                 tables = model._built.tables
                 assert tables.obj.height == 1, 'the zero-cost column reached the objective table'
                 assert list(tables.obj[InternalColumn.COEFFICIENT]) == [5.0], (
@@ -1492,13 +1415,16 @@ class TestEdgeCases:
 
         def test_a_solution_is_read_back_in_index_order_without_sorting_for_it(self):
             """An ``arange`` for a solver vector reads back ascending, and the plan that reads it holds no sort."""
-            spec = {
-                'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
-                'parameters': {'cap': {'dims': ['g']}, 'load': {'dims': ['t']}},
-                'variables': {'p': {'dims': ['t', 'g'], 'where': 'cap > 0', 'bounds': {'lower': 0, 'upper': 'cap'}}},
-                'constraints': {'meet': {'dims': ['t'], 'where': 'load > 0', 'expression': 'sum(p, over=g) >= load'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(sum(p, over=g), over=t)'},
-            }
+            spec = named_spec(
+                'over_g_t',
+                {
+                    'parameters': {'cap': {'dims': ['g']}, 'load': {'dims': ['t']}},
+                    'variables': {'x': {'where': 'cap > 0'}},
+                    'constraints': {
+                        'meet': {'dims': ['t'], 'where': 'load > 0', 'expression': 'sum(x, over=g) >= load'}
+                    },
+                },
+            )
             sources = {
                 't': [0, 1, 2, 3],
                 'g': ['a', 'b', 'c'],
@@ -1510,10 +1436,10 @@ class TestEdgeCases:
                 dual = pl.Series('value', np.arange(model._built.tables.row_count, dtype=np.float64))
                 primals = readback._per_entry(model._built, 'variables', primal)
                 duals = readback._per_entry(model._built, 'constraints', dual)
-                assert 'SORT' not in primals['p'].explain(optimized=False), (
+                assert 'SORT' not in primals['x'].explain(optimized=False), (
                     'assigning the solver indices already ordered this'
                 )
-                assert primals['p'].collect()['value'].to_list() == list(range(len(primal))), (
+                assert primals['x'].collect()['value'].to_list() == list(range(len(primal))), (
                     'primal not in index order'
                 )
                 assert duals['meet'].collect()['value'].to_list() == list(range(len(dual))), 'dual not in index order'
@@ -1574,7 +1500,7 @@ class TestEdgeCases:
 
         def test_dense_columns_does_not_edit_the_model_it_projects(self):
             """Two solvers spell infinity differently, and replacing one in place would hand the second the first's."""
-            with sps.build(RHS_SPEC, {'i': [0, 1], 'rhs': pl.DataFrame({'i': [0, 1], 'value': [1.0, 2.0]})}) as model:
+            with sps.build(RHS_SPEC, {'t': [0, 1], 'rhs': pl.DataFrame({'t': [0, 1], 'value': [1.0, 2.0]})}) as model:
                 tables = model._built.tables
                 first = tables.dense_columns(1e30).lb
                 ub_after_first = tables.cols[InternalColumn.UB].to_list()
@@ -1592,28 +1518,29 @@ class TestEdgeCases:
         def test_cols_is_positional_so_a_row_index_is_its_solver_column(self, where):
             """Every row of `cols` sits at its own column index, with a `where` or without, over two dimensions."""
             caps = [
-                {'i': i, 'j': j, 'value': 0.0 if where and (i, j) == (1, 'b') else float(10 * i + ord(j))}
-                for i in range(4)
-                for j in ('a', 'b', 'c')
+                {'t': t, 'g': g, 'value': 0.0 if where and (t, g) == (1, 'b') else float(10 * t + ord(g))}
+                for t in range(4)
+                for g in ('a', 'b', 'c')
             ]
-            spec = override(POSITIONAL_COLS_SPEC, **{'variables.x.where': where}) if where else POSITIONAL_COLS_SPEC
+            spec = (
+                override(POSITIONAL_COLS_SPEC, [{'variables': {'x': {'where': where}}}])
+                if where
+                else POSITIONAL_COLS_SPEC
+            )
 
-            with sps.build(spec, {'i': list(range(4)), 'j': ['a', 'b', 'c'], 'cap': pl.DataFrame(caps)}) as model:
+            with sps.build(spec, {'t': list(range(4)), 'g': ['a', 'b', 'c'], 'cap': pl.DataFrame(caps)}) as model:
                 tables = model._built.tables
                 assert InternalColumn.COL not in tables.cols.columns, 'cols carries an index it does not need'
                 assert tables.cols.height == tables.column_count
 
                 indexed = model._built.variables['x'].table.collect().sort(InternalColumn.COL)
-                raw = pl.DataFrame(caps).with_columns(pl.col('j').cast(indexed['j'].dtype))
-                expected = indexed.join(raw, on=['i', 'j'], how='left')['value'].to_list()
+                raw = pl.DataFrame(caps).with_columns(pl.col('g').cast(indexed['g'].dtype))
+                expected = indexed.join(raw, on=['t', 'g'], how='left')['value'].to_list()
                 assert tables.cols[InternalColumn.UB].to_list() == expected, 'a bound is attached to the wrong column'
 
         def test_a_bound_dense_over_the_product_is_attached_by_position_not_joined(self, monkeypatch):
             """`avail` spans `p`'s dimensions with a row a coordinate, so it is attached in index order; linopy agrees."""
-            data = FLAT_LABELS | {
-                'avail': pd.Series({'a': 1.0, 'b': 2.0, 'c': 3.0}),
-                'cost': pd.Series({'a': 1.0, 'b': 1.0, 'c': 1.0}),
-            }
+            data = FLAT_LABELS | {'avail': pd.Series({'a': 1.0, 'b': 2.0, 'c': 3.0})}
 
             assert _aligned_for(FLAT_SPEC, data, monkeypatch) == {'avail': True}, (
                 'a bound dense over the product is attached by position'
@@ -1625,7 +1552,7 @@ class TestEdgeCases:
 
         def test_the_positional_attach_sorts_rather_than_trusting_the_source_order(self, monkeypatch):
             """The same numbers arriving shuffled give the same model, because the attach sorts by label position."""
-            shuffled = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND, 'cost': FLAT_COST}
+            shuffled = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND}
             assert _aligned_for(DENSE_BOUND_SPEC, shuffled, monkeypatch) == {'avail': True}, (
                 'shuffled rows are sorted, then attached by position'
             )
@@ -1634,26 +1561,29 @@ class TestEdgeCases:
                 assert result.objective == pytest.approx(1 + 2 + 3 + 4 + 5 + 6, rel=RTOL), (
                     'every p at its own upper bound'
                 )
-                got = result.primal('p').sort('t', 'n')['value'].to_list()
+                got = result.primal('x').sort('t', 'g')['value'].to_list()
                 assert got == pytest.approx([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), 'each coordinate got its own bound'
 
         def test_a_condition_or_a_sparse_bound_keeps_the_join(self, monkeypatch):
             """A `where` or a missing row leaves the two sides no longer row for row, so the density check declines."""
-            masked = override(DENSE_BOUND_SPEC, **{'variables.p.where': 't > 0'})
-            shuffled = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND, 'cost': FLAT_COST}
+            masked = override(DENSE_BOUND_SPEC, [{'variables': {'x': {'where': 't > 0'}}}])
+            shuffled = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND}
             assert _aligned_for(masked, shuffled, monkeypatch) == {'avail': False}, 'a `where` keeps the join'
 
-            holey = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND.head(5), 'cost': FLAT_COST}
-            sparse = override(DENSE_BOUND_SPEC, **{'parameters.avail.missing': 'absent'})
+            holey = DENSE_BOUND_LABELS | {'avail': SHUFFLED_BOUND.head(5)}
+            sparse = override(DENSE_BOUND_SPEC, [{'parameters': {'avail': {'missing': 'absent'}}}])
             assert _aligned_for(sparse, holey, monkeypatch) == {'avail': False}, 'a missing row keeps the join'
 
         def test_a_scalar_bound_is_read_by_position(self, monkeypatch):
             """A variable over no dimensions has one row, and a parameter over none one value, so the two line up."""
-            spec = {
-                'parameters': {'cap': {'dims': []}},
-                'variables': {'x': {'dims': [], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-                'objective': {'sense': 'maximize', 'expression': 'x'},
-            }
+            spec = named_spec(
+                'scalar',
+                {
+                    'parameters': {'cap': {'dims': []}},
+                    'variables': {'x': {'bounds': {'upper': 'cap'}}},
+                    'objective': {'sense': 'maximize'},
+                },
+            )
             assert _aligned_for(spec, {'cap': 7.5}, monkeypatch) == {'cap': True}, (
                 'the scalar bound is read by position'
             )
@@ -1765,23 +1695,22 @@ class TestEdgeCases:
 
         def test_objective_terms_that_cancel_on_a_column_leave_no_coefficient(self):
             """`a` and `b` are equal at two coordinates, so `x` sums to zero there and holds no row of the objective."""
-            i = [0, 1, 2]
-            spec = {
-                'dimensions': {'i': {'dtype': 'int'}},
-                'parameters': {'a': {'dims': ['i']}, 'b': {'dims': ['i']}},
-                'variables': {
-                    'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}},
-                    'y': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}},
+            t = [0, 1, 2]
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'a': {'dims': ['t']}, 'b': {'dims': ['t']}},
+                    'variables': {'y': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 1}}},
+                    'objective': {'expression': 'sum(a * x) - sum(b * x) + sum(y)'},
                 },
-                'objective': {'sense': 'minimize', 'expression': 'sum(a * x) - sum(b * x) + sum(y)'},
-            }
+            )
             sources = {
-                'i': i,
-                'a': pl.DataFrame({'i': i, 'value': [2.0, 3.0, 4.0]}),
-                'b': pl.DataFrame({'i': i, 'value': [2.0, 3.0, 1.0]}),
+                't': t,
+                'a': pl.DataFrame({'t': t, 'value': [2.0, 3.0, 4.0]}),
+                'b': pl.DataFrame({'t': t, 'value': [2.0, 3.0, 1.0]}),
             }
             with sps.build(spec, sources) as model:
                 objective = model._built.tables.obj
             assert sorted(objective.rows()) == [(2, 3.0), (3, 1.0), (4, 1.0), (5, 1.0)], (
-                '`x` at i=2 costs 4 - 1 and each `y` costs 1; `x` at i=0 and i=1 has no row'
+                '`x` at t=2 costs 4 - 1 and each `y` costs 1; `x` at t=0 and t=1 has no row'
             )

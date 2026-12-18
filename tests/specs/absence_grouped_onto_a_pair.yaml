@@ -1,0 +1,10 @@
+# A bus and technology import up to the capacity of the generators a relation places at that pair.
+dimensions: {generator: {}, bus: {dtype: str}, technology: {dtype: str}}
+relations: {gen_placement: {key: generator, values: [bus, technology]}}
+parameters: {capacity: {dims: [generator]}}
+variables: {imports: {dims: [bus, technology], bounds: {lower: 0, upper: 100}}}
+constraints:
+  import_limit:
+    dims: [bus, technology]
+    expression: 'imports <= sum(capacity, over=generator, by=gen_placement[bus, technology])'
+objective: {sense: maximize, expression: 'sum(sum(imports, over=bus), over=technology)'}

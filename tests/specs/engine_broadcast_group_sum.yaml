@@ -1,0 +1,7 @@
+# `x` over the snapshots alone, summed over the generators it does not span and grouped onto their buses.
+dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}, bus: {dtype: str}}
+relations: {gen_bus: {key: generator, values: bus}}
+parameters: {w: {dims: [generator]}, limit: {dims: [snapshot, bus]}}
+variables: {x: {dims: [snapshot], bounds: {lower: 0, upper: 10}}}
+constraints: {cap: {dims: [snapshot, bus], expression: 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit'}}
+objective: {sense: maximize, expression: sum(x)}

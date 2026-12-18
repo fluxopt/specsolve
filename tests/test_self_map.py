@@ -6,24 +6,12 @@ import re
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import in_coordinate_order, override, primal_by_coordinate, spec_mapping
+from tests.helpers import in_coordinate_order, named_spec, primal_by_coordinate
 
-#: Each snapshot capped at the price of the snapshot that stands for it, and sold at its own.
-PRICED_AT_ITS_REPRESENTATIVE = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-relations:
-  rep_of: {key: snapshot, values: {rep: snapshot}}
-parameters:
-  price: {dims: [snapshot]}
-variables:
-  p: {dims: [snapshot], bounds: {lower: 0, upper: 5}}
-constraints:
-  capped: {dims: [snapshot], expression: 'p <= at(price, by=rep_of[rep])'}
-objective: {sense: maximize, expression: sum(p * price)}
-""")
+PRICED_AT_ITS_REPRESENTATIVE = named_spec('self_map_priced_at_its_representative')
 
 
 def _sources() -> dict:
@@ -55,13 +43,17 @@ class TestContract:
 
             spec = override(
                 PRICED_AT_ITS_REPRESENTATIVE,
-                **{
-                    'parameters.cap': {'dims': ['snapshot']},
-                    'constraints.capped': {
-                        'dims': ['snapshot'],
-                        'expression': 'sum(p, over=snapshot, by=rep_of[rep]) <= cap',
-                    },
-                },
+                [
+                    {
+                        'parameters': {'cap': {'dims': ['snapshot']}},
+                        'constraints': {
+                            'capped': {
+                                'dims': ['snapshot'],
+                                'expression': 'sum(p, over=snapshot, by=rep_of[rep]) <= cap',
+                            }
+                        },
+                    }
+                ],
             )
             cap = pl.DataFrame({'snapshot': [0, 1, 2], 'value': [4.0, 9.0, 6.0]})
             with differential(spec, _sources() | {'cap': cap}) as run:
@@ -76,11 +68,15 @@ class TestContract:
 
             spec = override(
                 PRICED_AT_ITS_REPRESENTATIVE,
-                **{
-                    'constraints.capped.expression': (
-                        'p <= shift(p, along=snapshot, offset=1, edge=0, within=rep_of[rep]) + 1'
-                    )
-                },
+                [
+                    {
+                        'constraints': {
+                            'capped': {
+                                'expression': 'p <= shift(p, along=snapshot, offset=1, edge=0, within=rep_of[rep]) + 1'
+                            }
+                        }
+                    }
+                ],
             )
             with differential(spec, _sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(8.0, rel=1e-9, abs=1e-9), '1 + 4 + 3'
@@ -94,10 +90,12 @@ class TestContract:
 
             spec = override(
                 PRICED_AT_ITS_REPRESENTATIVE,
-                **{
-                    'variables.p.where': 'rep_of == 0',
-                    'constraints.capped': {'dims': ['snapshot'], 'expression': 'p <= price'},
-                },
+                [
+                    {
+                        'variables': {'p': {'where': 'rep_of == 0'}},
+                        'constraints': {'capped': {'dims': ['snapshot'], 'expression': 'p <= price'}},
+                    }
+                ],
             )
             with differential(spec, _sources()) as run:
                 assert primal_by_coordinate(run.result, 'p', 'snapshot') == pytest.approx(

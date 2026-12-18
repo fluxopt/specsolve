@@ -6,9 +6,10 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import EXAMPLES_DIR, by_coordinate, override, relation, spec_mapping
+from tests.helpers import EXAMPLES_DIR, by_coordinate, named_spec, relation
 
 MULTI_PERIOD = EXAMPLES_DIR / 'multi_period.yaml'
 
@@ -16,112 +17,42 @@ SNAPSHOTS = [0, 1, 2, 3, 4, 5]
 PERIOD_OF = [2030, 2030, 2030, 2030, 2050, 2050]
 GENERATORS = ['wind', 'gas']
 
-#: A flow reads its component's level through a relation that leaves ``f3`` out.
-DANGLING = spec_mapping("""
-dimensions:
-  flow: {dtype: str}
-  component: {dtype: str}
-relations:
-  component_of: {key: flow, values: component, missing: absent}
-variables:
-  level: {dims: [component], bounds: {lower: 0, upper: 10}}
-  take: {dims: [flow], bounds: {lower: 0, upper: 10}}
-constraints:
-  link: {dims: [flow], expression: 'take <= at(level, by=component_of[component])'}
-objective: {sense: maximize, expression: 'sum(take, over=flow) - 1000 * sum(level, over=component)'}
-""")
-
-#: A pullback of a variable plus a constant, along a relation from ``k`` into ``h``.
-AT_A_CONSTANT = spec_mapping("""
-dimensions:
-  h: {dtype: str}
-  k: {dtype: str}
-relations:
-  r: {key: k, values: h}
-variables:
-  x: {dims: [h], bounds: {lower: 0, upper: 1}}
-constraints:
-  c: {dims: [k], expression: 'at(x + 3, by=r[h]) <= 5'}
-objective: {sense: maximize, expression: sum(x)}
-""")
+DANGLING = named_spec('at_dangling')
 
 #: ``DANGLING`` over two more dimensions, with the pullback shifted along ``t``.
-PULLBACK_INTO_SHIFT = spec_mapping("""
-dimensions:
-  flow: {dtype: str}
-  component: {dtype: str}
-  t: {dtype: int, ordered: true}
-  u: {dtype: str}
-relations:
-  component_of: {key: flow, values: component, missing: absent}
-variables:
-  level: {dims: [component, t, u], bounds: {lower: 0, upper: 10}}
-  take: {dims: [flow, t, u], bounds: {lower: 0, upper: 10}}
-constraints:
-  link:
-    dims: [flow, t, u]
-    expression: 'take <= shift(at(level, by=component_of[component]), along=t, offset=1, edge=0)'
-objective:
-  sense: maximize
-  expression: >-
-    sum(sum(sum(take, over=flow), over=t), over=u)
-    - 1000 * sum(sum(sum(level, over=component), over=t), over=u)
-""")
+PULLBACK_INTO_SHIFT = named_spec(
+    'at_dangling',
+    {
+        'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'u': {'dtype': 'str'}},
+        'variables': {'level': {'dims': ['component', 't', 'u']}, 'take': {'dims': ['flow', 't', 'u']}},
+        'constraints': {
+            'link': {
+                'dims': ['flow', 't', 'u'],
+                'expression': 'take <= shift(at(level, by=component_of[component]), along=t, offset=1, edge=0)',
+            }
+        },
+    },
+)
 
-#: A binary per component that gates the rate of each of its flows.
-GATED = spec_mapping("""
-dimensions:
-  flow: {dtype: str}
-  component: {dtype: str}
-  t: {dtype: int, ordered: true}
-relations:
-  component_of: {key: flow, values: component}
-parameters:
-  cost: {dims: [flow]}
-  oncost: {dims: [component]}
-variables:
-  rate: {dims: [flow, t], bounds: {lower: 0, upper: 10}}
-  'on': {dims: [component, t], domain: binary}
-constraints:
-  gate: {dims: [flow, t], expression: 'rate <= at(on, by=component_of[component]) * 10'}
-  need: {dims: [t], expression: 'sum(rate, over=flow) >= 12'}
-objective: {sense: minimize, expression: sum(rate * cost) + sum(on * oncost)}
-""")
+GATED = named_spec('at_gated')
 
 #: A pullback read in a row of its own and summed back over flow in another.
-THROUGH_A_REDUCTION = spec_mapping("""
-dimensions:
-  flow: {dtype: str}
-  component: {dtype: str}
-relations:
-  component_of: {key: flow, values: component}
-parameters:
-  cost: {dims: [flow]}
-  share: {dims: [flow]}
-variables:
-  level: {dims: [component], bounds: {lower: 0, upper: 10}}
-  take: {dims: [flow], bounds: {lower: 0, upper: 10}}
-constraints:
-  draw: {dims: [], expression: 'sum(at(level, by=component_of[component]) * share, over=flow) >= 9'}
-  link: {dims: [flow], expression: 'take <= at(level, by=component_of[component])'}
-objective: {sense: minimize, expression: sum(level * 1.0) + sum(take * cost)}
-""")
+THROUGH_A_REDUCTION = named_spec(
+    'at_dangling',
+    {
+        'parameters': {'cost': {'dims': ['flow']}, 'share': {'dims': ['flow']}},
+        'constraints': {
+            'draw': {
+                'dims': [],
+                'expression': 'sum(at(level, by=component_of[component]) * share, over=flow) >= 9',
+            }
+        },
+        'objective': {'sense': 'minimize', 'expression': 'sum(level * 1.0) + sum(take * cost)'},
+    },
+)
 
 #: A flow reads a level over a pair of labels, through a relation that leaves ``f3`` out.
-PAIRED = spec_mapping("""
-dimensions:
-  flow: {dtype: str}
-  component: {dtype: str}
-  kind: {dtype: str}
-relations:
-  placed: {key: flow, values: [component, kind], missing: absent}
-variables:
-  level: {dims: [component, kind], bounds: {lower: 0, upper: 10}}
-  take: {dims: [flow], bounds: {lower: 0, upper: 10}}
-constraints:
-  link: {dims: [flow], expression: 'take <= at(level, by=placed[component, kind])'}
-objective: {sense: maximize, expression: 'sum(take, over=flow) - 1000 * sum(sum(level, over=component), over=kind)'}
-""")
+PAIRED = named_spec('at_paired')
 
 
 def _dangling_sources() -> dict:
@@ -232,7 +163,8 @@ class TestContract:
             from tests.differential import differential
 
             spec = override(
-                DANGLING, **{'parameters.usable': {'dims': ['component']}, 'variables.level.where': 'usable > 0'}
+                DANGLING,
+                [{'parameters': {'usable': {'dims': ['component']}}, 'variables': {'level': {'where': 'usable > 0'}}}],
             )
             sources = {
                 'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
@@ -251,11 +183,19 @@ class TestRefusals:
     class TestWhereAPullbackCannotBeWritten:
         def test_a_constant_without_the_looked_up_dimension_is_refused_by_name(self):
             """A constant beside the variable carries no row of the dimension at reads, and the refusal names the operator."""
-            sources = {'h': ['h1'], 'k': ['k1', 'k2'], 'r': pl.DataFrame({'k': ['k1', 'k2'], 'h': ['h1', 'h1']})}
+            spec = named_spec(
+                'over_g',
+                {
+                    'dimensions': {'k': {'dtype': 'str'}},
+                    'relations': {'r': {'key': 'k', 'values': 'g'}},
+                    'constraints': {'c': {'dims': ['k'], 'expression': 'at(x + 3, by=r[g]) <= 5'}},
+                },
+            )
+            sources = {'g': ['h1'], 'k': ['k1', 'k2'], 'r': pl.DataFrame({'k': ['k1', 'k2'], 'g': ['h1', 'h1']})}
             with pytest.raises(
-                sps.errors.SpecsolveError, match=r"at\(by=\) acts along \['h'\].*specsolve cannot build that"
+                sps.errors.SpecsolveError, match=r"at\(by=\) acts along \['g'\].*specsolve cannot build that"
             ):
-                sps.solve(AT_A_CONSTANT, sources)
+                sps.solve(spec, sources)
 
 
 class TestEdgeCases:
@@ -272,41 +212,6 @@ class TestEdgeCases:
             """A minimum up time read per unit from data is an incidence table `at()` reads onto a mirror axis (#60)."""
             up_time = {'slow': 3, 'fast': 1}
             hours = list(range(6))
-            spec = {
-                'dimensions': {
-                    'unit': {'dtype': 'str'},
-                    't': {'dtype': 'int', 'ordered': True},
-                    'tf': {'dtype': 'int', 'ordered': True},
-                },
-                'relations': {'same_moment': {'key': 'tf', 'values': 't'}},
-                'parameters': {
-                    'window': {'dims': ['unit', 't', 'tf'], 'missing': 0},
-                    'load': {'dims': ['t']},
-                    'cap': {'dims': ['unit']},
-                    'run_cost': {'dims': ['unit']},
-                    'idle_cost': {'dims': ['unit']},
-                },
-                'variables': {
-                    'p': {'dims': ['unit', 't'], 'bounds': {'lower': 0}},
-                    'on': {'dims': ['unit', 't'], 'domain': 'binary'},
-                    'started': {'dims': ['unit', 'tf'], 'domain': 'binary'},
-                },
-                'constraints': {
-                    'a_start_turns_it_on': {
-                        'dims': ['unit', 'tf'],
-                        'expression': (
-                            'started >= at(on, by=same_moment[t]) - shift(at(on, by=same_moment[t]), along=tf, offset=1, edge=0)'
-                        ),
-                    },
-                    'stays_up_its_own_time': {
-                        'dims': ['unit', 't'],
-                        'expression': 'sum(started * window, over=tf) <= on',
-                    },
-                    'within_capacity': {'dims': ['unit', 't'], 'expression': 'p <= on * cap'},
-                    'meet_load': {'dims': ['t'], 'expression': 'sum(p, over=unit) >= load'},
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(p * run_cost) + sum(on * idle_cost)'},
-            }
             rows = [(u, t, tf) for u, k in up_time.items() for t in hours for tf in hours if 0 <= t - tf < k]
             sources = {
                 'window': pl.DataFrame(
@@ -328,7 +233,7 @@ class TestEdgeCases:
                 'tf': pl.DataFrame({'tf': hours}),
                 'same_moment': relation('tf', 't', hours, hours),
             }
-            with sps.solve(spec, sources) as result:
+            with sps.solve(named_spec('at_up_time_incidence'), sources) as result:
                 assert result.objective == pytest.approx(13.0), (
                     'the slow unit runs and stays up its own three hours; 11.0 would mean the window read nothing'
                 )
@@ -357,14 +262,16 @@ class TestEdgeCases:
             """A dimension with no labels gives the lookup nothing to read, so every row reading it is absent."""
             from tests.differential import differential
 
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}, 'k': {'dtype': 'str'}},
-                'relations': {'on': {'key': 'g', 'values': 'k', 'missing': 'absent'}},
-                'parameters': {'cap': {'dims': ['k']}},
-                'variables': {'y': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 5}}},
-                'constraints': {'c': {'dims': ['g'], 'expression': 'y <= at(cap, by=on[k])'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(y)'},
-            }
+            spec = named_spec(
+                'over_g',
+                {
+                    'dimensions': {'k': {'dtype': 'str'}},
+                    'relations': {'on': {'key': 'g', 'values': 'k', 'missing': 'absent'}},
+                    'parameters': {'cap': {'dims': ['k']}},
+                    'constraints': {'c': {'dims': ['g'], 'expression': 'x <= at(cap, by=on[k])'}},
+                    'objective': {'sense': 'maximize'},
+                },
+            )
             sources = {
                 'g': ['a', 'b'],
                 'k': pl.DataFrame(schema={'k': pl.String}),
@@ -372,7 +279,7 @@ class TestEdgeCases:
                 'cap': pl.DataFrame(schema={'k': pl.String, 'value': pl.Float64}),
             }
             with differential(spec, sources) as run:
-                assert run.oracle == pytest.approx(10.0), 'no row reads a cap, so each y runs to its bound of 5'
+                assert run.oracle == pytest.approx(20.0), 'no row reads a cap, so each x runs to its bound of 10'
 
         def test_a_pullbacks_absence_reaches_a_shift_that_spans_more_dims(self):
             """An absence that arrived before the shift is not the edge, so it is not filled and f3 keeps no row at either t (#987)."""

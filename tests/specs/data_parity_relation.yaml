@@ -1,0 +1,7 @@
+# A relation-carrying dimension.
+dimensions: {g: {}, b: {dtype: str}}
+relations: {gen_bus: {key: g, values: b}}
+parameters: {p_max: {dims: [g]}}
+variables: {x: {dims: [g], bounds: {lower: 0, upper: p_max}}}
+constraints: {k: {dims: [b], expression: 'sum(x, over=g, by=gen_bus[b]) <= 10'}}
+objective: {sense: maximize, expression: sum(x)}

@@ -1,0 +1,21 @@
+# A minimum up time read per unit from data, as an incidence table `window` that `at()` reads onto the mirror axis `tf`.
+dimensions: {unit: {dtype: str}, t: {dtype: int, ordered: true}, tf: {dtype: int, ordered: true}}
+relations: {same_moment: {key: tf, values: t}}
+parameters:
+  window: {dims: [unit, t, tf], missing: 0}
+  load: {dims: [t]}
+  cap: {dims: [unit]}
+  run_cost: {dims: [unit]}
+  idle_cost: {dims: [unit]}
+variables:
+  p: {dims: [unit, t], bounds: {lower: 0}}
+  'on': {dims: [unit, t], domain: binary}
+  started: {dims: [unit, tf], domain: binary}
+constraints:
+  a_start_turns_it_on:
+    dims: [unit, tf]
+    expression: started >= at(on, by=same_moment[t]) - shift(at(on, by=same_moment[t]), along=tf, offset=1, edge=0)
+  stays_up_its_own_time: {dims: [unit, t], expression: 'sum(started * window, over=tf) <= on'}
+  within_capacity: {dims: [unit, t], expression: p <= on * cap}
+  meet_load: {dims: [t], expression: 'sum(p, over=unit) >= load'}
+objective: {sense: minimize, expression: sum(p * run_cost) + sum(on * idle_cost)}

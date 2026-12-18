@@ -4,173 +4,103 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from mathspec import rename
 
 import specsolve as sps
-from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
+from tests.helpers import by_coordinate, in_coordinate_order, named_spec
 from tests.models import BUS_PAIRS, CAPPED_COST
 
 #: A bound read off a parameter that declares a zero for the coordinate it has no row at.
-DEFAULT_CAP = spec_mapping("""
-dimensions:
-  i: {dtype: int}
-parameters:
-  cap: {dims: [i], missing: 0}
-variables:
-  x: {dims: [i], bounds: {lower: 0, upper: cap}}
-constraints:
-  c: {dims: [i], expression: x >= 0}
-objective: {sense: maximize, expression: 'sum(x, over=i)'}
-""")
+DEFAULT_CAP = named_spec(
+    'over_t',
+    {
+        'parameters': {'cap': {'dims': ['t'], 'missing': 0}},
+        'variables': {'x': {'bounds': {'upper': 'cap'}}},
+        'objective': {'sense': 'maximize'},
+    },
+)
 
 #: A parameter with no dimensions, read as a bound and a cost.
-SCALAR = spec_mapping("""
-dimensions:
-  i: {dtype: int}
-parameters:
-  s: {dims: []}
-variables:
-  x: {dims: [i], bounds: {lower: 0, upper: s}}
-constraints:
-  floor: {dims: [i], expression: x >= 1}
-objective: {sense: minimize, expression: 'sum(x * s, over=i)'}
-""")
+SCALAR = named_spec(
+    'over_t',
+    {
+        'parameters': {'s': {'dims': []}},
+        'variables': {'x': {'bounds': {'upper': 's'}}},
+        'constraints': {'floor': {'dims': ['t'], 'expression': 'x >= 1'}},
+        'objective': {'expression': 'sum(x * s, over=t)'},
+    },
+)
 
 #: A model over a dimension called ``n``.
-NAMED_N = spec_mapping("""
-dimensions:
-  n: {dtype: int}
-parameters:
-  cost: {dims: [n]}
-variables:
-  x: {dims: [n], bounds: {lower: 0, upper: 5}}
-constraints:
-  c: {dims: [n], expression: x <= 5}
-objective: {sense: maximize, expression: sum(x * cost)}
-""")
-
+NAMED_N = rename(
+    named_spec(
+        'over_t',
+        {'parameters': {'cost': {'dims': ['t']}}, 'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'}},
+    ),
+    {'t': 'n'},
+)
 
 #: A row whose where names a label no data declares.
-UNDECLARED_LABEL = spec_mapping("""
-dimensions:
-  node: {dtype: str}
-parameters:
-  cap: {dims: [node]}
-variables:
-  x: {dims: [node], bounds: {lower: 0, upper: cap}}
-constraints:
-  k: {dims: [node], where: node == 'zzz', expression: x >= cap}
-objective: {sense: minimize, expression: 'sum(x, over=node)'}
-""")
+UNDECLARED_LABEL = named_spec(
+    'over_g',
+    {
+        'parameters': {'cap': {'dims': ['g']}},
+        'variables': {'x': {'bounds': {'upper': 'cap'}}},
+        'constraints': {'k': {'dims': ['g'], 'where': "g == 'zzz'", 'expression': 'x >= cap'}},
+    },
+)
 
-#: A constraint named ``x`` beside the variable ``x``, after a variable ``pad`` that takes the first columns.
-SHARED_NAME = spec_mapping("""
-dimensions:
-  i: {dtype: int}
-parameters:
-  cap: {dims: [i]}
-variables:
-  pad: {dims: [i], bounds: {lower: 0, upper: 0}}
-  x: {dims: [i], bounds: {lower: 0}}
-constraints:
-  x: {dims: [i], expression: x >= cap}
-objective: {sense: minimize, expression: 'sum(x, over=i)'}
-""")
+#: A constraint named ``x`` beside the variable ``x``, after a variable ``pad`` that takes the first columns, since columns are numbered in name order.
+SHARED_NAME = named_spec(
+    'over_t',
+    {
+        'parameters': {'cap': {'dims': ['t']}},
+        'variables': {'pad': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 0}}},
+        'constraints': {'x': {'dims': ['t'], 'expression': 'x >= cap'}},
+    },
+)
 
-#: Two relations from a line to a bus, each of which may map a line to one bus only.
-LINES = spec_mapping("""
-dimensions:
-  bus: {dtype: str}
-  line: {}
-relations:
-  from: {key: line, values: bus}
-  to: {key: line, values: bus}
-parameters:
-  cap: {dims: [line]}
-variables:
-  f: {dims: [line], bounds: {lower: 0, upper: cap}}
-constraints:
-  k: {dims: [line], expression: f <= cap}
-objective: {sense: maximize, expression: sum(f)}
-""")
-
-
-#: A rate under an envelope of a size, which equal bounds pin for one entity and leave free for the other.
-PINNED_REGIMES = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  relmax: {dims: [f]}
-  size_lb: {dims: [f]}
-  size_ub: {dims: [f]}
-variables:
-  rate: {dims: [f], bounds: {lower: 0, upper: 1000}}
-  size: {dims: [f], bounds: {lower: size_lb, upper: size_ub}}
-constraints:
-  envelope: {dims: [f], expression: rate - relmax * size <= 0}
-objective: {sense: maximize, expression: 'sum(rate, over=f)'}
-""")
-
-#: ``x`` absent at ``t=2``, beside a constant ``d`` over every ``t``, under a balance a test writes.
-CONSTANT_BESIDE_A_TERM = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  k: {dims: [t]}
-  d: {dims: [t]}
-  load: {dims: []}
-variables:
-  x: {dims: [t], where: t != 2, bounds: {lower: 0}}
-objective: {sense: minimize, expression: 'sum(x, over=t)'}
-""")
-
-#: :data:`CONSTANT_BESIDE_A_TERM` with a group of each ``t`` declared.
-ABSENT_SLOT = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-  r: {dtype: str}
-relations:
-  r_of: {key: t, values: r}
-parameters:
-  k: {dims: [t]}
-  d: {dims: [t]}
-  load: {dims: []}
-variables:
-  x: {dims: [t], where: t != 2, bounds: {lower: 0}}
-objective: {sense: minimize, expression: 'sum(x, over=t)'}
-""")
+#: ``x`` under an envelope of ``size``, which equal bounds pin for one entity and leave free for the other.
+PINNED_REGIMES = named_spec(
+    'relational_envelope',
+    {
+        'parameters': {'size_lb': {'dims': ['f']}, 'size_ub': {'dims': ['f']}},
+        'variables': {'size': {'bounds': {'lower': 'size_lb', 'upper': 'size_ub'}}},
+    },
+)
 
 
 def balance(lhs: str) -> dict[str, object]:
     """The patch that adds the row ``bal``: *lhs* ``>= load``, with no dimensions."""
-    return {'constraints.bal': {'dims': [], 'expression': f'{lhs} >= load'}}
+    return {'constraints': {'bal': {'dims': [], 'expression': f'{lhs} >= load'}}}
 
 
 def constant_beside_a_term_sources() -> dict[str, object]:
-    """A unit coefficient and a unit constant at each of three ``t``, against a load of ten."""
-    return {'k': [1.0, 1.0, 1.0], 'load': 10.0, 't': pl.DataFrame({'t': [0, 1, 2]}), 'd': [1.0, 1.0, 1.0]}
-
-
-def absent_slot_sources() -> dict[str, object]:
-    """A constant of 1, 10 and 100 at the three ``t``, the last in a group of its own, against a load of a thousand."""
+    """A unit coefficient and a unit constant at each of three ``t``, the last in a group of its own, against a load of ten."""
     return {
         't': pl.DataFrame({'t': [0, 1, 2]}),
         'r_of': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']}),
         'r': ['n', 's'],
         'k': [1.0, 1.0, 1.0],
-        'd': [1.0, 10.0, 100.0],
-        'load': 1000.0,
+        'd': [1.0, 1.0, 1.0],
+        'load': 10.0,
     }
+
+
+def absent_slot_sources() -> dict[str, object]:
+    """A constant of 1, 10 and 100 at the three ``t`` against a load of a thousand."""
+    return constant_beside_a_term_sources() | {'d': [1.0, 10.0, 100.0], 'load': 1000.0}
 
 
 class TestContract:
     class TestWhatAttachingRefusesAndTakes:
         def test_a_bound_parameter_short_of_a_coordinate_reads_its_declared_zero(self) -> None:
-            """cap is missing: 0, so x runs to 5 and 6, and at i=2, where cap has no row, is capped at 0."""
-            sources = {'i': [0, 1, 2], 'cap': pl.DataFrame({'i': [0, 1], 'value': [5.0, 6.0]})}
+            """cap is missing: 0, so x runs to 5 and 6, and at t=2, where cap has no row, is capped at 0."""
+            sources = {'t': [0, 1, 2], 'cap': pl.DataFrame({'t': [0, 1], 'value': [5.0, 6.0]})}
             with sps.solve(DEFAULT_CAP, sources) as result:
                 assert result.objective == pytest.approx(11.0, rel=1e-9, abs=1e-9), 'five and six'
                 assert in_coordinate_order(result.primal('x')) == pytest.approx([5.0, 6.0, 0.0], rel=1e-9, abs=1e-9), (
-                    'x by i'
+                    'x by t'
                 )
 
         def test_a_dimensionless_parameter_must_be_one_row(self) -> None:
@@ -179,11 +109,11 @@ class TestContract:
                 sps.build(SCALAR, {'s': pl.DataFrame({'value': [1.0, 1.0]})}).close()
 
         def test_a_dimensionless_parameter_of_one_row_still_builds(self) -> None:
-            """The control, the shape the check exists to let through; x is 1 at both coordinates of i, times s."""
-            with sps.solve(SCALAR, {'i': [0, 1], 's': pl.DataFrame({'value': [10.0]})}) as result:
-                assert result.objective == pytest.approx(20.0, rel=1e-9, abs=1e-9), 'one at each i, times ten'
+            """The control, the shape the check exists to let through; x is 1 at both coordinates of t, times s."""
+            with sps.solve(SCALAR, {'t': [0, 1], 's': pl.DataFrame({'value': [10.0]})}) as result:
+                assert result.objective == pytest.approx(20.0, rel=1e-9, abs=1e-9), 'one at each t, times ten'
                 assert in_coordinate_order(result.primal('x')) == pytest.approx([1.0, 1.0], rel=1e-9, abs=1e-9), (
-                    'x by i'
+                    'x by t'
                 )
 
         def test_a_dimension_with_no_labels_is_refused_rather_than_taking_them_from_the_data(self) -> None:
@@ -252,14 +182,14 @@ class TestContract:
     class TestWhichRowsAndColumnsExist:
         def test_a_where_naming_an_undeclared_label_admits_nothing(self) -> None:
             """A quoted label the dimension does not carry holds nowhere, compared as a string since the Enum would refuse the stranger."""
-            sources = {'node': ['a', 'b'], 'cap': pl.DataFrame({'node': ['a', 'b'], 'value': [1.0, 2.0]})}
+            sources = {'g': ['a', 'b'], 'cap': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 2.0]})}
             with sps.solve(UNDECLARED_LABEL, sources) as result:
-                assert result.metrics.rows == 0, 'no node is called zzz'
+                assert result.metrics.rows == 0, 'no g is called zzz'
                 assert result.objective == 0.0
 
         def test_a_variable_and_a_constraint_may_share_a_name(self) -> None:
             """Columns and rows are numbered apart, and pad pushes the variable's columns off the rows of the constraint named like it."""
-            sources = {'i': [0, 1, 2], 'cap': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})}
+            sources = {'t': [0, 1, 2], 'cap': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})}
             with sps.solve(SHARED_NAME, sources) as result:
                 assert in_coordinate_order(result.primal('x')) == pytest.approx([1.0, 2.0, 3.0], rel=1e-9, abs=1e-9), (
                     'the variable x meets its cap'
@@ -282,9 +212,9 @@ class TestContract:
                 'size_ub': pl.DataFrame({'f': ['fixed', 'sized'], 'value': [10.0, 50.0]}),
             }
             with differential(PINNED_REGIMES, sources, lp=True) as run:
-                assert by_coordinate(run.result.primal('rate')) == pytest.approx(
+                assert by_coordinate(run.result.primal('x')) == pytest.approx(
                     {('fixed',): 8.0, ('sized',): 40.0}, rel=1e-9, abs=1e-9
-                ), 'rate by entity'
+                ), 'x by entity'
 
     class TestAConstantAtAnAbsentCoordinate:
         @pytest.mark.parametrize(
@@ -304,7 +234,8 @@ class TestContract:
             """Every operator that moves along a dimension drops the constant with the term, and the linopy lane is the reference (#1142)."""
             from tests.differential import differential
 
-            with differential(override(ABSENT_SLOT, **balance(lhs)), absent_slot_sources()) as run:
+            spec = named_spec('relational_constant_beside_a_term', balance(lhs))
+            with differential(spec, absent_slot_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the load less the constants the operator keeps'
                 )
@@ -349,11 +280,12 @@ class TestRefusals:
                 'cap': pl.DataFrame({'line': ['l1', 'l2'], 'value': [1.0, 1.0]}),
                 'line': pl.DataFrame({'line': ['l1', 'l2']}),
                 'bus': ['b1', 'b2'],
+                'load': pl.DataFrame({'bus': ['b1', 'b2'], 'value': [0.0, 0.0]}),
                 'from': pl.DataFrame({'line': ['l1', 'l1', 'l2', 'l2'], 'bus': ['b1', 'b2', 'b1', 'b2']}),
                 'to': pl.DataFrame({'line': ['l1', 'l2'], 'bus': ['b2', 'b1']}),
             }
             with pytest.raises(sps.errors.DataError) as refused:
-                sps.solve(LINES, sources).close()
+                sps.solve(named_spec('relational_lines'), sources).close()
             for line in ('l1', 'l2'):
                 assert line in str(refused.value), f'the refusal names {line}: {refused.value}'
 
@@ -364,7 +296,7 @@ class TestEdgeCases:
             """The duplicate-row check counts rows beside the dimensions it grouped by, and its count column may not claim the name n."""
             sources = {'n': [1, 2], 'cost': pl.DataFrame({'n': [1, 2], 'value': [1.0, 2.0]})}
             with sps.solve(NAMED_N, sources) as result:
-                assert result.objective == pytest.approx(15.0, rel=1e-9, abs=1e-9), 'five at 1 and five at 2'
+                assert result.objective == pytest.approx(30.0, rel=1e-9, abs=1e-9), 'ten at 1 and ten at 2'
 
         def test_a_doubled_row_under_a_dimension_named_n_is_still_refused(self) -> None:
             """The check the column belongs to still catches its own case."""
@@ -374,26 +306,18 @@ class TestEdgeCases:
 
     class TestAConstantAtAnAbsentCoordinate:
         @pytest.mark.parametrize(
-            ('patch', 'sources', 'objective'),
+            ('lhs', 'objective'),
             [
-                pytest.param(balance('sum(x * k + d, over=t)'), {}, 8.0, id='sum-over'),
-                pytest.param(
-                    balance('sum(sum(x * k + d, over=t, by=r_of[r]), over=r)')
-                    | {'dimensions.r': {'dtype': 'str'}, 'relations': {'r_of': {'key': 't', 'values': 'r'}}},
-                    {'r': ['n', 's'], 'r_of': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']})},
-                    8.0,
-                    id='sum-by',
-                ),
-                pytest.param(balance('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t)'), {}, 8.0, id='shift'),
-                pytest.param(balance('sum(sum_back(x * k + d, along=t, window=2), over=t)'), {}, 3.0, id='sum-back'),
+                pytest.param('sum(x * k + d, over=t)', 8.0, id='sum-over'),
+                pytest.param('sum(sum(x * k + d, over=t, by=r_of[r]), over=r)', 8.0, id='sum-by'),
+                pytest.param('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t)', 8.0, id='shift'),
+                pytest.param('sum(sum_back(x * k + d, along=t, window=2), over=t)', 3.0, id='sum-back'),
             ],
         )
-        def test_the_rewrite_the_lane_gap_names_reaches_the_answer(
-            self, patch: dict, sources: dict, objective: float
-        ) -> None:
+        def test_the_rewrite_the_lane_gap_names_reaches_the_answer(self, lhs: str, objective: float) -> None:
             """Declared over the dimension, the constant has its rows and reaches the linopy lane's answer for the file as written (#1137)."""
-            spec = override(CONSTANT_BESIDE_A_TERM, **patch)
-            with sps.solve(spec, constant_beside_a_term_sources() | sources) as result:
+            spec = named_spec('relational_constant_beside_a_term', balance(lhs))
+            with sps.solve(spec, constant_beside_a_term_sources()) as result:
                 assert result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the load less the constants the operator keeps'
                 )
@@ -408,7 +332,8 @@ class TestEdgeCases:
             """Every operator that moves along a dimension drops the constant with the term, and the linopy lane is the reference (#1142)."""
             from tests.differential import differential
 
-            with differential(override(ABSENT_SLOT, **balance(lhs)), absent_slot_sources()) as run:
+            spec = named_spec('relational_constant_beside_a_term', balance(lhs))
+            with differential(spec, absent_slot_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the load less the constants the operator keeps'
                 )

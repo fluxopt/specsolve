@@ -1,0 +1,11 @@
+# `delayed` claims a unit only where its `delay` is positive, as PyPSA's links read a port's flow an earlier snapshot only where the port has a delay.
+dimensions: {t: {dtype: int, ordered: true}, g: {}}
+parameters: {delay: {dims: [g], dtype: int}}
+variables: {p: {dims: [t, g], bounds: {lower: 0, upper: 1}}}
+expressions:
+  arrival:
+    dims: [t, g]
+    cases: {delayed: {when: delay > 0, expression: 'shift(p, along=t, offset=1, edge=0)'}}
+    otherwise: p
+constraints: {capped: {dims: [t, g], expression: arrival <= 0.5}}
+objective: {sense: maximize, expression: sum(p)}

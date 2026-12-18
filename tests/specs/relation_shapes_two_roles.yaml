@@ -1,0 +1,9 @@
+# One start among the snapshots, opening a window over the snapshots a bare relation covers from it.
+dimensions: {snapshot: {dtype: int, ordered: true}}
+relations: {cover: {key: {start: snapshot, covered: snapshot}, missing: absent}}
+parameters: {cost: {dims: [snapshot]}}
+variables: {s: {dims: [snapshot], bounds: {lower: 0, upper: 1}}, m: {dims: [snapshot], bounds: {lower: 0, upper: 1}}}
+constraints:
+  window: {dims: [snapshot], expression: 'm == sum(s, over=start, by=cover[covered])'}
+  once: {dims: [], expression: sum(s) == 1}
+objective: {sense: minimize, expression: sum(m * cost)}
