@@ -12,7 +12,7 @@ import pytest
 from specsolve.errors import SpecsolveError
 from tests.differential import RTOL, NoFiniteAnswerError, at_a_point, by_coordinate, differential
 from tests.expression_space import rewrites, space, stride
-from tests.helpers import relation
+from tests.helpers import mapping_table
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.models import law_data, law_spec
 
@@ -40,23 +40,20 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
 
 @pytest.fixture(scope='module')
 def agreed() -> Iterator[Read]:
-    """The law model with a season, a relation that skips a snapshot, a lead and a scalar `z`, fixed at one point."""
+    """The law model with a season, a mapping that skips a snapshot, a lead and a scalar `z`, fixed at one point."""
     from tests.oracle import pd
 
     spec = law_spec('x <= 100', dims=['f', 't'])
     spec['dimensions']['s'] = {'dtype': 'str'}
     spec['parameters']['lead'] = {'dims': ['f'], 'dtype': 'int'}
-    spec['relations'] = {
-        'season_of': {'key': 't', 'values': 's'},
-        'tariff_of': {'key': 't', 'values': 's', 'missing': 'absent'},
-    }
+    spec['mappings'] = {'t': {'season': {'dim': 's'}, 'tariff': {'dim': 's', 'missing': 'absent'}}}
     spec['variables']['z'] = {'dims': [], 'bounds': {'lower': 0, 'upper': 1}}
     snapshots = [0, 1, 2]
     data = law_data() | {
         't': snapshots,
         's': ['warm', 'cold'],
-        'season_of': relation('t', 's', snapshots, ['warm', 'warm', 'cold']),
-        'tariff_of': relation('t', 's', snapshots, ['warm', 'warm', None]),
+        't.season': mapping_table('t', 'season', snapshots, ['warm', 'warm', 'cold']),
+        't.tariff': mapping_table('t', 'tariff', snapshots, ['warm', 'warm', None]),
         'lead': pd.Series({'a': 1, 'b': 2}),
     }
     with at_a_point(spec, data) as read:
@@ -149,9 +146,9 @@ class TestEdgeCases:
                     'sum(shift(x, along=t, offset=1) + x, over=t)', id='sum-a-vacated-edge-beside-a-present-term'
                 ),
                 pytest.param('sum(shift(x, along=t, offset=1) + x, over=f)', id='sum-across-a-vacated-edge'),
-                pytest.param('shift(x, along=t, offset=1, within=season_of[s])', id='shift-within-a-group'),
+                pytest.param('shift(x, along=t, offset=1, within=t[season])', id='shift-within-a-group'),
                 pytest.param(
-                    'sum(shift(x, along=t, offset=1, within=tariff_of[s]) + x, over=t)',
+                    'sum(shift(x, along=t, offset=1, within=t[tariff]) + x, over=t)',
                     id='sum-a-shift-within-a-partial-group-beside-a-present-term',
                 ),
                 pytest.param('sum_back(x, along=t, window=2)', id='sum-back'),
@@ -159,13 +156,13 @@ class TestEdgeCases:
                     "sum_back(y, along=t, window=2, edge='wrap')", id='sum-back-wrap-over-a-partly-absent-variable'
                 ),
                 pytest.param('sum_back(x, along=t, window=lead)', id='sum-back-by-a-parameter-window'),
-                pytest.param('sum_back(x, along=t, window=2, within=season_of[s])', id='sum-back-within-a-group'),
+                pytest.param('sum_back(x, along=t, window=2, within=t[season])', id='sum-back-within-a-group'),
                 pytest.param(
-                    'sum(sum_back(x, along=t, window=2, within=tariff_of[s]) + x, over=t)',
+                    'sum(sum_back(x, along=t, window=2, within=t[tariff]) + x, over=t)',
                     id='sum-a-sum-back-within-a-partial-group-beside-a-present-term',
                 ),
-                pytest.param('sum(x, over=t, by=season_of[s])', id='sum-by-a-relation'),
-                pytest.param('sum(y, over=t, by=season_of[s])', id='sum-a-partly-absent-variable-by-a-relation'),
+                pytest.param('sum(x, over=t, by=t[season])', id='sum-by-a-mapping'),
+                pytest.param('sum(y, over=t, by=t[season])', id='sum-a-partly-absent-variable-by-a-mapping'),
                 pytest.param(
                     'sum(y * w + w, over=f)', id='sum-a-parameter-over-fewer-dimensions-beside-an-absent-term'
                 ),

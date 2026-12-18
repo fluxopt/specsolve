@@ -845,19 +845,19 @@ def archive_written(spec, sources, out: Path, outputs: frozenset[Output] = froze
         return out
 
 
-#: A relation with a role, a named expression over no dimension, and a
+#: A mapping named after no dimension, a named expression over no dimension, and a
 #: constraint sharing its name with a parameter, which names outside the flat
 #: namespace may do.
 ARCHIVE_CATALOGED = {
     'dimensions': {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str', 'description': 'nodes'}},
-    'relations': {'sited': {'key': 'generator', 'values': {'at': 'bus'}}},
+    'mappings': {'generator': {'site': {'dim': 'bus'}}},
     'parameters': {
         'p_max': {'dims': ['generator'], 'description': 'rating'},
         'cost': {'dims': ['generator']},
         'load': {'dims': ['bus']},
     },
     'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'load': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=sited[at]) == load'}},
+    'constraints': {'load': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=generator[site]) == load'}},
     'expressions': {'spend': {'expression': 'sum(p * cost)', 'description': 'what the dispatch costs'}},
     'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
 }
@@ -869,7 +869,7 @@ def archive_cataloged_sources(north: float) -> dict[str, object]:
     return {
         'generator': generators,
         'bus': ['north', 'south'],
-        'sited': pl.DataFrame({'generator': generators, 'at': ['north', 'south']}),
+        'generator.site': pl.DataFrame({'generator': generators, 'site': ['north', 'south']}),
         'p_max': pl.DataFrame({'generator': generators, 'value': [100.0, 200.0]}),
         'cost': pl.DataFrame({'generator': generators, 'value': [1.0, 50.0]}),
         'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [north, 80.0]}),
@@ -995,18 +995,18 @@ def data_parity_written(tmp_path: Path, spec: dict) -> Path:
     return path
 
 
-#: A relation-carrying dimension.
+#: A dimension with a mapping.
 DATA_PARITY_RELATION_SPEC = {
     'dimensions': {'g': {}, 'b': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'g', 'values': 'b'}},
+    'mappings': {'g': {'b': {'dim': 'b'}}},
     'parameters': {'p_max': {'dims': ['g']}},
     'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=gen_bus[b]) <= 10'}},
+    'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=g[b]) <= 10'}},
     'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
 }
 
 DATA_PARITY_P_MAX = {'p_max': data_parity_tidy(g=['w', 's'], value=[5.0, 5.0])}
-DATA_PARITY_MAP = {'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}
+DATA_PARITY_MAP = {'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}
 
 
 # ---------------------------------------------------------------------------
@@ -1300,6 +1300,10 @@ RESOLUTION_PARITY_ACCEPTED = [
     'p_max > 0 OR shift(load > 100, along=snapshot, offset=1)',
 ]
 
+#: What each of them is set into ``DISPATCH_SPEC`` with: a bare name and a count
+#: test that a row exists, so the names they read are declared sparse.
+RESOLUTION_PARITY_SPEC = {'parameters.p_max.missing': 'absent', 'parameters.load.missing': 'absent'}
+
 
 # ---------------------------------------------------------------------------
 # row_reader: what tests/test_readers.py shares with its tests of the inside
@@ -1534,16 +1538,16 @@ TIMINGS_BUILD = [
 
 TIMINGS_GROUPED = {
     'dimensions': {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}},
-    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
+    'mappings': {'generator': {'bus': {'dim': 'bus'}}},
     'parameters': {'p_max': {'dims': ['generator']}, 'load': {'dims': ['bus']}},
     'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'balance': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=gen_bus[bus]) >= load'}},
+    'constraints': {'balance': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=generator[bus]) >= load'}},
     'objective': {'sense': 'minimize', 'expression': 'sum(p, over=generator)'},
 }
 TIMINGS_GROUPED_DATA = {
     'bus': ['north', 'south'],
     'generator': ['g1', 'g2'],
-    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
+    'generator.bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
     'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 10.0]}),
     'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [4.0, 6.0]}),
 }
@@ -1649,13 +1653,14 @@ dimensions:
 parameters:
   dispatch: {dims: [snapshot, generator]}
   cost: {dims: [generator]}
-relations:
-  bus: {key: generator, values: node}
+mappings:
+  generator:
+    node: {dim: node}
 expressions:
   cost_by_gen: dispatch * cost
   total_cost: sum(dispatch * cost)
   served: sum(dispatch, over=generator)
-  by_node: sum(dispatch, over=generator, by=bus[node])
+  by_node: sum(dispatch, over=generator, by=generator[node])
 """)
 
 
@@ -1673,7 +1678,7 @@ def dispatched_sources() -> dict[str, Any]:
                 'value': [10.0, 2.0, 20.0, 3.0, 5.0, 7.0],
             }
         ),
-        'bus': pl.DataFrame({'generator': ['wind', 'gas'], 'node': ['n1', 'n2']}),
+        'generator.node': pl.DataFrame({'generator': ['wind', 'gas'], 'node': ['n1', 'n2']}),
     }
 
 
@@ -1932,10 +1937,10 @@ def curve_table(points: dict) -> pl.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# ports: an int label a relation carries as a column
+# ports: an int label a mapping carries as a column
 # ---------------------------------------------------------------------------
 
-#: A unit's ports, an int `port` carried as a column by a relation and by two parameters.
+#: A unit's ports, an int `port` carried as a column by a mapping and by two parameters.
 PORTS_YAML = Path(__file__).parent / 'specs' / 'label_types_ports.yaml'
 
 
@@ -1944,7 +1949,7 @@ def ports_sources(**replaced: object) -> dict[str, object]:
     return {
         'unit': ['a', 'b'],
         'port': [0, 1],
-        'home': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
+        'unit.port': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
         'eff': pl.DataFrame({'unit': ['a', 'a', 'b', 'b'], 'port': [0, 1, 0, 1], 'value': [1.0, 1.0, 1.0, 1.0]}),
         'delay': pl.DataFrame({'unit': ['a'], 'port': [1], 'value': [1.0]}),
     } | replaced
@@ -1970,19 +1975,20 @@ constraints:
 objective: {sense: minimize, expression: sum(y * w)}
 """)
 
-#: A bus imports up to the capacity of the generators a relation places at it.
+#: A bus imports up to the capacity of the generators a mapping places at it.
 GROUPED_CONSTANT = spec_mapping("""
 dimensions:
   generator: {}
   bus: {dtype: str}
-relations:
-  gen_bus: {key: generator, values: bus}
+mappings:
+  generator:
+    bus: {dim: bus}
 parameters:
   capacity: {dims: [generator]}
 variables:
   imports: {dims: [bus], bounds: {lower: 0, upper: 100}}
 constraints:
-  import_limit: {dims: [bus], expression: 'imports <= sum(capacity, over=generator, by=gen_bus[bus])'}
+  import_limit: {dims: [bus], expression: 'imports <= sum(capacity, over=generator, by=generator[bus])'}
 objective: {sense: maximize, expression: 'sum(imports, over=bus)'}
 """)
 

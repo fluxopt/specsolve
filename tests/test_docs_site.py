@@ -111,8 +111,8 @@ class TestTheTablesThePagesPrint:
         x = program.VariableReference('x', dims=('g', 't'))
         p = program.ParameterReference('p', dims=())
         two = program.Constant(2.0, dims=())
-        gen_bus = program.Relation((('g', 'g'), ('bus', 'bus')), ('g',))
-        lookup = program.JoinColumns('gen_bus', gen_bus, joined=('bus',), grouped=('g',))
+        g = program.DimensionTable((('g', 'g'), ('bus', 'bus')), ('g',))
+        lookup = program.JoinColumns('g', g, joined=('bus',), grouped=('g',))
         nodes = {
             type(node).__name__: node
             for node in (

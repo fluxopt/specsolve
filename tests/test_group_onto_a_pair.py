@@ -1,4 +1,4 @@
-"""``sum(x, over=c, by=r[l, m])``: one grouping onto a pair of dimensions, the empty combination and the declared order."""
+"""``sum(x, over=c, by=c[l, m])``: one grouping onto a pair of dimensions, the empty combination and the declared order."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-import specsolve as sps
 from tests.helpers import by_coordinate, override, spec_mapping
 
 PLACEMENT = Path(__file__).parent / 'specs' / 'group_onto_a_pair_placement.yaml'
@@ -26,12 +25,9 @@ def placement_sources(**replaced: object) -> dict[str, object]:
         'limit': limit(10.0, 5.0, 7.0, 1.0),
         'demand': 20.0,
         'generator': pl.DataFrame({'generator': ['g1', 'g2', 'g3', 'g4']}),
-        'gen_placement': pl.DataFrame(
-            {
-                'generator': ['g1', 'g2', 'g3', 'g4'],
-                'bus': ['a', 'a', 'b', 'b'],
-                'technology': ['wind', 'sun', 'wind', 'wind'],
-            }
+        'generator.bus': pl.DataFrame({'generator': ['g1', 'g2', 'g3', 'g4'], 'bus': ['a', 'a', 'b', 'b']}),
+        'generator.technology': pl.DataFrame(
+            {'generator': ['g1', 'g2', 'g3', 'g4'], 'technology': ['wind', 'sun', 'wind', 'wind']}
         ),
         'bus': ['a', 'b'],
         'technology': ['wind', 'sun'],
@@ -70,7 +66,7 @@ class TestContract:
                 **{
                     'constraints.technology_at_bus': {
                         'dims': ['generator'],
-                        'expression': 'p <= at(limit, by=gen_placement[bus, technology])',
+                        'expression': 'p <= at(limit, by=generator[bus, technology])',
                     }
                 },
             )
@@ -79,20 +75,6 @@ class TestContract:
                 assert by_coordinate(run.result.primal('p')) == pytest.approx(
                     {('g1',): 10.0, ('g2',): 5.0, ('g3',): 7.0, ('g4',): 2.0}, rel=1e-9, abs=1e-9
                 ), 'g3 at its own limit of 7 and g4 serving the rest'
-
-        def test_a_call_walks_one_table_and_says_so(self) -> None:
-            """A pair of dimensions comes from one relation's two columns, not from two relations."""
-            spec = override(
-                spec_mapping(PLACEMENT),
-                **{
-                    'relations.gen_bus': {'key': 'generator', 'values': 'bus'},
-                    'constraints.technology_at_bus.expression': (
-                        'sum(p, over=generator, by=[gen_placement, gen_bus]) <= limit'
-                    ),
-                },
-            )
-            with pytest.raises(sps.errors.SchemaError, match='takes columns of one relation'):
-                sps.check(spec)
 
 
 class TestEdgeCases:
@@ -114,7 +96,7 @@ class TestEdgeCases:
                 HEADROOM,
                 **{
                     'constraints.technology_at_bus.expression': (
-                        'sum(p, over=generator, by=gen_placement[bus, technology]) + headroom <= limit'
+                        'sum(p, over=generator, by=generator[bus, technology]) + headroom <= limit'
                     ),
                     'objective.expression': (
                         'sum(p * cost, over=generator) - sum(sum(headroom, over=bus), over=technology)'
@@ -136,7 +118,7 @@ class TestEdgeCases:
                 **{
                     'parameters.bonus': {'dims': ['generator']},
                     'constraints.technology_at_bus.expression': (
-                        'headroom <= limit - sum(bonus, over=generator, by=gen_placement[bus, technology])'
+                        'headroom <= limit - sum(bonus, over=generator, by=generator[bus, technology])'
                     ),
                     'objective.expression': 'sum(p * cost, over=generator) - sum(headroom)',
                 },

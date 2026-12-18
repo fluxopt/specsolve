@@ -132,8 +132,7 @@ NONUNIQUE_PRICES: dict[str, set[str]] = {'multi_period': {'within_cap'}}
 
 def _declared(given: dict[str, Any], program: Any) -> dict[str, Any]:
     """*given* less the names the model never declares, which `update` refuses and `build` ignores."""
-    declared = {*program.parameters, *program.dimensions, *program.relations}
-    return {name: value for name, value in given.items() if name in declared}
+    return {name: value for name, value in given.items() if name in _sources.attachable(program)}
 
 
 def _scaled(given: dict[str, Any], by: float) -> dict[str, Any]:

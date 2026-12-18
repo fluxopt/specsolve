@@ -59,12 +59,12 @@ DELAYED = override(
     },
 )
 
-#: [`WINDOW`][tests.models.WINDOW] with a season per snapshot, read through a relation.
+#: [`WINDOW`][tests.models.WINDOW] with a season per snapshot, read through a mapping.
 SEASONED = override(
     WINDOW,
     **{
         'dimensions.season': {'dtype': 'str'},
-        'relations.season_of': {'key': 'snapshot', 'values': 'season'},
+        'mappings.snapshot.season': {'dim': 'season'},
     },
 )
 
@@ -233,20 +233,20 @@ class TestContract:
             assert "Cast 'draw' in one of them" in str(refused.value), 'the refusal names the rewrite'
 
         @pytest.mark.parametrize('form', ['alone', 'windowed'])
-        def test_a_window_refuses_labels_that_carry_a_relation_as_a_single_solve_does(self, form: str) -> None:
-            """A labels table that carries a relation's column is refused for one solve and for a window alike."""
+        def test_a_window_refuses_labels_that_carry_a_mapping_as_a_single_solve_does(self, form: str) -> None:
+            """A labels table that carries a mapping's column is refused for one solve and for a window alike."""
             seasons = ['winter'] * 4 + ['summer'] * 4
             sources = span_sources(8) | {
                 'season': ['winter', 'summer'],
-                'season_of': pl.DataFrame({'snapshot': range(8), 'season': seasons}),
-                'snapshot': pl.DataFrame({'snapshot': range(8), 'season_of': seasons}),
+                'snapshot.season': pl.DataFrame({'snapshot': range(8), 'season': seasons}),
+                'snapshot': pl.DataFrame({'snapshot': range(8), 'season': seasons}),
             }
             call = {
                 'alone': lambda: sps.solve(SEASONED, sources),
                 'windowed': lambda: sps.solve_over(SEASONED, sources, WINDOWS),
             }[form]
             with pytest.raises(
-                sps.errors.DataError, match="the labels table of dimension 'snapshot' carries a 'season_of' column"
+                sps.errors.DataError, match="the labels table of dimension 'snapshot' carries a 'season' column"
             ):
                 call()
 
@@ -496,24 +496,24 @@ class TestRefusals:
             assert 'horizon keeps' not in str(refused.value), 'the horizon list is not reached'
 
     class TestHowFarAWindowReads:
-        def test_a_reach_a_relation_decides_is_refused_with_the_relation_named(self) -> None:
-            """A shift within the groups of a relation reaches as far as the groups do, which the driver does not compute."""
+        def test_a_reach_a_mapping_decides_is_refused_with_the_table_named(self) -> None:
+            """A shift within the groups of a mapping reaches as far as the groups do, which the driver does not compute."""
             spec = override(
                 WINDOW,
                 **{
                     'dimensions.day': {'dtype': 'int', 'ordered': True},
-                    'relations.day_of': {'key': 'snapshot', 'values': 'day'},
+                    'mappings.snapshot.day': {'dim': 'day'},
                     'parameters.day_cap': {'dims': ['day']},
                     'constraints.extra': {
                         'dims': ['snapshot', 'generator'],
                         'expression': (
-                            'p >= shift(p, along=snapshot, offset=1, within=day_of[day], edge=0)'
-                            ' - at(day_cap, by=day_of[day])'
+                            'p >= shift(p, along=snapshot, offset=1, within=snapshot[day], edge=0)'
+                            ' - at(day_cap, by=snapshot[day])'
                         ),
                     },
                 },
             )
-            with pytest.raises(sps.errors.SpecsolveError, match="constraint 'extra': through the relation 'day_of'"):
+            with pytest.raises(sps.errors.SpecsolveError, match=re.escape("constraint 'extra': through snapshot[day]")):
                 sps.solve_over(spec, span_sources(8), WINDOWS)
 
     class TestWhatACarryHandsOn:

@@ -104,7 +104,7 @@ def _grouped_sources(**replaced) -> dict:
     return {
         'bus': ['north', 'south'],
         'generator': pl.DataFrame({'generator': ['g1', 'g2']}),
-        'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'north']}),
+        'generator.bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'north']}),
         'capacity': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [3.0, 4.0]}),
     } | replaced
 
@@ -314,29 +314,31 @@ class TestEdgeCases:
                 )
 
         def test_an_empty_combination_of_two_groups_is_a_zero_and_not_a_gap(self):
-            """A combination of two groups that no label sits at holds the empty sum, where a relation maps to two columns."""
+            """A combination of two groups that no label sits at holds the empty sum, where two mappings of one subject group together."""
             from tests.differential import differential
 
             spec = override(
                 GROUPED_CONSTANT,
                 **{
                     'dimensions.technology': {'dtype': 'str'},
-                    'relations': {'gen_placement': {'key': 'generator', 'values': ['bus', 'technology']}},
+                    'mappings': {'generator': {'bus': {'dim': 'bus'}, 'technology': {'dim': 'technology'}}},
                     'variables': {'imports': {'dims': ['bus', 'technology'], 'bounds': {'lower': 0, 'upper': 100}}},
                     'constraints.import_limit': {
                         'dims': ['bus', 'technology'],
-                        'expression': 'imports <= sum(capacity, over=generator, by=gen_placement[bus, technology])',
+                        'expression': 'imports <= sum(capacity, over=generator, by=generator[bus, technology])',
                     },
                     'objective.expression': 'sum(sum(imports, over=bus), over=technology)',
                 },
+            )
+            placement = pl.DataFrame(
+                {'generator': ['g1', 'g2'], 'bus': ['north', 'north'], 'technology': ['wind', 'solar']}
             )
             sources = {
                 'bus': ['north', 'south'],
                 'technology': ['wind', 'solar'],
                 'generator': pl.DataFrame({'generator': ['g1', 'g2']}),
-                'gen_placement': pl.DataFrame(
-                    {'generator': ['g1', 'g2'], 'bus': ['north', 'north'], 'technology': ['wind', 'solar']}
-                ),
+                'generator.bus': placement,
+                'generator.technology': placement,
                 'capacity': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [3.0, 4.0]}),
             }
             with differential(spec, sources, lp=True) as run:

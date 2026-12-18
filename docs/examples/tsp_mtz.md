@@ -50,22 +50,22 @@ The travelling salesman problem in the Miller-Tucker-Zemlin formulation: visit e
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathcal{C}`$ | index $`c`$ — `city` with $`\mathrm{as\_from}: \mathcal{C} \to \mathcal{F},\ \mathrm{as\_to}: \mathcal{C} \to \mathcal{T}`$ — the cities of the tour, each also read as an arc endpoint |
-| $`\mathcal{F}`$ | index $`f`$ — `from_city` with $`\mathrm{as\_from}: \mathcal{C} \to \mathcal{F}`$ — the city an arc leaves |
-| $`\mathcal{T}`$ | index $`t`$ — `to_city` with $`\mathrm{as\_to}: \mathcal{C} \to \mathcal{T}`$ — the city an arc arrives at |
+| $`\mathcal{C}`$ | index $`c`$ — `city` — the cities of the tour, each also read as an arc endpoint |
+| $`\mathcal{C}`$ | index $`c'`$ — `from_city`, an alias of `city` — the city an arc leaves |
+| $`\mathcal{C}`$ | index $`c''`$ — `to_city`, an alias of `city` — the city an arc arrives at |
 
 #### Parameters
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathrm{distance}`$ | `distance` over $`\mathcal{F} \times \mathcal{T}`$, `absent` where the data has no row — distance along an arc, with no row on the diagonal — a city has no distance to itself, so no arc variable exists there |
+| $`\mathrm{distance}`$ | `distance` over $`\mathcal{C} \times \mathcal{C}`$, `absent` where the data has no row — distance along an arc, with no row on the diagonal — a city has no distance to itself, so no arc variable exists there |
 | $`\mathrm{n}`$ | `n` (scalar) — the number of cities, which is the big-M the ordering rows need |
 
 #### Variables
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathit{travel}`$ | `travel` over $`\mathcal{F} \times \mathcal{T}`$ — is this arc on the tour? |
+| $`\mathit{travel}`$ | `travel` over $`\mathcal{C} \times \mathcal{C}`$ — is this arc on the tour? |
 | $`u`$ | `u` over $`\mathcal{C}`$ — position of a city in the tour — continuous, because the formulation needs only that the positions be orderable |
 
 #### Variable domains
@@ -73,7 +73,7 @@ The travelling salesman problem in the Miller-Tucker-Zemlin formulation: visit e
 **`travel`**
 
 ```math
-\mathit{travel}_{f,t} \in \{0, 1\} \qquad \forall\, f \in \mathcal{F},\ t \in \mathcal{T} \,:\, \mathrm{distance}_{f,t} \text{ is defined}
+\mathit{travel}_{c',c''} \in \{0, 1\} \qquad \forall\, c' \in \mathcal{C},\ c'' \in \mathcal{C} \,:\, \mathrm{distance}_{c',c''} \text{ is defined}
 ```
 
 **`u`**
@@ -85,7 +85,7 @@ The travelling salesman problem in the Miller-Tucker-Zemlin formulation: visit e
 #### Objective
 
 ```math
-\min \sum_{f \in \mathcal{F},\ t \in \mathcal{T}} \mathit{travel}_{f,t} \cdot \mathrm{distance}_{f,t}
+\min \sum_{c' \in \mathcal{C},\ c'' \in \mathcal{C}} \mathit{travel}_{c',c''} \cdot \mathrm{distance}_{c',c''}
 ```
 
 #### Subject to
@@ -93,19 +93,19 @@ The travelling salesman problem in the Miller-Tucker-Zemlin formulation: visit e
 **`enter_each_city_once`**
 
 ```math
-\sum_{f \in \mathcal{F}} \mathit{travel}_{f,t} = 1 \qquad \forall\, t \in \mathcal{T}
+\sum_{c' \in \mathcal{C}} \mathit{travel}_{c',c''} = 1 \qquad \forall\, c'' \in \mathcal{C}
 ```
 
 **`leave_each_city_once`**
 
 ```math
-\sum_{t \in \mathcal{T}} \mathit{travel}_{f,t} = 1 \qquad \forall\, f \in \mathcal{F}
+\sum_{c'' \in \mathcal{C}} \mathit{travel}_{c',c''} = 1 \qquad \forall\, c' \in \mathcal{C}
 ```
 
 **`ordering`**
 
 ```math
-\sum_{c \in \mathcal{C} \,:\, \mathrm{as\_from}(c) = f} u_{c} - \left( \sum_{c \in \mathcal{C} \,:\, \mathrm{as\_to}(c) = t} u_{c} \right) + \mathrm{n} \cdot \mathit{travel}_{f,t} \le \mathrm{n} - 1 \qquad \forall\, f \in \mathcal{F},\ t \in \mathcal{T} \,:\, f \neq \text{'}\mathrm{c01}\text{'} \wedge t \neq \text{'}\mathrm{c01}\text{'}
+u_{c'} - u_{c''} + \mathrm{n} \cdot \mathit{travel}_{c',c''} \le \mathrm{n} - 1 \qquad \forall\, c' \in \mathcal{C},\ c'' \in \mathcal{C} \,:\, c' \neq \text{'}\mathrm{c01}\text{'} \wedge c'' \neq \text{'}\mathrm{c01}\text{'}
 ```
 
 </details>
@@ -123,14 +123,10 @@ dimensions:
     dtype: str
   from_city:
     description: the city an arc leaves
-    dtype: str
+    alias: city
   to_city:
     description: the city an arc arrives at
-    dtype: str
-
-relations:
-  as_from: {key: city, values: from_city}
-  as_to: {key: city, values: to_city}
+    alias: city
 
 parameters:
   distance:
@@ -176,8 +172,8 @@ constraints:
     dims: [from_city, to_city]
     where: "from_city != c01 AND to_city != c01"
     expression: >-
-      sum(u, over=city, by=as_from[from_city])
-      - sum(u, over=city, by=as_to[to_city])
+      at(u, by=from_city[city])
+      - at(u, by=to_city[city])
       + n * travel
       <= n - 1
 
@@ -192,18 +188,19 @@ position, at *both ends of the same row*: `u_i − u_j`. A variable indexed by o
 dimension appears twice under two different roles, a self-join that looks like
 it should need an operator.
 
-It does not. Declare the identity map from `city` onto each end of the pair:
+It does not. Declare each end of the pair as an alias of `city`, which takes
+the labels of `city` and no data of its own:
 
 ```yaml
-relations:
-  as_from: {key: city, values: from_city}
-  as_to: {key: city, values: to_city}
+dimensions:
+  city: {dtype: str}
+  from_city: {alias: city}
+  to_city: {alias: city}
 ```
 
-and `sum(u, over=city, by=as_from[from_city])` becomes a **relabel** rather than a reduction. Each
-city keys one row and each `from_city` is named once, so nothing is added up:
-`u` moves from the `city` axis onto the `from_city` axis. Doing it twice with
-different relations puts the same variable at both ends of one row. A relation
+and `at(u, by=from_city[city])` reads `u` at the city each `from_city` names:
+`u` moves from the `city` axis onto the `from_city` axis. Doing it once per
+alias puts the same variable at both ends of one row. A read through an alias
 is a join, and a join does not care how many rows a group holds
 ([topology is data](pypsa_transport.md)).
 
@@ -232,7 +229,7 @@ the price of a small formulation and why nobody solves large instances this way.
 
 ## What it exercises
 
-`sum(by=)` as a relabel through a relation that names each label once, a `where`
+`at(by=)` through an alias as a relabel of one axis onto another, a `where`
 comparing a dimension against a string label, sparsity standing in for an
 `i ≠ j` guard, and `binary` over a two-dimensional index.
 

@@ -100,15 +100,15 @@ IN_GROUPS = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   season: {dtype: str}
-relations:
-  season_of: {key: t, values: season}
+mappings:
+  t: {season: {dim: season}}
 parameters:
   usable: {dims: [t]}
 variables:
   level: {dims: [t], where: usable > 0, bounds: {lower: 0, upper: 10}}
   take: {dims: [t], bounds: {lower: 0, upper: 10}}
 constraints:
-  link: {dims: [t], expression: 'take <= shift(level, along=t, offset=1, edge=0, within=season_of[season])'}
+  link: {dims: [t], expression: 'take <= shift(level, along=t, offset=1, edge=0, within=t[season])'}
 objective: {sense: maximize, expression: 'sum(take, over=t) - 1000 * sum(level, over=t)'}
 """)
 
@@ -133,15 +133,15 @@ dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}
   season: {dtype: str}
-relations:
-  season_of: {key: t, values: season}
+mappings:
+  t: {season: {dim: season}}
 parameters:
   lead: {dims: [g, season], dtype: int}
   v: {dims: [g, t]}
 variables:
   p: {dims: [g, t], bounds: {lower: -100, upper: 100}}
 constraints:
-  reads: {dims: [g, t], expression: 'p == shift(v, along=t, offset=lead, within=season_of[season], edge=0)'}
+  reads: {dims: [g, t], expression: 'p == shift(v, along=t, offset=lead, within=t[season], edge=0)'}
 objective: {sense: minimize, expression: sum(p)}
 """)
 
@@ -249,8 +249,8 @@ PER_GROUP_OFFSET_VARIABLE = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   season: {dtype: str}
-relations:
-  season_of: {key: t, values: season, missing: absent}
+mappings:
+  t: {season: {dim: season, missing: absent}}
 parameters:
   lead: {dims: [season], dtype: int}
   cap: {dims: [t]}
@@ -258,7 +258,7 @@ variables:
   level: {dims: [t], bounds: {lower: cap, upper: cap}}
   take: {dims: [t], bounds: {lower: 0, upper: 100}}
 constraints:
-  link: {dims: [t], expression: 'take <= shift(level, along=t, offset=lead, within=season_of[season], edge=0)'}
+  link: {dims: [t], expression: 'take <= shift(level, along=t, offset=lead, within=t[season], edge=0)'}
 objective: {sense: maximize, expression: 'sum(take, over=t)'}
 """)
 
@@ -267,15 +267,15 @@ PER_GROUP_OFFSET = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   period: {dtype: int, ordered: true}
-relations:
-  period_of: {key: t, values: period}
+mappings:
+  t: {period: {dim: period}}
 parameters:
   lead: {dims: [period], dtype: int}
   v: {dims: [t]}
 variables:
   p: {dims: [t], bounds: {lower: -100, upper: 100}}
 constraints:
-  reads: {dims: [t], expression: 'p == shift(v, along=t, offset=lead, within=period_of[period], edge=0)'}
+  reads: {dims: [t], expression: 'p == shift(v, along=t, offset=lead, within=t[period], edge=0)'}
 objective: {sense: minimize, expression: sum(p)}
 """)
 
@@ -397,10 +397,10 @@ class TestContract:
             """A condition that removes no row decides no row, with a presence table or without one."""
             from tests.differential import differential
 
-            spec = override(IN_GROUPS, **{'relations.season_of.missing': 'absent'})
+            spec = override(IN_GROUPS, **{'mappings.t.season.missing': 'absent'})
             sources = {
                 't': [0, 1, 2, 3],
-                'season_of': pl.DataFrame({'t': [0, 1, 2], 'season': ['s1', 's1', 's2']}),
+                't.season': pl.DataFrame({'t': [0, 1, 2], 'season': ['s1', 's1', 's2']}),
                 'season': ['s1', 's2'],
                 'usable': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [1.0, 1.0, 1.0, 1.0]}),
             }
@@ -414,7 +414,7 @@ class TestContract:
 
             sources = {
                 't': [0, 1, 2, 3],
-                'season_of': pl.DataFrame({'t': [0, 1, 2, 3], 'season': ['s1', 's1', 's2', 's2']}),
+                't.season': pl.DataFrame({'t': [0, 1, 2, 3], 'season': ['s1', 's1', 's2', 's2']}),
                 'season': ['s1', 's2'],
                 'usable': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [0.0, 1.0, 1.0, 1.0]}),
             }
@@ -422,21 +422,21 @@ class TestContract:
                 assert run.relational.metrics().rows == 3, 'two opening rows filled, and t=1 drops'
                 assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), 'take at t=1, capped by nothing'
 
-        def test_a_coordinate_the_relation_sends_nowhere_is_absent_rather_than_vacated(self) -> None:
+        def test_a_coordinate_the_mapping_sends_nowhere_is_absent_rather_than_vacated(self) -> None:
             """A snapshot in no season never had a predecessor to lose, so edge=0 does not speak for it (#1061)."""
             from tests.differential import differential
 
             spec = override(
                 IN_GROUPS,
                 **{
-                    'relations.season_of.missing': 'absent',
+                    'mappings.t.season.missing': 'absent',
                     'parameters': {},
                     'variables.level': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}},
                 },
             )
             sources = {
                 't': [0, 1, 2, 3],
-                'season_of': pl.DataFrame({'t': [0, 1, 2], 'season': ['s1', 's1', 's2']}),
+                't.season': pl.DataFrame({'t': [0, 1, 2], 'season': ['s1', 's1', 's2']}),
                 'season': ['s1', 's2'],
             }
             with differential(spec, sources, lp=True) as run:
@@ -502,7 +502,7 @@ class TestContract:
             sources = {
                 'g': ['a', 'b'],
                 't': [0, 1, 2, 3],
-                'season_of': pl.DataFrame({'t': [0, 1, 2, 3], 'season': ['s1', 's1', 's2', 's2']}),
+                't.season': pl.DataFrame({'t': [0, 1, 2, 3], 'season': ['s1', 's1', 's2', 's2']}),
                 'season': ['s1', 's2'],
                 'lead': pl.DataFrame(
                     {'g': ['a', 'a', 'b', 'b'], 'season': ['s1', 's2', 's1', 's2'], 'value': [1, 1, 1, 2]}
@@ -563,7 +563,7 @@ class TestContract:
 
             sources = {
                 't': [0, 1, 2, 3, 4, 5],
-                'period_of': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5], 'period': [2030, 2030, 2030, 2050, 2050, 2050]}),
+                't.period': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5], 'period': [2030, 2030, 2030, 2050, 2050, 2050]}),
                 'period': [2030, 2050],
                 'lead': pl.DataFrame({'period': [2030, 2050], 'value': [1, 2]}),
                 'v': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5], 'value': [10.0, 20.0, 30.0, 40.0, 50.0, 60.0]}),
@@ -699,7 +699,9 @@ class TestContract:
         def test_a_quoted_keyword_outside_a_kwarg_does_not_parse(self) -> None:
             """Quotes are for closed keywords in kwarg values, not for arithmetic."""
             row = {'dims': ['t', 'wrap'], 'expression': "x - 'wrap' <= 1"}
-            with pytest.raises(ValueError, match='Cannot parse the expression'):
+            with pytest.raises(
+                ValueError, match="'wrap' is a quoted keyword, which is allowed only as an operator argument"
+            ):
                 sps.check(override(A_DIMENSION_CALLED_WRAP, **{'constraints.r': row}))
 
 
@@ -782,7 +784,7 @@ class TestEdgeCases:
 
             sources = {
                 't': [0, 1, 2, 3, 4, 5, 6],
-                'season_of': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5], 'season': ['s1', 's1', 's1', 's2', 's2', 's2']}),
+                't.season': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5], 'season': ['s1', 's1', 's1', 's2', 's2', 's2']}),
                 'season': ['s1', 's2'],
                 'lead': pl.DataFrame({'season': ['s1', 's2'], 'value': [1, 2]}),
                 'cap': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5, 6], 'value': [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0]}),

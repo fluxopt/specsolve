@@ -26,7 +26,7 @@ from tests.linopy_lane.operators import (
     operator_sum,
     operator_sum_back,
 )
-from tests.linopy_lane.where import EvaluationContext, as_linopy_mask, bound_relation, evaluate_where, walked_arrays
+from tests.linopy_lane.where import EvaluationContext, as_linopy_mask, evaluate_where, read_column, walked_arrays
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -410,9 +410,9 @@ def _refuse_a_negative_window(name: str, ctx: EvaluationContext) -> None:
 
 
 def _grouped_sum(operand: Any, columns: program.JoinColumns, ctx: EvaluationContext) -> Any:
-    """``sum(x, over=a, by=relation[b])``: a ``groupby`` where the relation is a map read at its key, else a membership sum."""
-    relation = columns.relation
-    if relation.values and set(columns.dropped) <= set(relation.key) and set(columns.added) <= set(relation.values):
+    """``sum(x, over=a, by=table[b])``: a ``groupby`` where the table is a map read at its key, else a membership sum."""
+    table = columns.table
+    if table.values and set(columns.dropped) <= set(table.key) and set(columns.added) <= set(table.values):
         return operator_grouped_sum(
             operand,
             walked_arrays(columns, columns.added, ctx),
@@ -424,38 +424,24 @@ def _grouped_sum(operand: Any, columns: program.JoinColumns, ctx: EvaluationCont
 
 
 def _member_sum(operand: Any, columns: program.JoinColumns, ctx: EvaluationContext) -> Any:
-    """A sum through the rows of a relation, each row carrying its dropped columns' term to its added ones."""
-    relation = columns.relation
-    if valued := [role for role in (*columns.dropped, *columns.added) if role in relation.values]:
+    """A sum through the rows of a table, each row carrying its dropped columns' term to its added ones."""
+    if valued := [role for role in (*columns.dropped, *columns.added) if role in columns.table.values]:
         raise OracleCannotBuildError(
             f"the linopy lane sums through the rows of '{columns.name}' over its key columns alone, and this "
             f'sum reads its value columns {valued} as well. The language accepts it and the relational lane '
             f'builds it, so this is a limit of the lane rather than of the spec.'
         )
-    entering = {columns.dim(r): r for r in columns.joined if columns.dim(r) != r}
-    leaving = {r: columns.dim(r) for r in columns.grouped if columns.dim(r) != r}
-    membership = _membership(columns, ctx)
-    summed = (operand.rename(entering) * membership).where(membership != 0, 0)
+    membership = read_column(ctx, columns.name, columns.table.key, '')
+    summed = (operand * membership).where(membership != 0, 0)
     for role in columns.dropped:
         summed = operator_sum(summed, role)
-    return summed.rename(leaving)
-
-
-def _membership(columns: program.JoinColumns, ctx: EvaluationContext) -> xr.DataArray:
-    """One where the relation has a row and zero elsewhere, over its key's roles."""
-    relation = columns.relation
-    if not relation.values:
-        return bound_relation(columns.name, '', ctx.relations)
-    held = functools.reduce(
-        operator.or_, (bound_relation(columns.name, v, ctx.relations).notnull() for v in relation.values)
-    )
-    return held.rename({relation.dim(r): r for r in relation.key if relation.dim(r) != r}).astype(float)
+    return summed
 
 
 def _partition(node: program.Translate | program.WindowSum, ctx: EvaluationContext) -> Any:
-    """The relation a windowed operator may not reach across, as its values, named for the dimension they are labels of."""
+    """The table a windowed operator may not reach across, as its column's values, named for the dimension they are labels of."""
     if node.partition is None:
         return None
     (column,) = node.partition.grouped
-    array = bound_relation(node.partition.name, column, ctx.relations)
+    array = read_column(ctx, node.partition.name, node.partition.table.key, column)
     return array.rename(node.partition.dim(column))

@@ -145,7 +145,8 @@ class AttachedSources:
     """The data a program is built against, every column over a dimension in the type of its [`labels`][specsolve._attached.Dimension.labels].
 
     ``parameters`` are tidy ``(dims…, value)``, a ``float`` one in ``Float64``;
-    ``relations`` hold no row for a key that maps nowhere. ``given`` holds the
+    ``tables`` hold each dimension's table, one row per label and one column
+    per column, a null where a mapping gives the label none. ``given`` holds the
     coordinates the data gave a filled parameter, which a bare name in a
     ``where`` asks about, and ``settled`` the atoms the data settles
     ([`settle`][specsolve._engine.conditions.settle]). ``program`` is as
@@ -155,7 +156,7 @@ class AttachedSources:
 
     parameters: Mapping[str, pl.LazyFrame]
     dimensions: Mapping[str, Dimension]
-    relations: Mapping[str, pl.LazyFrame]
+    tables: Mapping[str, pl.LazyFrame]
     parameter_rows: Mapping[str, int]
     program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)

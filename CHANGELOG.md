@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- feat(engine)!: a model declares mappings, dimensions with members and aliases as mathspec now does, and its data arrives as one table per mapping, at inputs layout 5 and answer layout 8 ([#2396](https://github.com/fluxopt/specsolve/pull/2396))
 - fix(solver): every way Gurobi words a nonconvex quadratic constraint under QCPDual gets the advice to drop QCPDual, rather than a raw GurobiError ([#2427](https://github.com/fluxopt/specsolve/pull/2427))
 - fix(solver): a HiGHS solve given a thread count runs at it, after an earlier solve in the same process used another ([#2426](https://github.com/fluxopt/specsolve/pull/2426))
 - fix(archive): evaluate on a carried sweep that stopped early reads the slices it solved, rather than raising KeyError ([#2392](https://github.com/fluxopt/specsolve/pull/2392))

@@ -35,8 +35,8 @@ description: A minimum up time that stops at each representative day.
 dimensions:
   t: {dtype: int, ordered: true}
   day: {dtype: str}
-relations:
-  day_of: {key: t, values: day, missing: absent}
+mappings:
+  t: {day: {dim: day, missing: absent}}
 parameters:
   must_start: {dims: [t]}
 variables:
@@ -44,7 +44,7 @@ variables:
   'on': {dims: [t], domain: binary}
 constraints:
   starts_when_told: {dims: [t], expression: started >= must_start}
-  stays_up_inside_its_day: {dims: [t], expression: 'sum_back(started, along=t, window=3, within=day_of[day]) <= on'}
+  stays_up_inside_its_day: {dims: [t], expression: 'sum_back(started, along=t, window=3, within=t[day]) <= on'}
 objective: {sense: minimize, expression: sum(on)}
 """)
 
@@ -123,20 +123,20 @@ constraints:
 objective: {sense: minimize, expression: 'sum(x, over=t)'}
 """)
 
-#: A window whose width is read through a relation that leaves a coordinate in no season.
-WIDTH_THROUGH_A_RELATION = spec_mapping("""
+#: A window whose width is read through a mapping that leaves a coordinate in no season.
+WIDTH_THROUGH_A_MAPPING = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   season: {dtype: str}
-relations:
-  season_of: {key: t, values: season, missing: absent}
+mappings:
+  t: {season: {dim: season, missing: absent}}
 parameters:
   w: {dims: [season], dtype: int}
   price: {dims: [t]}
 variables:
   x: {dims: [t], bounds: {lower: 0, upper: 5}}
 constraints:
-  rolling: {dims: [t], expression: 'sum_back(x, along=t, window=w, within=season_of[season]) <= 4'}
+  rolling: {dims: [t], expression: 'sum_back(x, along=t, window=w, within=t[season]) <= 4'}
 objective: {sense: maximize, expression: 'sum(x * price, over=t)'}
 """)
 
@@ -200,7 +200,7 @@ def _day_sources(must_start: list[int]) -> dict:
     return {
         't': [0, 1, 2, 3, 4, 5],
         'day': ['early', 'late'],
-        'day_of': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5], 'day': ['early'] * 3 + ['late'] * 3}),
+        't.day': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5], 'day': ['early'] * 3 + ['late'] * 3}),
         'must_start': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5], 'value': must_start}),
     }
 
@@ -299,19 +299,19 @@ class TestContract:
             """edge='wrap' closes on the group's size and not the axis's, so the start reaches every hour of its own day and no other."""
             from tests.differential import differential
 
-            spec = _within_its_day("sum_back(started, along=t, window=3, within=day_of[day], edge='wrap')")
+            spec = _within_its_day("sum_back(started, along=t, window=3, within=t[day], edge='wrap')")
             with differential(spec, _day_sources([0, 0, 1, 0, 0, 0])) as run:
                 assert run.result.objective == 3.0
                 assert in_coordinate_order(run.result.primal('on')) == [1.0, 1.0, 1.0, 0.0, 0.0, 0.0], (
                     'every hour of the early day, exactly'
                 )
 
-        def test_an_hour_the_relation_places_in_no_day_reaches_nothing(self) -> None:
+        def test_an_hour_the_mapping_places_in_no_day_reaches_nothing(self) -> None:
             """An hour in no group reaches nothing, not even itself, so its window row has no terms and is not built."""
             from tests.differential import differential
 
             sources = _day_sources([0, 0, 1, 0, 0, 0]) | {
-                'day_of': pl.DataFrame({'t': [0, 1, 2, 3, 4], 'day': ['early'] * 3 + ['late'] * 2})
+                't.day': pl.DataFrame({'t': [0, 1, 2, 3, 4], 'day': ['early'] * 3 + ['late'] * 2})
             }
             with differential(DAY_WINDOW, sources) as run:
                 assert run.relational.metrics().rows == 11
@@ -376,18 +376,18 @@ class TestContract:
                 assert run.relational.metrics().rows == 3
                 assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), 'y[2] alone at its bound'
 
-        def test_a_width_read_through_a_relation_that_maps_nothing_there_builds_no_row(self) -> None:
+        def test_a_width_read_through_a_mapping_that_maps_nothing_there_builds_no_row(self) -> None:
             """A coordinate in no group has no width, which is a window of nothing, so it holds no row and reaches its own bound (#1535)."""
             from tests.differential import differential
 
             sources = {
                 't': [0, 1, 2, 3],
                 'season': ['summer'],
-                'season_of': pl.DataFrame({'t': [0, 1, 2], 'season': ['summer'] * 3}),
+                't.season': pl.DataFrame({'t': [0, 1, 2], 'season': ['summer'] * 3}),
                 'w': pl.DataFrame({'season': ['summer'], 'value': [2]}),
                 'price': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [1.0, 1.0, 1.0, 1.0]}),
             }
-            with differential(WIDTH_THROUGH_A_RELATION, sources, lp=True) as run:
+            with differential(WIDTH_THROUGH_A_MAPPING, sources, lp=True) as run:
                 assert run.relational.metrics().rows == 3
                 assert run.result.objective == pytest.approx(13.0, rel=1e-9, abs=1e-9), 'the last hour at its bound'
 
@@ -450,7 +450,7 @@ class TestEdgeCases:
             from tests.differential import differential
 
             spec = override(
-                _within_its_day('sum_back(started, along=t, window=up, within=day_of[day])'),
+                _within_its_day('sum_back(started, along=t, window=up, within=t[day])'),
                 **{'parameters.up': {'dims': ['day'], 'dtype': 'int'}},
             )
             sources = _day_sources([0, 1, 0, 1, 0, 0]) | {

@@ -238,8 +238,14 @@ class TestContract:
             assert (sums['tidy'], sums['attach']) == pytest.approx((whole['tidy'], whole['attach']), rel=1e-12), (
                 'tidy and attach add up'
             )
-            read = [('read', None), ('shape', 'bus'), ('shape', 'generator'), ('shape', 'gen_bus'), ('shape', 'load')]
-            checked = [('encode', 'gen_bus'), ('content', 'gen_bus'), ('encode', 'load'), ('content', 'load')]
+            read = [
+                ('read', None),
+                ('shape', 'bus'),
+                ('shape', 'generator'),
+                ('shape', 'generator.bus'),
+                ('shape', 'load'),
+            ]
+            checked = [('encode', 'generator'), ('content', 'generator'), ('encode', 'load'), ('content', 'load')]
             settled = [('fill', None), ('specialize', None), ('assumptions', None)]
             assert tidy == [*read, ('shape', 'p_max'), ('shape', None)], 'every tidy step once, in order'
             assert attach == [*checked, ('encode', 'p_max'), ('content', 'p_max'), *settled], (
@@ -248,7 +254,7 @@ class TestContract:
             assert again == ([*read, ('shape', None)], [*checked, *settled]), (
                 'a kept parameter, p_max, is not read again'
             )
-            assert refused == [('encode', 'gen_bus'), ('content', 'gen_bus'), ('encode', 'p_max')], (
+            assert refused == [('encode', 'generator'), ('content', 'generator'), ('encode', 'p_max')], (
                 'the rows up to the refused content check, none for it or after it, and none for the kept load'
             )
 
@@ -284,9 +290,11 @@ class TestContract:
             [
                 pytest.param(_sources, '_read_paths_at_once', ('tidy', 'read', None), id='reading-the-paths'),
                 pytest.param(_sources, '_labels_table', ('tidy', 'shape', 'bus'), id='a-dimension-s-labels'),
-                pytest.param(_sources, '_read_relation', ('tidy', 'shape', 'gen_bus'), id='a-relation'),
+                pytest.param(_sources, '_read_rows', ('tidy', 'shape', 'generator.bus'), id='a-mapping'),
                 pytest.param(_sources, 'checked_parameter', ('tidy', 'shape', 'load'), id='a-parameter-s-shape'),
-                pytest.param(_encoding, '_in_dimension_types', ('attach', 'encode', 'gen_bus'), id='encoding-a-table'),
+                pytest.param(
+                    _encoding, '_in_dimension_types', ('attach', 'encode', 'generator'), id='encoding-a-table'
+                ),
                 pytest.param(
                     _encoding,
                     '_refuse_unknown_or_repeated_coordinates',

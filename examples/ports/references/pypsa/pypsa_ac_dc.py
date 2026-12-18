@@ -76,7 +76,7 @@ def build(tables: dict[str, pd.DataFrame]) -> pypsa.Network:
     generators = (
         tables['generator']
         .set_index('generator')
-        .join([tables['gen_bus'].set_index('generator'), tables['gen_carrier'].set_index('generator')])
+        .join([tables['generator.bus'].set_index('generator'), tables['generator.carrier'].set_index('generator')])
     )
     p_max_pu = _wide(tables['p_max_pu'], 'generator')
     for g, row in generators.iterrows():
@@ -94,8 +94,8 @@ def build(tables: dict[str, pd.DataFrame]) -> pypsa.Network:
             p_max_pu=p_max_pu[g],
         )
 
-    bus0_of = tables['line_from'].set_index('line')['bus']
-    bus1_of = tables['line_to'].set_index('line')['bus']
+    bus0_of = tables['line.line_from'].set_index('line')['line_from']
+    bus1_of = tables['line.line_to'].set_index('line')['line_to']
     for line in tables['line']['line']:
         bus0, bus1 = bus0_of[line], bus1_of[line]
         n.add(
@@ -110,8 +110,8 @@ def build(tables: dict[str, pd.DataFrame]) -> pypsa.Network:
             capital_cost=_series(tables['line_capital_cost'], 'line')[line],
         )
 
-    bus0_of = tables['link_from'].set_index('link')['bus']
-    bus1_of = tables['link_to'].set_index('link')['bus']
+    bus0_of = tables['link.link_from'].set_index('link')['link_from']
+    bus1_of = tables['link.link_to'].set_index('link')['link_to']
     for link in tables['link']['link']:
         bus0, bus1 = bus0_of[link], bus1_of[link]
         n.add(

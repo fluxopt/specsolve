@@ -1,4 +1,4 @@
-"""``position(dim)``: a boundary named by where a row sits, along the axis or inside each group of a relation.
+"""``position(dim)``: a boundary named by where a row sits, along the axis or inside each group of a mapping.
 
 The optimum the page of ``examples/seasons.yaml`` quotes, and a snapshot in no season, are here too; each edge of a
 shift and its refusals are in ``test_shift.py``.
@@ -15,7 +15,7 @@ import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.helpers import EXAMPLES_DIR, RTOL, override, primal_by_coordinate, relation, spec_mapping
+from tests.helpers import EXAMPLES_DIR, RTOL, mapping_table, override, primal_by_coordinate, spec_mapping
 
 #: One balance row whose edge the case under test swaps in. `release` carries an
 #: upper bound because a dropped row leaves that snapshot's release in no
@@ -25,8 +25,9 @@ dimensions:
   snapshot: {dtype: int, ordered: true}
   season: {dtype: str}
 
-relations:
-  season_of: {key: snapshot, values: season, missing: absent}
+mappings:
+  snapshot:
+    season: {dim: season, missing: absent}
 
 parameters:
   inflow: {dims: [snapshot]}
@@ -101,7 +102,7 @@ def _pinned_sources() -> dict[str, pl.DataFrame]:
     snapshots = [10, 11, 20, 21, 22, 99]
     return {
         'snapshot': pl.DataFrame({'snapshot': snapshots}),
-        'period_of': relation('snapshot', 'period', snapshots[:5], [0, 0, 1, 1, 1]),
+        'snapshot.period': mapping_table('snapshot', 'period', snapshots[:5], [0, 0, 1, 1, 1]),
         'period': pl.DataFrame({'period': [0, 1]}),
         'price': pl.DataFrame({'snapshot': snapshots, 'value': [1.0] * 6}),
     }
@@ -112,7 +113,7 @@ def _seasons_sources() -> dict[str, pl.DataFrame]:
     snapshots = [1, 2, 3, 4, 5, 6, 7]
     return {
         'snapshot': pl.DataFrame({'snapshot': snapshots}),
-        'season_of': relation('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3),
+        'snapshot.season': mapping_table('snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3),
         'season': pl.DataFrame({'season': ['winter', 'summer']}),
         'inflow': pl.DataFrame({'snapshot': snapshots, 'value': [0.0, 10.0, 0.0, 0.0, 0.0, 6.0, 0.0]}),
         'price': pl.DataFrame({'snapshot': snapshots, 'value': [1.0, 2.0, 5.0, 3.0, 4.0, 1.0, 2.0]}),
@@ -205,7 +206,7 @@ class TestContract:
             """Bare, the vacated position is each season's first and takes its row with it, so two rows drop."""
             from tests.differential import differential
 
-            spec = _partitioned('within=season_of[season]')
+            spec = _partitioned('within=snapshot[season]')
             with differential(spec, _seasons_sources()) as run:
                 assert run.result.is_ok, 'both lanes reach the same answer with two rows missing from it'
             with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
@@ -216,7 +217,7 @@ class TestContract:
             """`edge=0` per group: the row survives and its first snapshot starts empty."""
             from tests.differential import differential
 
-            spec = _partitioned('edge=0, within=season_of[season]')
+            spec = _partitioned('edge=0, within=snapshot[season]')
             with differential(spec, _seasons_sources()) as run:
                 held = primal_by_coordinate(run.result, 'soc', 'snapshot')
             with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
@@ -236,26 +237,26 @@ class TestContract:
                 held = primal_by_coordinate(run.result, 'soc', 'snapshot')
             assert held[1] == pytest.approx(6.0), "winter's first snapshot opens on what summer left"
 
-            with differential(_partitioned("edge='wrap', within=season_of[season]"), _seasons_sources()) as run:
+            with differential(_partitioned("edge='wrap', within=snapshot[season]"), _seasons_sources()) as run:
                 assert run.oracle == pytest.approx(74.0, rel=RTOL), 'each season closed on itself, and 6 poorer for it'
 
     class TestTheBoundaryOfEachGroup:
         @pytest.mark.parametrize(
             ('edge', 'omissions'),
             [
-                pytest.param("edge='wrap', within=season_of[season]", 2, id='wrap'),
-                pytest.param('edge=0, within=season_of[season]', 2, id='zero'),
-                pytest.param('within=season_of[season]', 4, id='bare'),
+                pytest.param("edge='wrap', within=snapshot[season]", 2, id='wrap'),
+                pytest.param('edge=0, within=snapshot[season]', 2, id='zero'),
+                pytest.param('within=snapshot[season]', 4, id='bare'),
             ],
         )
         def test_coordinates_in_no_group_translate_from_nothing(self, edge, omissions):
-            """Two snapshots the relation sends nowhere are in no group and reach nothing under any edge (#1061)."""
+            """Two snapshots the mapping sends nowhere are in no group and reach nothing under any edge (#1061)."""
             from tests.differential import differential
 
             sources = _seasons_sources()
             snapshots = [1, 2, 3, 4, 5, 6, 7, 98, 99]
             sources['snapshot'] = pl.DataFrame({'snapshot': snapshots})
-            sources['season_of'] = relation(
+            sources['snapshot.season'] = mapping_table(
                 'snapshot', 'season', snapshots, ['winter'] * 4 + ['summer'] * 3 + [None, None]
             )
             for name in ('inflow', 'price'):
@@ -276,7 +277,7 @@ class TestContract:
             ('where', 'soc'),
             [
                 pytest.param(
-                    'position(snapshot, within=period_of[period]) == 0',
+                    'position(snapshot, within=snapshot[period]) == 0',
                     {10: 5.0, 11: 0.0, 20: 5.0, 21: 0.0, 22: 0.0, 99: 0.0},
                     id='grouped',
                 ),
@@ -300,12 +301,12 @@ class TestContract:
             ('where', 'soc'),
             [
                 pytest.param(
-                    'position(snapshot, within=period_of[period]) < 1',
+                    'position(snapshot, within=snapshot[period]) < 1',
                     {10: 5.0, 11: 0.0, 20: 5.0, 21: 0.0, 22: 0.0, 99: 0.0},
                     id='before',
                 ),
                 pytest.param(
-                    'position(snapshot, within=period_of[period]) >= 1',
+                    'position(snapshot, within=snapshot[period]) >= 1',
                     {10: 0.0, 11: 5.0, 20: 0.0, 21: 5.0, 22: 5.0, 99: 0.0},
                     id='at-or-after',
                 ),
@@ -323,13 +324,17 @@ class TestContract:
         @pytest.mark.parametrize(
             ('within', 'says'),
             [
-                pytest.param('price', 'position(within=price[...]) does not name a relation', id='by-a-parameter'),
-                pytest.param('period', "'period' is a dimension, not a relation", id='by-a-dimension'),
-                pytest.param('nowhere', 'position(within=nowhere[...]) does not name a relation', id='by-nothing'),
+                pytest.param('price', 'position(within=price[...]) does not name a dimension', id='by-a-parameter'),
+                pytest.param(
+                    'period',
+                    "'period' is a dimension with no members and no mappings",
+                    id='by-a-dimension-with-no-table',
+                ),
+                pytest.param('nowhere', 'position(within=nowhere[...]) does not name a dimension', id='by-nothing'),
             ],
         )
-        def test_by_takes_a_relation(self, within, says):
-            """within= names a relation and its columns, as by= does in sum and at, or it is nothing."""
+        def test_within_takes_a_table(self, within, says):
+            """within= names a dimension with a table and its columns, as by= does in sum and at, or it is nothing."""
             with pytest.raises(sps.errors.LanguageError, match=re.escape(says)):
                 sps.check(_pinned(f'position(snapshot, within={within}[period]) == 0'))
 
@@ -337,13 +342,13 @@ class TestContract:
             """With periods of different lengths no single position is the last of both, and -1 per group is."""
             from tests.differential import differential
 
-            with differential(_pinned('position(snapshot, within=period_of[period]) == -1'), _pinned_sources()) as run:
+            with differential(_pinned('position(snapshot, within=snapshot[period]) == -1'), _pinned_sources()) as run:
                 assert primal_by_coordinate(run.result, 'soc', 'snapshot') == pytest.approx(
                     {10: 0.0, 11: 5.0, 20: 0.0, 21: 0.0, 22: 5.0, 99: 0.0}, rel=1e-9, abs=1e-9
                 ), 'soc is pinned to 5 at the last snapshot of each period'
 
         @pytest.mark.parametrize(
-            'where', [pytest.param('position(snapshot, within=period_of[period]) >= 0', id='everything')]
+            'where', [pytest.param('position(snapshot, within=snapshot[period]) >= 0', id='everything')]
         )
         def test_a_coordinate_in_no_group_has_no_boundary(self, where):
             """Snapshot 99 maps nowhere, so a condition every grouped position meets still places no row on it."""
@@ -377,7 +382,7 @@ class TestRefusals:
             """Position 2 exists in the three-snapshot period and not in the two-snapshot one, which would go unseeded."""
             from tests.oracle import specsolve_linopy
 
-            spec = _pinned('position(snapshot, within=period_of[period]) == 2')
+            spec = _pinned('position(snapshot, within=snapshot[period]) == 2')
             for build in (sps.build, specsolve_linopy.build):
                 with pytest.raises(DataError, match='1 of them are shorter than that'):
                     build(spec, _pinned_sources())
@@ -385,30 +390,30 @@ class TestRefusals:
         def test_a_group_shorter_than_the_position_is_an_error_at_bind(self):
             """Position 2 exists in the three-snapshot period and not in the two-snapshot one, which would go unseeded."""
             with pytest.raises(DataError, match='1 of them are shorter than that'):
-                sps.solve(_pinned('position(snapshot, within=period_of[period]) == 2'), _pinned_sources()).close()
+                sps.solve(_pinned('position(snapshot, within=snapshot[period]) == 2'), _pinned_sources()).close()
 
-        def test_a_relation_over_another_dimension_carries_no_position(self):
-            """A relation over another dimension names groups no row of this one is in, so there is no position within one."""
+        def test_a_mapping_of_another_dimension_carries_no_position(self):
+            """A mapping of another dimension names groups no row of this one is in, so there is no position within one."""
             spec = _pinned(
-                'position(snapshot, within=plant_period[period]) == 0',
+                'position(snapshot, within=plant[period]) == 0',
                 **{
                     'dimensions.plant': {'dtype': 'str'},
-                    'relations.plant_period': {'key': 'plant', 'values': 'period'},
+                    'mappings.plant.period': {'dim': 'period'},
                 },
             )
-            with pytest.raises(sps.errors.LanguageError, match="'plant_period' has no key column over 'snapshot'"):
+            with pytest.raises(sps.errors.LanguageError, match="'plant' has no key column over 'snapshot'"):
                 sps.check(spec)
 
-        def test_a_relation_over_another_dimension_cannot_partition_a_translation(self):
+        def test_a_mapping_of_another_dimension_cannot_partition_a_translation(self):
             """within= groups the axis being stepped along, or no coordinate has a neighbour in a group."""
             spec = override(
-                spec_mapping(_partitioned("edge='wrap', within=plant_season[season]")),
+                spec_mapping(_partitioned("edge='wrap', within=plant[season]")),
                 **{
                     'dimensions.plant': {'dtype': 'str'},
-                    'relations.plant_season': {'key': 'plant', 'values': 'season'},
+                    'mappings.plant.season': {'dim': 'season'},
                 },
             )
-            with pytest.raises(sps.errors.SpecsolveError, match="'plant_season' has no key column over 'snapshot'"):
+            with pytest.raises(sps.errors.SpecsolveError, match="'plant' has no key column over 'snapshot'"):
                 sps.check(spec)
 
 
@@ -418,36 +423,32 @@ class TestEdgeCases:
             ('where', 'patch', 'sources', 'soc'),
             [
                 pytest.param(
-                    'position(snapshot, within=period_of[period]) > 0'
-                    ' AND position(snapshot, within=period_of[period]) != -1',
+                    'position(snapshot, within=snapshot[period]) > 0'
+                    ' AND position(snapshot, within=snapshot[period]) != -1',
                     {},
                     {},
                     {10: 0.0, 11: 0.0, 20: 0.0, 21: 5.0, 22: 0.0, 99: 0.0},
-                    id='by-one-column',
+                    id='by-one-mapping',
                 ),
                 pytest.param(
-                    'position(snapshot, within=calendar[period]) == 0 OR position(snapshot, within=calendar[season]) == 0',
+                    'position(snapshot, within=snapshot[period]) == 0 OR position(snapshot, within=snapshot[season]) == 0',
                     {
                         'dimensions.season': {'dtype': 'str'},
-                        'relations.calendar': {'key': 'snapshot', 'values': ['period', 'season'], 'missing': 'absent'},
+                        'mappings.snapshot.season': {'dim': 'season', 'missing': 'absent'},
                     },
                     {
-                        'calendar': pl.DataFrame(
-                            {
-                                'snapshot': [10, 11, 20, 21, 22],
-                                'period': [0, 0, 1, 1, 1],
-                                'season': ['w', 'w', 'w', 's', 's'],
-                            }
+                        'snapshot.season': pl.DataFrame(
+                            {'snapshot': [10, 11, 20, 21, 22], 'season': ['w', 'w', 'w', 's', 's']}
                         ),
                         'season': pl.DataFrame({'season': ['w', 's']}),
                     },
                     {10: 5.0, 11: 0.0, 20: 5.0, 21: 5.0, 22: 0.0, 99: 0.0},
-                    id='by-two-columns-of-one-relation',
+                    id='by-two-mappings-of-one-dimension',
                 ),
             ],
         )
         def test_two_positions_in_one_condition_are_two_boundaries(self, where, patch, sources, soc):
-            """Each comparison reads its own position and groups by its own column, so a group's interior is the one snapshot after its first and before its last, and 21 starts season s while it sits inside period 1 (#2368)."""
+            """Each comparison reads its own position and groups by its own mapping, so a group's interior is the one snapshot after its first and before its last, and 21 starts season s while it sits inside period 1 (#2368)."""
             from tests.differential import differential
 
             with differential(_pinned(where, **patch), _pinned_sources() | sources) as run:

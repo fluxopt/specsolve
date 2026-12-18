@@ -1,6 +1,6 @@
 """The linopy lane refuses what the relational lane refuses, in the same words, and builds the same model.
 
-Degree 1 lives in ``mathspec.degree`` and both lanes ask it. A relation shape both lanes build is in
+Degree 1 lives in ``mathspec.degree`` and both lanes ask it. A table shape both lanes build is in
 ``test_conditioned_relations.py``.
 """
 
@@ -23,6 +23,7 @@ from tests.models import (
     DISPATCH_P_MAX,
     DISPATCH_SPEC,
     RESOLUTION_PARITY_ACCEPTED,
+    RESOLUTION_PARITY_SPEC,
     SCALAR_ROW,
     dispatch_spec_inputs,
     dispatch_spec_path,
@@ -31,26 +32,27 @@ from tests.oracle import loader, pd, specsolve_linopy
 
 #: Conditions this sweep cannot host, with the test that checks each instead. A
 #: bare variable name is a self-reference in ``p``'s own where and spans a dimension
-#: ``balance`` does not (#469); dispatch declares no relation.
+#: ``balance`` does not (#469); dispatch declares no mapping.
 COVERED_ELSEWHERE = {
     'VariableDefined': 'tests/test_absence.py::test_a_bare_variable_name_in_a_where_asks_whether_it_exists',
-    'RelationComparison': 'tests/test_label_coords.py::test_a_where_reads_a_relation',
-    'RelationPairComparison': 'tests/test_label_coords.py::test_a_relation_where_agrees_with_the_oracle',
-    'RelationDefined': 'tests/test_label_coords.py::test_a_where_reads_a_relation',
-    'JoinedCondition': 'tests/test_label_coords.py::test_a_relation_where_agrees_with_the_oracle',
+    'DimensionTableComparison': 'tests/test_label_coords.py::test_a_where_reads_a_mapping',
+    'DimensionTablePairComparison': 'tests/test_label_coords.py::test_a_mapping_where_agrees_with_the_oracle',
+    'DimensionTableDefined': 'tests/test_label_coords.py::test_a_where_reads_a_mapping',
+    'JoinedCondition': 'tests/test_label_coords.py::test_a_mapping_where_agrees_with_the_oracle',
     'ConditionReference': 'tests/internals/engine/test_engine.py::TestEdgeCases::TestBothLanesResolveAConditionAlike',
 }
 
 
-def _shaped(relations: dict, expression: str, dims: list[str]) -> dict:
-    """A model whose one constraint joins through *relations*, both ends named where the entry leaves a choice."""
-    declared = {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}, 'period': {'dtype': 'int', 'ordered': True}}
-    sides = [side for r in relations.values() for side in (r['key'], r.get('values', []))]
-    over = [d for s in sides for d in (s.values() if isinstance(s, dict) else [s] if isinstance(s, str) else s)]
-    used = {'generator', 'period', *dims, *over}
+def _shaped(dimensions: dict, mappings: dict, expression: str, dims: list[str]) -> dict:
+    """A model whose one constraint joins through *mappings*, with *dimensions* declared beside the three it reads."""
     return {
-        'dimensions': {name: dtype for name, dtype in declared.items() if name in used},
-        'relations': relations,
+        'dimensions': {
+            'generator': {'dtype': 'str'},
+            'bus': {'dtype': 'str'},
+            'period': {'dtype': 'int', 'ordered': True},
+        }
+        | dimensions,
+        'mappings': mappings,
         'parameters': {'load': {'dims': dims}},
         'variables': {'p': {'dims': ['generator', 'period'], 'bounds': {'lower': 0, 'upper': 10}}},
         'constraints': {'bal': {'dims': dims, 'expression': expression}},
@@ -248,22 +250,23 @@ class TestRefusals:
 
     class TestWhatTheLinopyLaneRefuses:
         @pytest.mark.parametrize(
-            ('relations', 'expression', 'dims', 'match'),
+            ('dimensions', 'mappings', 'expression', 'dims', 'match'),
             [
                 pytest.param(
-                    {'season_of': {'key': ['generator', 'period'], 'values': 'bus'}},
-                    'shift(p, along=period, offset=1, edge=0, within=season_of[bus]) >= load',
+                    {'gen_period': {'over': ['generator', 'period'], 'missing': 'refused'}},
+                    {'gen_period': {'bus': {'dim': 'bus'}}},
+                    'shift(p, along=period, offset=1, edge=0, within=gen_period[bus]) >= load',
                     ['generator', 'period'],
-                    r"a partition by 'season_of' groups by a map keyed by \['generator', 'period'\]",
+                    r"a partition by 'gen_period' groups by a map keyed by \['generator', 'period'\]",
                     id='a-partition-by-a-conditioned-map',
                 ),
             ],
         )
         def test_the_linopy_lane_refuses_a_shape_it_does_not_build_and_names_the_lane_that_does(
-            self, relations: dict, expression: str, dims: list[str], match: str
+            self, dimensions: dict, mappings: dict, expression: str, dims: list[str], match: str
         ) -> None:
             """An `OracleCannotBuildError` as the linopy lane starts, before any data is read, names the relational lane."""
-            spec = _shaped(relations, expression, dims)
+            spec = _shaped(dimensions, mappings, expression, dims)
             sps.check(spec)
             with pytest.raises(loader.OracleCannotBuildError, match=match) as caught:
                 specsolve_linopy.build(spec, {})
@@ -307,7 +310,11 @@ class TestEdgeCases:
                         walk(child)
 
             for where in RESOLUTION_PARITY_ACCEPTED:
-                mask = to_spec(override(DISPATCH_SPEC, **{'variables.p.where': where})).program.variables['p'].where
+                mask = (
+                    to_spec(override(DISPATCH_SPEC, **RESOLUTION_PARITY_SPEC, **{'variables.p.where': where}))
+                    .program.variables['p']
+                    .where
+                )
                 walk(None if mask is None else mask.root)
             covered |= {t for t in expected if t.__name__ in COVERED_ELSEWHERE}
 

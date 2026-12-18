@@ -14,19 +14,24 @@ import specsolve as sps
 
 PAGE = Path(__file__).resolve().parent.parent / 'docs' / 'howto' / 'warehouse.md'
 
-#: One relation of each kind: keyed by one dimension (``sited``), by a pair (``zone_of``), bare (``connection``),
-#: and two roles over one dimension (``ends``). ``reach`` sums through the bare one, so a generator connected to
-#: two buses counts at both.
+#: mathspec advises a dimension with members that only an output expression reads as never used.
+pytestmark = pytest.mark.filterwarnings("ignore:dimension 'connection' is never used")
+
+#: One table of each kind: a mapping of one dimension (``generator[bus]``), a mapping of a dimension with members
+#: (``gen_t[zone]``), a dimension with members (``connection``), and two mappings into one dimension
+#: (``line[bus0]``, ``line[bus1]``). ``reach`` sums through ``connection``, so a generator connected to two buses
+#: counts at both.
 SPEC = {
     'dimensions': {
         't': {'dtype': 'int', 'ordered': True},
         'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}, 'line': {'dtype': 'str'}, 'zone': {'dtype': 'str'},
+        'gen_t': {'over': ['generator', 't'], 'missing': 'absent'},
+        'connection': {'over': ['generator', 'bus'], 'missing': 'absent'},
     },
-    'relations': {
-        'sited': {'key': 'generator', 'values': 'bus'},
-        'zone_of': {'key': ['generator', 't'], 'values': 'zone'},
-        'connection': {'key': ['generator', 'bus'], 'missing': 'absent'},
-        'ends': {'key': 'line', 'values': {'bus0': 'bus', 'bus1': 'bus'}},
+    'mappings': {
+        'generator': {'bus': {'dim': 'bus'}},
+        'gen_t': {'zone': {'dim': 'zone'}},
+        'line': {'bus0': {'dim': 'bus'}, 'bus1': {'dim': 'bus'}},
     },
     'parameters': {
         'p_max': {'dims': ['generator']}, 'cost': {'dims': ['generator']},
@@ -39,10 +44,10 @@ SPEC = {
     'constraints': {
         'balance': {
             'dims': ['t', 'bus'],
-            'expression': 'sum(p, over=generator, by=sited[bus])'
-            ' + sum(f, over=line, by=ends[bus1]) - sum(f, over=line, by=ends[bus0]) == load',
+            'expression': 'sum(p, over=generator, by=generator[bus])'
+            ' + sum(f, over=line, by=line[bus1]) - sum(f, over=line, by=line[bus0]) == load',
         },
-        'zonal': {'dims': ['t', 'zone'], 'expression': 'sum(p, over=generator, by=zone_of[zone]) <= zone_cap'},
+        'zonal': {'dims': ['t', 'zone'], 'expression': 'sum(p, over=generator, by=gen_t[zone]) <= zone_cap'},
     },
     'expressions': {'reach': {'dims': ['t', 'bus'], 'expression': 'sum(p, over=generator, by=connection[bus])'}},
     'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
@@ -56,13 +61,20 @@ def _sources(periods=4, scale=1.0, **columns):
     """``SPEC``'s data over *periods* steps, load times *scale*; ``wind`` connects to two buses, ``coal`` moves zone."""
     steps = range(periods)
     load = {'t': [s for s in steps for _ in BUSES], 'bus': BUSES * periods}
-    zone_of = {'generator': GENERATORS * periods, 't': [s for s in steps for _ in GENERATORS]}
+    gen_t = pl.DataFrame(
+        {
+            'generator': GENERATORS * periods,
+            't': [s for s in steps for _ in GENERATORS],
+            'zone': [z for s in steps for z in ('z1', 'z2', 'z1' if s % 2 else 'z2')],
+        }
+    )
     return {
         't': list(steps), 'generator': GENERATORS, 'bus': BUSES, 'line': ['l1'], 'zone': ['z1', 'z2'],
-        'sited': pl.DataFrame({'generator': GENERATORS, 'bus': ['north', 'south', 'south']}),
-        'zone_of': pl.DataFrame({**zone_of, 'zone': [z for s in steps for z in ('z1', 'z2', 'z1' if s % 2 else 'z2')]}),
+        'generator.bus': pl.DataFrame({'generator': GENERATORS, 'bus': ['north', 'south', 'south']}),
+        'gen_t': gen_t.select('generator', 't'), 'gen_t.zone': gen_t,
         'connection': pl.DataFrame({'generator': ['wind', 'wind', 'gas', 'coal'], 'bus': BUSES * 2}),
-        'ends': pl.DataFrame({'line': ['l1'], 'bus0': ['north'], 'bus1': ['south']}),
+        'line.bus0': pl.DataFrame({'line': ['l1'], 'bus0': ['north']}),
+        'line.bus1': pl.DataFrame({'line': ['l1'], 'bus1': ['south']}),
         'p_max': pl.DataFrame({'generator': GENERATORS, 'value': [15.0, 40.0, 40.0]}),
         'cost': pl.DataFrame({'generator': GENERATORS, 'value': [0.0, 50.0, 30.0]}),
         'load': pl.DataFrame({**load, 'value': [scale * (10.0 + s) for s in steps for _ in BUSES], **columns}),
@@ -150,9 +162,9 @@ STRICT = {
     ),
     'sources/generator.parquet': {'generator': pl.String, 'specsolve_run': pl.String},
     'sources/p_max.parquet': {'generator': pl.String, 'value': pl.Float64, 'specsolve_run': pl.String},
-    'sources/sited.parquet': {'generator': pl.String, 'bus': pl.String, 'specsolve_run': pl.String},
+    'sources/generator.bus.parquet': {'generator': pl.String, 'bus': pl.String, 'specsolve_run': pl.String},
     'sources/connection.parquet': {'generator': pl.String, 'bus': pl.String, 'specsolve_run': pl.String},
-    'sources/ends.parquet': {'line': pl.String, 'bus0': pl.String, 'bus1': pl.String, 'specsolve_run': pl.String},
+    'sources/line.bus0.parquet': {'line': pl.String, 'bus0': pl.String, 'specsolve_run': pl.String},
 }  # fmt: skip
 
 
@@ -247,9 +259,9 @@ class TestContract:
                 ('scenarios', ['high', 'low']),
             ], 'a sweep has one record row per slice, named in slice as text'
 
-        def test_a_relation_keyed_by_one_dimension_joins_on_run_and_its_key(self, runs: Path) -> None:
-            """Output per bus, through ``sited``, balances the load less what the line moves."""
-            sited = _stacked(runs, 'sources/sited.parquet')
+        def test_a_mapping_joins_on_run_and_its_subject(self, runs: Path) -> None:
+            """Output per bus, through ``generator.bus``, balances the load less what the line moves."""
+            sited = _stacked(runs, 'sources/generator.bus.parquet')
             p = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'p.parquet')
             per_bus = p.join(sited, on=['specsolve_run', 'generator']).group_by('t', 'bus').agg(pl.col('value').sum())
             flow = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'f.parquet')
@@ -260,10 +272,10 @@ class TestContract:
                 .with_columns(moved=pl.when(pl.col('bus') == 'north').then(-pl.col('flow')).otherwise(pl.col('flow')))
             )
             assert (balance['value_made'] + balance['moved'] - balance['value']).abs().max() < 1e-9, (
-                'the join through sited reproduces the balance the model met, to solver precision'
+                'the join through generator.bus reproduces the balance the model met, to solver precision'
             )
 
-        def test_a_total_through_a_bare_relation_counts_a_member_once_per_row_it_is_related_to(
+        def test_a_total_through_a_dimension_with_members_counts_a_member_once_per_tuple_it_is_in(
             self, runs: Path
         ) -> None:
             """``reach`` gives each bus every connected generator's output, so its total counts ``wind`` twice."""

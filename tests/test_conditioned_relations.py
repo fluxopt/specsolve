@@ -1,4 +1,4 @@
-"""A map keyed by several columns: read under a condition its row carries, on both lanes, and what its data must hold."""
+"""A mapping of a dimension with two members: read under a condition its row carries, on both lanes, and what its data must hold."""
 
 from __future__ import annotations
 
@@ -16,8 +16,9 @@ dimensions:
   generator: {dtype: str}
   period: {dtype: int, ordered: true}
   zone: {dtype: str}
-relations:
-  zone_of: {key: [generator, period], values: zone, missing: absent}
+  zone_of: {over: [generator, period], missing: absent}
+mappings:
+  zone_of: {zone: {dim: zone}}
 parameters:
   cost: {dims: [generator]}
   zone_cap: {dims: [period, zone]}
@@ -36,14 +37,15 @@ dimensions:
   generator: {dtype: str}
   period: {dtype: int, ordered: true}
   season: {dtype: str}
-relations:
-  season_of: {key: [generator, period], values: season, missing: absent}
+  gen_period: {over: [generator, period], missing: absent}
+mappings:
+  gen_period: {season: {dim: season, missing: absent}}
 variables:
   p: {dims: [generator, period], bounds: {lower: 0, upper: 5}}
 constraints:
   rule:
     dims: [generator, period]
-    expression: p <= shift(p, along=period, offset=1, edge=0, within=season_of[season]) + 1
+    expression: p <= shift(p, along=period, offset=1, edge=0, within=gen_period[season]) + 1
 objective: {sense: maximize, expression: sum(p)}
 """)
 
@@ -52,13 +54,19 @@ def _zone_of(generator: list[str], period: list[int], zone: list[str]) -> pl.Dat
     return pl.DataFrame({'generator': generator, 'period': period, 'zone': zone})
 
 
-def _zonal_sources(**replaced) -> dict:
-    """``ZONAL``'s data: g1 in zone n in period 1 and both in zone s otherwise, with *replaced* in its place."""
+def _zonal_sources(zone_of: pl.DataFrame | None = None, **replaced) -> dict:
+    """``ZONAL``'s data: g1 in zone n in period 1 and both in zone s otherwise, with *replaced* in its place.
+
+    *zone_of* is both the pairs of ``zone_of`` and the table of its mapping ``zone``.
+    """
+    if zone_of is None:
+        zone_of = _zone_of(['g1', 'g1', 'g2', 'g2'], [1, 2, 1, 2], ['n', 's', 's', 's'])
     return {
         'generator': ['g1', 'g2'],
         'period': [1, 2],
         'zone': ['n', 's'],
-        'zone_of': _zone_of(['g1', 'g1', 'g2', 'g2'], [1, 2, 1, 2], ['n', 's', 's', 's']),
+        'zone_of': zone_of,
+        'zone_of.zone': zone_of,
         'cost': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [1.0, 2.0]}),
         'zone_cap': pl.DataFrame(
             {'period': [1, 1, 2, 2], 'zone': ['n', 's', 'n', 's'], 'value': [4.0, 10.0, 10.0, 6.0]}
@@ -69,17 +77,19 @@ def _zonal_sources(**replaced) -> dict:
 
 def _seasonal_sources() -> dict:
     """g1 in summer for periods 1 and 2 and winter after; g2 in summer for period 1 alone."""
+    season_of = pl.DataFrame(
+        {
+            'generator': ['g1'] * 4 + ['g2'] * 4,
+            'period': [1, 2, 3, 4] * 2,
+            'season': ['summer', 'summer', 'winter', 'winter', 'summer', 'winter', 'winter', 'winter'],
+        }
+    )
     return {
         'generator': ['g1', 'g2'],
         'period': [1, 2, 3, 4],
         'season': ['summer', 'winter'],
-        'season_of': pl.DataFrame(
-            {
-                'generator': ['g1'] * 4 + ['g2'] * 4,
-                'period': [1, 2, 3, 4] * 2,
-                'season': ['summer', 'summer', 'winter', 'winter', 'summer', 'winter', 'winter', 'winter'],
-            }
-        ),
+        'gen_period': season_of.select('generator', 'period'),
+        'gen_period.season': season_of,
     }
 
 
@@ -132,19 +142,20 @@ class TestContract:
                 ), 'g1 runs to its zone n cap in period 1 and serves period 2 alone'
 
         def test_a_pair_supplied_twice_is_refused(self):
-            """The key is the pair, so a second row for one pair is what single-valued refuses."""
+            """A pair is one label of zone_of, so a second row for one pair lists a label twice."""
             zone_of = _zone_of(['g1', 'g1', 'g2', 'g2', 'g1'], [1, 2, 1, 2, 1], ['n', 's', 's', 's', 'n'])
             with pytest.raises(
-                sps.errors.DataError, match=re.escape('maps 1 key(s) more than once: generator=g1, period=1')
+                sps.errors.DataError,
+                match=re.escape("dimension 'zone_of' holds 1 tuple(s) more than once: generator=g1, period=1"),
             ):
                 sps.solve(ZONAL, _zonal_sources(zone_of=zone_of))
 
         def test_a_conditioned_map_short_of_a_key_column_is_refused(self):
-            """Every declared column arrives, and the message names the ones it wants."""
+            """Every member arrives as a column, and the message names the ones it wants."""
             zone_of = pl.DataFrame({'generator': ['g1', 'g1', 'g2', 'g2'], 'zone': ['n', 's', 's', 's']})
             with pytest.raises(
                 sps.errors.DataError,
-                match=re.escape("must carry a column per column it declares, ['generator', 'period', 'zone']"),
+                match=re.escape("dimension 'zone_of' must carry the columns ['generator', 'period']"),
             ):
                 sps.solve(ZONAL, _zonal_sources(zone_of=zone_of))
 
@@ -170,7 +181,7 @@ class TestContract:
                 pytest.param(
                     {
                         'constraints.rule.expression': (
-                            'sum_back(p, along=period, window=2, within=season_of[season]) <= 3'
+                            'sum_back(p, along=period, window=2, within=gen_period[season]) <= 3'
                         )
                     },
                     15.0,
@@ -181,7 +192,7 @@ class TestContract:
                     {
                         'constraints.rule': {
                             'dims': ['generator', 'period'],
-                            'where': 'position(period, within=season_of[season]) == 0',
+                            'where': 'position(period, within=gen_period[season]) == 0',
                             'expression': 'p <= 0',
                         }
                     },
@@ -221,7 +232,7 @@ class TestRefusals:
             zone_of = _zone_of(['g1', 'g1', 'g2', 'g2'], [9, 2, 1, 2], ['n', 's', 's', 's'])
             with pytest.raises(
                 sps.errors.DataError,
-                match="relation 'zone_of' has value\\(s\\) in 'period' that are not 'period' labels: 9",
+                match="dimension 'zone_of' has value\\(s\\) in 'period' that are not 'period' labels: 9",
             ):
                 sps.solve(ZONAL, _zonal_sources(zone_of=zone_of))
 
@@ -229,10 +240,10 @@ class TestRefusals:
 class TestEdgeCases:
     class TestAMapKeyedByAPairIsReadAtThePair:
         def test_a_where_reads_a_conditioned_map_at_both_key_dimensions(self):
-            """zone_of == 'n' selects the pairs and not the generators, and only (g1, 1) sits in zone n."""
+            """zone_of[zone] == 'n' selects the pairs and not the generators, and only (g1, 1) sits in zone n."""
             from tests.differential import differential
 
-            spec = override(ZONAL, **{'variables.p.where': "zone_of == 'n'"})
+            spec = override(ZONAL, **{'variables.p.where': "zone_of[zone] == 'n'"})
             sources = _zonal_sources(demand=pl.DataFrame({'period': [1, 2], 'value': [4.0, 0.0]}))
             with differential(spec, sources, lp=True) as run:
                 assert run.result.objective == pytest.approx(4.0, rel=1e-9, abs=1e-9), (

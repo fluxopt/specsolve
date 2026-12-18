@@ -991,7 +991,7 @@ def test_the_model_table_has_a_column_per_published_model() -> None:
         ),
     ],
 )
-def test_a_model_names_the_sums_it_groups_through_a_relation(case: str, printed: str) -> None:
+def test_a_model_names_the_sums_it_groups_through_a_mapping(case: str, printed: str) -> None:
     assert report.grouped_sums(CASES[case].spec) == printed, f'{case} groups {printed!r}, once each, in spec order'
 
 
@@ -2423,8 +2423,8 @@ def test_a_pypsa_model_is_a_cell_only_where_a_run_asks_for_it() -> None:
 @pytest.mark.parametrize(
     ('name', 'tables'),
     [
-        pytest.param('carbon_management', 369, id='as PyPSA hands it over'),
-        pytest.param('carbon_management_unified', 35, id='every component under one dimension'),
+        pytest.param('carbon_management', 373, id='as PyPSA hands it over'),
+        pytest.param('carbon_management_unified', 36, id='every component under one dimension'),
     ],
 )
 def test_the_captured_carbon_management_reads_as_its_spec_declares(name: str, tables: int) -> None:

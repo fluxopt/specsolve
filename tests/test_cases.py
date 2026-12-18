@@ -50,8 +50,8 @@ OUTAGE_FLOW = spec_mapping("""
 dimensions:
   line: {dtype: str}
   outage: {dtype: str}
-relations:
-  outage_line: {key: outage, values: line}
+mappings:
+  outage: {line: {dim: line}}
 parameters:
   active: {dims: [line], dtype: bool, missing: false}
   share: {dims: [line, outage], missing: 0}
@@ -63,7 +63,7 @@ expressions:
     dims: [line]
     cases: {standing: {when: active, expression: s}}
     otherwise: 0
-  outage_s: {dims: [outage], expression: 'at(monitored, by=outage_line[line])'}
+  outage_s: {dims: [outage], expression: 'at(monitored, by=outage[line])'}
 constraints:
   after: {dims: [line, outage], expression: monitored + share * outage_s <= cap}
 objective: {sense: maximize, expression: 'sum(s, over=line)'}
@@ -430,7 +430,7 @@ class TestEdgeCases:
             sources = {
                 'line': ['a', 'b'],
                 'outage': ['out_a'],
-                'outage_line': pl.DataFrame({'outage': ['out_a'], 'line': ['a']}),
+                'outage.line': pl.DataFrame({'outage': ['out_a'], 'line': ['a']}),
                 'active': pl.DataFrame({'line': ['a', 'b'], 'value': [True, True]}),
                 'share': pl.DataFrame({'line': ['a', 'b'], 'outage': ['out_a', 'out_a'], 'value': [0.0, 0.5]}),
                 'cap': pl.DataFrame({'line': ['a', 'b'], 'value': [10.0, 10.0]}),

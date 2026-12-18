@@ -14,7 +14,7 @@ import specsolve as sps
 from specsolve import _collect as collect
 from specsolve import _parquet as parquet
 from specsolve._names import InternalColumn
-from specsolve._sources import tidy_sources
+from specsolve._sources import attachable, tidy_sources
 from tests.helpers import expanded, override, spec_mapping
 from tests.models import (
     BASIS_ONLY,
@@ -371,7 +371,7 @@ class TestEdgeCases:
             spec = {
                 **DENSE_SOURCES_SPEC,
                 'dimensions': {**DENSE_SOURCES_SPEC['dimensions'], 'site': {}},
-                'relations': {'sited': {'key': 'g', 'values': 'site'}},
+                'mappings': {'g': {'site': {'dim': 'site'}}},
                 'parameters': {
                     **DENSE_SOURCES_SPEC['parameters'],
                     'cost': {'dims': ['g']},
@@ -380,7 +380,7 @@ class TestEdgeCases:
             }
             sources = dense_sources_sources(dense_sources_dense()) | {
                 'site': ['north', 'south'],
-                'sited': pl.DataFrame(
+                'g.site': pl.DataFrame(
                     {'g': DENSE_SOURCES_GENERATORS, 'site': ['north', 'south'] * (len(DENSE_SOURCES_GENERATORS) // 2)}
                 ),
                 'cost': pl.DataFrame({'g': DENSE_SOURCES_GENERATORS, 'value': 1.0}),
@@ -431,8 +431,7 @@ class TestEdgeCases:
             """A `where:` naming a values parameter declares no second name to attach, and the curve still solves."""
             program = expanded(_nominated_condition_spec(), 'piecewise').program
 
-            declared = {*program.parameters, *program.dimensions, *program.relations}
-            assert sorted(declared) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
+            assert sorted(attachable(program)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
                 "the file's own parameters and dimensions, and nothing a block invented"
             )
             assert sorted(tidy_sources(program, _ONE_DIM_CURVE)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (

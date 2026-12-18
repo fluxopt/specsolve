@@ -1,4 +1,4 @@
-"""A relation whose two columns sit over one dimension: `rep_of` maps each snapshot to the one that stands for it."""
+"""A mapping into its own subject: `snapshot[rep]` maps each snapshot to the one that stands for it."""
 
 from __future__ import annotations
 
@@ -14,14 +14,14 @@ from tests.helpers import in_coordinate_order, override, primal_by_coordinate, s
 PRICED_AT_ITS_REPRESENTATIVE = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
-relations:
-  rep_of: {key: snapshot, values: {rep: snapshot}}
+mappings:
+  snapshot: {rep: {dim: snapshot}}
 parameters:
   price: {dims: [snapshot]}
 variables:
   p: {dims: [snapshot], bounds: {lower: 0, upper: 5}}
 constraints:
-  capped: {dims: [snapshot], expression: 'p <= at(price, by=rep_of[rep])'}
+  capped: {dims: [snapshot], expression: 'p <= at(price, by=snapshot[rep])'}
 objective: {sense: maximize, expression: sum(p * price)}
 """)
 
@@ -30,7 +30,7 @@ def _sources() -> dict:
     """Snapshot 0 stands for itself and for 1, and 2 for itself, at prices 1, 2 and 3."""
     return {
         'snapshot': [0, 1, 2],
-        'rep_of': pl.DataFrame({'snapshot': [0, 1, 2], 'rep': [0, 0, 2]}),
+        'snapshot.rep': pl.DataFrame({'snapshot': [0, 1, 2], 'rep': [0, 0, 2]}),
         'price': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [1.0, 2.0, 3.0]}),
     }
 
@@ -40,7 +40,7 @@ class TestContract:
         """A self-map read through `at`, grouped by `sum`, partitioning a `shift`, and as a condition."""
 
         def test_a_pullback_through_a_self_map_reads_the_representative(self):
-            """`at(price, by=rep_of[rep])` is the price at the snapshot that stands for this one, so 1 is capped at the price of 0 (#1652)."""
+            """`at(price, by=snapshot[rep])` is the price at the snapshot that stands for this one, so 1 is capped at the price of 0 (#1652)."""
             from tests.differential import differential
 
             with differential(PRICED_AT_ITS_REPRESENTATIVE, _sources()) as run:
@@ -59,7 +59,7 @@ class TestContract:
                     'parameters.cap': {'dims': ['snapshot']},
                     'constraints.capped': {
                         'dims': ['snapshot'],
-                        'expression': 'sum(p, over=snapshot, by=rep_of[rep]) <= cap',
+                        'expression': 'sum(p, over=snapshot, by=snapshot[rep]) <= cap',
                     },
                 },
             )
@@ -78,7 +78,7 @@ class TestContract:
                 PRICED_AT_ITS_REPRESENTATIVE,
                 **{
                     'constraints.capped.expression': (
-                        'p <= shift(p, along=snapshot, offset=1, edge=0, within=rep_of[rep]) + 1'
+                        'p <= shift(p, along=snapshot, offset=1, edge=0, within=snapshot[rep]) + 1'
                     )
                 },
             )
@@ -95,7 +95,7 @@ class TestContract:
             spec = override(
                 PRICED_AT_ITS_REPRESENTATIVE,
                 **{
-                    'variables.p.where': 'rep_of == 0',
+                    'variables.p.where': 'snapshot[rep] == 0',
                     'constraints.capped': {'dims': ['snapshot'], 'expression': 'p <= price'},
                 },
             )
@@ -107,5 +107,8 @@ class TestContract:
         def test_a_self_map_supplied_twice_for_one_key_is_refused(self):
             """Both columns are over one dimension, and the key is still the one the file named."""
             twice = pl.DataFrame({'snapshot': [0, 1, 2, 0], 'rep': [0, 0, 2, 0]})
-            with pytest.raises(sps.errors.DataError, match=re.escape('maps 1 key(s) more than once: snapshot=0')):
-                sps.solve(PRICED_AT_ITS_REPRESENTATIVE, _sources() | {'rep_of': twice}).close()
+            with pytest.raises(
+                sps.errors.DataError,
+                match=re.escape("mapping 'snapshot.rep' holds 1 key(s) more than once: snapshot=0"),
+            ):
+                sps.solve(PRICED_AT_ITS_REPRESENTATIVE, _sources() | {'snapshot.rep': twice}).close()

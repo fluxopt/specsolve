@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 from mathspec import program
-from mathspec.program import assumption_message
+from mathspec.program import MissingBy, assumption_message
 
 from specsolve._attached import label_product
 from specsolve._clock import untimed
@@ -48,7 +48,7 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
     parameters, rows, given = dict(data.parameters), dict(data.parameter_rows), dict(data.given)
     filled = filled_parameters(program)
     for name, p in program.parameters.items():
-        if isinstance(p.missing, str) or p.missing is None or (p.missing == 0 and name not in filled):
+        if isinstance(p.missing, (str, MissingBy)) or p.missing is None or (p.missing == 0 and name not in filled):
             continue
         if rows[name] < data.product_size(p.dims):
             table = parameters[name].pipe(collected)

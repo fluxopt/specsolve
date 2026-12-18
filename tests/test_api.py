@@ -151,15 +151,16 @@ def _evaluated(expression):
     return read
 
 
-def _walked(relations: dict, expression: str) -> dict:
-    """A model whose one constraint joins through *relations*, with both ends named."""
+def _walked(extra: dict, mappings: dict, expression: str) -> dict:
+    """A model whose one constraint joins through *mappings*, with both ends named and *extra* dimensions declared."""
     return {
         'dimensions': {
             'generator': {'dtype': 'str'},
             'bus': {'dtype': 'str'},
             'period': {'dtype': 'int', 'ordered': True},
-        },
-        'relations': relations,
+        }
+        | extra,
+        'mappings': mappings,
         'parameters': {'load': {'dims': ['bus']}},
         'variables': {'p': {'dims': ['generator', 'period'], 'bounds': {'lower': 0, 'upper': 10}}},
         'constraints': {'bal': {'dims': ['bus', 'period'], 'expression': expression}},
@@ -503,22 +504,9 @@ class TestContract:
                     id='a-named-expression',
                 ),
                 pytest.param(
-                    {
-                        'relations': {
-                            'specsolve_next': {'key': {'here': 't'}, 'values': {'there': 't'}, 'missing': 'absent'}
-                        }
-                    },
-                    "relation 'specsolve_next'",
-                    id='a-relation',
-                ),
-                pytest.param(
-                    {
-                        'relations': {
-                            'next': {'key': {'specsolve_here': 't'}, 'values': {'there': 't'}, 'missing': 'absent'}
-                        }
-                    },
-                    "column 'specsolve_here' of relation 'next'",
-                    id='a-column-of-a-relation',
+                    {'mappings': {'t': {'specsolve_next': {'dim': 't', 'missing': 'absent'}}}},
+                    "mapping 'specsolve_next' of 't'",
+                    id='a-mapping',
                 ),
                 pytest.param(
                     {'sos': {'specsolve_pick': {'variable': 'p', 'along': 't', 'type': 1}}},
@@ -844,50 +832,60 @@ class TestEdgeCases:
                     'a curve read from a file is the curve read from a table'
                 )
 
-    class TestDeclaringARelation:
-        def test_a_relation_names_the_columns_a_row_is_keyed_by_and_the_ones_they_determine(self):
+    class TestDeclaringAMapping:
+        def test_a_mapping_is_a_column_of_its_subjects_table_keyed_by_the_subject(self):
             schema = to_spec(
                 {
                     'dimensions': {'bus': {}, 'generator': {}},
-                    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
+                    'mappings': {'generator': {'bus': {'dim': 'bus'}}},
                 }
             )
-            (declared,) = schema.program.relations_of('generator').values()
-            assert (declared.key, declared.values) == (('generator',), ('bus',)), (
-                'the entry fixes which columns identify a row and which they determine, and no direction'
+            table = schema.program.dimension_tables['generator']
+            assert (table.key, table.values) == (('generator',), ('bus',)), (
+                'the subject keys its table and the mapping is a column named after it, with no direction'
             )
 
     class TestTheShapesTheRelationalLaneBuilds:
         @pytest.mark.parametrize(
-            ('relations', 'expression'),
+            ('extra', 'mappings', 'expression', 'tables'),
             [
                 pytest.param(
-                    {'gen_bus': {'key': 'generator', 'values': 'bus'}},
-                    'sum(p, over=generator, by=gen_bus[bus]) >= load',
-                    id='a-map-keyed-by-one-column',
+                    {},
+                    {'generator': {'bus': {'dim': 'bus'}}},
+                    'sum(p, over=generator, by=generator[bus]) >= load',
+                    {'generator'},
+                    id='a-mapping-of-a-plain-dimension',
                 ),
                 pytest.param(
-                    {'gen_bus': {'key': ['generator', 'bus'], 'missing': 'absent'}},
-                    'sum(p, over=generator, by=gen_bus[bus]) >= load',
-                    id='a-bare-relation',
+                    {'connection': {'over': ['generator', 'bus'], 'missing': 'absent'}},
+                    {},
+                    'sum(p, over=generator, by=connection[bus]) >= load',
+                    {'connection'},
+                    id='a-dimension-with-members',
                 ),
                 pytest.param(
-                    {'zone_of': {'key': ['generator', 'period'], 'values': 'bus'}},
-                    'sum(p, over=generator, by=zone_of[bus]) >= load',
-                    id='a-map-keyed-by-two-columns',
+                    {'gen_period': {'over': ['generator', 'period'], 'missing': 'refused'}},
+                    {'gen_period': {'bus': {'dim': 'bus'}}},
+                    'sum(p, over=generator, by=gen_period[bus]) >= load',
+                    {'gen_period'},
+                    id='a-mapping-of-a-dimension-with-two-members',
                 ),
             ],
         )
-        def test_every_relation_shape_the_language_admits_passes_check(self, relations: dict, expression: str) -> None:
-            """The language's relation is any table joined any way, and `check` refuses none of them."""
-            program = sps.check(_walked(relations, expression))
-            assert set(program.relations) == set(relations), 'every relation the model declares, under its own name'
+        def test_every_table_shape_the_language_admits_passes_check(
+            self, extra: dict, mappings: dict, expression: str, tables: set[str]
+        ) -> None:
+            """A table is joined any way its columns allow, and `check` refuses none of them."""
+            program = sps.check(_walked(extra, mappings, expression))
+            assert set(program.dimension_tables) == tables, (
+                'one table per dimension with mappings or members, under its name'
+            )
 
     class TestTheNamesAModelMayNotTake:
         """A name that differs from another only by case, or that the build reserves, is refused at load."""
 
         @pytest.mark.parametrize(
-            'name', ['row', 'col', 'col_index', 'coeff', 'cval', 'constant', 'val', 'ord', 'label', 'position'], ids=str
+            'name', ['row', 'col', 'col_index', 'coeff', 'cval', 'constant', 'val', 'ord', 'label'], ids=str
         )
         def test_a_dimension_named_like_a_column_the_build_writes_builds(self, name: str) -> None:
             """The engine's own columns carry the ``specsolve_`` prefix, so a dimension called ``row`` is none of them."""
