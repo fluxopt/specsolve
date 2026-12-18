@@ -1,25 +1,5 @@
-"""What one generated case is checked against, and what a failure looks like.
-
-Each check is an oracle that needs no expected answer:
-
-- **load**: the language accepts the file or refuses it with a
-  ``MathSpecError``. Any other exception is a crash.
-- **round trip**: the YAML a spec writes reads back as the same spec, and the
-  canonical form is a fixed point.
-- **typeset**: every format prints an accepted spec, written out and as stated.
-- **build**: the two lanes accept the same data or refuse it with the same
-  sentence. A gap in the linopy lane (``OracleCannotBuildError``) is not a finding.
-- **read**: every expression the case names reads the same on both lanes at one
-  point (:func:`tests.differential.at_a_point`'s claim, without its asserts).
-- **solve**: for a linear case with an objective (linopy solves no feasibility problem), both lanes reach the same status and objective,
-  build the same coefficients row for row, and the written LP file re-solves to
-  that objective.
-- **shuffle**: the rows of a table carry no order, so shuffling every
-  parameter and relation table moves no read and no objective on the relational
-  lane.
-
-:func:`check` returns the findings rather than raising, so a campaign can count
-and group them.
+"""The oracles one generated case is checked against, none needing an expected answer: load, round trip, typeset,
+build, read, solve and shuffle. A gap in either lane by design is no finding.
 """
 
 from __future__ import annotations
@@ -41,6 +21,7 @@ from mathspec.errors import MathSpecError
 import specsolve as sps
 from specsolve._names import InternalColumn
 from specsolve.errors import DataError, SpecsolveError
+from tests.conftest import solve_written_file
 from tests.differential import RTOL, _hold, _table, by_coordinate
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.oracle import specsolve_linopy
@@ -59,13 +40,7 @@ ATOL = 1e-9
 
 @dataclass(frozen=True)
 class Finding:
-    """One thing a case broke.
-
-    Attributes:
-        oracle: Which check found it.
-        summary: One line, the same for every case that broke it the same way.
-        detail: What to read to reproduce it: the exception or the two values.
-    """
+    """One thing a case broke: which oracle, a one-line summary shared by every case that broke it alike, and the detail."""
 
     oracle: str
     summary: str
@@ -80,10 +55,9 @@ class Finding:
 
 @dataclass
 class Outcome:
-    """What :func:`check` concluded about one case."""
+    """What :func:`check` concluded about one case: ``rejected`` by the language, ``refused`` by both lanes, or ``checked``."""
 
     status: str
-    """``rejected`` (the language refused it), ``refused`` (both lanes refused the data), or ``checked``."""
     findings: list[Finding]
     solved: bool = False
 
@@ -126,19 +100,11 @@ def check(case: Case, *, solve: bool = True) -> Outcome:
 
 
 def _guarded(oracle: str, run: Callable[[], list[Finding]]) -> list[Finding]:
-    """*run*'s findings, or the crash it raised: one oracle that raises does not hide the others' findings.
-
-    A gap in the linopy lane is no finding here either, as everywhere else in this module.
-    """
+    """*run*'s findings, or the crash it raised, so one oracle that raises does not hide the others' findings."""
     try:
         return run()
     except Exception as e:
         return [] if _is_gap(e) else [_crash(oracle, e)]
-
-
-# ---------------------------------------------------------------------------
-# the language alone
-# ---------------------------------------------------------------------------
 
 
 def _round_trip(spec: Spec) -> list[Finding]:
@@ -176,17 +142,8 @@ def _typesets(spec: Spec) -> list[Finding]:
     return findings
 
 
-# ---------------------------------------------------------------------------
-# both lanes
-# ---------------------------------------------------------------------------
-
-
 def _both_builds(spec: Spec, sources: Mapping[str, Any]) -> tuple[tuple[Any, Any] | None, list[Finding] | None]:
-    """Build both lanes; return them, or why not.
-
-    The second element is None where nothing is to say, ``[]`` where both lanes
-    refused the data alike, and the findings otherwise.
-    """
+    """Both lanes built, or None and why not: nothing to say, ``[]`` where both refused the data alike, or findings."""
     model, theirs = _attempt(lambda: specsolve_linopy.build(spec, dict(sources)))
     relational, ours = _attempt(lambda: sps.build(spec, dict(sources)))
     if theirs is None and ours is None:
@@ -278,12 +235,7 @@ def _close(a: float, b: float) -> bool:
 
 
 def _solve(spec: Spec, sources: Mapping[str, Any]) -> tuple[list[Finding], bool]:
-    """Solve both lanes and compare what they built and reached.
-
-    The linopy lane's model is solved through HiGHS directly and with its zeros kept: under
-    ``sanitize_zeros`` and through an LP file linopy drops a row whose every
-    coefficient is zero, and the language keeps that row.
-    """
+    """Solve both lanes through HiGHS directly with zeros kept, as the language keeps a row of zeros, and compare them."""
     m = specsolve_linopy.build(spec, dict(sources))
     status, condition = m.solve(solver_name='highs', output_flag=False, io_api='direct', sanitize_zeros=False)
     oracle = float(m.objective.value) if status == 'ok' else math.nan
@@ -324,7 +276,10 @@ def _solve(spec: Spec, sources: Mapping[str, Any]) -> tuple[list[Finding], bool]
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / 'model.lp'
                 relational.write(path)
-                written = _resolve(path)
+                try:
+                    written = solve_written_file(path)
+                except AssertionError:
+                    written = None
             if written is None or not _close(written, oracle):
                 findings.append(
                     Finding(
@@ -336,25 +291,8 @@ def _solve(spec: Spec, sources: Mapping[str, Any]) -> tuple[list[Finding], bool]
     return findings, True
 
 
-def _resolve(path: Path) -> float | None:
-    import highspy
-
-    h = highspy.Highs()
-    h.setOptionValue('output_flag', False)
-    h.readModel(str(path))
-    h.run()
-    if h.getModelStatus() != highspy.HighsModelStatus.kOptimal:
-        return None
-    return h.getInfo().objective_function_value
-
-
 def _same_matrix(built: BuiltModel, m: Any) -> list[Finding]:
-    """Each constraint's rows as a sorted multiset of rows, each row its sorted coefficients up to sign.
-
-    The lanes number rows and columns apart, and may move every term of a row
-    to the other side, which negates the row and flips its sense: the objective
-    check sees a sense that is wrong, this one the coefficients.
-    """
+    """Each constraint's rows as a sorted multiset, each row its sorted coefficients up to sign, as a lane may flip a row."""
     tables = built.tables
     findings = []
     for constraint, indexed in built.constraints.items():
@@ -454,11 +392,6 @@ def _shuffled(spec: Spec, case: Case) -> list[Finding]:
                 )
             )
     return findings
-
-
-# ---------------------------------------------------------------------------
-# helpers
-# ---------------------------------------------------------------------------
 
 
 def _attempt(call: Callable[[], Any]) -> tuple[Any, BaseException | None]:

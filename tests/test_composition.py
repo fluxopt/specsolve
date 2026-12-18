@@ -31,8 +31,9 @@ SOURCES = {
 }
 
 
-class TestASpecComposedFromFragments:
-    def test_a_merged_spec_solves_to_the_cost_a_hand_computes(self):
-        """Each snapshot takes all 10 of `cheap` at 1 and 5 of `dear` at 2: 20 a snapshot, over two."""
-        result = sps.solve(mathspec.merge(FRAGMENTS), SOURCES)
-        assert result.objective == pytest.approx(40.0), 'the terms each file adds reach the balance and the cost'
+class TestContract:
+    class TestASpecComposedFromFragments:
+        def test_a_merged_spec_solves_to_the_cost_a_hand_computes(self):
+            """Each snapshot takes all 10 of `cheap` at 1 and 5 of `dear` at 2: 20 a snapshot, over two."""
+            result = sps.solve(mathspec.merge(FRAGMENTS), SOURCES)
+            assert result.objective == pytest.approx(40.0), 'the terms each file adds reach the balance and the cost'

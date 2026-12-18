@@ -1,10 +1,4 @@
-"""Shrink a failing case to the smallest one that still fails the same way.
-
-Greedy and one step at a time: drop an entry, a condition, a ``missing:``, a label
-or a row, and keep the step if the case still produces a finding with the same
-signature. The order runs from the steps that remove the most to those that
-remove the least, and the passes repeat until none applies.
-"""
+"""Shrink a failing case greedily, one step at a time, to the smallest that still fails with the same signature."""
 
 from __future__ import annotations
 
@@ -136,11 +130,7 @@ def _without_row(table: pl.DataFrame, i: int) -> pl.DataFrame:
 
 
 def _smaller(text: str) -> Iterator[str]:
-    """Every expression one step smaller than *text*: a node replaced by an operand, or a keyword dropped.
-
-    The grammar is close enough to Python's that ``ast`` parses it; a text it
-    does not parse yields nothing.
-    """
+    """Every expression one step smaller than *text*, a node replaced by an operand or a keyword dropped, as ``ast`` reads it."""
     try:
         tree = ast.parse(text, mode='eval')
     except SyntaxError:

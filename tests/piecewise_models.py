@@ -1,8 +1,4 @@
-"""The curves the piecewise tests solve.
-
-A copy of `mathspec`'s test models, since a test package is not shipped.
-Watch it for drift.
-"""
+"""The curves the piecewise tests solve, a copy of `mathspec`'s test models, since a test package is not shipped."""
 
 from __future__ import annotations
 

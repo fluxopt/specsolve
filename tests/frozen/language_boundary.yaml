@@ -1,0 +1,33 @@
+# language_boundary: the streaming subset is the language, so a construct outside it is a load error naming its context.
+dispatch:
+  spec: examples/dispatch.yaml
+  contract:
+    inside-the-language/binary-variable:
+      why: Each of these compiles with no data attached, so both lanes accept it.
+      patch: {variables.p.domain: binary, variables.p.bounds: {}}
+      check: null
+    outside-the-language/a-divisor-the-file-writes:
+      why: The refusal reaches the caller through `check`, with no data attached.
+      patch: {objective.expression: sum(cost / p)}
+      check: {raises: LanguageError, says: divisor contains variables}
+    inside-the-language/where-on-a-dimension-roadmap-5b:
+      patch: {variables.p.where: snapshot > 2}
+      check: null
+    inside-the-language/affine-product:
+      patch: {objective.expression: sum(p * cost)}
+      check: null
+    inside-the-language/degree-two-in-the-objective:
+      patch: {objective.expression: sum(p * p)}
+      check: null
+    inside-the-language/degree-two-in-a-constraint:
+      patch: {constraints.power_balance.expression: 'sum(p * p, over=generator) == load'}
+      check: null
+    outside-the-language/an-expression-the-math-reads-is-checked-where-it-is-read:
+      patch:
+        expressions: {price: dual(power_balance)}
+        objective: {sense: minimize, expression: sum(p * cost) + sum(price)}
+      check: {raises: LanguageError, says: a dual exists only after a solve}
+    an-unknown-operator-names-its-context-and-teaches-the-rewrite:
+      why: An error that pointed at another lane would tell the user to leave the language rather than restate it.
+      patch: {constraints.power_balance.expression: 'my_helper(p, over=generator) == load'}
+      check: {raises: LanguageError, says: [my_helper, power_balance, macro], matches: '(?is)\A(?!.*linopy)'}

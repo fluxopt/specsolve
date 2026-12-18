@@ -1,19 +1,8 @@
 """Where each test stands in the suite, checked rather than reviewed.
 
-A model, a helper or a fixture two test modules share lives in
-``tests/models.py`` or ``tests/conftest.py``. Importing it from the test module
-that happened to define it first makes that module a library: its tests are
-collected again under the importer's name wherever a fixture comes along, and
-moving a test means finding who else reads its file.
-
-Every test stands in a class named for the claim it is part of. A test at the
-top of its module belongs to none of the groups a reader was given, so the
-module's outline no longer says what the module tests.
-
-A test that patches a function or reads a private name of specsolve stands
-under ``tests/internals/``, in the folder of the component it reaches into. A
-module outside it calls specsolve as a user does, so a reader of one meets no
-internal name, and a change inside the package says which tests it may break.
+What two test modules share lives in ``tests/models.py`` or ``tests/conftest.py``, never in a test module another
+imports. Every test stands in a class named for its claim, under the category of how much it matters. A test that patches a function or reads a private name
+of specsolve stands under ``tests/internals/<component>/``; a module outside it calls specsolve as a user does.
 """
 
 from __future__ import annotations
@@ -26,8 +15,25 @@ TESTS = Path(__file__).resolve().parent
 #: The registries a test reads off a private module to run on every solver, writer or output.
 REGISTRIES = frozenset({'SOLVERS', 'WRITERS', 'OUTPUTS', 'CAPABILITIES'})
 #: Modules that hold the repository to account, not a behaviour: the package's structure, the docs, the
-#: reference lane and the mutation tool. Reading what they check is their subject.
-OF_THE_REPOSITORY = frozenset({'test_architecture.py', 'test_docs_site.py', 'test_linopy_lane.py', 'test_mutate.py'})
+#: reference lane, the mutation tool, the words, the assertions and this layout. Reading what they check is their
+#: subject, and they take no category.
+OF_THE_REPOSITORY = frozenset(
+    {
+        'test_architecture.py',
+        'test_docs_site.py',
+        'test_linopy_lane.py',
+        'test_mutate.py',
+        'test_words.py',
+        'test_assertions.py',
+        'test_suite_layout.py',
+        'test_repository.py',
+    }
+)
+#: The categories a test is filed under, by how much it matters: a promise a user can read, a refusal beyond that,
+#: and a corner or a regression. ``pytest -k Contract`` selects the first, and so on.
+CATEGORIES = frozenset({'TestContract', 'TestRefusals', 'TestEdgeCases'})
+#: The fuzzer's findings, each a strict ``xfail`` of a seed, which keep a home of their own.
+UNFILED = OF_THE_REPOSITORY | {'test_fuzz.py'}
 PATCHES = frozenset({'setattr', 'setitem', 'delattr', 'delitem'})
 OF_A_NAMEDTUPLE = frozenset({'_asdict', '_replace', '_fields', '_make'})
 
@@ -56,6 +62,18 @@ def _outside_a_class(path: Path) -> list[str]:
     return [
         f'{path.relative_to(TESTS.parent)} — {node.name}'
         for node in body
+        if isinstance(node, ast.FunctionDef) and node.name.startswith('test_')
+    ]
+
+
+def _uncategorised(path: Path) -> list[str]:
+    """The name of every test of *path* that stands outside the three categories."""
+    body = ast.parse(path.read_text()).body
+    return [
+        node.name
+        for top in body
+        if isinstance(top, ast.ClassDef) and top.name not in CATEGORIES
+        for node in ast.walk(top)
         if isinstance(node, ast.FunctionDef) and node.name.startswith('test_')
     ]
 
@@ -112,21 +130,27 @@ def _private_reach(node: ast.Attribute) -> str | None:
 
 
 class TestTheSuiteLayout:
-    def test_no_test_module_imports_from_another(self) -> None:
+    def test_each_test_stands_in_a_class_where_its_reach_says_and_imports_no_test_module(self) -> None:
         borrowed = [found for path in sorted(TESTS.rglob('*.py')) for found in _imports_of_test_modules(path)]
         assert not borrowed, (
             'a test module is imported by another, so what they share has no home of its own — move a model to '
             'tests/models.py and a helper or a fixture to tests/conftest.py:\n  ' + '\n  '.join(borrowed)
         )
-
-    def test_every_test_stands_in_a_class(self) -> None:
         loose = [found for path in sorted(TESTS.rglob('test_*.py')) for found in _outside_a_class(path)]
         assert not loose, (
             'a test stands outside every class of its module — move it into the class whose claim it is part of, '
             'or give it one:\n  ' + '\n  '.join(loose)
         )
-
-    def test_a_test_of_the_inside_stands_under_internals(self) -> None:
+        unfiled = [
+            f'{path.relative_to(TESTS.parent)} — {name}'
+            for path in sorted(TESTS.rglob('test_*.py'))
+            if path.name not in UNFILED
+            for name in _uncategorised(path)
+        ]
+        assert not unfiled, (
+            'a test stands outside TestContract, TestRefusals and TestEdgeCases — nest its class under the one '
+            'that says how much it matters:\n  ' + '\n  '.join(unfiled)
+        )
         patching = _patching_fixtures()
         outside = [path for path in sorted(TESTS.glob('test_*.py')) if path.name not in OF_THE_REPOSITORY]
         reaching = [found for path in outside for found in _reaches_inside(path, patching)]
@@ -134,3 +158,15 @@ class TestTheSuiteLayout:
             'a test outside tests/internals/ patches a function or reads a private name of specsolve — move it to '
             'tests/internals/<component>/, or call what a user calls:\n  ' + '\n  '.join(reaching)
         )
+
+    def test_a_test_outside_the_three_categories_is_found(self, tmp_path: Path) -> None:
+        """The category check is a probe of its own: it finds a test filed under no category, and only that one."""
+        module = tmp_path / 'test_probe.py'
+        module.write_text(
+            'class TestContract:\n'
+            '    class TestAClaim:\n'
+            '        def test_filed(self): ...\n'
+            'class TestAClaim:\n'
+            '    def test_unfiled(self): ...\n'
+        )
+        assert _uncategorised(module) == ['test_unfiled'], 'only the test outside the three categories is found'

@@ -1,26 +1,10 @@
-"""One word per meaning: the words the glossary does not use stay out of specsolve's prose.
+"""One word per meaning: the words the glossary does not use stay out of specsolve's prose and names.
 
-Two tables list each word this project does not use and the word to write
-instead: the one that ends ``docs/reference/glossary.md``, for the words a
-caller meets, and the one under ARCHITECTURE's Internal names, for the code's
-own parts. This module reads them from there, so those pages are the one home
-of both.
-
-Prose is a docstring, a comment or a string literal in ``src/`` and ``tests/``,
-the ``why:`` and ``xfail:`` of a case under ``tests/frozen/``,
-and the text of a page under ``docs/`` or at the top of the tree, outside code
-spans, code fences, link targets and generated blocks. A word is matched whole,
-in any letter case, and so is its plural.
-
-A name is one ``src/`` defines: a class, a function, a parameter, a variable or
-attribute it assigns, or an exception it catches ``as``. A word is matched as one
-of its parts, split at ``_`` and where a capital starts a word, so ``slot_index``,
-``SlotIndex`` and ``LPSlot`` all use ``slot``.
-
-A word with no other meaning here is refused outright. A word that keeps a second,
-legitimate meaning, such as a dtype *declaration*, is capped by a ratchet:
-its ceiling is the count left in the tree, so a new use fails until a reviewer
-lowers it with the count.
+The tables of words not used end ``docs/reference/glossary.md`` and stand under ARCHITECTURE's Internal names,
+and this module reads them there. Prose is a docstring, comment or string in ``src/`` and ``tests/``, a case's
+``why:`` and ``xfail:``, and a page under ``docs/`` or at the top of the tree, outside code and generated blocks;
+a word matches whole, in any case, plural included. A name is one ``src/`` defines, split at ``_`` and capitals,
+so ``slot_index``, ``SlotIndex`` and ``LPSlot`` all use ``slot``.
 """
 
 from __future__ import annotations
@@ -30,6 +14,8 @@ import io
 import re
 import tokenize
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -60,20 +46,32 @@ def _instead() -> dict[str, str]:
 #: Word → what to write instead, as the glossary's table gives it.
 INSTEAD = _instead()
 
+#: Files that keep a word in another sense: a dtype declaration, a constraint's sides, the MPS keyword ``rhs``.
+KEPT = {
+    'AGENTS.md': {'walked'},
+    'docs/examples/pypsa_linearized_uc.md': {'declaration'},
+    'docs/examples/pypsa_min_up_down.md': {'declaration'},
+    'docs/examples/pypsa_spill.md': {'declaration'},
+    'src/specsolve/_engine/assembly.py': {'lhs', 'rhs', 'owned'},
+    'src/specsolve/_engine/queries.py': {'frame'},
+    'src/specsolve/_engine/readback.py': {'frame'},
+    'src/specsolve/_sinks/gurobi.py': {'owned'},
+    'src/specsolve/_sinks/writers.py': {'rhs', 'owned'},
+    'tests/frozen/missing.yaml': {'declarations'},
+    'tests/fuzz/run.py': {'lhs', 'rhs'},
+    'tests/internals/engine/test_queries.py': {'dim'},
+    'tests/test_readers.py': {'lowers'},
+    'tests/test_written_files.py': {'rhs'},
+}
+
 #: Uses left in another sense, such as a dtype declaration.
 #: A ratchet: lower it in the PR that lowers the count.
 CEILING = {
-    'declaration': 4,
+    'declaration': 3,
     'declarations': 1,
-    'dim': 1,
-    'dims': 2,
     'lhs': 2,
-    'lowered': 1,
-    'lowers': 2,
     'rhs': 5,
-    'walk': 14,
     'walked': 1,
-    'walks': 4,
 }
 
 #: Names left in another sense, or not yet renamed. A ratchet, as `CEILING` is.
@@ -192,6 +190,16 @@ def _name_uses() -> dict[str, list[str]]:
 
 
 class TestOneWordPerMeaning:
+    @pytest.mark.parametrize('uses', [_uses, _name_uses], ids=['in-prose', 'in-a-name-src-defines'])
+    def test_a_retired_word_is_written_as_its_replacement(self, uses) -> None:
+        found = sorted(
+            f'  {word!r} → {INSTEAD[word]}: {where}'
+            for word, wheres in uses().items()
+            for where in wheres
+            if word not in KEPT.get(where.split(':')[0], ())
+        )
+        assert not found, 'a word the glossary does not use — write its replacement:\n' + '\n'.join(found)
+
     def test_a_retired_word_is_not_written_where_its_replacement_is_meant(self) -> None:
         """A word over its ceiling is a new use; the message names the word to write instead."""
         uses = _uses()

@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
-#: except where ``tests/test_solve_status.py`` names a divergence and why.
+#: except where ``tests/internals/answer/test_solve_status.py`` names a divergence and why.
 _CONDITION_OF_GUROBI_STATUS = {
     1: 'unknown',
     2: 'optimal',
@@ -85,7 +85,7 @@ class Gurobi(Solver):
         'the certificate at all'
     )
 
-    #: No quadratic exclusion, as ``tests/test_gurobi_capability_probes.py`` measures.
+    #: No quadratic exclusion, as ``tests/test_sink_capability_probes.py`` measures.
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'no_gain'})
     capabilities = Capabilities(supports=frozenset(CAPABILITIES))
 

@@ -268,7 +268,7 @@ exists*.
 
 specsolve can always build the monolith from the same sources, so the example
 solves both and prints the difference: `0.0e+00` above, asserted in
-`tests/test_benders_example.py`. That is the two-lane differential test aimed
+`tests/test_examples.py`. That is the two-lane differential test aimed
 at an algorithm instead of an engine. It is always available because the
 undecomposed form is another file over the same data.
 

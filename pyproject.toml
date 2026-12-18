@@ -121,7 +121,7 @@ platforms = ["linux-64", "linux-aarch64"]
 [tool.pixi.feature.floors.dependencies]
 python = "3.12.*"
 
-# Each pin is the floor `[project.dependencies]` declares; tests/test_tooling_pins.py checks it.
+# Each pin is the floor `[project.dependencies]` declares; tests/test_repository.py checks it.
 [tool.pixi.feature.floors.pypi-dependencies]
 specsolve = { path = "." }
 polars = "==1.33.1"
@@ -181,7 +181,7 @@ depends-on = ["lint", "format-check", "typecheck", "test"]
 [tool.pixi.tasks.sweep]
 description = "Every expression to depth three, both lanes, solved and read at a point"
 args = [{ arg = "shard", default = "0/1" }]
-cmd = "pytest tests/test_expression_sweep.py tests/test_expression_at_a_point.py -q -n auto --sweep-depth 3 --sweep-shard {{ shard }}"
+cmd = "pytest tests/test_expression_sweep.py -q -n auto --sweep-depth 3 --sweep-shard {{ shard }}"
 
 [tool.pixi.tasks.fuzz]
 description = "Random models and their data on both lanes; fail where the findings differ from the baseline, seed by seed"
@@ -196,7 +196,7 @@ cmd = "python -m tests.fuzz --seeds {{ seeds }} --known tests/fuzz/kinds.json --
 [tool.pixi.feature.docs.tasks]
 docs = { cmd = "python -m zensical serve", description = "The site at 127.0.0.1:8000, live-reloading" }
 docs-build = { cmd = "python -m zensical build --strict", description = "The site, built the way CI builds it" }
-docs-test = { cmd = "pytest tests/test_docs_math.py tests/test_docstring_links.py -q", description = "The site's math, rendered, and every docstring link — what a strict build does not check" }
+docs-test = { cmd = "pytest tests/test_docs_site.py -q", description = "What a strict build does not check: links, the nav, the tables, the API page, the math rendered, and every docstring link" }
 
 [tool.pixi.feature.bench.tasks]
 density = { cmd = "pytest bench --benchmark-memory --sizes d100 d50 d25 d08 --benchmark-json=bench/results/density.json", description = "The density sweep" }
