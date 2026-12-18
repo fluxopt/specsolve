@@ -166,7 +166,6 @@ def _knapsack_with_a_constant(knapsack, sense: str) -> tuple[dict[str, Any], dic
     return {**spec, 'objective': objective}, sources
 
 
-@pytest.fixture(scope='module')
 def knapsack():
     """A MIP big enough that HiGHS does not finish it instantly."""
     import random
@@ -295,11 +294,11 @@ class TestContract:
         @pytest.mark.parametrize('sense', ['maximize', 'minimize'])
         @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
         def test_a_mixed_integer_solve_on_each_solver_records_the_bound_it_proved_and_its_gap(
-            self, knapsack, solver_name: str, sense: str
+            self, solver_name: str, sense: str
         ):
             """The bound is the solver's own, on the objective the record holds, constant included."""
             pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
-            with sps.solve(*_knapsack_with_a_constant(knapsack, sense), solver_name=solver_name) as result:
+            with sps.solve(*_knapsack_with_a_constant(knapsack(), sense), solver_name=solver_name) as result:
                 record = result.record
             assert record.termination_condition == 'optimal'
             assert record.objective is not None
@@ -397,17 +396,17 @@ class TestContract:
             assert record.optimality_gap is None, 'no objective to measure it against'
 
     class TestSolverOptionsAndTheIncumbentQuestion:
-        def test_solver_options_reach_the_solver(self, knapsack):
+        def test_solver_options_reach_the_solver(self):
             """Forwarded verbatim, the way linopy's are: without `time_limit=0` this model solves to optimality."""
-            spec, sources = knapsack
+            spec, sources = knapsack()
             with sps.solve(spec, sources, solver_options={'time_limit': 0.0}) as result:
                 assert result.termination_condition == 'time_limit'
             with sps.solve(spec, sources) as result:
                 assert result.termination_condition == 'optimal'
 
-        def test_a_time_limit_with_no_incumbent_is_ok_but_unreadable(self, knapsack):
+        def test_a_time_limit_with_no_incumbent_is_ok_but_unreadable(self):
             """A MIP stopped before any feasible point rolls up to `ok`, and `has_primal` carries the solver's verdict."""
-            spec, sources = knapsack
+            spec, sources = knapsack()
             with sps.solve(spec, sources, solver_options={'time_limit': 0.0}) as result:
                 assert result.is_ok, "linopy's rollup says the run was not an error"
                 assert not result.has_primal, 'but nothing was found'
@@ -415,8 +414,8 @@ class TestContract:
                 with pytest.raises(NoSolutionError, match='time_limit'):
                     result.primal('x')
 
-        def test_an_optimal_solve_is_both_ok_and_readable(self, knapsack):
-            spec, sources = knapsack
+        def test_an_optimal_solve_is_both_ok_and_readable(self):
+            spec, sources = knapsack()
             with sps.solve(spec, sources) as result:
                 assert result.is_ok
                 assert result.has_primal

@@ -12,17 +12,9 @@ import pytest
 import specsolve as sps
 from specsolve._sinks import WRITERS
 from specsolve.errors import SpecsolveError
-from tests.conftest import (
-    DISPATCH_SPEC,
-    PORT_REFERENCES,
-    expanded,
-    override,
-    port_sources,
-    port_spec,
-    scaled_dispatch,
-    solve_written_file,
-)
+from tests.helpers import PORT_REFERENCES, expanded, override, port_sources, port_spec, solve_written_file
 from tests.models import (
+    DISPATCH_SPEC,
     MPS_TEXT_COMMITMENT,
     MPS_TEXT_COMMITMENT_DATA,
     MPS_TEXT_DISPATCH_DATA,
@@ -32,6 +24,7 @@ from tests.models import (
     QUADRATIC_COST,
     SOS_DATA,
     lp_text_bits,
+    scaled_dispatch,
     sos_best,
     sos_spec,
 )

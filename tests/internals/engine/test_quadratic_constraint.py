@@ -9,7 +9,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._names import InternalColumn
-from tests.conftest import recomputed_row_values
+from tests.helpers import recomputed_row_values
 from tests.models import QUADRATIC_ROW
 
 gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')

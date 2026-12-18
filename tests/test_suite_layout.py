@@ -1,14 +1,20 @@
 """Where each test stands in the suite, checked rather than reviewed.
 
-What two test modules share lives in ``tests/models.py`` or ``tests/conftest.py``, never in a test module another
-imports. Every test stands in a class named for its claim, under the category of how much it matters. A test that patches a function or reads a private name
+What two test modules share lives in ``tests/models.py``, a model and its data, or ``tests/helpers.py``, anything
+else; never in a test module another imports. A fixture lives in ``tests/conftest.py`` or its module and is taken by
+name, never imported, and it sets something up: a fixture that only hands out data is a function. Every test stands in a class named for its claim, under the category of how much it matters. A test that patches a function or reads a private name
 of specsolve stands under ``tests/internals/<component>/``; a module outside it calls specsolve as a user does.
 """
 
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 TESTS = Path(__file__).resolve().parent
 
@@ -51,8 +57,30 @@ def _imports_of_test_modules(path: Path) -> list[str]:
         found += [
             f'{path.relative_to(TESTS.parent)}:{node.lineno} — {module}'
             for module in modules
-            if module.startswith('tests.') and any(part.startswith('test_') for part in module.split('.'))
+            if module == 'tests.conftest'
+            or (module.startswith('tests.') and any(part.startswith('test_') for part in module.split('.')))
         ]
+    return found
+
+
+def _fixtures_that_only_hand_out_data(path: Path) -> list[str]:
+    """The fixtures of *path* that take no fixture, run once per test, yield nothing and never skip.
+
+    Such a fixture does what a function does, behind a lookup by name a reader has to follow into ``conftest.py``.
+    """
+    found = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        fixture = next((d for d in node.decorator_list if 'fixture' in ast.unparse(d)), None)
+        if fixture is None:
+            continue
+        keywords = {k.arg for k in fixture.keywords} if isinstance(fixture, ast.Call) else set()
+        takes = [a.arg for a in node.args.args if a.arg != 'self']
+        yields = any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(node))
+        skips = any(isinstance(n, ast.Attribute) and n.attr in {'skip', 'importorskip'} for n in ast.walk(node))
+        if not (takes or yields or skips or keywords & {'params', 'scope', 'autouse'}):
+            found.append(node.name)
     return found
 
 
@@ -133,8 +161,18 @@ class TestTheSuiteLayout:
     def test_each_test_stands_in_a_class_where_its_reach_says_and_imports_no_test_module(self) -> None:
         borrowed = [found for path in sorted(TESTS.rglob('*.py')) for found in _imports_of_test_modules(path)]
         assert not borrowed, (
-            'a test module is imported by another, so what they share has no home of its own — move a model to '
-            'tests/models.py and a helper or a fixture to tests/conftest.py:\n  ' + '\n  '.join(borrowed)
+            'a test module or conftest.py is imported, so what they share has no home of its own — move a model to '
+            'tests/models.py and anything else to tests/helpers.py; a fixture is taken by name:\n  '
+            + '\n  '.join(borrowed)
+        )
+        handing_out = [
+            f'{path.relative_to(TESTS.parent)} — {name}'
+            for path in sorted(TESTS.rglob('*.py'))
+            for name in _fixtures_that_only_hand_out_data(path)
+        ]
+        assert not handing_out, (
+            'a fixture only hands out data — make it a function or a constant in tests/models.py, or in its module '
+            'if no other module reads it, and call it where the test read the fixture:\n  ' + '\n  '.join(handing_out)
         )
         loose = [found for path in sorted(TESTS.rglob('test_*.py')) for found in _outside_a_class(path)]
         assert not loose, (
@@ -170,3 +208,33 @@ class TestTheSuiteLayout:
             '    def test_unfiled(self): ...\n'
         )
         assert _uncategorised(module) == ['test_unfiled'], 'only the test outside the three categories is found'
+
+    def test_a_fixture_that_only_hands_out_data_and_an_import_of_conftest_are_found(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The fixture check finds the one fixture that sets nothing up, and the import check finds ``conftest``."""
+        monkeypatch.setattr(sys.modules[__name__], 'TESTS', tmp_path / 'tests')
+        module = tmp_path / 'tests' / 'test_probe.py'
+        module.parent.mkdir()
+        module.write_text(
+            'import pytest\n'
+            'from tests.conftest import solver_name\n'
+            'from tests.models import LP\n'
+            '@pytest.fixture\n'
+            'def data(): return {}\n'
+            '@pytest.fixture\n'
+            'def written(tmp_path): return tmp_path\n'
+            '@pytest.fixture\n'
+            'def opened():\n'
+            '    yield 1\n'
+            '@pytest.fixture(scope="module")\n'
+            'def solved(): return 1\n'
+            '@pytest.fixture(params=[1, 2])\n'
+            'def each(request): return request.param\n'
+            '@pytest.fixture\n'
+            'def binary():\n'
+            '    pytest.skip("absent")\n'
+        )
+        assert _fixtures_that_only_hand_out_data(module) == ['data'], 'only the fixture that sets nothing up is found'
+        imported = [found.rsplit(' — ', 1)[1] for found in _imports_of_test_modules(module)]
+        assert imported == ['tests.conftest'], 'conftest is found, tests.models is not'

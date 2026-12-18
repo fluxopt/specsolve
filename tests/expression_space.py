@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.conftest import LAW_DIMS
+from tests.models import LAW_DIMS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

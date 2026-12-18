@@ -11,6 +11,7 @@ from specsolve._collect import collected, collected_groups
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope
 from specsolve._names import InternalColumn
+from tests.models import DISPATCH_YAML, dispatch_table_inputs
 
 
 def _shift_shaped(snapshots: int, stores: int) -> pl.LazyFrame:
@@ -74,19 +75,17 @@ def _build_wide() -> None:
 
 class TestContract:
     class TestTheEngineACollectRunsOn:
-        def test_a_small_model_is_read_and_built_on_the_in_memory_engine(
-            self, engines, dispatch_yaml, dispatch_table_inputs
-        ):
+        def test_a_small_model_is_read_and_built_on_the_in_memory_engine(self, engines):
             """polars 2.0's streaming engine costs a fixed time per query, which is most of a small model's build."""
-            sps.build(dispatch_yaml, dispatch_table_inputs)
+            sps.build(DISPATCH_YAML, dispatch_table_inputs())
             assert engines, 'the build collected something'
             assert set(engines) == {'in-memory'}, (
                 f'{engines.count("auto")} of {len(engines)} collects left the engine to polars'
             )
 
-        def test_a_collect_after_a_build_is_left_to_polars_again(self, engines, dispatch_yaml, dispatch_table_inputs):
+        def test_a_collect_after_a_build_is_left_to_polars_again(self, engines):
             """A block hands the engine back on exit, so the caller's own query after a small build is polars' choice."""
-            sps.build(dispatch_yaml, dispatch_table_inputs)
+            sps.build(DISPATCH_YAML, dispatch_table_inputs())
             collected(pl.LazyFrame({'probe': [0]}))
             assert engines[-1] == 'auto', 'the query after the build still named the in-memory engine'
 
@@ -99,12 +98,12 @@ class TestContract:
             ],
         )
         def test_the_reach_against_the_limit_decides_the_build_engine(
-            self, engines, monkeypatch, limit, spec, left_to_polars, dispatch_yaml, dispatch_table_inputs
+            self, engines, monkeypatch, limit, spec, left_to_polars
         ):
             """Above `IN_MEMORY_REACH` polars chooses the engine and at it memory does, rows counting as columns do."""
             monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', limit)
             if spec == 'dispatch':
-                sps.build(dispatch_yaml, dispatch_table_inputs)
+                sps.build(DISPATCH_YAML, dispatch_table_inputs())
             else:
                 _build_wide()
             if left_to_polars:
@@ -170,7 +169,7 @@ class TestEdgeCases:
             )
 
     class TestTheEngineACollectRunsOn:
-        def test_the_bounds_are_collected_in_memory(self, monkeypatch, dispatch_yaml, dispatch_table_inputs):
+        def test_the_bounds_are_collected_in_memory(self, monkeypatch):
             """polars 2.0 streams the bounds' ordered join 4.6 to 5.5 times slower than it runs it in memory (#1857)."""
             monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
             engines = {}
@@ -181,7 +180,7 @@ class TestEdgeCases:
                 return original(self, *args, **kwargs)
 
             monkeypatch.setattr(pl.LazyFrame, 'collect', recording)
-            sps.solve(dispatch_yaml, dispatch_table_inputs)
+            sps.solve(DISPATCH_YAML, dispatch_table_inputs())
             assert engines[(InternalColumn.COL, InternalColumn.LB, InternalColumn.UB)] == {'in-memory'}, (
                 f'every bounds collect names the in-memory engine: {engines}'
             )

@@ -46,16 +46,9 @@ from specsolve._sinks.highs import Highs
 from specsolve._sinks.tables import ranges
 from specsolve._sources import tidy_sources
 from specsolve.errors import DataError, LanguageError, SpecsolveError
-from tests.conftest import (
-    SOLVER_VECTOR_LOAD,
-    SOLVER_VECTOR_SPEC,
-    build_program,
-    override,
-    primal_by_coordinate,
-    solve_written_file,
-)
 from tests.differential import RTOL, differential
-from tests.fixtures import raw_of
+from tests.helpers import build_program, override, primal_by_coordinate, raw_of, solve_written_file
+from tests.models import SOLVER_VECTOR_LOAD, SOLVER_VECTOR_SPEC, transport_data
 from tests.oracle import linopy, pd, transport_linopy_objective, xr
 
 #: The smallest model with a parameter in the constant: `x >= rhs` over
@@ -128,7 +121,6 @@ def relational_total_cost() -> Sum:
     return Sum(product, over=(Axis('generator'), Axis('snapshot')), dims=())
 
 
-@pytest.fixture
 def relational_dispatch_data():
     """The spec's dispatch instance, with one generator retired to `p_max = 0`, which the `where` leaves absent."""
     rng = np.random.default_rng(7)
@@ -577,8 +569,8 @@ class TestContract:
             assert from_encoded == pytest.approx(7.0), 'the two nodes at their caps of 3 and 4'
             assert from_encoded == pytest.approx(from_plain), 'the encoding changed the model'
 
-        def test_missing_source_rejected(self, relational_dispatch_data):
-            gens, load = relational_dispatch_data
+        def test_missing_source_rejected(self):
+            gens, load = relational_dispatch_data()
             sources = relational_dispatch_sources(gens, load)
             del sources['cost']
             with pytest.raises(DataError, match="no data provided for parameter 'cost'"):
@@ -836,9 +828,9 @@ class TestEdgeCases:
     class TestTwoModelsRoundTrip:
         """Two whole models reach one objective built into ``highs``, into an LP file HiGHS re-reads, and by linopy."""
 
-        def test_dispatch_roundtrip(self, relational_dispatch_data, tmp_path):
+        def test_dispatch_roundtrip(self, tmp_path):
             """Solver and LP file agree with the linopy oracle, down to the dispatch."""
-            gens, load = relational_dispatch_data
+            gens, load = relational_dispatch_data()
             oracle = dispatch_linopy_objective(gens, load)
 
             built = build_program(relational_dispatch_program(), relational_dispatch_sources(gens, load))
@@ -861,9 +853,9 @@ class TestEdgeCases:
             expected = load.set_index('snapshot')['value']
             assert np.allclose(balance.sort_index(), expected.sort_index()), 'dispatch meets load in every snapshot'
 
-        def test_transport_roundtrip(self, transport_data, tmp_path):
+        def test_transport_roundtrip(self, tmp_path):
             """Solver and LP file agree with the linopy oracle."""
-            gens, lines, load = transport_data
+            gens, lines, load = transport_data()
             oracle = transport_linopy_objective(gens, lines, load)
             assert np.isfinite(oracle), 'oracle model must be feasible'
 
@@ -1139,9 +1131,9 @@ class TestEdgeCases:
             assert primal['node'].to_list() == ['c', 'a', 'b'], 'read-back follows label order, not source order'
             assert primal.join(cap, on='node').height == 3, "the caller's own table is String, and it joins"
 
-        def test_a_condition_that_removes_nothing_indexes_exactly_like_no_condition(self, relational_dispatch_data):
+        def test_a_condition_that_removes_nothing_indexes_exactly_like_no_condition(self):
             """A vacuous `where` shifts no solver index, so the two index tables are identical and not merely as long."""
-            gens, load = relational_dispatch_data
+            gens, load = relational_dispatch_data()
             gens = gens.assign(p_max=gens['p_max'].where(gens['p_max'] > 0, 1.0))  # the condition leaves nothing absent
 
             indexed = []
@@ -1507,9 +1499,9 @@ class TestEdgeCases:
     class TestThePositionalHandoff:
         """The sink is handed positions, not an index column, and position is the whole contract."""
 
-        def test_infinite_bounds_survive_the_handoff(self, relational_dispatch_data):
+        def test_infinite_bounds_survive_the_handoff(self):
             """An absent upper bound must reach HiGHS as infinity, not as a number (#2377)."""
-            gens, load = relational_dispatch_data
+            gens, load = relational_dispatch_data()
             base = relational_dispatch_program()
             unbounded = replace(base, variables={'p': replace(base.variables['p'], upper=None)})
             built = build_program(unbounded, relational_dispatch_sources(gens, load))

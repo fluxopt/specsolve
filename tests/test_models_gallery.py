@@ -15,7 +15,7 @@ import pytest
 import yaml
 from mathspec import FormatName, SymbolTable, to_latex, to_markdown, to_spec, to_typst, typeset
 
-from tests.conftest import SPEC_PATHS, fenced
+from tests.helpers import SPEC_PATHS, fenced
 from tools import constructs, gallery_math
 
 if TYPE_CHECKING:

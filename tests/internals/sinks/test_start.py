@@ -23,12 +23,12 @@ from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import NoSolutionError, SpecsolveError, SpecsolveWarning
-from tests.fixtures import DISPATCH_SPEC
 from tests.models import (
     BUSY_DISPATCH,
     BUSY_DISPATCH_CAPPED,
     BUSY_GENERATORS,
     BUSY_SNAPSHOTS,
+    DISPATCH_SPEC,
     ITEMS,
     KNAPSACK,
     ROOT_ONLY,

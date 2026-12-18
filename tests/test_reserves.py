@@ -9,8 +9,8 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.conftest import EXAMPLES_DIR, port_sources
 from tests.differential import RTOL, differential
+from tests.helpers import EXAMPLES_DIR, port_sources
 
 RESERVES_YAML = EXAMPLES_DIR / 'reserves.yaml'
 

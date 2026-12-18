@@ -9,7 +9,7 @@ import pytest
 import yaml as pyyaml
 from mathspec import to_spec
 
-from tests.conftest import SPEC_PATHS, expanded
+from tests.helpers import SPEC_PATHS, expanded
 
 if TYPE_CHECKING:
     from pathlib import Path

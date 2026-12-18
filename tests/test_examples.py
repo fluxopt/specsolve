@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 import specsolve as sps
-from tests.conftest import EXAMPLES_DIR, assert_golden, run_example
+from tests.helpers import EXAMPLES_DIR, assert_golden, run_example
 
 #: Each example's script; its golden is the same name with ``.out``.
 SCRIPTS = {

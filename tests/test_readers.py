@@ -12,16 +12,11 @@ import pytest
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import LanguageError, NoSolutionError, SpecsolveError
-from tests.conftest import (
-    DISPATCH_SPEC,
-    EXPRESSION_READER_SPEC,
-    expanded,
-    expression_reader_sources,
-    override,
-    sweep_shapes,
-)
+from tests.helpers import expanded, override, sweep_shapes
 from tests.models import (
     BASIS_ONLY,
+    DISPATCH_SPEC,
+    EXPRESSION_READER_SPEC,
     INFEASIBLE,
     INFEASIBLE_SUBSYSTEM_SHORT,
     INFEASIBLE_SUBSYSTEM_SOURCES,
@@ -41,6 +36,7 @@ from tests.models import (
     VERTEX,
     Model,
     evaluate_on_the_spec,
+    expression_reader_sources,
     reduced_cost_spec,
     slack_spec,
     sos_spec,

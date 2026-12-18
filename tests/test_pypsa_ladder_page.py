@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from tests.conftest import fenced
+from tests.helpers import fenced
 from tools import ladder
 
 STEMS = ladder.stems()

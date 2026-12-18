@@ -9,8 +9,9 @@ from __future__ import annotations
 import pytest
 
 import specsolve as sps
-from tests.conftest import law_data, law_spec, schema_of
 from tests.differential import RTOL, differential
+from tests.helpers import schema_of
+from tests.models import law_data, law_spec
 from tests.oracle import pd, specsolve_linopy
 
 #: `x` total, `y` absent at f=b, `w` a dense coefficient.

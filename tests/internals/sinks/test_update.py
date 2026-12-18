@@ -21,25 +21,22 @@ from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from tests.conftest import (
+from tests.helpers import expanded, override, port_sources
+from tests.models import (
+    DISPATCH_YAML,
+    KNAPSACK,
     UPDATE_COORDINATES,
     UPDATE_GENERATORS,
-    UPDATE_SNAPSHOTS,
-    override,
-    port_sources,
-    update_sources,
-)
-from tests.fixtures import expanded
-from tests.models import (
-    KNAPSACK,
     UPDATE_PER_ROW,
     UPDATE_PLANTS,
     UPDATE_REACH,
     UPDATE_ROLE_DATA,
     UPDATE_ROLE_GENERATORS,
     UPDATE_ROLES,
+    UPDATE_SNAPSHOTS,
     update_reach_sources,
     update_reaching,
+    update_sources,
 )
 
 if TYPE_CHECKING:
@@ -453,10 +450,10 @@ class TestContract:
     class TestAnUpdateAnswersWhatAFreshBuildAnswers:
         @pytest.mark.parametrize(('model_name', 'change', 'keeps'), RUNGS)
         def test_an_update_answers_what_a_fresh_build_answers_and_its_undoing_the_first(
-            self, dispatch_yaml, model_name, change, keeps, solver_name
+            self, model_name, change, keeps, solver_name
         ):
             """The fast path is taken exactly when the structure stayed the same, and the way back restores every number."""
-            spec, given = _case(model_name, dispatch_yaml)
+            spec, given = _case(model_name, DISPATCH_YAML)
             program = to_spec(spec).program
             priced = (
                 [] if any(v.domain != 'continuous' for v in program.variables.values()) else list(program.constraints)
@@ -541,9 +538,9 @@ class TestContract:
                         )
 
         @pytest.mark.parametrize('rung', ENTRY_RUNGS)
-        def test_a_update_answers_what_a_fresh_build_answers(self, dispatch_yaml, rung, solver_name):
+        def test_a_update_answers_what_a_fresh_build_answers(self, rung, solver_name):
             """The oracle, over every entry and every sink that can stay loaded: the reference build is the truth."""
-            spec, given = _rung_case(rung, dispatch_yaml)
+            spec, given = _rung_case(rung, DISPATCH_YAML)
             program = to_spec(spec).program
             with (
                 sps.solve(spec, {**given, **rung.change}, solver_name=solver_name) as reference,
@@ -561,9 +558,9 @@ class TestContract:
                     assert updated.dual(name).equals(reference.dual(name)), f"'{name}' came back priced differently"
 
         @pytest.mark.parametrize('rung', [rung for rung in ENTRY_RUNGS if rung.values[0].keeps_the_solver])
-        def test_an_update_and_its_undoing_answer_on_one_loaded_solver(self, dispatch_yaml, rung, solver_name):
+        def test_an_update_and_its_undoing_answer_on_one_loaded_solver(self, rung, solver_name):
             """There and back: the second update restores the numbers the model was loaded with."""
-            spec, given = _rung_case(rung, dispatch_yaml)
+            spec, given = _rung_case(rung, DISPATCH_YAML)
             variables = list(to_spec(spec).program.variables)
 
             def answer(result: Any) -> tuple[float, list[list[tuple[Any, ...]]]]:
@@ -737,9 +734,9 @@ class TestContract:
                 model.update(change)
             assert str(updated.value) == str(fresh.value), 'the update refuses what a fresh build refuses, in its words'
 
-        def test_diagnostics_report_the_shape_the_solver_was_handed(self, dispatch_yaml):
+        def test_diagnostics_report_the_shape_the_solver_was_handed(self):
             """The size question `check` cannot answer, needing no data where this needs all of it."""
-            with sps.build(dispatch_yaml, update_sources() | UPDATE_COORDINATES) as model:
+            with sps.build(DISPATCH_YAML, update_sources() | UPDATE_COORDINATES) as model:
                 model.solve()
                 seen = model.metrics()
 
@@ -877,9 +874,9 @@ class TestContract:
 
     class TestWhenTheSolverIsLoadedAgain:
         @pytest.mark.parametrize('rung', ENTRY_RUNGS)
-        def test_only_a_update_that_moves_a_solver_index_loads_the_solver_again(self, dispatch_yaml, rung, solver_name):
+        def test_only_a_update_that_moves_a_solver_index_loads_the_solver_again(self, rung, solver_name):
             """The fast path is taken exactly when the structure stayed the same."""
-            spec, given = _rung_case(rung, dispatch_yaml)
+            spec, given = _rung_case(rung, DISPATCH_YAML)
             with sps.build(spec, given) as model:
                 model.solve(solver_name=solver_name)
                 assert model.metrics().solver_instances == 1, 'the first solve has nothing loaded to keep'
@@ -967,14 +964,12 @@ class TestContract:
 
 class TestRefusals:
     class TestWhatAnUpdateTakesAndRefuses:
-        def test_an_update_after_a_dimension_file_is_rewritten_short_of_a_label_is_refused(
-            self, dispatch_yaml, tmp_path
-        ):
+        def test_an_update_after_a_dimension_file_is_rewritten_short_of_a_label_is_refused(self, tmp_path):
             """A dimension file rewritten in place counts as changed, where `cost` and `p_max` kept the old labels."""
             path = tmp_path / 'generator.parquet'
             pl.DataFrame({'generator': UPDATE_GENERATORS}).write_parquet(path)
             with sps.build(
-                dispatch_yaml, update_sources() | {'snapshot': UPDATE_SNAPSHOTS, 'generator': path}
+                DISPATCH_YAML, update_sources() | {'snapshot': UPDATE_SNAPSHOTS, 'generator': path}
             ) as model:
                 pl.DataFrame({'generator': ['wind', 'gas']}).write_parquet(path)
                 with pytest.raises(sps.errors.DataError, match="parameter 'cost' has label"):
@@ -1048,7 +1043,7 @@ class TestEdgeCases:
                 assert updated.objective == pytest.approx(9.0), 'the new demand, met from the generators the build read'
 
         def test_an_update_interrupted_while_choosing_what_to_keep_reads_every_source_again(
-            self, update_model, dispatch_yaml, monkeypatch
+            self, update_model, monkeypatch
         ):
             """An update stopped after its `load` joined the sources leaves no build to keep from, so the next reads it."""
             load = _load(10.0, 20.0, 30.0, 40.0)
@@ -1063,7 +1058,7 @@ class TestEdgeCases:
             with pytest.raises(KeyboardInterrupt):
                 update_model.update(load)
             update_model.update(cost)
-            with sps.build(dispatch_yaml, update_sources() | UPDATE_COORDINATES | load | cost) as fresh:
+            with sps.build(DISPATCH_YAML, update_sources() | UPDATE_COORDINATES | load | cost) as fresh:
                 expected = fresh.solve().objective
             assert update_model.solve().objective == pytest.approx(expected), 'the load given last, not the one built'
 
@@ -1075,28 +1070,28 @@ class TestEdgeCases:
             ],
         )
         def test_an_update_after_a_dimension_file_is_rewritten_answers_what_a_fresh_build_does(
-            self, dispatch_yaml, tmp_path, labels, refusal
+            self, tmp_path, labels, refusal
         ):
             """A dimension file rewritten in place counts as changed, where `cost` and `p_max` kept the old labels' type."""
             path = tmp_path / 'generator.parquet'
             pl.DataFrame({'generator': UPDATE_GENERATORS}).write_parquet(path)
             data = update_sources() | {'snapshot': UPDATE_SNAPSHOTS, 'generator': path}
             load = pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})
-            with sps.build(dispatch_yaml, data) as model:
+            with sps.build(DISPATCH_YAML, data) as model:
                 pl.DataFrame({'generator': labels}).write_parquet(path)
                 if refusal is not None:
                     with pytest.raises(sps.errors.DataError, match=refusal):
                         model.update({'load': load})
                     return
-                with sps.build(dispatch_yaml, data | {'load': load}) as fresh:
+                with sps.build(DISPATCH_YAML, data | {'load': load}) as fresh:
                     expected = fresh.solve().objective
                 assert model.update({'load': load}).solve().objective == pytest.approx(expected), (
                     'as a fresh build answers'
                 )
 
-        def test_an_update_keeps_a_filled_parameter_with_the_coordinates_its_data_gave(self, dispatch_yaml):
+        def test_an_update_keeps_a_filled_parameter_with_the_coordinates_its_data_gave(self):
             """`derate` is `missing: 1` with a row for `gas` alone, so `where: derate` caps only `gas`, after the update too."""
-            spec = yaml.safe_load(dispatch_yaml.read_text())
+            spec = yaml.safe_load(DISPATCH_YAML.read_text())
             spec['parameters']['derate'] = {'dims': ['generator'], 'missing': 1}
             spec['constraints']['derated'] = {
                 'dims': ['snapshot', 'generator'],

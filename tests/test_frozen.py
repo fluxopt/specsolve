@@ -23,7 +23,7 @@ import yaml
 import specsolve as sps
 import specsolve.errors
 from specsolve._sinks import SOLVERS
-from tests.fixtures import override
+from tests.helpers import override
 
 FROZEN = Path(__file__).parent / 'frozen'
 REPO = Path(__file__).parent.parent

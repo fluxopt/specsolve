@@ -21,32 +21,31 @@ from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS, solver
 from specsolve._sinks.highs import Highs
 from specsolve.errors import DataError, LanguageError, SpecsolveError
-from tests.conftest import (
-    EXPRESSION_READER_SPEC,
+from tests.differential import ACTIVITY_ONLY, ACTIVITY_RTOL, RTOL, differential
+from tests.helpers import (
     PORT_REFERENCES,
     PORTS_DIR,
     build_program,
-    dispatch_spec_path,
     expanded,
-    expression_reader_sources,
     override,
     port_sources,
     port_spec,
+    raw_of,
     recomputed_row_values,
 )
-from tests.differential import ACTIVITY_ONLY, ACTIVITY_RTOL, RTOL, differential
-from tests.fixtures import raw_of
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.models import (
     COEFFICIENT_FOLD_SOURCES,
     COEFFICIENT_FOLD_SPEC,
     COMMITMENT_YAML,
+    DISPATCH_YAML,
     EMPTY_ENTRIES_EVERYWHERE_PARAMETERS,
     EMPTY_ENTRIES_EVERYWHERE_SOURCES,
     EMPTY_ENTRIES_SOURCES,
     EMPTY_ENTRIES_SPEC,
     EMPTY_ENTRIES_TABLED_SOURCES,
     EMPTY_ENTRIES_TABLED_SPEC,
+    EXPRESSION_READER_SPEC,
     QUADRATIC_COST,
     QUADRATIC_ROW,
     RESOLUTION_PARITY_ACCEPTED,
@@ -58,8 +57,13 @@ from tests.models import (
     SOS_SIZES,
     SOS_VALUE,
     by_site_and_size,
+    commitment_inputs,
     corpus_parity_check_recorded_duals,
+    dispatch_inputs,
+    dispatch_spec_inputs,
+    dispatch_spec_path,
     evaluate_on_the_spec,
+    expression_reader_sources,
     quadratic_objective_spec,
     slack_spec,
     sos_spec,
@@ -396,18 +400,18 @@ def quad_of(expression: str, sources=None) -> pl.DataFrame:
 
 class TestContract:
     class TestWhatAnActivityIs:
-        def test_activity_matches_the_csr_recomputation(self, dispatch_yaml, dispatch_inputs):
+        def test_activity_matches_the_csr_recomputation(self):
             """The solver's row values against Ax recomputed from the model's own CSR."""
-            data = dispatch_inputs
-            with differential(dispatch_yaml, data, outputs=ACTIVITY_ONLY) as run:
+            data = dispatch_inputs()
+            with differential(DISPATCH_YAML, data, outputs=ACTIVITY_ONLY) as run:
                 got = run.result.activity('power_balance')
                 assert got.columns == ['snapshot', 'value'], "the activity is keyed by the row's own dimension"
                 assert got.height == len(data['snapshot']), 'one activity per balance row, a row per snapshot'
                 _agrees_with_csr(run)
 
-        def test_a_milp_returns_activity_where_dual_refuses(self, commitment_inputs):
+        def test_a_milp_returns_activity_where_dual_refuses(self):
             """Activity is gated on `has_primal` alone: an integer incumbent has one."""
-            data = commitment_inputs
+            data = commitment_inputs()
             with differential(COMMITMENT_YAML, data, outputs=ACTIVITY_ONLY) as run:
                 assert run.result.has_primal
                 _agrees_with_csr(run)
@@ -465,12 +469,10 @@ class TestContract:
                 specsolve_linopy.build(path, QUADRATIC_ROW.sources)
 
     class TestBothLanesResolveAConditionAlike:
-        def test_a_condition_that_leaves_no_column_leaves_every_row_on_its_constants(
-            self, tmp_path, dispatch_spec_inputs
-        ):
+        def test_a_condition_that_leaves_no_column_leaves_every_row_on_its_constants(self, tmp_path):
             """``where: False`` leaves ``0 == demand`` at every balance row; the linopy lane holds no row without a column."""
             with sps.build(
-                dispatch_spec_path(tmp_path, **{'variables.p.where': 'False'}), dispatch_spec_inputs
+                dispatch_spec_path(tmp_path, **{'variables.p.where': 'False'}), dispatch_spec_inputs()
             ) as model:
                 assert (model.metrics().columns, model.metrics().rows > 0) == (0, True), 'rows with no column at all'
                 assert model.diagnostics().omissions.is_empty(), 'no row was left out'
@@ -890,12 +892,12 @@ class TestEdgeCases:
                 )
             ],
         )
-        def test_both_lanes_build_the_same_model(self, tmp_path, dispatch_spec_inputs, patch):
+        def test_both_lanes_build_the_same_model(self, tmp_path, patch):
             """Both lanes agree on *which* model they built, feasible or not, a named condition as its condition."""
             path = dispatch_spec_path(tmp_path, **patch)
-            m = specsolve_linopy.build(path, dispatch_spec_inputs)
+            m = specsolve_linopy.build(path, dispatch_spec_inputs())
             linopy = (int((m.variables['p'].labels != -1).sum()), m.solve(solver_name='highs')[1])
-            with sps.build(path, dispatch_spec_inputs) as model:
+            with sps.build(path, dispatch_spec_inputs()) as model:
                 rows = model._built.variables['p'].table.select(pl.len()).collect().item()
                 assert (rows, model.solve().termination_condition) == linopy, 'the variables `p` holds, and the status'
 

@@ -15,7 +15,7 @@ from specsolve import _collect as collect
 from specsolve import _parquet as parquet
 from specsolve._names import InternalColumn
 from specsolve._sources import tidy_sources
-from tests.conftest import expanded, override, raw_of
+from tests.helpers import expanded, override, raw_of
 from tests.models import (
     BASIS_ONLY,
     DATA_PARITY_MAP,
@@ -23,13 +23,15 @@ from tests.models import (
     DATA_PARITY_RELATION_SPEC,
     DENSE_SOURCES_GENERATORS,
     DENSE_SOURCES_SPEC,
+    DISPATCH_YAML,
+    NONCONVEX_YAML,
     VERTEX,
     data_parity_tidy,
     data_parity_written,
     dense_sources_dense,
     dense_sources_sources,
+    dispatch_table_inputs,
 )
-from tests.piecewise_models import NONCONVEX_YAML
 
 
 class PanicException(BaseException):
@@ -167,10 +169,10 @@ class TestContract:
     class TestAResultAndItsBridges:
         """A result is tables until it is closed, and pandas and xarray are bridges out of it."""
 
-        def test_a_second_solve_does_not_rewrite_the_first_result(self, dispatch_yaml, dispatch_table_inputs):
+        def test_a_second_solve_does_not_rewrite_the_first_result(self):
             key = ['snapshot', 'generator']
-            sources = dispatch_table_inputs
-            with sps.build(dispatch_yaml, sources) as model:
+            sources = dispatch_table_inputs()
+            with sps.build(DISPATCH_YAML, sources) as model:
                 first = model.solve()
                 before = first.primal('p').sort(key)
                 assert first.is_ok
@@ -190,15 +192,13 @@ class TestRefusals:
         @pytest.mark.parametrize(
             ('call', 'names'), [pytest.param(call, names, id=label) for label, call, names in EVERY_PARQUET_CALL]
         )
-        def test_every_call_that_needs_parquet_says_so_by_name(
-            self, monkeypatch, call, names, dispatch_yaml, dispatch_table_inputs, tmp_path
-        ):
+        def test_every_call_that_needs_parquet_says_so_by_name(self, monkeypatch, call, names, tmp_path):
             """The refusal names the call, where polars would raise an ``AttributeError`` from inside itself."""
-            saved = _saved(dispatch_yaml, dispatch_table_inputs, tmp_path)
+            saved = _saved(DISPATCH_YAML, dispatch_table_inputs(), tmp_path)
             _take_parquet_away(monkeypatch)
             try:
                 with pytest.raises(sps.errors.SpecsolveError, match='this polars was built without it') as raised:
-                    call(dispatch_yaml, dispatch_table_inputs, saved, tmp_path)
+                    call(DISPATCH_YAML, dispatch_table_inputs(), saved, tmp_path)
             finally:
                 parquet._polars_has_parquet.cache_clear()
             assert names in str(raised.value), 'the refusal names the call'
@@ -209,27 +209,25 @@ class TestRefusals:
             ('call', 'names'), [pytest.param(call, names, id=label) for label, call, names in CALLS]
         )
         def test_every_call_that_needs_parquet_says_so_by_name_and_goes_through_pyarrow_where_it_can(
-            self, monkeypatch, without_parquet, call, names, dispatch_yaml, dispatch_table_inputs, tmp_path
+            self, monkeypatch, without_parquet, call, names, tmp_path
         ):
             """The refusal names the call, where polars raises from inside itself; with pyarrow the same call succeeds."""
-            saved = _saved(dispatch_yaml, dispatch_table_inputs, tmp_path)
+            saved = _saved(DISPATCH_YAML, dispatch_table_inputs(), tmp_path)
             without_parquet()
             with pytest.raises(sps.errors.SpecsolveError, match='this polars was built without it') as raised:
-                call(dispatch_yaml, dispatch_table_inputs, saved, tmp_path)
+                call(DISPATCH_YAML, dispatch_table_inputs(), saved, tmp_path)
             assert names in str(raised.value), 'the refusal names the call'
             assert 'Load pyarrow first' in str(raised.value), 'and names what lifts it'
             assert not list(tmp_path.glob('new*')), 'nothing was written before the refusal'
             monkeypatch.undo()
             pytest.importorskip('pyarrow')
             without_parquet(pyarrow=True)
-            call(dispatch_yaml, dispatch_table_inputs, saved, tmp_path)
+            call(DISPATCH_YAML, dispatch_table_inputs(), saved, tmp_path)
 
 
 class TestEdgeCases:
     class TestHowATableIsCollected:
-        def test_a_polars_without_streaming_is_probed_and_a_solve_falls_back_to_the_in_memory_engine(
-            self, monkeypatch, dispatch_yaml, dispatch_table_inputs
-        ):
+        def test_a_polars_without_streaming_is_probed_and_a_solve_falls_back_to_the_in_memory_engine(self, monkeypatch):
             """The browser build's polars has no streaming engine, and refuses it with a panic an ``except`` misses."""
             collect.collect_engine.cache_clear()
             assert collect.collect_engine() == 'auto', 'the polars this suite runs on has the streaming engine'
@@ -244,7 +242,7 @@ class TestEdgeCases:
             collect.collect_engine.cache_clear()
             try:
                 assert collect.collect_engine() == 'in-memory'
-                result = sps.solve(dispatch_yaml, dispatch_table_inputs, outputs={'activity'})
+                result = sps.solve(DISPATCH_YAML, dispatch_table_inputs(), outputs={'activity'})
             finally:
                 collect.collect_engine.cache_clear()
             assert result.termination_condition == 'optimal'
@@ -258,36 +256,34 @@ class TestEdgeCases:
             assert not parquet._polars_has_parquet(), 'the probe reads the missing parquet as no parquet'
 
     class TestEveryFileGoesThroughPyarrowOrIsRefused:
-        def test_a_solve_from_tables_needs_no_parquet(
-            self, polars_without_parquet, dispatch_yaml, dispatch_table_inputs
-        ):
-            result = sps.solve(dispatch_yaml, dispatch_table_inputs)
+        def test_a_solve_from_tables_needs_no_parquet(self, polars_without_parquet):
+            result = sps.solve(DISPATCH_YAML, dispatch_table_inputs())
             assert result.termination_condition == 'optimal'
-            sweep = sps.solve_over(dispatch_yaml, _by_scenario(dispatch_table_inputs), sps.EachLabel('scenario'))
+            sweep = sps.solve_over(DISPATCH_YAML, _by_scenario(dispatch_table_inputs()), sps.EachLabel('scenario'))
             assert sweep.records['termination_condition'].unique().to_list() == ['optimal'], 'every scenario solved'
 
         @pytest.mark.parametrize('call', [pytest.param(call, id=label) for label, call, _ in EVERY_PARQUET_CALL])
         def test_every_call_that_needs_parquet_goes_through_pyarrow_where_it_can_be_imported(
-            self, monkeypatch, call, dispatch_yaml, dispatch_table_inputs, tmp_path
+            self, monkeypatch, call, tmp_path
         ):
             """The same calls succeed where pyarrow is importable, reading what polars wrote and writing what it reads."""
             pytest.importorskip('pyarrow')
-            saved = _saved(dispatch_yaml, dispatch_table_inputs, tmp_path)
+            saved = _saved(DISPATCH_YAML, dispatch_table_inputs(), tmp_path)
             _take_parquet_away(monkeypatch, pyarrow=True)
             try:
-                call(dispatch_yaml, dispatch_table_inputs, saved, tmp_path)
+                call(DISPATCH_YAML, dispatch_table_inputs(), saved, tmp_path)
             finally:
                 parquet._polars_has_parquet.cache_clear()
 
         def test_a_sweep_is_archived_and_read_back_with_no_time_zone_database(
-            self, monkeypatch, no_time_zone_database, dispatch_yaml, dispatch_table_inputs, tmp_path
+            self, monkeypatch, no_time_zone_database, tmp_path
         ):
             """Archiving a sweep read each slice's record out as Python values, and its UTC timestamp needs the database."""
             pytest.importorskip('pyarrow')
             _take_parquet_away(monkeypatch, pyarrow=True)
             try:
-                sources = _by_scenario(dispatch_table_inputs)
-                runs = sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study.zip')
+                sources = _by_scenario(dispatch_table_inputs())
+                runs = sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study.zip')
                 study = sps.read_archive(tmp_path / 'study.zip', tmp_path / 'study')
                 again = sps.solve_over(study.spec, study.sources, study.axis)
             finally:
@@ -332,7 +328,7 @@ class TestEdgeCases:
             assert set(built.variables['x'].coords['g'].to_numpy()) == {'w', 's'}, 'the linopy lane read the same path'
 
         def test_an_answer_archived_through_pyarrow_reads_back_its_enums_and_a_scan_reads_at_the_call(
-            self, without_parquet, dispatch_yaml, dispatch_table_inputs, tmp_path
+            self, without_parquet, tmp_path
         ):
             """pyarrow writes no Enum until it is cast, and a scan through it reads the footer at once and the rows later."""
             pytest.importorskip('pyarrow')
@@ -345,7 +341,7 @@ class TestEdgeCases:
             assert archived.constraint_basis('cap').equals(rows), "and a row's"
 
             saved = tmp_path / 'solution'
-            with sps.solve(dispatch_yaml, dispatch_table_inputs, archive=saved) as solved:
+            with sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=saved) as solved:
                 was = solved.primal('p')
             scanned = sps.scan_archive(saved)
             parquet.write(was.with_columns(pl.col('value') * 2), saved / 'answer' / 'primal' / 'p.parquet')

@@ -24,19 +24,11 @@ from specsolve._names import InternalColumn
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep.axes import CarryRule, Slice, as_built
 from specsolve.types import Metrics, Record
-from tests.conftest import (
-    DISPATCH_SPEC,
-    EXECUTORS,
-    CrashError,
-    answer_of,
-    entered,
-    load_by_scenario,
-    objective_alone,
-    override,
-    rolling_archive,
-)
+from tests.helpers import EXECUTORS, CrashError, answer_of, entered, objective_alone, override, rolling_archive
 from tests.models import (
     CARRIED_AXIS,
+    DISPATCH_SPEC,
+    DISPATCH_YAML,
     OUTPUTS_SCENARIO,
     ROLLING_AXIS,
     SOLVE_OVER_ARCHIVE_CARRIED,
@@ -46,6 +38,8 @@ from tests.models import (
     WINDOW,
     WINDOW_AXIS,
     charging_at_each_horizon_end,
+    dispatch_table_inputs,
+    load_by_scenario,
     scenario_sources,
     solve_over_archive_scenarios,
     span_sources,
@@ -429,9 +423,7 @@ class TestContract:
                 pytest.param('another sweep', 'holds a sweep keyed by', id='another-sweep'),
             ],
         )
-        def test_a_directory_that_holds_something_else_is_refused_and_left_as_found(
-            self, there, refusal, dispatch_yaml, dispatch_table_inputs, tmp_path
-        ):
+        def test_a_directory_that_holds_something_else_is_refused_and_left_as_found(self, there, refusal, tmp_path):
             """An empty directory is written into, and one holding something is refused, since an archive never merges."""
             out = tmp_path / 'case'
             if there == 'a file of its own':
@@ -439,13 +431,13 @@ class TestContract:
                 (out / 'mine.txt').write_text('not an archive')
             elif there == 'a single solve':
                 out.mkdir()
-                sps.solve(dispatch_yaml, dispatch_table_inputs, archive=out).close()
+                sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=out).close()
             else:
                 _archiving(out)
             before = _the_files_under(out)
             with pytest.raises(sps.errors.SpecsolveError, match=refusal):
                 if there == 'a file of its own':
-                    sps.solve(dispatch_yaml, dispatch_table_inputs, archive=out)
+                    sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=out)
                 else:
                     sps.solve_over(DISPATCH_SPEC, scenario_sources(), SCENARIO, archive=out)
             assert _the_files_under(out) == before, 'and what was there is left byte for byte'
@@ -506,9 +498,9 @@ class TestContract:
             assert len(built) == 1, 'the slice without its record is the one built'
             assert resumed.keys == [0, 3, 6, 9], 'the sweep comes back whole'
 
-        def test_a_directory_holding_a_single_solve_is_refused(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
+        def test_a_directory_holding_a_single_solve_is_refused(self, tmp_path):
             """A single solve's archive is not a sweep to resume, so a sweep pointed at it is refused before it solves."""
-            sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path)
+            sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path)
             with pytest.raises(sps.errors.LayoutError, match='already holds something'):
                 sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=tmp_path)
 
@@ -702,13 +694,11 @@ class TestContract:
             assert scanned.equals(whole), 'a scanned sweep evaluates against the tables on disk, the same answer'
 
     class TestASweepArchive:
-        def test_a_scenario_sweep_is_an_archive_and_runs_again(
-            self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
-        ) -> None:
+        def test_a_scenario_sweep_is_an_archive_and_runs_again(self, tmp_path: Path) -> None:
             """The axis travels with the sweep's sources, which the archive holds whole."""
             axis = sps.EachLabel('scenario')
-            sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
-            runs = sps.solve_over(dispatch_yaml, sources, axis, archive=tmp_path / 'study.zip')
+            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
+            runs = sps.solve_over(DISPATCH_YAML, sources, axis, archive=tmp_path / 'study.zip')
             study = sps.read_archive(tmp_path / 'study.zip', tmp_path / 'study')
 
             assert study.axis == axis, 'the axis comes back as the value it went in as'
@@ -719,7 +709,7 @@ class TestContract:
             assert study.sources['load'].columns == ['scenario', 'snapshot', 'value'], (
                 'the sliced source is archived whole and tidy, the column the axis cuts on first'
             )
-            differing = _attached_differently(dispatch_yaml, sources, study)
+            differing = _attached_differently(DISPATCH_YAML, sources, study)
             assert not differing, f'(slice, source) pairs the archive attaches differently: {differing}'
             again = sps.solve_over(study.spec, study.sources, study.axis)
             assert again.records['objective'].to_list() == pytest.approx(runs.records['objective'].to_list()), (
@@ -761,15 +751,15 @@ class TestContract:
 
         @pytest.mark.parametrize('windowed', [False, True], ids=['a-label-sweep', 'a-rolling-horizon'])
         def test_a_sweep_read_off_its_archive_names_its_run_in_the_metrics_as_in_the_record(
-            self, windowed: bool, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
+            self, windowed: bool, tmp_path: Path
         ) -> None:
             """The archive stamps `specsolve_run` on the metrics as on the record, and both read back."""
             if windowed:
                 runs, name, out = rolling_archive(tmp_path), 'soc', tmp_path / 'roll.zip'
             else:
-                sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
+                sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
                 out = tmp_path / 'study.zip'
-                runs, name = sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'), archive=out), 'p'
+                runs, name = sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=out), 'p'
             saved = sps.read_archive(out, tmp_path / 'loaded')
 
             assert saved.primal(name).equals(runs.primal(name)), 'the answer comes back'
@@ -780,10 +770,10 @@ class TestContract:
             assert saved.metrics[InternalColumn.RUN].equals(saved.records[InternalColumn.RUN]), 'as the record does'
 
         def test_an_archive_read_whole_owes_the_members_nothing_and_a_scanned_one_owes_them_everything(
-            self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
+            self, tmp_path: Path
         ) -> None:
             """`read_archive` holds sources and answer in memory; `scan_archive` reads them off the members."""
-            sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'case.zip')
+            sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path / 'case.zip')
             loaded = sps.read_archive(tmp_path / 'case.zip', tmp_path / 'out')
             scanned = sps.scan_archive(tmp_path / 'case.zip', tmp_path / 'out')
             expected = loaded.primal('p')
@@ -798,13 +788,11 @@ class TestContract:
             with pytest.raises(FileNotFoundError):
                 scanned.primal('p')
 
-        def test_a_sweep_archive_read_whole_answers_the_table_readers(
-            self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
-        ) -> None:
+        def test_a_sweep_archive_read_whole_answers_the_table_readers(self, tmp_path: Path) -> None:
             """`read_archive` returns a `Sweep` in memory, `scan_archive` one that reads off the unpacked files."""
             axis = sps.EachLabel('scenario')
-            sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
-            sps.solve_over(dispatch_yaml, sources, axis, archive=tmp_path / 'study.zip')
+            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
+            sps.solve_over(DISPATCH_YAML, sources, axis, archive=tmp_path / 'study.zip')
 
             loaded = sps.read_archive(tmp_path / 'study.zip', tmp_path / 'study')
             scanned = sps.scan_archive(tmp_path / 'study.zip', tmp_path / 'study')
@@ -812,12 +800,10 @@ class TestContract:
             assert loaded.primal('p').equals(scanned.primal('p')), 'the same study, read two ways'
             assert loaded.primal('p').equals(scanned.scan('p').collect()), 'and lazily'
 
-        def test_a_label_sweep_archive_evaluates_an_undeclared_expression_per_slice(
-            self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
-        ) -> None:
+        def test_a_label_sweep_archive_evaluates_an_undeclared_expression_per_slice(self, tmp_path: Path) -> None:
             """A label sweep's answer is its slices, so the archive alone puts each slice back against its model."""
-            sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
-            runs = sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study')
+            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
+            runs = sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study')
             for read in (sps.read_archive, sps.scan_archive):
                 valued = read(tmp_path / 'study').evaluate('sum(p, over=generator)')
                 by_hand = runs.primal('p').group_by('scenario', 'snapshot').agg(pl.col('value').sum())
@@ -1287,7 +1273,7 @@ class TestEdgeCases:
     class TestASweepArchive:
         @pytest.mark.parametrize('windowed', [False, True], ids=['a-label-sweep', 'a-rolling-horizon'])
         def test_a_zipped_sweep_archive_holds_its_answer_as_a_directory_one_does(
-            self, windowed: bool, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
+            self, windowed: bool, tmp_path: Path
         ) -> None:
             """A directory archive is written slice by slice and a zip packed at the end, and the two hold one layout."""
             if windowed:
@@ -1295,10 +1281,10 @@ class TestEdgeCases:
                 sps.solve_over(WINDOW, span_sources(12), CARRIED_AXIS, archive=tmp_path / 'roll')
                 name, out, laid = 'soc', tmp_path / 'roll.zip', tmp_path / 'roll'
             else:
-                sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
+                sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
                 out, laid = tmp_path / 'study.zip', tmp_path / 'study'
                 for target in (out, laid):
-                    sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'), archive=target)
+                    sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=target)
                 name = 'p'
             with zipfile.ZipFile(out) as packed:
                 archived = set(packed.namelist())
@@ -1323,7 +1309,7 @@ class TestEdgeCases:
 
         @pytest.mark.parametrize('target', ['study', 'study.zip'], ids=['a-directory', 'a-zip'])
         def test_an_archived_sweep_keyed_by_datetimes_in_a_time_zone_reads_back(
-            self, target: str, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
+            self, target: str, tmp_path: Path
         ) -> None:
             """An archive holds every datetime in UTC, and a record names its slice by the key's text as it was solved."""
             paris = zoneinfo.ZoneInfo('Europe/Paris')
@@ -1331,8 +1317,8 @@ class TestEdgeCases:
             by_day = load_by_scenario(list(days)).with_columns(
                 pl.col('scenario').replace_strict(days, return_dtype=pl.Datetime('us', 'Europe/Paris'))
             )
-            sources = {**dispatch_table_inputs, 'load': by_day}
-            runs = sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'), archive=tmp_path / target)
+            sources = {**dispatch_table_inputs(), 'load': by_day}
+            runs = sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=tmp_path / target)
             unpacked = [tmp_path / 'unpacked'] if target.endswith('.zip') else []
             study = sps.read_archive(tmp_path / target, *unpacked)
 

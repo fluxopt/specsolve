@@ -18,8 +18,8 @@ import yaml as pyyaml
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve.errors import DataError
-from tests.conftest import override, raw_of
 from tests.differential import both_lanes_refuse, differential
+from tests.helpers import override, raw_of
 from tests.models import (
     DATA_PARITY_MAP,
     DATA_PARITY_P_MAX,

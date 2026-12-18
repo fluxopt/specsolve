@@ -6,8 +6,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.conftest import SOLVER_VECTOR_LOAD, SOLVER_VECTOR_SPEC
-from tests.models import DIAGNOSTICS_SCALING, DIAGNOSTICS_SCALING_SOURCES
+from tests.models import DIAGNOSTICS_SCALING, DIAGNOSTICS_SCALING_SOURCES, SOLVER_VECTOR_LOAD, SOLVER_VECTOR_SPEC
 
 #: Three constraints that differ only in scale: `badly_scaled` spans nine orders of magnitude, `signed` carries
 #: `ordinary`'s coefficients negated, one cost is negative, `cap` is the outlier bound and `free` has no finite one.
