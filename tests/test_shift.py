@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import EXAMPLES_DIR, by_coordinate, in_coordinate_order, override, raw_of
+from tests.helpers import EXAMPLES_DIR, by_coordinate, in_coordinate_order, override, spec_mapping
 from tests.models import DISPATCH_SPEC
 
 STORAGE_YAML = EXAMPLES_DIR / 'storage.yaml'
@@ -80,7 +80,7 @@ NARROWED_OPERAND = Path(__file__).parent / 'specs' / 'narrowed_operand.yaml'
 ZERO_EDGE_LINK = {'constraints.link': {'dims': ['t'], 'expression': 'take <= shift(level, along=t, offset=1, edge=0)'}}
 
 #: ``take`` capped by ``level`` a per-entity lead back, ``level`` absent where ``usable`` is not positive.
-BY_PARAMETER = raw_of("""
+BY_PARAMETER = spec_mapping("""
 dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}
@@ -96,7 +96,7 @@ objective: {sense: maximize, expression: 'sum(sum(take, over=g), over=t) - 1000 
 """)
 
 #: ``take`` capped by ``level`` one step back within its season, ``level`` absent where ``usable`` is not positive.
-IN_GROUPS = raw_of("""
+IN_GROUPS = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   season: {dtype: str}
@@ -113,7 +113,7 @@ objective: {sense: maximize, expression: 'sum(take, over=t) - 1000 * sum(level, 
 """)
 
 #: ``x`` capped by an efficiency a per-entity lead back, the edge filled with one.
-BY_PARAMETER_CONSTANT = raw_of("""
+BY_PARAMETER_CONSTANT = spec_mapping("""
 dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}
@@ -128,7 +128,7 @@ objective: {sense: maximize, expression: 'sum(sum(x, over=g), over=t)'}
 """)
 
 #: ``p`` reads ``v`` a lead back that is given per entity and per season.
-PER_ENTITY_AND_PER_GROUP = raw_of("""
+PER_ENTITY_AND_PER_GROUP = spec_mapping("""
 dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}
@@ -146,7 +146,7 @@ objective: {sense: minimize, expression: sum(p)}
 """)
 
 #: ``y`` capped by ``x`` an offset back that has no row for ``b``.
-ABSENT_OFFSET = raw_of("""
+ABSENT_OFFSET = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   u: {dtype: str}
@@ -161,7 +161,7 @@ objective: {sense: maximize, expression: sum(y) - sum(x)}
 """)
 
 #: A per-entity offset that says nothing of the positions it vacates.
-NAMED_OFFSET_WITH_NO_EDGE = raw_of("""
+NAMED_OFFSET_WITH_NO_EDGE = spec_mapping("""
 dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}
@@ -175,7 +175,7 @@ objective: {sense: minimize, expression: sum(x * 1.0)}
 """)
 
 #: An offset with no dimensions, and ``x`` to cover ``p`` under a row a test writes.
-ONE_OFFSET = raw_of("""
+ONE_OFFSET = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -187,7 +187,7 @@ objective: {sense: minimize, expression: sum(x)}
 """)
 
 #: ``x`` under a row over the parameter ``dt`` that a test writes.
-REINDEXED = raw_of("""
+REINDEXED = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -198,7 +198,7 @@ objective: {sense: maximize, expression: 'sum(x, over=t)'}
 """)
 
 #: A model that declares a dimension called ``wrap``, under a row a test writes.
-A_DIMENSION_CALLED_WRAP = raw_of("""
+A_DIMENSION_CALLED_WRAP = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   wrap: {dtype: str}
@@ -210,7 +210,7 @@ objective: {sense: maximize, expression: sum(x * c)}
 """)
 
 #: ``x`` capped by a bare shift of the parameter ``dt``.
-OVER_DATA = raw_of("""
+OVER_DATA = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -233,7 +233,7 @@ BARE_SHIFT_REFUSAL = (
 )
 
 #: ``p`` over two dimensions under a row of nested shifts a test writes.
-NESTED = raw_of("""
+NESTED = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   g: {dtype: str, ordered: true}
@@ -245,7 +245,7 @@ objective: {sense: maximize, expression: sum(p * c)}
 """)
 
 #: ``take`` capped by ``level``, pinned at ``cap``, a lead back per season; one snapshot is in no season.
-PER_GROUP_OFFSET_VARIABLE = raw_of("""
+PER_GROUP_OFFSET_VARIABLE = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   season: {dtype: str}
@@ -263,7 +263,7 @@ objective: {sense: maximize, expression: 'sum(take, over=t)'}
 """)
 
 #: ``p`` reads ``v`` a lead back given per period.
-PER_GROUP_OFFSET = raw_of("""
+PER_GROUP_OFFSET = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   period: {dtype: int, ordered: true}
@@ -280,7 +280,7 @@ objective: {sense: minimize, expression: sum(p)}
 """)
 
 #: Orders that arrive a per-unit lead time later, under a row a test writes.
-PER_ENTITY_OFFSET = raw_of("""
+PER_ENTITY_OFFSET = spec_mapping("""
 dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}
@@ -375,7 +375,7 @@ class TestContract:
             from tests.differential import differential
 
             sources = {'t': [0, 1, 2], 'usable': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 0.0, 1.0]})}
-            with differential(override(raw_of(NARROWED_OPERAND), **ZERO_EDGE_LINK), sources, lp=True) as run:
+            with differential(override(spec_mapping(NARROWED_OPERAND), **ZERO_EDGE_LINK), sources, lp=True) as run:
                 assert run.relational.metrics().rows == 2, 't=0 and t=1 are built, and t=2 drops'
                 assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), 'take at t=2, capped by nothing'
 
@@ -740,7 +740,7 @@ class TestEdgeCases:
             from tests.differential import differential
 
             sources = {'t': [0, 1, 2], 'usable': pl.DataFrame({'t': [0, 1, 2], 'value': [0.0, 0.0, 0.0]})}
-            with differential(override(raw_of(NARROWED_OPERAND), **ZERO_EDGE_LINK), sources, lp=True) as run:
+            with differential(override(spec_mapping(NARROWED_OPERAND), **ZERO_EDGE_LINK), sources, lp=True) as run:
                 assert run.relational.metrics().rows == 0, 'no row, the edge included'
                 assert run.result.objective == pytest.approx(30.0, rel=1e-9, abs=1e-9), (
                     'take at every t, capped by nothing'

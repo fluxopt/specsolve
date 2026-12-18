@@ -6,10 +6,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, in_coordinate_order, override, raw_of
+from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
 
 #: A bound read off a parameter that declares a zero for the coordinate it has no row at.
-DEFAULT_CAP = raw_of("""
+DEFAULT_CAP = spec_mapping("""
 dimensions:
   i: {dtype: int}
 parameters:
@@ -22,7 +22,7 @@ objective: {sense: maximize, expression: 'sum(x, over=i)'}
 """)
 
 #: A parameter with no dimensions, read as a bound and a cost.
-SCALAR = raw_of("""
+SCALAR = spec_mapping("""
 dimensions:
   i: {dtype: int}
 parameters:
@@ -35,7 +35,7 @@ objective: {sense: minimize, expression: 'sum(x * s, over=i)'}
 """)
 
 #: A model over a dimension called ``n``.
-NAMED_N = raw_of("""
+NAMED_N = spec_mapping("""
 dimensions:
   n: {dtype: int}
 parameters:
@@ -48,7 +48,7 @@ objective: {sense: maximize, expression: sum(x * cost)}
 """)
 
 #: A cost and a cap over string labels, the cost read as zero where it has no row.
-LABELLED = raw_of("""
+LABELLED = spec_mapping("""
 dimensions:
   f: {dtype: str}
 parameters:
@@ -62,7 +62,7 @@ objective: {sense: maximize, expression: sum(x * cost)}
 """)
 
 #: A row whose where names a label no data declares.
-UNDECLARED_LABEL = raw_of("""
+UNDECLARED_LABEL = spec_mapping("""
 dimensions:
   node: {dtype: str}
 parameters:
@@ -75,7 +75,7 @@ objective: {sense: minimize, expression: 'sum(x, over=node)'}
 """)
 
 #: A constraint named ``x`` beside the variable ``x``, after a variable ``pad`` that takes the first columns.
-SHARED_NAME = raw_of("""
+SHARED_NAME = spec_mapping("""
 dimensions:
   i: {dtype: int}
 parameters:
@@ -89,7 +89,7 @@ objective: {sense: minimize, expression: 'sum(x, over=i)'}
 """)
 
 #: Two relations from a line to a bus, each of which may map a line to one bus only.
-LINES = raw_of("""
+LINES = spec_mapping("""
 dimensions:
   bus: {dtype: str}
   line: {}
@@ -106,7 +106,7 @@ objective: {sense: maximize, expression: sum(f)}
 """)
 
 #: A cap over a pair of buses.
-BUS_PAIRS = raw_of("""
+BUS_PAIRS = spec_mapping("""
 dimensions:
   from_bus: {dtype: str}
   to_bus: {dtype: str}
@@ -118,7 +118,7 @@ objective: {sense: maximize, expression: sum(f)}
 """)
 
 #: A rate under an envelope of a size, which equal bounds pin for one entity and leave free for the other.
-PINNED_REGIMES = raw_of("""
+PINNED_REGIMES = spec_mapping("""
 dimensions:
   f: {dtype: str}
 parameters:
@@ -134,7 +134,7 @@ objective: {sense: maximize, expression: 'sum(rate, over=f)'}
 """)
 
 #: ``x`` absent at ``t=2``, beside a constant ``d`` over every ``t``, under a balance a test writes.
-CONSTANT_BESIDE_A_TERM = raw_of("""
+CONSTANT_BESIDE_A_TERM = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -147,7 +147,7 @@ objective: {sense: minimize, expression: 'sum(x, over=t)'}
 """)
 
 #: :data:`CONSTANT_BESIDE_A_TERM` with a group of each ``t`` declared.
-ABSENT_SLOT = raw_of("""
+ABSENT_SLOT = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   r: {dtype: str}

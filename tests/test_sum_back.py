@@ -9,10 +9,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import in_coordinate_order, override, raw_of
+from tests.helpers import in_coordinate_order, override, spec_mapping
 
 #: Two units told when to start, each staying on for its own number of periods once it does.
-UP_TIME = raw_of("""
+UP_TIME = spec_mapping("""
 dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}
@@ -30,7 +30,7 @@ objective: {sense: minimize, expression: sum(on * cost)}
 """)
 
 #: A minimum up time that stops at each representative day.
-DAY_WINDOW = raw_of("""
+DAY_WINDOW = spec_mapping("""
 description: A minimum up time that stops at each representative day.
 dimensions:
   t: {dtype: int, ordered: true}
@@ -49,7 +49,7 @@ objective: {sense: minimize, expression: sum(on)}
 """)
 
 #: A window whose width is one number with no dimensions.
-SCALAR_WIDTH = raw_of("""
+SCALAR_WIDTH = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -62,7 +62,7 @@ objective: {sense: minimize, expression: sum(x)}
 """)
 
 #: A width per entity that is absent where its data has no row, capping `y` by a window of `x`.
-ABSENT_WIDTH = raw_of("""
+ABSENT_WIDTH = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   u: {dtype: str}
@@ -81,7 +81,7 @@ objective: {sense: maximize, expression: sum(y) - 1000 * sum(x)}
 NARROWED = Path(__file__).parent / 'specs' / 'narrowed_operand.yaml'
 
 #: A window of `x` that is absent where `live` is false, capping `y`.
-ONLY_ABSENT = raw_of("""
+ONLY_ABSENT = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -95,7 +95,7 @@ objective: {sense: maximize, expression: 'sum(y, over=t)'}
 """)
 
 #: Two to the power of a window whose width is absent where its data has no row.
-POWER_OF_A_WINDOW = raw_of("""
+POWER_OF_A_WINDOW = spec_mapping("""
 dimensions:
   s: {dtype: int, ordered: true}
   t: {dtype: str}
@@ -111,7 +111,7 @@ objective: {sense: maximize, expression: sum(p + q)}
 """)
 
 #: A window over an operand that carries a constant beside its variable.
-CONSTANT_OPERAND = raw_of("""
+CONSTANT_OPERAND = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -124,7 +124,7 @@ objective: {sense: minimize, expression: 'sum(x, over=t)'}
 """)
 
 #: A window whose width is read through a relation that leaves a coordinate in no season.
-WIDTH_THROUGH_A_RELATION = raw_of("""
+WIDTH_THROUGH_A_RELATION = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   season: {dtype: str}
@@ -141,7 +141,7 @@ objective: {sense: maximize, expression: 'sum(x * price, over=t)'}
 """)
 
 #: A window per entity beside a need the entities meet together.
-ZERO_WIDTHS = raw_of("""
+ZERO_WIDTHS = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   u: {dtype: str}
@@ -157,7 +157,7 @@ objective: {sense: minimize, expression: sum(x)}
 """)
 
 #: A window per entity over a `level` that is absent where `usable` is zero, capping `take`.
-PER_ENTITY_ABSENT = raw_of("""
+PER_ENTITY_ABSENT = spec_mapping("""
 dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}
@@ -212,7 +212,9 @@ def _within_its_day(window: str) -> dict:
 
 def _narrowed(window: str) -> dict:
     """[`NARROWED`][] with `take` capped by *window*."""
-    return override(raw_of(NARROWED), **{'constraints.capped': {'dims': ['t'], 'expression': f'take <= {window}'}})
+    return override(
+        spec_mapping(NARROWED), **{'constraints.capped': {'dims': ['t'], 'expression': f'take <= {window}'}}
+    )
 
 
 def _absent_widths() -> dict:

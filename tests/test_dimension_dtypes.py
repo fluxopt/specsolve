@@ -8,10 +8,10 @@ import polars as pl
 import pytest
 
 from tests.differential import both_lanes_refuse
-from tests.helpers import override, raw_of
+from tests.helpers import override, spec_mapping
 
 #: One dimension of declared dtype, its labels bounding one variable each.
-ONE_DIMENSION = raw_of("""
+ONE_DIMENSION = spec_mapping("""
 dimensions:
   d: {dtype: int}
 parameters:

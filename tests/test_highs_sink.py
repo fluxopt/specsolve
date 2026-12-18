@@ -6,10 +6,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import raw_of
+from tests.helpers import spec_mapping
 
 #: One row, ``a * x >= 0.001``, whose coefficient the data sets.
-ROW = raw_of("""
+ROW = spec_mapping("""
 parameters:
   a: {dims: []}
 variables:
@@ -20,7 +20,7 @@ objective: {sense: minimize, expression: x}
 """)
 
 #: One square term in the objective, ``a * x * x - x``, whose coefficient the data sets.
-SQUARE = raw_of("""
+SQUARE = spec_mapping("""
 parameters:
   a: {dims: []}
 variables:

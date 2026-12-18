@@ -15,7 +15,7 @@ from specsolve import _collect as collect
 from specsolve import _parquet as parquet
 from specsolve._names import InternalColumn
 from specsolve._sources import tidy_sources
-from tests.helpers import expanded, override, raw_of
+from tests.helpers import expanded, override, spec_mapping
 from tests.models import (
     BASIS_ONLY,
     DATA_PARITY_MAP,
@@ -142,7 +142,7 @@ _ONE_DIM_CURVE = {
 def _nominated_condition_spec():
     """`NONCONVEX_YAML` narrowed by `where: bp_x`, so the weights exist where `bp_x` has a row."""
     return override(
-        raw_of(NONCONVEX_YAML),
+        spec_mapping(NONCONVEX_YAML),
         **{
             'piecewise.cost_curve.where': 'bp_x',
             'parameters.bp_x.missing': 'absent',

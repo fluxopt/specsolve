@@ -8,10 +8,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import override, raw_of
+from tests.helpers import override, spec_mapping
 
 #: Two entries capped by a parameter, each at most 10.
-CAPPED = raw_of("""
+CAPPED = spec_mapping("""
 dimensions:
   f: {dtype: str}
 parameters:

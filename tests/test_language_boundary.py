@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 
 import specsolve as sps
-from tests.helpers import override, raw_of
+from tests.helpers import override, spec_mapping
 from tests.models import DISPATCH_YAML
 
 #: ``examples/dispatch.yaml`` as a mapping to vary.
-DISPATCH = raw_of(DISPATCH_YAML)
+DISPATCH = spec_mapping(DISPATCH_YAML)
 
 
 class TestContract:

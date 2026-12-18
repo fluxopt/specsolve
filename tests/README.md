@@ -70,7 +70,7 @@ the rest is Python:
 
 ```python
 #: Every kind of name a model declares, each once, for a name that collides with one.
-NAMED = raw_of("""
+NAMED = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:

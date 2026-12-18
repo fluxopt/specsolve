@@ -24,7 +24,7 @@ from mathspec.program import (
 import specsolve as sps
 from specsolve.errors import DataError
 from tests.differential import RTOL, differential
-from tests.helpers import EXAMPLES_DIR, override, raw_of, schema_of
+from tests.helpers import EXAMPLES_DIR, override, schema_of, spec_mapping
 from tests.models import transport_data
 from tests.oracle import pd, transport_linopy_objective
 
@@ -106,7 +106,7 @@ SUM_OVER_NOTHING = {
 
 
 #: A load counts toward its bus only where it is active, and stands at zero where not.
-ACTIVE_LOADS = raw_of("""
+ACTIVE_LOADS = spec_mapping("""
 dimensions:
   bus: {dtype: str}
   load: {dtype: str}
@@ -125,7 +125,7 @@ objective: {sense: minimize, expression: sum(g)}
 """)
 
 #: Items grouped onto a target each, through a relation that may leave an item out.
-GROUPED_ITEMS = raw_of("""
+GROUPED_ITEMS = spec_mapping("""
 dimensions:
   g: {dtype: str}
   item: {dtype: str}
@@ -142,7 +142,7 @@ objective: {sense: minimize, expression: 'sum(x, over=item)'}
 """)
 
 #: Generators meeting the load at the bus each sits on.
-AT_A_BUS = raw_of("""
+AT_A_BUS = spec_mapping("""
 dimensions:
   generator: {dtype: str}
   bus: {dtype: str}
@@ -159,7 +159,7 @@ objective: {sense: minimize, expression: 'sum(p, over=generator)'}
 """)
 
 #: A floor per bus, priced by a weight per snapshot the objective sums away.
-BROADCAST = raw_of("""
+BROADCAST = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
   bus: {dtype: str}

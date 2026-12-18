@@ -8,10 +8,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import in_coordinate_order, override, primal_by_coordinate, raw_of
+from tests.helpers import in_coordinate_order, override, primal_by_coordinate, spec_mapping
 
 #: Each snapshot capped at the price of the snapshot that stands for it, and sold at its own.
-PRICED_AT_ITS_REPRESENTATIVE = raw_of("""
+PRICED_AT_ITS_REPRESENTATIVE = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
 relations:

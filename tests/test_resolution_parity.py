@@ -16,7 +16,7 @@ import yaml as pyyaml
 import specsolve as sps
 from specsolve.errors import LanguageError
 from tests.differential import differential
-from tests.helpers import in_coordinate_order, override, raw_of
+from tests.helpers import in_coordinate_order, override, spec_mapping
 from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -70,7 +70,7 @@ def _empty(**columns: str) -> pd.DataFrame:
 
 
 #: A floor on `x` where the bool parameter `active` holds.
-FLOORED_WHERE_ACTIVE = raw_of("""
+FLOORED_WHERE_ACTIVE = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -84,7 +84,7 @@ objective: {sense: minimize, expression: 'sum(x, over=t)'}
 """)
 
 #: A scalar row, a scalar column and a scalar parameter beside a column per `f`.
-SCALAR_ROW = raw_of("""
+SCALAR_ROW = spec_mapping("""
 dimensions:
   f: {dtype: str}
 parameters:
@@ -109,7 +109,7 @@ def _scalar_row_sources() -> dict:
 
 
 #: A voltage law per cycle and snapshot, whose rows a network with no cycles leaves with no coordinate.
-OVER_NO_CYCLES = raw_of("""
+OVER_NO_CYCLES = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   cycle: {dtype: str}

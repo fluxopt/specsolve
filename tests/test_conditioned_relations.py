@@ -8,10 +8,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, override, raw_of
+from tests.helpers import by_coordinate, override, spec_mapping
 
 #: Generators capped per zone, the zone a generator sits in depending on the period.
-ZONAL = raw_of("""
+ZONAL = spec_mapping("""
 dimensions:
   generator: {dtype: str}
   period: {dtype: int, ordered: true}
@@ -31,7 +31,7 @@ objective: {sense: minimize, expression: sum(p * cost)}
 """)
 
 #: A ramp from the period before, inside the season a generator is in at that period.
-SEASONAL = raw_of("""
+SEASONAL = spec_mapping("""
 dimensions:
   generator: {dtype: str}
   period: {dtype: int, ordered: true}

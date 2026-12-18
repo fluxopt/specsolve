@@ -6,10 +6,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import in_coordinate_order, override, raw_of
+from tests.helpers import in_coordinate_order, override, spec_mapping
 
 #: Twelve units bought from three entries at a cost of 5 each, discounted by growth over the period of each.
-DISCOUNTED = raw_of("""
+DISCOUNTED = spec_mapping("""
 dimensions:
   g: {dtype: str}
 parameters:

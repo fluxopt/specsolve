@@ -7,11 +7,11 @@ import pytest
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from tests.helpers import in_coordinate_order, raw_of
+from tests.helpers import in_coordinate_order, spec_mapping
 from tests.models import QUADRATIC_COST, quadratic_objective_spec
 
 #: A product through a shift: each p times its neighbour along a wrapped `t`, beside its square.
-SHAPED = raw_of("""
+SHAPED = spec_mapping("""
 dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}

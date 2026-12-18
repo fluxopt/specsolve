@@ -31,7 +31,7 @@ import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from tests.helpers import EXAMPLES_DIR, expanded, override, raw_of, schema_of
+from tests.helpers import EXAMPLES_DIR, expanded, override, schema_of, spec_mapping
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -1641,7 +1641,7 @@ UPDATE_PER_ROW = override(
 
 
 #: A dispatch already decided, so a spec with no variables whose expressions are a calculation.
-DISPATCHED = raw_of("""
+DISPATCHED = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
   generator: {dtype: str}
@@ -1834,7 +1834,7 @@ def expression_reader_sources() -> dict[str, pl.DataFrame]:
 
 NONCONVEX_YAML = (Path(__file__).parent / 'specs' / 'piecewise_nonconvex.yaml').read_text()
 #: The same restriction said as a set; it reaches the default's optimum on every sink.
-SOS2_SPEC = override(raw_of(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'sos2'})
+SOS2_SPEC = override(spec_mapping(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'sos2'})
 CHP_YAML = """
 dimensions:
   snapshot: {dtype: int, ordered: true}

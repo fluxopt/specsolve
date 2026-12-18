@@ -15,7 +15,7 @@ import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.helpers import EXAMPLES_DIR, RTOL, override, primal_by_coordinate, raw_of, relation
+from tests.helpers import EXAMPLES_DIR, RTOL, override, primal_by_coordinate, relation, spec_mapping
 
 #: One balance row whose edge the case under test swaps in. `release` carries an
 #: upper bound because a dropped row leaves that snapshot's release in no
@@ -48,7 +48,7 @@ objective:
 
 
 #: A store seeded at its first snapshot and carried along the rest, selling at a price that rises.
-SEEDED = raw_of("""
+SEEDED = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
 parameters:
@@ -93,7 +93,7 @@ def _seeded_sources(*snapshots: int) -> dict:
 
 def _pinned(where: str, **patch) -> dict:
     """[`PINNED`][] with `pin` placed where *where* holds."""
-    return override(raw_of(PINNED), **{'constraints.pin.where': where}, **patch)
+    return override(spec_mapping(PINNED), **{'constraints.pin.where': where}, **patch)
 
 
 def _pinned_sources() -> dict[str, pl.DataFrame]:
@@ -402,7 +402,7 @@ class TestRefusals:
         def test_a_relation_over_another_dimension_cannot_partition_a_translation(self):
             """within= groups the axis being stepped along, or no coordinate has a neighbour in a group."""
             spec = override(
-                raw_of(_partitioned("edge='wrap', within=plant_season[season]")),
+                spec_mapping(_partitioned("edge='wrap', within=plant_season[season]")),
                 **{
                     'dimensions.plant': {'dtype': 'str'},
                     'relations.plant_season': {'key': 'plant', 'values': 'season'},

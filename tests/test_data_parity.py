@@ -18,7 +18,7 @@ import yaml as pyyaml
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve.errors import DataError
-from tests.helpers import override, raw_of
+from tests.helpers import override, spec_mapping
 from tests.models import (
     DATA_PARITY_MAP,
     DATA_PARITY_P_MAX,
@@ -236,11 +236,11 @@ MICROSECONDS = pl.Datetime('us')
 ENUM = pl.Enum(['a', 'b'])
 DAYS = [dt.date(2030, 1, 1), dt.date(2030, 1, 2)]
 
-PORTS = raw_of(PORTS_YAML)
+PORTS = spec_mapping(PORTS_YAML)
 
 
 #: A scalar rate on each of a dimension's variables.
-RATED = raw_of("""
+RATED = spec_mapping("""
 dimensions:
   f: {dtype: str}
 parameters:
@@ -253,7 +253,7 @@ objective: {sense: maximize, expression: sum(x * rate)}
 """)
 
 #: A demand met by a variable an integer lead shifts along `t`.
-LED = raw_of("""
+LED = spec_mapping("""
 dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}
@@ -268,7 +268,7 @@ objective: {sense: minimize, expression: sum(x)}
 """)
 
 #: A cost declared float on each variable of a dimension.
-FLOAT_COST = raw_of("""
+FLOAT_COST = spec_mapping("""
 dimensions:
   g: {dtype: str}
 parameters:
@@ -281,7 +281,7 @@ objective: {sense: minimize, expression: sum(x * cost)}
 """)
 
 #: A variable that stands where a boolean flag reads true, false where it has no row.
-FLAG = raw_of("""
+FLAG = spec_mapping("""
 dimensions:
   g: {dtype: str}
 parameters:
@@ -294,7 +294,7 @@ objective: {sense: maximize, expression: sum(x)}
 """)
 
 #: A variable that stands where a string parameter has a row.
-FUELLED = raw_of("""
+FUELLED = spec_mapping("""
 dimensions:
   g: {dtype: str}
 parameters:
@@ -307,7 +307,7 @@ objective: {sense: maximize, expression: sum(x)}
 """)
 
 #: Generators capped by an entity column of their labels, grouped onto the bus each sits on.
-ENTITIES = raw_of("""
+ENTITIES = spec_mapping("""
 dimensions:
   g: {}
   b: {dtype: str}

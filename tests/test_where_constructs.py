@@ -9,10 +9,10 @@ import polars as pl
 import pytest
 
 from tests.differential import differential
-from tests.helpers import by_coordinate, override, raw_of
+from tests.helpers import by_coordinate, override, spec_mapping
 
 #: One pick per unit, worth one each, which a test narrows with a where over the unit's numbers.
-PER_UNIT = raw_of("""
+PER_UNIT = spec_mapping("""
 dimensions:
   unit: {dtype: str}
   step: {dtype: int, ordered: true}
@@ -26,7 +26,7 @@ objective: {sense: maximize, expression: 'sum(pick, over=unit)'}
 """)
 
 #: A take per unit and step under a where and a row that both hold at every coordinate.
-EVERYWHERE = raw_of("""
+EVERYWHERE = spec_mapping("""
 dimensions:
   unit: {dtype: str}
   step: {dtype: int, ordered: true}

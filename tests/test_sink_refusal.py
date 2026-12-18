@@ -6,10 +6,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import raw_of
+from tests.helpers import spec_mapping
 
 #: A set over two generators beside one row, which HiGHS cannot take.
-WITH_A_SET = raw_of("""
+WITH_A_SET = spec_mapping("""
 dimensions:
   g: {dtype: str}
 parameters:

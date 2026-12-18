@@ -8,10 +8,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, in_coordinate_order, override, raw_of
+from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
 
 #: ``x`` capped by a sparse ``c`` through a sparse coefficient ``w``, both of which read a missing row as 0.
-SPARSE_COEFFICIENT = raw_of("""
+SPARSE_COEFFICIENT = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -25,7 +25,7 @@ objective: {sense: maximize, expression: 'sum(x, over=t)'}
 """)
 
 #: A bus imports up to the capacity of the generators a relation places at it.
-GROUPED_CONSTANT = raw_of("""
+GROUPED_CONSTANT = spec_mapping("""
 dimensions:
   generator: {}
   bus: {dtype: str}
@@ -41,7 +41,7 @@ objective: {sense: maximize, expression: 'sum(imports, over=bus)'}
 """)
 
 #: ``x`` kept under a share of ``size``, which exists only where ``gate`` holds.
-ABSENT_VARIABLE = raw_of("""
+ABSENT_VARIABLE = spec_mapping("""
 dimensions:
   f: {dtype: str}
 parameters:
@@ -57,7 +57,7 @@ objective: {sense: maximize, expression: 'sum(x * cost, over=f)'}
 """)
 
 #: A budget row read with a scalar ``slack`` that exists only past a budget of 1000.
-ABSENT_SCALAR = raw_of("""
+ABSENT_SCALAR = spec_mapping("""
 dimensions:
   f: {dtype: str}
 parameters:
@@ -72,7 +72,7 @@ objective: {sense: maximize, expression: sum(x * cost)}
 """)
 
 #: A balance per node and carrier of what each installed technology produces.
-BROADCAST_INTO_A_REDUCTION = raw_of("""
+BROADCAST_INTO_A_REDUCTION = spec_mapping("""
 dimensions:
   node: {dtype: str}
   tech: {dtype: str}
@@ -90,7 +90,7 @@ objective: {sense: minimize, expression: sum(p * cost)}
 """)
 
 #: A row per ``f`` that sums ``size`` over ``t``, ``size`` existing where ``gate`` holds.
-GATED_SUM = raw_of("""
+GATED_SUM = spec_mapping("""
 dimensions:
   f: {dtype: str}
   t: {dtype: int}

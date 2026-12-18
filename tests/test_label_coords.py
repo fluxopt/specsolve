@@ -8,10 +8,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, override, raw_of
+from tests.helpers import by_coordinate, override, spec_mapping
 
 #: Snapshots grouped into periods by a relation nothing reads yet, each snapshot covering its load.
-PERIODS = raw_of("""
+PERIODS = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
   period: {dtype: int, ordered: true}
@@ -27,7 +27,7 @@ objective: {sense: minimize, expression: 'sum(x, over=snapshot)'}
 """)
 
 #: A budget per period over snapshots, beside a map into months that no constraint groups by.
-UNUSED_TARGET = raw_of("""
+UNUSED_TARGET = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
   period: {dtype: int, ordered: true}
@@ -45,7 +45,7 @@ objective: {sense: maximize, expression: 'sum(p, over=snapshot)'}
 """)
 
 #: Four lines, each sent from a bus, received at one unless it is the spur, and run at a voltage, each flow to its cap.
-NETWORK = raw_of("""
+NETWORK = spec_mapping("""
 dimensions:
   bus: {dtype: str}
   line: {dtype: str}
@@ -65,7 +65,7 @@ objective: {sense: maximize, expression: sum(f * price)}
 """)
 
 #: Generators on buses through a partial map, each bus meeting its load at least cost.
-GENERATORS = raw_of("""
+GENERATORS = spec_mapping("""
 dimensions:
   generator: {dtype: str}
   bus: {dtype: str}
@@ -82,7 +82,7 @@ objective: {sense: minimize, expression: sum(p * cost)}
 """)
 
 #: Lines between buses through two maps of one schema, the flow into each bus meeting its load.
-TWO_MAPS = raw_of("""
+TWO_MAPS = spec_mapping("""
 dimensions:
   line: {}
   bus: {dtype: str}
@@ -100,7 +100,7 @@ objective: {sense: minimize, expression: 'sum(f, over=line)'}
 """)
 
 #: A map from periods into groups, beside a positional cost and a cap each period must reach.
-GROUPED_PERIODS = raw_of("""
+GROUPED_PERIODS = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
   g: {dtype: str}
@@ -117,7 +117,7 @@ objective: {sense: minimize, expression: 'sum(x * cost, over=t)'}
 """)
 
 #: An objective that groups generators onto buses, with no entry declared over buses.
-GROUPED_INTO_DRAWS = raw_of("""
+GROUPED_INTO_DRAWS = spec_mapping("""
 dimensions:
   bus: {}
   generator: {}

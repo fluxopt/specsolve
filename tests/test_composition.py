@@ -10,7 +10,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import raw_of
+from tests.helpers import spec_mapping
 
 SPECS = Path(__file__).parent / 'specs'
 
@@ -29,7 +29,7 @@ SOURCES = {
 }
 
 #: A balance that reads its supply variable from a file it was not merged with.
-GIVEN_SUPPLY = raw_of("""
+GIVEN_SUPPLY = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
 parameters:
@@ -42,7 +42,7 @@ constraints:
 """)
 
 #: A variable whose condition is declared by a file it was not merged with.
-GIVEN_CONDITION = raw_of("""
+GIVEN_CONDITION = spec_mapping("""
 dimensions:
   f: {dtype: str}
 given:

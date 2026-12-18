@@ -7,10 +7,10 @@ import pytest
 
 import specsolve as sps
 from specsolve._sinks import SOLVERS
-from tests.helpers import override, raw_of
+from tests.helpers import override, spec_mapping
 
 #: A quadratic objective over two generators that meet one need together.
-QP = raw_of("""
+QP = spec_mapping("""
 dimensions:
   g: {dtype: str}
 parameters:

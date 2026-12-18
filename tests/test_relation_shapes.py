@@ -13,7 +13,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import override, primal_by_coordinate, raw_of, solve_written_file
+from tests.helpers import override, primal_by_coordinate, solve_written_file, spec_mapping
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -59,7 +59,7 @@ NARROWED_SUM_SOURCES = {
 
 
 #: A capacity per bus over the generators a bare relation connects to it.
-BARE = raw_of("""
+BARE = spec_mapping("""
 dimensions:
   generator: {dtype: str}
   bus: {dtype: str}
@@ -88,7 +88,7 @@ def _bare_sources() -> dict[str, Any]:
 
 
 #: One start among four snapshots, opening a window over the snapshots a bare relation covers from it.
-TWO_ROLES = raw_of("""
+TWO_ROLES = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
 relations:

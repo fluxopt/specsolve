@@ -8,10 +8,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import override, raw_of
+from tests.helpers import override, spec_mapping
 
 #: Two variables fixed at 1 over dimensions they do not share, and a third dimension only a parameter spans.
-DISJOINT = raw_of("""
+DISJOINT = spec_mapping("""
 dimensions:
   i: {dtype: int}
   j: {dtype: int}
@@ -29,7 +29,7 @@ objective: {sense: minimize, expression: sum(x * a) + sum(y * b)}
 """)
 
 #: Two variables fixed at 1 over dimensions they do not share, with a cost over one of them and no objective yet.
-BRACKETED = raw_of("""
+BRACKETED = spec_mapping("""
 dimensions:
   i: {dtype: int}
   j: {dtype: int}

@@ -10,10 +10,10 @@ from mathspec import advice, to_spec
 
 import specsolve as sps
 from specsolve.errors import SpecsolveWarning
-from tests.helpers import EXAMPLES_DIR, raw_of
+from tests.helpers import EXAMPLES_DIR, spec_mapping
 
 #: A cost that sums a variable with no bound and no constraint, so no data bounds the minimum.
-FREE_SLACK = raw_of("""
+FREE_SLACK = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:

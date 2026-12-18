@@ -6,10 +6,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, in_coordinate_order, override, raw_of
+from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
 
 #: Two generators of different cost meeting a load at each of three snapshots, and expressions over them.
-PRICED = raw_of("""
+PRICED = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
   generator: {dtype: str}
@@ -34,7 +34,7 @@ objective: {sense: minimize, expression: 'sum(sum(p * cost, over=generator), ove
 """)
 
 #: A size that is a given number where `fixed` has a row and a chosen one where the label is sizable.
-SIZED = raw_of("""
+SIZED = spec_mapping("""
 dimensions:
   g: {dtype: str}
 parameters:

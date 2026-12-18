@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import RTOL, in_coordinate_order, override, raw_of, schema_of
+from tests.helpers import RTOL, in_coordinate_order, override, schema_of, spec_mapping
 from tests.models import law_data, law_spec
 
 #: `x` total, `y` absent at f=b, `w` a dense coefficient.
@@ -85,7 +85,7 @@ LAWS = [
 
 
 #: Four ``f``, of which ``y`` exists at a, b and c and ``v`` at a and c, each beside a dense ``x``.
-WIDE = raw_of("""
+WIDE = spec_mapping("""
 dimensions:
   f: {}
   t: {dtype: int, ordered: true}
@@ -104,7 +104,7 @@ objective: {sense: maximize, expression: sum(x)}
 WIDE_GROUPED = override(WIDE, **{'dimensions.g': {}, 'relations': {'grp': {'key': 'f', 'values': 'g'}}})
 
 #: Two dimensions and an objective, which each case fills with its own variables and row.
-OVER_TWO = raw_of("""
+OVER_TWO = spec_mapping("""
 dimensions:
   f: {}
   t: {dtype: int, ordered: true}
@@ -112,7 +112,7 @@ objective: {sense: maximize, expression: sum(x)}
 """)
 
 #: ``x`` capped by ten times ``d`` through the quotient ``x / d``.
-DIVISOR = raw_of("""
+DIVISOR = spec_mapping("""
 dimensions:
   f: {dtype: str}
 parameters:
@@ -128,7 +128,7 @@ objective: {sense: maximize, expression: sum(x)}
 WORTH_ZERO_BELOW_ONE = {'dims': ['f'], 'cases': {'small': {'when': 'd < 1', 'expression': '0'}}, 'otherwise': 'd'}
 
 #: A weight per ``g``, which each case sums under a divisor of ``x``.
-WHOLE_SUM = raw_of("""
+WHOLE_SUM = spec_mapping("""
 dimensions:
   g: {dtype: str}
   t: {dtype: int, ordered: true}
@@ -140,7 +140,7 @@ objective: {sense: minimize, expression: 'sum(x, over=t)'}
 """)
 
 #: ``x`` under a coefficient that folds a quotient over a ``missing: 0`` parameter into a sum.
-FOLDED_COEFFICIENT = raw_of("""
+FOLDED_COEFFICIENT = spec_mapping("""
 dimensions:
   i: {dtype: int, ordered: true}
 parameters:
@@ -284,7 +284,7 @@ class TestContract:
 
         def test_an_infinite_value_in_a_table_is_a_limit_that_never_binds(self):
             """x <= inf holds for every x, so x at b runs to its bound of 100 beside a at its 5."""
-            spec = raw_of("""
+            spec = spec_mapping("""
 dimensions:
   f: {dtype: str}
 parameters:

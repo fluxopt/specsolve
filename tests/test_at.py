@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import EXAMPLES_DIR, by_coordinate, override, raw_of, relation
+from tests.helpers import EXAMPLES_DIR, by_coordinate, override, relation, spec_mapping
 
 MULTI_PERIOD = EXAMPLES_DIR / 'multi_period.yaml'
 
@@ -17,7 +17,7 @@ PERIOD_OF = [2030, 2030, 2030, 2030, 2050, 2050]
 GENERATORS = ['wind', 'gas']
 
 #: A flow reads its component's level through a relation that leaves ``f3`` out.
-DANGLING = raw_of("""
+DANGLING = spec_mapping("""
 dimensions:
   flow: {dtype: str}
   component: {dtype: str}
@@ -32,7 +32,7 @@ objective: {sense: maximize, expression: 'sum(take, over=flow) - 1000 * sum(leve
 """)
 
 #: A pullback of a variable plus a constant, along a relation from ``k`` into ``h``.
-AT_A_CONSTANT = raw_of("""
+AT_A_CONSTANT = spec_mapping("""
 dimensions:
   h: {dtype: str}
   k: {dtype: str}
@@ -46,7 +46,7 @@ objective: {sense: maximize, expression: sum(x)}
 """)
 
 #: ``DANGLING`` over two more dimensions, with the pullback shifted along ``t``.
-PULLBACK_INTO_SHIFT = raw_of("""
+PULLBACK_INTO_SHIFT = spec_mapping("""
 dimensions:
   flow: {dtype: str}
   component: {dtype: str}
@@ -69,7 +69,7 @@ objective:
 """)
 
 #: A binary per component that gates the rate of each of its flows.
-GATED = raw_of("""
+GATED = spec_mapping("""
 dimensions:
   flow: {dtype: str}
   component: {dtype: str}
@@ -89,7 +89,7 @@ objective: {sense: minimize, expression: sum(rate * cost) + sum(on * oncost)}
 """)
 
 #: A pullback read in a row of its own and summed back over flow in another.
-THROUGH_A_REDUCTION = raw_of("""
+THROUGH_A_REDUCTION = spec_mapping("""
 dimensions:
   flow: {dtype: str}
   component: {dtype: str}
@@ -108,7 +108,7 @@ objective: {sense: minimize, expression: sum(level * 1.0) + sum(take * cost)}
 """)
 
 #: A flow reads a level over a pair of labels, through a relation that leaves ``f3`` out.
-PAIRED = raw_of("""
+PAIRED = spec_mapping("""
 dimensions:
   flow: {dtype: str}
   component: {dtype: str}

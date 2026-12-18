@@ -8,13 +8,13 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, override, raw_of
+from tests.helpers import by_coordinate, override, spec_mapping
 
 PLACEMENT = Path(__file__).parent / 'specs' / 'group_onto_a_pair_placement.yaml'
 
 #: The placement model with a headroom at each (bus, technology) the objective rewards.
 HEADROOM = override(
-    raw_of(PLACEMENT),
+    spec_mapping(PLACEMENT),
     **{'variables.headroom': {'dims': ['bus', 'technology'], 'bounds': {'lower': 0, 'upper': 100}}},
 )
 
@@ -66,7 +66,7 @@ class TestContract:
             from tests.differential import differential
 
             spec = override(
-                raw_of(PLACEMENT),
+                spec_mapping(PLACEMENT),
                 **{
                     'constraints.technology_at_bus': {
                         'dims': ['generator'],
@@ -83,7 +83,7 @@ class TestContract:
         def test_a_call_walks_one_table_and_says_so(self) -> None:
             """A pair of dimensions comes from one relation's two columns, not from two relations."""
             spec = override(
-                raw_of(PLACEMENT),
+                spec_mapping(PLACEMENT),
                 **{
                     'relations.gen_bus': {'key': 'generator', 'values': 'bus'},
                     'constraints.technology_at_bus.expression': (

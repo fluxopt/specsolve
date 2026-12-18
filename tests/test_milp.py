@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 
 from tests.differential import differential
-from tests.helpers import override, raw_of
+from tests.helpers import override, spec_mapping
 from tests.models import COMMITMENT_YAML, commitment_inputs
 
 #: An integer variable over one label, bounded by two scalar parameters, under a fractional cap.
-ONE_INTEGER = raw_of("""
+ONE_INTEGER = spec_mapping("""
 dimensions:
   g: {dtype: str}
 parameters:

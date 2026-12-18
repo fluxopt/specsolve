@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, override, raw_of
+from tests.helpers import by_coordinate, override, spec_mapping
 from tests.models import DISPATCH, DISPATCH_SPEC, WINDOW, scenario_sources, span_sources
 
 #: A sweep over the scenarios of [`scenario_sources`][tests.models.scenario_sources], as plain data.
@@ -19,7 +19,7 @@ SCENARIOS = {'each': 'label', 'dim': 'scenario'}
 WINDOWS = {'each': 'window', 'dim': 'snapshot', 'horizon': 4, 'lookahead': 0}
 
 #: Generators that build capacity on top of what the period before left them, to meet a demand per period.
-MYOPIC = raw_of("""
+MYOPIC = spec_mapping("""
 dimensions:
   generator: {dtype: str}
 parameters:
@@ -36,7 +36,7 @@ objective: {sense: minimize, expression: 'sum(build * cost, over=generator)'}
 """)
 
 #: The window model with a store per entry of a `storage` dimension, each with its own efficiency.
-STORES = raw_of("""
+STORES = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
   generator: {dtype: str}

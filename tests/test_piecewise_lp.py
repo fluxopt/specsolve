@@ -9,13 +9,13 @@ import polars as pl
 import pytest
 
 from tests.differential import both_lanes_refuse, differential
-from tests.helpers import in_coordinate_order, override, raw_of
+from tests.helpers import in_coordinate_order, override, spec_mapping
 
 #: Dispatch whose cost is bounded below by the segment lines of a curve.
 LP_LINES = Path(__file__).parent / 'specs' / 'piecewise_lp_lines.yaml'
 
 #: A cost curve per unit, bounded below by its segment lines.
-PER_UNIT = raw_of("""
+PER_UNIT = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
   unit: {dtype: str}
@@ -45,7 +45,7 @@ RAGGED_BY_VALUES = override(
 )
 
 #: A cost curve per unit that runs as far as the condition `runs_to` marks.
-RAGGED_BY_MASK = raw_of("""
+RAGGED_BY_MASK = spec_mapping("""
 dimensions:
   snapshot: {dtype: int, ordered: true}
   unit: {dtype: str}
@@ -164,7 +164,7 @@ class TestContract:
         )
         def test_the_curvature_the_sign_states_is_required(self, patch, sources, says):
             """Lines through the breakpoints of a curve bent against its sign lie on the wrong side of it, so a cost bounded below by a concave curve, or a yield bounded above by a convex one, is refused rather than cut silently."""
-            both_lanes_refuse(override(raw_of(LP_LINES), **patch), _three_loads() | sources, says)
+            both_lanes_refuse(override(spec_mapping(LP_LINES), **patch), _three_loads() | sources, says)
 
         def test_breakpoints_that_do_not_increase_are_refused(self):
             """The repeated breakpoint repeats its cost, so it bends neither way and only the check on the run refuses it."""
@@ -174,7 +174,7 @@ class TestContract:
         def test_the_bounded_link_may_be_written_first(self):
             """Which link is the x of the curve is the sign, not the position in `links:`, so the chords still run against `bp_x`."""
             spec = override(
-                raw_of(LP_LINES),
+                spec_mapping(LP_LINES),
                 **{'piecewise.cost_curve.links': {'op_cost': ['op_cost', 'bp_y', '>='], 'p': ['p', 'bp_x']}},
             )
             with differential(spec, _three_loads()) as run:
@@ -263,7 +263,7 @@ class TestRefusals:
     class TestACostBoundedBelowByTheSegmentLines:
         def test_a_curve_that_bends_the_wrong_way_twice_is_named_at_its_first_bend(self):
             """Of two wrong bends, at bp=1 and bp=2, the refusal names bp=1, on every build (#1124, #2296)."""
-            spec = override(raw_of(LP_LINES), **{'variables.p.bounds.upper': 3000000.0})
+            spec = override(spec_mapping(LP_LINES), **{'variables.p.bounds.upper': 3000000.0})
             sources = {
                 'snapshot': [0, 1, 2],
                 'bp': [0, 1, 2, 3],
@@ -299,7 +299,7 @@ class TestEdgeCases:
         def test_a_one_breakpoint_curve_is_that_point_under_the_weight_methods(self, method):
             """One weight, forced to 1, puts both links on the only breakpoint there is, the number `lp` refuses to give rather than leave the cost on its bound."""
             spec = override(
-                raw_of(LP_LINES),
+                spec_mapping(LP_LINES),
                 **{
                     'piecewise.cost_curve.method': method,
                     'piecewise.cost_curve.links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y']},

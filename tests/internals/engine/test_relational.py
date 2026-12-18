@@ -47,7 +47,7 @@ from specsolve._sinks.tables import ranges
 from specsolve._sources import tidy_sources
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 from tests.differential import RTOL, differential
-from tests.helpers import build_program, override, primal_by_coordinate, raw_of, solve_written_file
+from tests.helpers import build_program, override, primal_by_coordinate, solve_written_file, spec_mapping
 from tests.models import SOLVER_VECTOR_LOAD, SOLVER_VECTOR_SPEC, transport_data
 from tests.oracle import linopy, pd, transport_linopy_objective, xr
 
@@ -526,7 +526,7 @@ class TestContract:
         """Settled at attach, before a solver is opened, where the only inputs are the model and the shape of the data."""
 
         def test_a_parquet_labels_table_short_of_its_column_is_refused_by_name(self, tmp_path):
-            spec = raw_of("""
+            spec = spec_mapping("""
         dimensions: {g: {dtype: str}}
         parameters: {p_max: {dims: [g]}}
         variables: {x: {dims: [g], bounds: {lower: 0, upper: p_max}}}
@@ -807,7 +807,7 @@ class TestRefusals:
         ])  # fmt: skip
         def test_a_constant_beside_a_term_is_a_lane_gap_not_a_language_error(self, expression):
             """`check` passes and linopy builds it, so the refusal names the rewrite and is no `LanguageError` (#1137)."""
-            spec = raw_of("""
+            spec = spec_mapping("""
         dimensions: {t: {dtype: int, ordered: true}, r: {dtype: str}}
         relations: {r_of: {key: t, values: r}}
         parameters: {k: {dims: [t]}, d: {dims: []}, load: {dims: []}}

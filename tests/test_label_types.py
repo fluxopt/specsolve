@@ -9,14 +9,14 @@ import polars as pl
 import pytest
 
 from tests.differential import both_lanes_refuse
-from tests.helpers import override, raw_of
+from tests.helpers import override, spec_mapping
 from tests.models import PORTS_YAML, ports_sources
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 #: A load over snapshots, met by one variable at each.
-SNAPSHOTS = raw_of("""
+SNAPSHOTS = spec_mapping("""
 dimensions:
   snapshot: {dtype: str}
 parameters:

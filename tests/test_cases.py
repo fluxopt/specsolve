@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 import specsolve as sps
-from tests.helpers import RTOL, by_coordinate, override, raw_of
+from tests.helpers import RTOL, by_coordinate, override, spec_mapping
 
 FROZEN_MODELS = Path(__file__).parent / 'specs'
 CAPPED_BY_REGION = yaml.safe_load((FROZEN_MODELS / 'cases_capped_by_region.yaml').read_text())
@@ -26,7 +26,7 @@ SUMMED = override(
 )
 
 #: A region over one ``k`` whose value, summed over ``t``, caps a variable over ``k`` alone.
-SUMMED_ONTO_A_CONSTANT_SIDE = raw_of("""
+SUMMED_ONTO_A_CONSTANT_SIDE = spec_mapping("""
 dimensions:
   k: {dtype: str}
   t: {dtype: int, ordered: true}
@@ -46,7 +46,7 @@ objective: {sense: maximize, expression: 'sum(x, over=k)'}
 """)
 
 #: A line's flow, monitored where it is active, plus its share of the flow an outage moves onto it.
-OUTAGE_FLOW = raw_of("""
+OUTAGE_FLOW = spec_mapping("""
 dimensions:
   line: {dtype: str}
   outage: {dtype: str}
@@ -70,7 +70,7 @@ objective: {sense: maximize, expression: 'sum(s, over=line)'}
 """)
 
 #: A variable that exists where ``has_p`` holds, read both by a late region and outside it.
-READ_INSIDE_AND_OUTSIDE = raw_of("""
+READ_INSIDE_AND_OUTSIDE = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -88,7 +88,7 @@ objective: {sense: minimize, expression: 'sum(p, over=t)'}
 """)
 
 #: A region whose ``otherwise`` reads ``b``, which is ``missing: 0``.
-OTHERWISE_MISSING_ZERO = raw_of("""
+OTHERWISE_MISSING_ZERO = spec_mapping("""
 dimensions:
   h: {dtype: int}
 parameters:

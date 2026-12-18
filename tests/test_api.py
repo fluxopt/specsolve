@@ -18,7 +18,7 @@ from mathspec.spec import Spec
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve._sinks import SOLVERS
-from tests.helpers import override, raw_of
+from tests.helpers import override, spec_mapping
 from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -60,7 +60,7 @@ TWO_DIMS = {
 CASE_PAIR = {**LP.spec, 'variables': {**LP.spec['variables'], 'P': LP.spec['variables']['p']}}
 
 #: Every kind of name a model declares, each once, for a name that collides with one.
-NAMED = raw_of("""
+NAMED = spec_mapping("""
 dimensions:
   t: {dtype: int, ordered: true}
 parameters:
@@ -75,7 +75,7 @@ objective: {sense: minimize, expression: sum(p)}
 """)
 
 #: One parameter, read as a bound, whose dimension has no labels of its own.
-CAPPED = raw_of("""
+CAPPED = spec_mapping("""
 dimensions:
   g: {}
 parameters:
@@ -917,7 +917,7 @@ class TestEdgeCases:
                 'lead': pl.DataFrame({name: ['a', 'b'], 'value': [1, 1]}),
                 'need': pl.DataFrame({name: ['a'] * 3 + ['b'] * 3, 't': [0, 1, 2] * 2, 'value': [1.0] * 6}),
             }
-            with sps.solve(raw_of(WINDOWED.replace('NAME', name)), sources) as result:
+            with sps.solve(spec_mapping(WINDOWED.replace('NAME', name)), sources) as result:
                 assert result.objective == pytest.approx(5.0, rel=1e-9), (
                     'a covers each of its three periods with its own unit, b every second one with two'
                 )

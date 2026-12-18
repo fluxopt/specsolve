@@ -1,6 +1,6 @@
 """What tests share that is not a model: building a schema, the examples and ports, reading an answer, sweeping.
 
-`override`, `schema_of`, `expanded` and `raw_of` copy four names `mathspec`
+`override`, `schema_of`, `expanded` and `spec_mapping` copy four names `mathspec`
 owns; a test package is not shipped, so this is a copy. If they drift, a test
 passes here and fails there over a model that reads the same.
 
@@ -70,7 +70,7 @@ def schema_of(source: str | Path | dict[str, Any], **patch: Any) -> Spec:
     ``Path`` means a file, ``str`` means the YAML itself. ``**patch`` applies
     :func:`override` first.
     """
-    raw = raw_of(source)
+    raw = spec_mapping(source)
     return to_spec(override(raw, **patch) if patch else raw)
 
 
@@ -84,11 +84,11 @@ def expanded(source: str | Path | dict[str, Any] | Spec, *kinds: Any, **patch: A
     return schema.expand(*kinds)
 
 
-def raw_of(source: str | Path | dict[str, Any]) -> dict[str, Any]:
-    """The parsed mapping behind a path / YAML text / dict, unvalidated.
+def spec_mapping(source: str | Path | dict[str, Any]) -> dict[str, Any]:
+    """A spec as a mapping, from YAML text, a YAML file or a mapping, unvalidated.
 
-    Plain YAML: ``to_spec`` reads a ``str`` as a path, and callers patch the
-    mapping into shapes no loaded ``Spec`` could hold.
+    ``to_spec`` reads a ``str`` as a path, and callers patch the mapping into
+    shapes no loaded ``Spec`` could hold.
     """
     if isinstance(source, dict):
         return source
