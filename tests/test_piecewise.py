@@ -23,10 +23,10 @@ from tests.oracle import pd, specsolve_linopy
 CONVEX = override(raw_of(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'convex'})
 
 #: A curve per generator whose `where:` says how far it runs.
-SHORT_CURVE = Path(__file__).parent / 'frozen' / 'models' / 'piecewise_short_curve.yaml'
+SHORT_CURVE = Path(__file__).parent / 'specs' / 'piecewise_short_curve.yaml'
 
 #: Dispatch whose cost is bounded below by the segment lines of a convex curve.
-LP_LINES = Path(__file__).parent / 'frozen' / 'models' / 'piecewise_lp_lines.yaml'
+LP_LINES = Path(__file__).parent / 'specs' / 'piecewise_lp_lines.yaml'
 
 #: Slopes 1, 2 then 3 — convex, and strictly increasing in x.
 BREAKPOINTS_X = [0.0, 10.0, 20.0, 30.0]
@@ -267,7 +267,7 @@ class TestContract:
 
         def test_a_load_past_the_last_breakpoint_is_outside_an_lp_curve(self):
             """The domain rows hold the output inside the curve rather than reading it off the last slope extended."""
-            lines = expanded(raw_of(Path(__file__).parent / 'frozen' / 'models' / 'piecewise_lp_lines.yaml'))
+            lines = expanded(raw_of(Path(__file__).parent / 'specs' / 'piecewise_lp_lines.yaml'))
             sources = {'snapshot': [0, 1, 2], 'bp': [0, 1, 2, 3], 'load': [5.0, 15.0, 45.0]}
             sources |= {'bp_x': [0.0, 10.0, 20.0, 30.0], 'bp_y': [0.0, 10.0, 30.0, 60.0]}
             with sps.solve(lines, sources) as result:

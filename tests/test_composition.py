@@ -13,10 +13,7 @@ import pytest
 
 import specsolve as sps
 
-FRAGMENTS = [
-    Path(__file__).parent / 'frozen' / 'models' / f'composition_{name}.yaml'
-    for name in ('network', 'generator', 'load')
-]
+FRAGMENTS = [Path(__file__).parent / 'specs' / f'composition_{name}.yaml' for name in ('network', 'generator', 'load')]
 
 SOURCES = {
     'snapshot': [0, 1],

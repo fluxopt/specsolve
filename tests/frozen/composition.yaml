@@ -1,13 +1,13 @@
 # composition: a fragment on its own is refused, naming what it reads under `given:`.
 composition_network:
-  spec: tests/frozen/models/composition_network.yaml
+  spec: tests/specs/composition_network.yaml
   contract:
     a-fragment-on-its-own-is-refused-naming-what-it-reads/a-network-that-reads-its-sums:
       why: A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from.
       check: {raises: LanguageError, says: 'reads ''Bus_injection'', ''total_cost'' under given:'}
 
 composition_load:
-  spec: tests/frozen/models/composition_load.yaml
+  spec: tests/specs/composition_load.yaml
   contract:
     a-fragment-on-its-own-is-refused-naming-what-it-reads/a-component-that-adds-a-term:
       why: A name under `given:` is declared by a file this spec was not merged with, so there is nothing to build it from.

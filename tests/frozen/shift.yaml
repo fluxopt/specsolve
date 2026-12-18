@@ -1,6 +1,6 @@
 # shift: what a recurrence reads where it has no predecessor, and an offset that differs per entity or per group.
 narrowed_operand:
-  spec: tests/frozen/models/narrowed_operand.yaml
+  spec: tests/specs/narrowed_operand.yaml
   contract:
     a-zero-edge-fills-the-boundary-and-not-an-absence-already-there:
       why: The row at t=0 is the vacated edge and is filled; t=2 reads a coordinate absent for its own reason and drops (#987).

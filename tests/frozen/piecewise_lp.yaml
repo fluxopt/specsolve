@@ -1,6 +1,6 @@
 # piecewise, `method: lp`: the curve as its own segment lines, exact where the curve bends the way its sign states.
 piecewise_lp_lines:
-  spec: tests/frozen/models/piecewise_lp_lines.yaml
+  spec: tests/specs/piecewise_lp_lines.yaml
   sources:
     snapshot: [0, 1, 2]
     bp: [0, 1, 2, 3]

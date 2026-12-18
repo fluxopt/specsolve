@@ -64,7 +64,7 @@ bracketed:
       both: {objective: 440.0}
 
 objective_feasibility:
-  spec: tests/frozen/models/objective_feasibility.yaml
+  spec: tests/specs/objective_feasibility.yaml
   contract:
     a-model-with-no-objective-is-a-feasibility-problem:
       why: The answer is a point at the zero the sink was handed, not an optimum, and the constraint binds it (#845).

@@ -15,7 +15,7 @@ import specsolve as sps
 from tests.differential import RTOL, differential
 from tests.oracle import specsolve_linopy
 
-FROZEN_MODELS = Path(__file__).parent / 'frozen' / 'models'
+FROZEN_MODELS = Path(__file__).parent / 'specs'
 CAPPED_BY_REGION = yaml.safe_load((FROZEN_MODELS / 'cases_capped_by_region.yaml').read_text())
 CARRIED_IN = yaml.safe_load((FROZEN_MODELS / 'cases_carried_in.yaml').read_text())
 

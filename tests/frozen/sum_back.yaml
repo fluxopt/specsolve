@@ -168,7 +168,7 @@ absent_width:
       both: {rows: 3, objective: 30.0}
 
 narrowed_operand:
-  spec: tests/frozen/models/narrowed_operand.yaml
+  spec: tests/specs/narrowed_operand.yaml
   sources: {t: [0, 1, 2, 3], usable: {t: [0, 1, 2, 3], value: [1.0, 0.0, 1.0, 1.0]}}
   contract:
     a-window-over-only-absent-coordinates-is-zero-and-its-row-stands:

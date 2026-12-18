@@ -31,7 +31,7 @@ from tests.oracle import pd, transport_linopy_objective
 
 TRANSPORT_YAML = EXAMPLES_DIR / 'transport.yaml'
 MONTHLY_YAML = EXAMPLES_DIR / 'monthly_budget.yaml'
-PLACEMENT = Path(__file__).parent / 'frozen' / 'models' / 'group_onto_a_pair_placement.yaml'
+PLACEMENT = Path(__file__).parent / 'specs' / 'group_onto_a_pair_placement.yaml'
 
 
 def _inputs(gens, lines, load):

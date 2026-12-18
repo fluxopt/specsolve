@@ -224,7 +224,7 @@ MICROSECONDS = pl.Datetime('us')
 ENUM = pl.Enum(['a', 'b'])
 DAYS = [dt.date(2030, 1, 1), dt.date(2030, 1, 2)]
 
-PORTS = raw_of(Path(__file__).parent / 'frozen' / 'models' / 'label_types_ports.yaml')
+PORTS = raw_of(Path(__file__).parent / 'specs' / 'label_types_ports.yaml')
 
 
 def _ports(**replaced: object) -> dict[str, object]:
@@ -557,7 +557,7 @@ class TestContract:
                 'eff': pl.DataFrame({'unit': ['a', 'a', 'b', 'b'], 'port': [0, 1, 0, 1], 'value': 1.0}),
                 'delay': delay,
             }
-            with sps.build(raw_of(Path(__file__).parent / 'frozen/models/label_types_ports.yaml'), sources) as model:
+            with sps.build(raw_of(Path(__file__).parent / 'specs/label_types_ports.yaml'), sources) as model:
                 built = model.metrics()
             assert (built.columns, built.rows, built.nonzeros) == (4, delay.height, delay.height), (
                 'a column per (unit, port), and a row only where `delay` has one'

@@ -1,6 +1,6 @@
 # sum(x, over=c, by=r[l, m]): one grouping onto a pair of dimensions, the empty combination and the declared order.
 group_onto_a_pair_placement:
-  spec: tests/frozen/models/group_onto_a_pair_placement.yaml
+  spec: tests/specs/group_onto_a_pair_placement.yaml
   sources:
     cost: {generator: [g1, g2, g3, g4], value: [1.0, 2.0, 3.0, 4.0]}
     limit: {bus: [a, a, b, b], technology: [wind, sun, wind, sun], value: [10.0, 5.0, 7.0, 1.0]}

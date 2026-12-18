@@ -1799,7 +1799,7 @@ def expression_reader_sources() -> dict[str, pl.DataFrame]:
 # piecewise: the curves, a copy of `mathspec`'s test models, since a test package is not shipped
 # ---------------------------------------------------------------------------
 
-NONCONVEX_YAML = (Path(__file__).parent / 'frozen' / 'models' / 'piecewise_nonconvex.yaml').read_text()
+NONCONVEX_YAML = (Path(__file__).parent / 'specs' / 'piecewise_nonconvex.yaml').read_text()
 #: The same restriction said as a set; it reaches the default's optimum on every sink.
 SOS2_SPEC = override(raw_of(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'sos2'})
 CHP_YAML = """

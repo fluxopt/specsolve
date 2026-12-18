@@ -1,6 +1,6 @@
 # a label column in another type than its dimension's labels is refused at load by name, on both lanes (#2220).
 label_types_ports:
-  spec: tests/frozen/models/label_types_ports.yaml
+  spec: tests/specs/label_types_ports.yaml
   sources:
     unit: [a, b]
     port: [0, 1]

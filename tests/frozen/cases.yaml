@@ -1,6 +1,6 @@
 # cases: one quantity, a value per region; a region reads its data where it applies, and its absence stays inside it.
 cases_capped_by_region:
-  spec: tests/frozen/models/cases_capped_by_region.yaml
+  spec: tests/specs/cases_capped_by_region.yaml
   sources:
     t: [0, 1, 2, 3]
     flag: {t: [0, 1, 2, 3], value: [true, false, true, false]}
@@ -101,7 +101,7 @@ a-cased-quantity-summed-onto-a-constant-side-builds:
       both: {objective: 18.0}
 
 cases_carried_in:
-  spec: tests/frozen/models/cases_carried_in.yaml
+  spec: tests/specs/cases_carried_in.yaml
   sources:
     t: [0, 1, 2, 3]
     g: [base, peak]

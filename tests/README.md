@@ -108,7 +108,7 @@ warning (`warns`), the model (`rows`, `columns`), the answer (`status`,
 `expression` and its `value`.
 A table of values is a list in coordinate order, or a mapping by coordinate
 such as `'a,0': 1.0`, with the dimensions in name order.
-A model a Python test also reads is a file under `tests/frozen/models/`.
+A model a Python test also reads is a file under `tests/specs/`.
 A word the runner does not read fails the file, so an expectation cannot be
 skipped by a typo.
 

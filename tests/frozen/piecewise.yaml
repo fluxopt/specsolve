@@ -1,6 +1,6 @@
 # piecewise: what the breakpoints of a curve must be, and a curve that stops short of its breakpoint dimension.
 piecewise_nonconvex:
-  spec: tests/frozen/models/piecewise_nonconvex.yaml
+  spec: tests/specs/piecewise_nonconvex.yaml
   sources: {snapshot: [0, 1], bp: [0, 1, 2], load: [20.0, 70.0], bp_x: [0.0, 40.0, 100.0], bp_y: [0.0, 30.0, 55.0]}
   contract:
     both-lanes-check-the-entries-a-formulation-emits:
@@ -66,7 +66,7 @@ two_dim:
       both: {raises: DataError, says: 'parameter ''bp_x'' has no row at bp=2, generator=B'}
 
 piecewise_short_curve:
-  spec: tests/frozen/models/piecewise_short_curve.yaml
+  spec: tests/specs/piecewise_short_curve.yaml
   sources:
     generator: [A, B]
     bp: [0, 1, 2]

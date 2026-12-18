@@ -164,7 +164,7 @@ class TestRefusals:
         def test_a_group_shorter_than_the_position_is_refused_on_both_lanes(self):
             """Position 2 exists in the three-snapshot period and not in the two-snapshot one, which would go unseeded."""
             spec = override(
-                raw_of(Path('tests/frozen/models/position_of_dim_pinned.yaml')),
+                raw_of(Path('tests/specs/position_of_dim_pinned.yaml')),
                 **{'constraints.pin.where': 'position(snapshot, within=period_of[period]) == 2'},
             )
             snapshots = [10, 11, 20, 21, 22, 99]

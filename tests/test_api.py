@@ -85,20 +85,20 @@ variables:
 objective: {sense: maximize, expression: 'sum(x, over=g)'}
 """)
 
-#: A window and a shift over a dimension called ``DIM``, which a test renames.
+#: A window and a shift over a dimension called ``NAME``, which a test renames.
 WINDOWED = """
 dimensions:
-  DIM: {dtype: str}
+  NAME: {dtype: str}
   t: {dtype: int, ordered: true}
 parameters:
-  width: {dims: [DIM], dtype: int}
-  lead: {dims: [DIM], dtype: int}
-  need: {dims: [DIM, t]}
+  width: {dims: [NAME], dtype: int}
+  lead: {dims: [NAME], dtype: int}
+  need: {dims: [NAME, t]}
 variables:
-  x: {dims: [DIM, t], bounds: {lower: 0}}
+  x: {dims: [NAME, t], bounds: {lower: 0}}
 constraints:
-  window: {dims: [DIM, t], expression: 'sum_back(x, along=t, window=width) >= need'}
-  moved: {dims: [DIM, t], expression: 'shift(x, along=t, offset=lead, edge=0) <= 10'}
+  window: {dims: [NAME, t], expression: 'sum_back(x, along=t, window=width) >= need'}
+  moved: {dims: [NAME, t], expression: 'shift(x, along=t, offset=lead, edge=0) <= 10'}
 objective: {sense: minimize, expression: sum(x)}
 """
 
@@ -917,7 +917,7 @@ class TestEdgeCases:
                 'lead': pl.DataFrame({name: ['a', 'b'], 'value': [1, 1]}),
                 'need': pl.DataFrame({name: ['a'] * 3 + ['b'] * 3, 't': [0, 1, 2] * 2, 'value': [1.0] * 6}),
             }
-            with sps.solve(raw_of(WINDOWED.replace('DIM', name)), sources) as result:
+            with sps.solve(raw_of(WINDOWED.replace('NAME', name)), sources) as result:
                 assert result.objective == pytest.approx(5.0, rel=1e-9), (
                     'a covers each of its three periods with its own unit, b every second one with two'
                 )
