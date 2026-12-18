@@ -161,7 +161,9 @@ def _table(
     """The table of dimension *name*, one row per label and one column per column of it, in the dimensions' types.
 
     A mapping that gives a label no label holds a null in that row, which a
-    read of the column drops.
+    read of the column drops. An alias reads the mappings of its dimension
+    from their sources, and its column in that dimension's table is each label
+    sent to itself.
 
     Raises:
         DataError: A label its column's dimension lacks, a mapping row for a
@@ -169,8 +171,14 @@ def _table(
             ``missing: refused`` forbids it.
     """
     declared = program.dimensions[name]
+    subject = declared.alias or name
+    mappings = program.mappings_of(subject)
     labels = labels_of(program, tidy, name)
-    own = ((name, name),) if declared.alias is None else ((name, name), (declared.alias, declared.alias))
+    own = tuple(
+        (column, dim)
+        for column, dim in program.dimension_tables[name].columns
+        if column not in {*declared.over, *mappings}
+    )
     rows = _in_dimension_types(pl.DataFrame({column: labels for column, _ in own}), own, dimensions)
     if declared.over:
         members = tuple((m, m) for m in declared.over)
@@ -178,10 +186,10 @@ def _table(
         rows = pl.concat([rows, tuples], how='horizontal')
         if declared.missing == 'refused':
             _refuse_a_missing_row('dimension', name, tuples, {m: dimensions[m] for m in declared.over})
-    key = list(subject_key(program, name))
-    for mapping in program.mappings_of(name):
-        source = f'{name}.{mapping}'
-        columns = mapping_columns(program, name, mapping)
+    key = list(subject_key(program, subject))
+    for mapping in mappings:
+        source = f'{subject}.{mapping}'
+        columns = mapping_columns(program, subject, mapping)
         mapped = _checked_rows(f"mapping '{source}'", columns, tidy[source], dimensions)
         if declared.over and (stray := mapped.join(rows.select(key), on=key, how='anti')).height:
             shown = coordinates_text(key, stray.select(key).head(5).cast(pl.String).rows())
@@ -191,7 +199,7 @@ def _table(
             )
         rows = rows.join(mapped, on=key, how='left', maintain_order='left')
         if (
-            mapping not in program.dimension_tables[name].partial
+            mapping not in program.dimension_tables[subject].partial
             and (gaps := rows.filter(pl.col(mapping).is_null())).height
         ):
             first = gaps.select(key).cast(pl.String).row(0, named=True)

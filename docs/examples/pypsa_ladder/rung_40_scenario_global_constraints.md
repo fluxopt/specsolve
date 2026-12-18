@@ -910,8 +910,8 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
                 },
             ),
             'Transformer_phase_shift_varying': per_component('Transformer', varying_, bool),
-            'Transformer_phase_shift_min': per_component('Transformer', transformers['phase_shift_min']),
-            'Transformer_phase_shift_max': per_component('Transformer', transformers['phase_shift_max']),
+            'Transformer_phase_shift_min': finite(per_component('Transformer', transformers['phase_shift_min'])),
+            'Transformer_phase_shift_max': finite(per_component('Transformer', transformers['phase_shift_max'])),
             'Transformer_phase_shift_fixed': long('Transformer', dense),
         }
 

@@ -74,7 +74,7 @@ The file states a plain `n.optimize()`, its multi-period class under the `multi_
 | $`\mathrm{W}^{s}`$ | `Line_capital_weight` over $`\mathcal{K}`$ — the sum of period weights a line is active in. It is PyPSA's `active * period_weighting`, summed, data prep |
 | $`\overline{\mathrm{s}}`$ | `Line_s_max_pu` over $`\mathcal{K} \times \Xi \times \mathcal{T}`$ — most flow either way, per unit of nominal apparent power |
 | $`\mathrm{ext}^{s}`$ | `Line_s_nom_extendable` over $`\mathcal{K}`$ — whether the nominal apparent power is a decision |
-| $`\overline{\mathrm{s}}^{\mathrm{nom}}`$ | `Line_s_nom_max` over $`\mathcal{K} \times \Xi`$ — most nominal apparent power an extendable line may be built at |
+| $`\overline{\mathrm{s}}^{\mathrm{nom}}`$ | `Line_s_nom_max` over $`\mathcal{K} \times \Xi`$, `absent` where the data has no row — most nominal apparent power an extendable line may be built at. One without a cap has no row here |
 | $`\underline{\mathrm{s}}^{\mathrm{nom}}`$ | `Line_s_nom_min` over $`\mathcal{K} \times \Xi`$ — least nominal apparent power an extendable line may be built at |
 | $`\mathrm{len}`$ | `Line_volume_weight` over $`\mathcal{L} \times \mathcal{K} \times \Xi`$, `absent` where the data has no row — the line's length in each scenario where its carrier is in the row's set (`global_constraints.py:882-883`), data prep. A line outside it, or one that is not active in the row's `investment_period`, has no row |
 | $`\mathrm{on}^{\mathrm{load}}`$ | `Load_active` over $`\mathcal{D}`$ — whether a load is active in the network, PyPSA's `active`. A load has no build year and no lifetime, so the flag is the same in every snapshot. PyPSA refuses one that differs by scenario (`constants.py:54`) |
@@ -419,7 +419,9 @@ s_{k,\xi,t} \le \overline{\mathrm{s}}_{k,\xi,t} \cdot S_{k} \qquad \forall\, k \
         description: whether the nominal apparent power is a decision
       Line_s_nom_max:
         dims: [line, scenario]
-        description: most nominal apparent power an extendable line may be built at
+        missing: absent
+        description: most nominal apparent power an extendable line may be built at. One without a cap has
+          no row here
       Line_s_nom_min:
         dims: [line, scenario]
         description: least nominal apparent power an extendable line may be built at
@@ -517,8 +519,8 @@ s_{k,\xi,t} \le \overline{\mathrm{s}}_{k,\xi,t} \cdot S_{k} \qquad \forall\, k \
         dims: [line, scenario]
         where: Line_s_nom_extendable AND Line_active_asset AND Line_s_nom_max
         expression: Line_s_nom_ext <= Line_s_nom_max
-        description: '`Line-ext-s_nom-upper` — the chosen build is at most its cap in every scenario. A cap
-          of infinity is no row'
+        description: '`Line-ext-s_nom-upper` — the chosen build is at most its cap in every scenario. One
+          without a cap has no row'
       Line_ext_s_upper:
         dims: [line, scenario, snapshot]
         where: Line_s_nom_extendable AND Line_active

@@ -1,6 +1,2 @@
 generator,scenario,value
-coal,base,-inf
-diesel,base,-inf
-gas,base,-inf
-solar,base,-inf
 wind,base,40.0

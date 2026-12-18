@@ -131,10 +131,11 @@ parameters:
       is PyPSA's `v_ang_max`. Infinite, and so no row, by default. A line whose carrier is not AC has
       no row either. The deprecated `v_ang_min` is ignored, as PyPSA ignores it with a `DeprecationWarning`
       (`constraints.py:1797-1804`)
-  Line_x_pu_eff:
+  Line_x_pu_eff_inv:
     dims: [line, scenario]
-    description: the line's effective series reactance. It is PyPSA's `x_pu_eff`, `x` over the square
-      of its bus's nominal voltage, data prep
+    description: one over the line's effective series reactance, data prep. It is one over PyPSA's `x_pu_eff`,
+      `x` over the square of its bus's nominal voltage. An infinite `x_pu_eff` gives 0, so the angle rows
+      pin the flow to 0, as in PyPSA
   Link_active:
     dims: [link, snapshot]
     dtype: bool
@@ -214,13 +215,16 @@ parameters:
       zero by default. A varying transformer's shift is a decision instead
   Transformer_phase_shift_max:
     dims: [scenario, transformer]
+    missing: absent
     description: the most a varying transformer's phase shift may take, in degrees. It is PyPSA's `phase_shift_max`.
-      Equal to `phase_shift_min` for a fixed transformer
+      Equal to `phase_shift_min` for a fixed transformer. A transformer without an upper limit has no
+      row here
   Transformer_phase_shift_min:
     dims: [scenario, transformer]
+    missing: absent
     description: the least a varying transformer's phase shift may take, in degrees. It is PyPSA's `phase_shift_min`.
       Where it is below `phase_shift_max` the shift is a decision, otherwise the transformer keeps its
-      fixed `phase_shift`
+      fixed `phase_shift`. A transformer without a lower limit has no row here
   Transformer_phase_shift_varying:
     dims: [scenario, transformer]
     dtype: bool
@@ -250,10 +254,10 @@ parameters:
     description: the most the voltage angle difference across a transformer, its phase shift included,
       may be either way, in degrees. It is PyPSA's `v_ang_max`. Infinite, and so no row, by default. The
       deprecated `v_ang_min` is ignored, as a line's
-  Transformer_x_pu_eff:
+  Transformer_x_pu_eff_inv:
     dims: [scenario, transformer]
-    description: the transformer's effective series reactance. It is PyPSA's `x_pu_eff`, `x` over its
-      `s_nom` times its tap ratio, data prep
+    description: one over the transformer's effective series reactance, data prep. It is one over PyPSA's
+      `x_pu_eff`, `x` over its `s_nom` times its tap ratio. An infinite `x_pu_eff` gives 0, as a line's
   period_weight_objective:
     dims: [period]
     description: PyPSA's `investment_period_weightings.objective` — what a period's cost weighs. PyPSA
@@ -346,14 +350,14 @@ constraints:
   Line_v_ang_lower:
     dims: [line, scenario, snapshot]
     where: Line_v_ang_max AND line[carrier] == 'AC' AND Line_active
-    expression: Line_s >= -Line_v_ang_max * (3.141592653589793 / 180) / Line_x_pu_eff
+    expression: Line_s >= -Line_v_ang_max * (3.141592653589793 / 180) * Line_x_pu_eff_inv
     description: '`Line-v_ang-lower` — an AC line carries at least the flow at which the voltage angle
       difference across it is the negative of its limit. That difference is `x_pu_eff` times the flow
       in radians'
   Line_v_ang_upper:
     dims: [line, scenario, snapshot]
     where: Line_v_ang_max AND line[carrier] == 'AC' AND Line_active
-    expression: Line_s <= Line_v_ang_max * (3.141592653589793 / 180) / Line_x_pu_eff
+    expression: Line_s <= Line_v_ang_max * (3.141592653589793 / 180) * Line_x_pu_eff_inv
     description: '`Line-v_ang-upper` — an AC line carries at most the flow at which the voltage angle
       difference across it reaches its limit'
   Link_fix_p_lower:
@@ -383,7 +387,7 @@ constraints:
     dims: [scenario, snapshot, transformer]
     where: Transformer_v_ang_max AND NOT Transformer_phase_shift_varying AND Transformer_active
     expression: Transformer_s >= -(Transformer_v_ang_max + Transformer_phase_shift_fixed) * (3.141592653589793
-      / 180) / Transformer_x_pu_eff
+      / 180) * Transformer_x_pu_eff_inv
     description: '`Transformer-v_ang-lower` — a transformer with a fixed shift carries at least the flow
       at which the voltage angle difference across it is minus its limit. That difference is `x_pu_eff`
       times the flow plus the shift'
@@ -391,22 +395,22 @@ constraints:
     dims: [scenario, snapshot, transformer]
     where: Transformer_v_ang_max AND NOT Transformer_phase_shift_varying AND Transformer_active
     expression: Transformer_s <= (Transformer_v_ang_max - Transformer_phase_shift_fixed) * (3.141592653589793
-      / 180) / Transformer_x_pu_eff
+      / 180) * Transformer_x_pu_eff_inv
     description: '`Transformer-v_ang-upper` — a transformer with a fixed shift carries at most the flow
       at which the voltage angle difference across it reaches its limit. That difference includes the
       shift'
   Transformer_v_ang_var_lower:
     dims: [scenario, snapshot, transformer]
     where: Transformer_v_ang_max AND Transformer_phase_shift_varying AND Transformer_active
-    expression: Transformer_s + Transformer_phase_shift * (3.141592653589793 / 180) / Transformer_x_pu_eff
-      >= -Transformer_v_ang_max * (3.141592653589793 / 180) / Transformer_x_pu_eff
+    expression: Transformer_s + Transformer_phase_shift * (3.141592653589793 / 180) * Transformer_x_pu_eff_inv
+      >= -Transformer_v_ang_max * (3.141592653589793 / 180) * Transformer_x_pu_eff_inv
     description: '`Transformer-v_ang-var-lower` — for a transformer whose shift is a decision, the flow
       plus the shift over `x_pu_eff` is at least minus the limit over `x_pu_eff`'
   Transformer_v_ang_var_upper:
     dims: [scenario, snapshot, transformer]
     where: Transformer_v_ang_max AND Transformer_phase_shift_varying AND Transformer_active
-    expression: Transformer_s + Transformer_phase_shift * (3.141592653589793 / 180) / Transformer_x_pu_eff
-      <= Transformer_v_ang_max * (3.141592653589793 / 180) / Transformer_x_pu_eff
+    expression: Transformer_s + Transformer_phase_shift * (3.141592653589793 / 180) * Transformer_x_pu_eff_inv
+      <= Transformer_v_ang_max * (3.141592653589793 / 180) * Transformer_x_pu_eff_inv
     description: '`Transformer-v_ang-var-upper` — for a transformer whose shift is a decision, the flow
       plus the shift over `x_pu_eff` is at most the limit over `x_pu_eff`'
 expressions:

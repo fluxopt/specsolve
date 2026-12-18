@@ -11,8 +11,8 @@ cuts the tables to what each spec declares; nothing here imports mathspec
 or specsolve — the mapping is pure PyPSA-and-pandas, handed over as polars tables.
 
 Sparseness is meaning: a table row left out is an absent value on the other
-side, so the sparse tables here (`*_set` pins, ramp limits, weights) drop
-their empty rows instead of shipping fills.
+side, so the sparse tables here (`*_set` pins, ramp limits, weights, the
+limits PyPSA leaves infinite) drop their empty rows instead of shipping fills.
 
 A table PyPSA keeps once for every scenario is written once, without a
 ``scenario`` column; `parity.py` spreads it over the scenarios a spec reads it
@@ -431,7 +431,7 @@ def dispatchable(n: pypsa.Network, component: str, optimize: dict) -> dict[str, 
         f'{p}_marginal_cost_quadratic': varying(n, component, 'marginal_cost_quadratic'),
         f'{p}_p_set': varying(n, component, 'p_set').dropna(),
         f'{p}_p_nom_min': static(n, component, 'p_nom_min'),
-        f'{p}_p_nom_max': static(n, component, 'p_nom_max'),
+        f'{p}_p_nom_max': limit(n, component, 'p_nom_max'),
         f'{p}_capital_cost': per_component(component, n.components[component].periodized_cost.to_series())
         if not n.has_scenarios
         else _periodized(n, component),
@@ -449,8 +449,8 @@ def dispatchable(n: pypsa.Network, component: str, optimize: dict) -> dict[str, 
         ).dropna(),
         f'{p}_up_time_brought_in': _brought_in(n, component, 'up'),
         f'{p}_down_time_brought_in': _brought_in(n, component, 'down'),
-        f'{p}_e_sum_min': static(n, component, 'e_sum_min', float('-inf')),
-        f'{p}_e_sum_max': static(n, component, 'e_sum_max', float('inf')),
+        f'{p}_e_sum_min': limit(n, component, 'e_sum_min'),
+        f'{p}_e_sum_max': limit(n, component, 'e_sum_max'),
         f'{p}_start_up_cost': varying(n, component, 'start_up_cost'),
         f'{p}_shut_down_cost': varying(n, component, 'shut_down_cost'),
         f'{p}_stand_by_cost': varying(n, component, 'stand_by_cost'),
@@ -503,10 +503,14 @@ def _per_period_flag(n: pypsa.Network, component: str, attr: str, multi: bool) -
     return flags
 
 
-def _finite(n: pypsa.Network, component: str, attr: str) -> pd.DataFrame:
-    """A static attribute where it is finite — PyPSA's infinite default is no value, and no limit."""
-    table = static(n, component, attr, float('inf'))
+def finite(table: pd.DataFrame) -> pd.DataFrame:
+    """*table*'s rows whose value is finite — PyPSA's infinite limit is no limit, which the file reads as no row."""
     return table[np.isfinite(table['value'].to_numpy(dtype=float))]
+
+
+def limit(n: pypsa.Network, component: str, attr: str) -> pd.DataFrame:
+    """A static limit where it is finite; one the network does not set is no row."""
+    return finite(static(n, component, attr, float('inf')))
 
 
 def _split_dispatch(n: pypsa.Network) -> pd.DataFrame:
@@ -548,7 +552,7 @@ def storage(n: pypsa.Network, multi: bool) -> dict[str, object]:
         'StorageUnit_p_store_set': varying(n, 'StorageUnit', 'p_store_set').dropna(),
         'StorageUnit_state_of_charge_set': varying(n, 'StorageUnit', 'state_of_charge_set').dropna(),
         'StorageUnit_p_nom_min': static(n, 'StorageUnit', 'p_nom_min'),
-        'StorageUnit_p_nom_max': static(n, 'StorageUnit', 'p_nom_max'),
+        'StorageUnit_p_nom_max': limit(n, 'StorageUnit', 'p_nom_max'),
         'StorageUnit_capital_cost': capital_cost(n, 'StorageUnit'),
         'StorageUnit_p_nom_set': static(n, 'StorageUnit', 'p_nom_set').dropna(),
         **standing(n, 'StorageUnit'),
@@ -570,10 +574,10 @@ def storage(n: pypsa.Network, multi: bool) -> dict[str, object]:
         'Store_e_set': varying(n, 'Store', 'e_set').dropna(),
         'Store_p_set': varying(n, 'Store', 'p_set').dropna(),
         'Store_e_nom_min': static(n, 'Store', 'e_nom_min'),
-        'Store_e_nom_max': static(n, 'Store', 'e_nom_max'),
+        'Store_e_nom_max': limit(n, 'Store', 'e_nom_max'),
         'Store_capital_cost': capital_cost(n, 'Store'),
         'Store_e_nom_set': static(n, 'Store', 'e_nom_set').dropna(),
-        'Store_max_hours': _finite(n, 'Store', 'max_hours'),
+        'Store_max_hours': limit(n, 'Store', 'max_hours'),
         'Store_p_min_pu': varying(n, 'Store', 'p_min_pu'),
         'Store_p_max_pu': varying(n, 'Store', 'p_max_pu'),
         'Store_efficiency_store': varying(n, 'Store', 'efficiency_store'),
@@ -582,9 +586,9 @@ def storage(n: pypsa.Network, multi: bool) -> dict[str, object]:
         'Store_spill_cost': varying(n, 'Store', 'spill_cost'),
         'Store_marginal_cost_store': varying(n, 'Store', 'marginal_cost_store'),
         'Store_marginal_cost_dispatch': varying(n, 'Store', 'marginal_cost_dispatch'),
-        'Store_cycles_max': _finite(n, 'Store', 'cycles_max'),
-        'Store_e_sum_min': static(n, 'Store', 'e_sum_min', float('-inf')),
-        'Store_e_sum_max': static(n, 'Store', 'e_sum_max', float('inf')),
+        'Store_cycles_max': limit(n, 'Store', 'cycles_max'),
+        'Store_e_sum_min': limit(n, 'Store', 'e_sum_min'),
+        'Store_e_sum_max': limit(n, 'Store', 'e_sum_max'),
         'Store_split_dispatch': _split_dispatch(n),
         **standing(n, 'Store'),
         **late_opening(n, 'Store'),
@@ -702,8 +706,8 @@ def _cycle_weights(n: pypsa.Network, multi: bool) -> dict[str, object]:
             },
         ),
         'Transformer_phase_shift_varying': per_component('Transformer', varying_, bool),
-        'Transformer_phase_shift_min': per_component('Transformer', transformers['phase_shift_min']),
-        'Transformer_phase_shift_max': per_component('Transformer', transformers['phase_shift_max']),
+        'Transformer_phase_shift_min': finite(per_component('Transformer', transformers['phase_shift_min'])),
+        'Transformer_phase_shift_max': finite(per_component('Transformer', transformers['phase_shift_max'])),
         'Transformer_phase_shift_fixed': long('Transformer', dense),
     }
 
@@ -720,8 +724,7 @@ def _loss_cuts(n: pypsa.Network, component: str, losses: dict) -> dict[str, obje
     takes every cut at zero, and its loss at rating is zero at any rating —
     also where its ``r_pu_eff`` is undefined, at a zero ``s_nom``.
 
-    The file refuses a branch with no loss at rating, so a lossless run
-    writes it too, and no cut.
+    A lossless run writes no cut.
     """
     dim = DIM[component]
     table = n.static(component)
@@ -796,7 +799,8 @@ def losses(n: pypsa.Network, optimize: dict, outages: object) -> dict[str, objec
 
     PyPSA places secants per component, so one may need fewer than the other.
     At a segment it lacks, a component takes the zero cut, ``loss >= 0``, as
-    PyPSA gives a branch without resistance.
+    PyPSA gives a branch without resistance. A lossless run models no loss, so
+    its loss at rating is 0, also at an extendable branch with no cap.
     """
     options = _loss_options(optimize, outages)
     tables: dict[str, object] = {'transmission_losses': bool(options)}
@@ -804,7 +808,7 @@ def losses(n: pypsa.Network, optimize: dict, outages: object) -> dict[str, objec
     segments = sorted({k for cut in cuts.values() for k in cut['segments']})
     for component, cut in cuts.items():
         tables |= {
-            f'{component}_loss_max': cut['max'],
+            f'{component}_loss_max': cut['max'] if options else cut['max'].assign(value=0.0),
             f'{component}_loss_slope': _padded(cut['slope'], cut['max'], cut['segments'], segments),
             f'{component}_loss_offset': _padded(cut['offset'], cut['max'], cut['segments'], segments),
         }
@@ -892,18 +896,19 @@ def security(n: pypsa.Network, outages: object, multi: bool) -> dict[str, object
 
 def _angle_limit(n: pypsa.Network, component: str) -> pd.DataFrame:
     """A branch's ``v_ang_max`` where it is finite — PyPSA builds no angle row elsewhere, and none for a line that is not AC."""
-    limits = static(n, component, 'v_ang_max', float('inf'))
-    finite = np.isfinite(limits['value'].to_numpy(dtype=float))
+    limits = limit(n, component, 'v_ang_max')
     if component == 'Line':
         carriers = first_scenario(n.static('Line'))['carrier'].astype(str)
-        finite &= limits['line'].map(carriers).eq('AC').to_numpy()
-    return limits[finite]
+        limits = limits[limits['line'].map(carriers).eq('AC').to_numpy()]
+    return limits
 
 
 def branches(n: pypsa.Network) -> dict[str, object]:
     """What a line and a transformer take, beyond their cycles, losses and outages.
 
-    ``x_pu_eff`` is PyPSA's own, from ``calculate_dependent_values``.
+    ``x_pu_eff_inv`` is one over PyPSA's own ``x_pu_eff``, from
+    ``calculate_dependent_values``, so an infinite reactance gives 0 and the
+    angle rows pin the flow to 0, as PyPSA does.
     """
     n.calculate_dependent_values()
     out: dict[str, object] = {}
@@ -914,10 +919,10 @@ def branches(n: pypsa.Network) -> dict[str, object]:
             f'{p}_s_nom_extendable': static(n, component, 's_nom_extendable'),
             f'{p}_s_nom_mod': static(n, component, 's_nom_mod', 0.0).query('value > 0'),
             f'{p}_v_ang_max': _angle_limit(n, component),
-            f'{p}_x_pu_eff': static(n, component, 'x_pu_eff'),
+            f'{p}_x_pu_eff_inv': static(n, component, 'x_pu_eff').assign(value=lambda t: 1.0 / t['value']),
             f'{p}_s_max_pu': varying(n, component, 's_max_pu'),
             f'{p}_s_nom_min': static(n, component, 's_nom_min'),
-            f'{p}_s_nom_max': static(n, component, 's_nom_max'),
+            f'{p}_s_nom_max': limit(n, component, 's_nom_max'),
             f'{p}_capital_cost': capital_cost(n, component),
             f'{p}_s_nom_set': static(n, component, 's_nom_set').dropna(),
             f'{p}_s_set': varying(n, component, 's_set').dropna(),

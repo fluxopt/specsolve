@@ -164,9 +164,7 @@ an existing file or output holds still raises it.
   `tests/test_assertions.py`: a literal collection (which asserts an order and a
   completeness), a count, a tolerance, an absence. Elsewhere it is a judgement —
   `assert result.status == 'optimal'` says everything already, and a sentence
-  after it is the restatement the docstring rules tell you to cut. The check is
-  a ratchet on the count still in breach, so it falls as files are touched
-  rather than in one pass of invented sentences.
+  after it is the restatement the docstring rules tell you to cut.
 
 - **A sequence of cases is parametrized, and the `id` is the label.** Five
   `pytest.raises` blocks in one test hide four failures behind the first and
@@ -198,10 +196,9 @@ an existing file or output holds still raises it.
   wrong becomes the one sentence of the docstring, beside the issue's number
   (`test_a_constraint_row_left_with_no_variables` is the model). A bug filed and
   not yet fixed keeps its `xfail`, `reason` naming the issue.
-- **A test that is one model, its data, one call and what came back is a case,
-  not a function**: an entry in the file of its construct under
-  `tests/frozen/`, in the words [tests/README.md](tests/README.md#a-case)
-  lists. Its `why:` is the docstring, and `xfail:` is the marker.
+- **A test that is one model, its data, one call and what came back is a
+  case**: its spec is YAML text, and the cases that differ in one input are one
+  parametrized test, as [tests/README.md](tests/README.md#a-case) shows.
 - **A test that patches a function or reads a private name stands under
   `tests/internals/<component>/`**, and a test outside it calls what a user
   calls. `tests/test_suite_layout.py` refuses one in the wrong place, and

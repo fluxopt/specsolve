@@ -11,7 +11,7 @@ dimensions:
   global_constraint: {}
   port: {dtype: int, description: 'where an asset meets a bus: 0 is `bus` or `bus0`, `k` is `bus<k>`'}
   snapshot: {dtype: str, ordered: true}
-  connection: {over: [name, port], description: 'the ports each asset meets a bus at'}
+  connection: {over: [name, port], missing: absent, description: 'the ports each asset meets a bus at'}
 mappings:
   connection:
     bus: {dim: bus}

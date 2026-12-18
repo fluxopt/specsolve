@@ -268,7 +268,7 @@ p_{g,\xi,t} \le \overline{\mathrm{p}}_{g,\xi,t} \cdot \mathrm{p}^{\mathrm{nom}}_
 **`Generator_marginal_cost_lp_chord`**
 
 ```math
-C^{\mathrm{curve}}_{g,\xi,t} \cdot \left( \mathrm{p}^{\mathrm{curve}}_{b,g} - \mathrm{p}^{\mathrm{curve}}_{b \boxminus_{0} 1,g} \right) \ge \left( \mathrm{C}^{\mathrm{curve}}_{b,g} - \mathrm{C}^{\mathrm{curve}}_{b \boxminus_{0} 1,g} \right) \cdot \left( p_{g,\xi,t} - \mathrm{p}^{\mathrm{curve}}_{b,g} \right) + \mathrm{C}^{\mathrm{curve}}_{b,g} \cdot \left( \mathrm{p}^{\mathrm{curve}}_{b,g} - \mathrm{p}^{\mathrm{curve}}_{b \boxminus_{0} 1,g} \right) \qquad \forall\, b \in \mathcal{B},\ g \in \mathcal{G},\ \xi \in \Xi,\ t \in \mathcal{T} \,:\, \mathrm{Generator\_marginal\_cost\_as\_lp} \wedge \mathrm{Generator\_marginal\_cost\_curve}_{g} \wedge \mathrm{on}_{g,t} \wedge \mathrm{p}^{\mathrm{curve}}_{b,g} \text{ is defined} \wedge \mathrm{Generator\_marginal\_cost\_as\_lp} \wedge \mathrm{Generator\_marginal\_cost\_curve}_{g} \wedge \mathrm{on}_{g,t} \wedge \mathrm{p}^{\mathrm{curve}}_{b - 1,g} \text{ is defined}
+C^{\mathrm{curve}}_{g,\xi,t} \ge \frac{\mathrm{C}^{\mathrm{curve}}_{b,g} - \mathrm{C}^{\mathrm{curve}}_{b \boxminus_{0} 1,g}}{\mathrm{p}^{\mathrm{curve}}_{b,g} - \mathrm{p}^{\mathrm{curve}}_{b \boxminus_{0} 1,g}} \cdot \left( p_{g,\xi,t} - \mathrm{p}^{\mathrm{curve}}_{b,g} \right) + \mathrm{C}^{\mathrm{curve}}_{b,g} \qquad \forall\, b \in \mathcal{B},\ g \in \mathcal{G},\ \xi \in \Xi,\ t \in \mathcal{T} \,:\, \mathrm{Generator\_marginal\_cost\_as\_lp} \wedge \mathrm{Generator\_marginal\_cost\_curve}_{g} \wedge \mathrm{on}_{g,t} \wedge \mathrm{p}^{\mathrm{curve}}_{b,g} \text{ is defined} \wedge \mathrm{Generator\_marginal\_cost\_as\_lp} \wedge \mathrm{Generator\_marginal\_cost\_curve}_{g} \wedge \mathrm{on}_{g,t} \wedge \mathrm{p}^{\mathrm{curve}}_{b - 1,g} \text{ is defined}
 ```
 
 **`Generator_marginal_cost_lp_domain_hi`**
@@ -508,11 +508,9 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         where: (Generator_marginal_cost_as_lp AND Generator_marginal_cost_curve AND Generator_active AND Generator_marginal_cost_curve_p)
           AND shift(Generator_marginal_cost_as_lp AND Generator_marginal_cost_curve AND Generator_active AND
           Generator_marginal_cost_curve_p, along=breakpoint, offset=1)
-        expression: (Generator_marginal_cost_piecewise) * (Generator_marginal_cost_curve_p - shift(Generator_marginal_cost_curve_p,
-          along=breakpoint, offset=1, edge=0)) >= (Generator_marginal_cost_curve_cost - shift(Generator_marginal_cost_curve_cost,
+        expression: (Generator_marginal_cost_piecewise) >= (Generator_marginal_cost_curve_cost - shift(Generator_marginal_cost_curve_cost,
+          along=breakpoint, offset=1, edge=0)) / (Generator_marginal_cost_curve_p - shift(Generator_marginal_cost_curve_p,
           along=breakpoint, offset=1, edge=0)) * ((Generator_p) - Generator_marginal_cost_curve_p) + Generator_marginal_cost_curve_cost
-          * (Generator_marginal_cost_curve_p - shift(Generator_marginal_cost_curve_p, along=breakpoint, offset=1,
-          edge=0))
       Generator_marginal_cost_lp_domain_hi:
         description: '`Generator-marginal_cost_piecewise_domain_hi` — the `domain_hi` part of `Generator_marginal_cost_lp`,
           as the expansion writes it'

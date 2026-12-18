@@ -223,7 +223,9 @@ parameters:
     description: whether the nominal internal power is a decision
   Process_p_nom_max:
     dims: [process, scenario]
-    description: most nominal power an extendable process may be built at
+    missing: absent
+    description: most nominal power an extendable process may be built at. One without a cap has no row
+      here
   Process_p_nom_min:
     dims: [process, scenario]
     description: least nominal power an extendable process may be built at
@@ -366,8 +368,8 @@ constraints:
     dims: [process, scenario]
     where: Process_p_nom_extendable AND Process_active_asset AND Process_p_nom_max
     expression: Process_p_nom_ext <= Process_p_nom_max
-    description: '`Process-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. A
-      cap of infinity is no row'
+    description: '`Process-ext-p_nom-upper` — the chosen build is at most its cap in every scenario. One
+      without a cap has no row'
   Process_ext_p_upper:
     dims: [process, scenario, snapshot]
     where: Process_p_nom_extendable AND not Process_committable AND Process_active
