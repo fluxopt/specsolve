@@ -30,8 +30,8 @@ from tests.helpers import (
     override,
     port_sources,
     port_spec,
-    raw_of,
     recomputed_row_values,
+    spec_mapping,
 )
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.models import (
@@ -565,7 +565,7 @@ class TestRefusals:
     class TestWhatCannotBeBuilt:
         def test_a_power_over_a_variable_is_refused_at_the_plan_boundary(self):
             """`check` refuses it before a program exists, so the program is built by hand."""
-            spec = raw_of("""
+            spec = spec_mapping("""
         dimensions: {g: {dtype: str}}
         parameters: {growth: {dims: []}}
         variables: {p: {dims: [g], bounds: {lower: 0, upper: 10}}}

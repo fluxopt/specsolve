@@ -1,7 +1,6 @@
-"""A grouped sum over ``examples/monthly_budget.yaml``, on the table its page prints.
+"""A grouped sum over ``examples/monthly_budget.yaml``, on the table its page prints, and over the labels it declares.
 
-A grouped sum's own labels, an empty group, an orphan and a bare sum are in ``frozen/grouped_sum.yaml`` and
-``frozen/group_onto_a_pair.yaml``.
+A grouping onto a pair of dimensions is in ``test_group_onto_a_pair.py``.
 """
 
 from __future__ import annotations
@@ -25,13 +24,13 @@ from mathspec.program import (
 import specsolve as sps
 from specsolve.errors import DataError
 from tests.differential import RTOL, differential
-from tests.helpers import EXAMPLES_DIR, schema_of
+from tests.helpers import EXAMPLES_DIR, override, schema_of, spec_mapping
 from tests.models import transport_data
 from tests.oracle import pd, transport_linopy_objective
 
 TRANSPORT_YAML = EXAMPLES_DIR / 'transport.yaml'
 MONTHLY_YAML = EXAMPLES_DIR / 'monthly_budget.yaml'
-PLACEMENT = Path(__file__).parent / 'frozen' / 'models' / 'group_onto_a_pair_placement.yaml'
+PLACEMENT = Path(__file__).parent / 'specs' / 'group_onto_a_pair_placement.yaml'
 
 
 def _inputs(gens, lines, load):
@@ -104,6 +103,75 @@ SUM_OVER_NOTHING = {
     'constraints': {'floor': {'dims': ['bus'], 'expression': 'g >= sum(angle, over=tap) + 1'}},
     'objective': {'sense': 'minimize', 'expression': 'sum(g)'},
 }
+
+
+#: A load counts toward its bus only where it is active, and stands at zero where not.
+ACTIVE_LOADS = spec_mapping("""
+dimensions:
+  bus: {dtype: str}
+  load: {dtype: str}
+relations:
+  load_bus: {key: load, values: bus}
+parameters:
+  p_set: {dims: [load]}
+  active: {dims: [load], dtype: bool, missing: false}
+variables:
+  g: {dims: [bus], bounds: {lower: 0}}
+expressions:
+  demand: {dims: [load], cases: {'on': {when: active, expression: p_set}}, otherwise: 0}
+constraints:
+  balance: {dims: [bus], expression: 'g == sum(demand, over=load, by=load_bus[bus])'}
+objective: {sense: minimize, expression: sum(g)}
+""")
+
+#: Items grouped onto a target each, through a relation that may leave an item out.
+GROUPED_ITEMS = spec_mapping("""
+dimensions:
+  g: {dtype: str}
+  item: {dtype: str}
+relations:
+  grp: {key: item, values: g, missing: absent}
+parameters:
+  cap: {dims: [item]}
+  target: {dims: [g]}
+variables:
+  x: {dims: [item], bounds: {lower: 0, upper: cap}}
+constraints:
+  meet: {dims: [g], expression: 'sum(x, over=item, by=grp[g]) >= target'}
+objective: {sense: minimize, expression: 'sum(x, over=item)'}
+""")
+
+#: Generators meeting the load at the bus each sits on.
+AT_A_BUS = spec_mapping("""
+dimensions:
+  generator: {dtype: str}
+  bus: {dtype: str}
+relations:
+  gen_bus: {key: generator, values: bus}
+parameters:
+  p_max: {dims: [generator]}
+  load: {dims: [bus]}
+variables:
+  p: {dims: [generator], bounds: {lower: 0, upper: p_max}}
+constraints:
+  balance: {dims: [bus], expression: 'sum(p, over=generator, by=gen_bus[bus]) >= load'}
+objective: {sense: minimize, expression: 'sum(p, over=generator)'}
+""")
+
+#: A floor per bus, priced by a weight per snapshot the objective sums away.
+BROADCAST = spec_mapping("""
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  bus: {dtype: str}
+parameters:
+  w: {dims: [snapshot]}
+  floor: {dims: [bus]}
+variables:
+  y: {dims: [bus], bounds: {lower: 0, upper: 100}}
+constraints:
+  atleast: {dims: [bus], expression: y >= floor}
+objective: {sense: minimize, expression: sum(y * w)}
+""")
 
 
 BUDGET_SNAPSHOTS = [0, 1]
@@ -263,6 +331,18 @@ class TestContract:
             with pytest.raises(DataError, match=re.escape("has its maps (sources['gen_bus'])")):
                 _relationally(data)
 
+        def test_a_partial_coordinate_places_its_orphans_nowhere(self):
+            """`i2` is in no group, so `sum` places its terms nowhere and only `i0` and `i1` can meet the target of 3; `i2` stays 0."""
+            sources = {
+                'item': ['i0', 'i1', 'i2'],
+                'grp': pl.DataFrame({'item': ['i0', 'i1'], 'g': ['g0', 'g0']}),
+                'g': ['g0'],
+                'cap': pl.DataFrame({'item': ['i0', 'i1', 'i2'], 'value': [5.0, 5.0, 5.0]}),
+                'target': pl.DataFrame({'g': ['g0'], 'value': [3.0]}),
+            }
+            with differential(GROUPED_ITEMS, sources) as run:
+                assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'i0 and i1 meet the target of 3'
+
     class TestASumNamingNoDimension:
         """``sum()`` naming no dimension reduces every dimension its operand carries, in a scalar constraint (#1046)."""
 
@@ -282,6 +362,28 @@ class TestContract:
             reference = tmp_path / 'reference.lp'
             sps.write(_budget_spec(BARE_AND_NESTED['nested']), sources, reference)
             assert written.read_text() == reference.read_text(), 'a bare sum wrote a different model than the nest'
+
+        def test_a_bare_sum_skips_the_coordinates_its_operand_does_not_reach(self):
+            """A reduction skips absent coordinates, so with gas absent the budget row is wind's two terms and does not bind."""
+            spec = override(_budget_spec('sum(p * cost)'), **{'variables.p.where': 'p_max > 0'})
+            with differential(spec, _budget_sources([20.0, 0.0])) as run:
+                assert run.result.objective == pytest.approx(40.0, rel=1e-9, abs=1e-9), (
+                    'wind at its 20 in both snapshots, under the budget of 60'
+                )
+
+    class TestABroadcastObjective:
+        def test_the_broadcast_objective_agrees_with_the_linopy_lane(self):
+            """An objective coefficient is the sum over the dimensions it projects away, 6666.0 where the last write gives 6000.0."""
+            sources = {
+                'snapshot': [0, 1, 2, 3],
+                'bus': ['b0', 'b1', 'b2'],
+                'w': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [1.0, 10.0, 100.0, 1000.0]}),
+                'floor': pl.DataFrame({'bus': ['b0', 'b1', 'b2'], 'value': [1.0, 2.0, 3.0]}),
+            }
+            with differential(BROADCAST, sources, lp=True) as run:
+                assert run.result.objective == pytest.approx(6666.0, rel=1e-9, abs=1e-9), (
+                    'each floor times the sum of the four weights'
+                )
 
 
 class TestEdgeCases:
@@ -319,6 +421,46 @@ class TestEdgeCases:
             }
             with differential(SUM_OVER_NOTHING, sources) as run:
                 assert float(run.result.objective) == pytest.approx(2.0, rel=RTOL), 'two buses at one each'
+
+        def test_a_region_that_holds_no_member_of_a_group_adds_the_empty_sum(self):
+            """Every load stands, so the otherwise region is empty at both buses, a sum of nothing and not a missing value."""
+            sources = {
+                'bus': ['north', 'south'],
+                'load': ['a', 'b'],
+                'load_bus': pl.DataFrame({'load': ['a', 'b'], 'bus': ['north', 'south']}),
+                'p_set': pl.DataFrame({'load': ['a', 'b'], 'value': [3.0, 4.0]}),
+                'active': pl.DataFrame({'load': ['a', 'b'], 'value': [True, True]}),
+            }
+            with differential(ACTIVE_LOADS, sources) as run:
+                assert run.result.objective == pytest.approx(7.0, rel=1e-9, abs=1e-9), 'the two loads, 3 and 4'
+
+    class TestWhereAGroupedSumLands:
+        @pytest.mark.parametrize(
+            ('bus', 'load'),
+            [
+                pytest.param(
+                    ['north', 'south', 'east'],
+                    pl.DataFrame({'bus': ['north', 'south', 'east'], 'value': [4.0, 6.0, 0.0]}),
+                    id='a-label-no-generator-reaches',
+                ),
+                pytest.param(
+                    ['south', 'north'],
+                    pl.DataFrame({'bus': ['north', 'south'], 'value': [4.0, 6.0]}),
+                    id='a-declared-order-that-is-not-sorted',
+                ),
+            ],
+        )
+        def test_a_grouped_sum_lands_on_the_dimension_it_declares(self, bus, load):
+            """The result spans the labels bus is given, in their order, and not the sorted ones the relation reaches."""
+            sources = {
+                'generator': ['g1', 'g2'],
+                'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
+                'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 10.0]}),
+                'bus': pl.DataFrame({'bus': bus}),
+                'load': load,
+            }
+            with differential(AT_A_BUS, sources) as run:
+                assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), 'the loads of 4 and 6'
 
     class TestAGroupingOntoAPairIsOneProgramNode:
         def test_two_columns_lower_to_one_node_and_not_to_a_composition(self):

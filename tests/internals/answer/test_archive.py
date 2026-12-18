@@ -21,7 +21,7 @@ from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
 from specsolve._inputs import as_program
 from specsolve._names import InternalColumn
 from specsolve._sources import tidy_sources
-from tests.helpers import PORT_REFERENCES, expanded, override, port_sources, port_spec, raw_of, rolling_archive
+from tests.helpers import PORT_REFERENCES, expanded, override, port_sources, port_spec, rolling_archive, spec_mapping
 from tests.models import (
     ARCHIVE_CATALOGED,
     ARCHIVE_IN_ANOTHER_LAYOUT,
@@ -660,7 +660,7 @@ class TestContract:
 
         def test_archived_cases_say_whether_they_are_comparable(self, tmp_path) -> None:
             """An archived answer carries the spec it answered, so two cases are like with like only where it matches."""
-            other = override(raw_of(DISPATCH_YAML), **{'variables.p.bounds.upper': 1000.0})
+            other = override(spec_mapping(DISPATCH_YAML), **{'variables.p.bounds.upper': 1000.0})
             for name, spec in (('base', DISPATCH_YAML), ('capped', other)):
                 sps.solve(spec, dispatch_table_inputs(), archive=tmp_path / name)
 

@@ -14,7 +14,7 @@ import pytest
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.helpers import schema_of, solve_written_file
+from tests.helpers import RTOL, by_coordinate, schema_of, solve_written_file
 from tests.oracle import linopy, specsolve_linopy, xr
 
 if TYPE_CHECKING:
@@ -22,8 +22,6 @@ if TYPE_CHECKING:
 
     from specsolve.types import Model, Output, Result
 
-#: Both lanes hand the same numbers to the same solver, so they agree to solver precision.
-RTOL = 1e-9
 ACTIVITY_RTOL = 1e-9
 ACTIVITY_ONLY = frozenset({'activity'})
 
@@ -133,12 +131,6 @@ def _table(values: xr.DataArray) -> pl.DataFrame:
         return pl.DataFrame({'value': [float(values)]}).filter(pl.col('value').is_not_nan())
     table = values.rename('value').to_dataframe().reset_index()[[*values.dims, 'value']]
     return pl.from_pandas(table).filter(pl.col('value').is_not_nan())
-
-
-def by_coordinate(table: pl.DataFrame) -> dict[tuple[str, ...], float]:
-    """*table*'s values keyed by coordinate, dimensions sorted by name and labels as text, as the lanes differ in both."""
-    dims = sorted(c for c in table.columns if c != 'value')
-    return {tuple(str(label) for label in row[:-1]): row[-1] for row in table.select(*dims, 'value').iter_rows()}
 
 
 def both_lanes_refuse(spec: str | Path | dict[str, Any], sources: Mapping[str, Any], match: str) -> str:

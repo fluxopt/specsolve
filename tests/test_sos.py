@@ -1,11 +1,11 @@
-"""``sos:`` in what a sink is handed: the written section, the set table, and a model kept as sets.
+"""``sos:`` at load and in what a sink is handed: the optimum, the written section, and a model kept as sets.
 
-The load errors and the optima a set restricts a solve to are in ``frozen/sos.yaml``, and what a reader refuses of a
-set in ``test_readers.py``.
+What a reader refuses of a set is in ``test_readers.py``.
 """
 
 from __future__ import annotations
 
+import re
 import warnings
 from typing import Any
 
@@ -16,10 +16,11 @@ from mathspec import to_spec
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveWarning
-from tests.helpers import EXAMPLES_DIR, expanded, solve_written_file
+from tests.helpers import EXAMPLES_DIR, expanded, override, solve_written_file
 from tests.models import (
     SOS_DATA,
     SOS_SITES,
+    SOS_SIZES,
     sos_best,
     sos_spec,
 )
@@ -82,6 +83,38 @@ def _without_the_set() -> dict[str, Any]:
 
 class TestContract:
     class TestWhatTheSinksDoWithIt:
+        @pytest.mark.parametrize(('sos_type', 'objective'), [(1, 14.0), (2, 26.0)], ids=['sos1', 'sos2'])
+        def test_both_lanes_and_the_enumeration_agree(self, sos_type: int, objective: float) -> None:
+            """The set written out restricts what the set restricts; both lanes and the LP file reach the enumerated optimum."""
+            from tests.differential import differential
+
+            with differential(sos_spec(sos_type), SOS_DATA, lp=True) as run:
+                assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'the enumerated optimum'
+
+        @pytest.mark.parametrize(('sos_type', 'objective'), [(1, 14.0), (2, 26.0)], ids=['sos1', 'sos2'])
+        def test_the_native_sink_reaches_the_same_optimum(self, sos_type: int, objective: float) -> None:
+            """Gurobi branches on the set where HiGHS is handed it written out, and both give one answer."""
+            _installed('gurobi')
+            with sps.solve(sos_spec(sos_type), SOS_DATA, solver_name='gurobi') as result:
+                assert result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'the enumerated optimum'
+
+        def test_a_set_on_a_sink_with_no_concept_is_refused_naming_the_expansion(self) -> None:
+            """Nothing is rewritten at the handoff; the way past is the expansion, which the sos1 case above solves, or another sink."""
+            with pytest.raises(sps.errors.SpecsolveError, match='special-ordered sets') as refused:
+                sps.solve(sos_spec(1), SOS_DATA)
+            for words in ('expand()', 'gurobi'):
+                assert words in str(refused.value), f'the refusal names {words}'
+
+        def test_a_member_that_may_go_negative_is_held_at_zero_from_below(self) -> None:
+            """The expansion links each member to its binary from both sides, so an unpicked one allowed down to -1 sits at zero."""
+            from tests.differential import differential
+
+            spec = override(
+                sos_spec(1), **{'variables.take': {'dims': ['site', 'size'], 'bounds': {'lower': -1, 'upper': 'cap'}}}
+            )
+            with differential(spec, SOS_DATA) as run:
+                assert run.result.objective == pytest.approx(14.0, rel=1e-9, abs=1e-9), 'no member is taken below zero'
+
         def test_the_three_regimes_have_different_optima(self):
             """A set that does not bind is satisfied by ignoring it, so the enumeration has to separate the regimes."""
             assert (sos_best(None), sos_best(2), sos_best(1)) == (39.0, 26.0, 14.0), (
@@ -152,8 +185,116 @@ class TestContract:
                 'the hull costs the same, so the set restricts nothing here'
             )
 
+    class TestWhatASetMustBeAtLoad:
+        @pytest.mark.parametrize(
+            ('patch', 'says'),
+            [
+                pytest.param(
+                    {'sos': {'pick': {'type': 1, 'variable': 'nope', 'along': 'size'}}},
+                    "'nope' is not a declared variable",
+                    id='no-variable',
+                ),
+                pytest.param(
+                    {'sos': {'pick': {'type': 1, 'variable': 'take', 'along': 'site2'}}},
+                    "undeclared dimension 'site2'",
+                    id='no-dimension',
+                ),
+                pytest.param(
+                    {
+                        'sos': {
+                            'pick': {'type': 1, 'variable': 'take', 'along': 'size'},
+                            'again': {'variable': 'take', 'along': 'size', 'type': 2},
+                        }
+                    },
+                    "already carries the set declared by 'again'",
+                    id='two-sets-over-one-variable',
+                ),
+                pytest.param(
+                    {
+                        'variables.take': {'dims': ['site', 'size'], 'bounds': {'upper': 'cap'}},
+                        'sos': {'pick': {'type': 1, 'variable': 'take', 'along': 'size'}},
+                    },
+                    'has no lower bound',
+                    id='open-below',
+                ),
+                pytest.param(
+                    {'sos': {'pick': {'type': 1, 'variable': 'take', 'along': 'size', 'kind': 1}}},
+                    "unknown key 'kind'",
+                    id='unknown-key',
+                ),
+                pytest.param({'variables.take.bounds': {'lower': 0}}, 'has no upper bound', id='open-above'),
+            ],
+        )
+        def test_a_malformed_set_is_a_load_error_naming_it(self, patch: dict, says: str) -> None:
+            """Everything about a set that is decidable without data is refused at load, in words that name it."""
+            with pytest.raises(sps.errors.LanguageError, match=re.escape(says)):
+                sps.check(override(sos_spec(1), **patch))
+
+
+class TestRefusals:
+    class TestWhatASetMustBeAtLoad:
+        @pytest.mark.parametrize(
+            ('patch', 'says'),
+            [
+                pytest.param(
+                    {
+                        'dimensions.other': {'dtype': 'str'},
+                        'sos': {'pick': {'type': 1, 'variable': 'take', 'along': 'other'}},
+                    },
+                    "along 'other' is not a dim of variable 'take'",
+                    id='a-dimension-the-variable-does-not-carry',
+                ),
+                pytest.param(
+                    {'sos': {'pick': {'variable': 'take', 'along': 'size', 'type': 3}}},
+                    'Write type: 1 or 2',
+                    id='third-order',
+                ),
+            ],
+        )
+        def test_a_malformed_set_is_a_load_error_naming_it(self, patch: dict, says: str) -> None:
+            """Everything about a set that is decidable without data is refused at load, in words that name it."""
+            with pytest.raises(sps.errors.LanguageError, match=re.escape(says)):
+                sps.check(override(sos_spec(1), **patch))
+
 
 class TestEdgeCases:
+    class TestASetOverAVariableNarrowedByAWhere:
+        @pytest.mark.parametrize(('sos_type', 'objective'), [(1, 14.0), (2, 26.0)], ids=['sos1', 'sos2'])
+        def test_a_set_over_a_variable_whose_where_holds_everywhere_is_the_set_without_it(
+            self, sos_type: int, objective: float
+        ) -> None:
+            """`cap > 2 OR cap <= 2` holds at every size though neither side does, so the sets are numbered as with no `where`."""
+            from tests.differential import differential
+
+            spec = override(sos_spec(sos_type), **{'variables.take.where': 'cap > 2 OR cap <= 2'})
+            with differential(spec, SOS_DATA, lp=True) as run:
+                assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'the optimum with no where'
+
+        def test_a_sos2_set_of_one_member_restricts_nothing(self) -> None:
+            """The lone member of the south's set is left alone rather than linked to a neighbour that does not exist and pinned to zero."""
+            from tests.differential import differential
+
+            spec = override(
+                sos_spec(2),
+                **{
+                    'parameters.live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False},
+                    'variables.take': {
+                        'dims': ['site', 'size'],
+                        'bounds': {'lower': 0, 'upper': 'cap'},
+                        'where': 'live',
+                    },
+                },
+            )
+            live = pl.DataFrame(
+                {
+                    'site': ['north'] * 4 + ['south'] * 4,
+                    'size': SOS_SIZES * 2,
+                    'value': [True, True, True, True, True, False, False, False],
+                }
+            )
+            with differential(spec, SOS_DATA | {'live': live}) as run:
+                assert run.result.objective == pytest.approx(17.0, rel=1e-9, abs=1e-9), 'south keeps its one member'
+
     class TestAModelKeptAsSetsIsMixedInteger:
         @pytest.mark.parametrize('solver_name', SET_SOLVERS)
         def test_a_partial_start_on_a_model_kept_as_sets_is_a_mixed_integer_start(self, solver_name: str) -> None:

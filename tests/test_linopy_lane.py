@@ -34,7 +34,7 @@ from tests.oracle import builder, linopy, loader, operators, pd, specsolve_linop
 if TYPE_CHECKING:
     from mathspec.spec import Spec
 
-FEASIBILITY = Path('tests/frozen/models/objective_feasibility.yaml')
+FEASIBILITY = Path('tests/specs/objective_feasibility.yaml')
 
 SCALAR_GATE = {
     'dimensions': {'i': {'dtype': 'int'}},
@@ -234,7 +234,7 @@ class TestAnInfeasibleSolveHasNoActivityToRead:
 class TestAModelWithNoObjective:
     def test_both_lanes_build_it_and_the_file_writes_an_empty_objective(self, tmp_path: Path) -> None:
         """The constraint is the whole model, so it binds; the answer is a point at the zero the sink was handed (#845)."""
-        spec = Path('tests/frozen/models/objective_feasibility.yaml')
+        spec = Path('tests/specs/objective_feasibility.yaml')
         sources = {'g': ['wind', 'gas'], 'cap': {'wind': 40.0, 'gas': 100.0}, 'need': 90.0}
         assert 'meet' in specsolve_linopy.build(spec, sources).constraints, 'the linopy lane built the same file'
         with sps.solve(spec, sources) as result:

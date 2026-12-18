@@ -1,4 +1,4 @@
-"""The fold: one plan per slice; what a sweep refuses and what a carry hands on are in ``frozen/solve_over.yaml``."""
+"""The fold: one plan per slice; what a sweep refuses and what a carry hands on are in ``tests/test_solve_over.py``."""
 
 from __future__ import annotations
 

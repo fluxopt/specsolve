@@ -1,8 +1,4 @@
-"""``at()`` over ``examples/multi_period.yaml``, and a lookup into a dimension with no labels.
-
-A pullback through a reduction, through a partial relation and where it cannot be written are in
-``frozen/at.yaml``.
-"""
+"""``at()``: over ``examples/multi_period.yaml``, through a reduction, through a relation that leaves a label out, and where it cannot be written."""
 
 from __future__ import annotations
 
@@ -12,14 +8,129 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.differential import differential
-from tests.helpers import EXAMPLES_DIR, relation
+from tests.helpers import EXAMPLES_DIR, by_coordinate, override, relation, spec_mapping
 
 MULTI_PERIOD = EXAMPLES_DIR / 'multi_period.yaml'
 
 SNAPSHOTS = [0, 1, 2, 3, 4, 5]
 PERIOD_OF = [2030, 2030, 2030, 2030, 2050, 2050]
 GENERATORS = ['wind', 'gas']
+
+#: A flow reads its component's level through a relation that leaves ``f3`` out.
+DANGLING = spec_mapping("""
+dimensions:
+  flow: {dtype: str}
+  component: {dtype: str}
+relations:
+  component_of: {key: flow, values: component, missing: absent}
+variables:
+  level: {dims: [component], bounds: {lower: 0, upper: 10}}
+  take: {dims: [flow], bounds: {lower: 0, upper: 10}}
+constraints:
+  link: {dims: [flow], expression: 'take <= at(level, by=component_of[component])'}
+objective: {sense: maximize, expression: 'sum(take, over=flow) - 1000 * sum(level, over=component)'}
+""")
+
+#: A pullback of a variable plus a constant, along a relation from ``k`` into ``h``.
+AT_A_CONSTANT = spec_mapping("""
+dimensions:
+  h: {dtype: str}
+  k: {dtype: str}
+relations:
+  r: {key: k, values: h}
+variables:
+  x: {dims: [h], bounds: {lower: 0, upper: 1}}
+constraints:
+  c: {dims: [k], expression: 'at(x + 3, by=r[h]) <= 5'}
+objective: {sense: maximize, expression: sum(x)}
+""")
+
+#: ``DANGLING`` over two more dimensions, with the pullback shifted along ``t``.
+PULLBACK_INTO_SHIFT = spec_mapping("""
+dimensions:
+  flow: {dtype: str}
+  component: {dtype: str}
+  t: {dtype: int, ordered: true}
+  u: {dtype: str}
+relations:
+  component_of: {key: flow, values: component, missing: absent}
+variables:
+  level: {dims: [component, t, u], bounds: {lower: 0, upper: 10}}
+  take: {dims: [flow, t, u], bounds: {lower: 0, upper: 10}}
+constraints:
+  link:
+    dims: [flow, t, u]
+    expression: 'take <= shift(at(level, by=component_of[component]), along=t, offset=1, edge=0)'
+objective:
+  sense: maximize
+  expression: >-
+    sum(sum(sum(take, over=flow), over=t), over=u)
+    - 1000 * sum(sum(sum(level, over=component), over=t), over=u)
+""")
+
+#: A binary per component that gates the rate of each of its flows.
+GATED = spec_mapping("""
+dimensions:
+  flow: {dtype: str}
+  component: {dtype: str}
+  t: {dtype: int, ordered: true}
+relations:
+  component_of: {key: flow, values: component}
+parameters:
+  cost: {dims: [flow]}
+  oncost: {dims: [component]}
+variables:
+  rate: {dims: [flow, t], bounds: {lower: 0, upper: 10}}
+  'on': {dims: [component, t], domain: binary}
+constraints:
+  gate: {dims: [flow, t], expression: 'rate <= at(on, by=component_of[component]) * 10'}
+  need: {dims: [t], expression: 'sum(rate, over=flow) >= 12'}
+objective: {sense: minimize, expression: sum(rate * cost) + sum(on * oncost)}
+""")
+
+#: A pullback read in a row of its own and summed back over flow in another.
+THROUGH_A_REDUCTION = spec_mapping("""
+dimensions:
+  flow: {dtype: str}
+  component: {dtype: str}
+relations:
+  component_of: {key: flow, values: component}
+parameters:
+  cost: {dims: [flow]}
+  share: {dims: [flow]}
+variables:
+  level: {dims: [component], bounds: {lower: 0, upper: 10}}
+  take: {dims: [flow], bounds: {lower: 0, upper: 10}}
+constraints:
+  draw: {dims: [], expression: 'sum(at(level, by=component_of[component]) * share, over=flow) >= 9'}
+  link: {dims: [flow], expression: 'take <= at(level, by=component_of[component])'}
+objective: {sense: minimize, expression: sum(level * 1.0) + sum(take * cost)}
+""")
+
+#: A flow reads a level over a pair of labels, through a relation that leaves ``f3`` out.
+PAIRED = spec_mapping("""
+dimensions:
+  flow: {dtype: str}
+  component: {dtype: str}
+  kind: {dtype: str}
+relations:
+  placed: {key: flow, values: [component, kind], missing: absent}
+variables:
+  level: {dims: [component, kind], bounds: {lower: 0, upper: 10}}
+  take: {dims: [flow], bounds: {lower: 0, upper: 10}}
+constraints:
+  link: {dims: [flow], expression: 'take <= at(level, by=placed[component, kind])'}
+objective: {sense: maximize, expression: 'sum(take, over=flow) - 1000 * sum(sum(level, over=component), over=kind)'}
+""")
+
+
+def _dangling_sources() -> dict:
+    """Three flows, of which ``component_of`` maps ``f1`` and ``f2`` to ``c1`` and leaves ``f3`` out."""
+    return {
+        'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
+        'component_of': pl.DataFrame({'flow': ['f1', 'f2'], 'component': ['c1', 'c1']}),
+        'component': ['c1', 'c2'],
+    }
 
 
 def _sources(capex_2050_wind: float = 8.0):
@@ -62,6 +173,89 @@ class TestContract:
                 built = result.primal('p_nom').sort('period', 'generator')['value'].to_list()
             assert built == pytest.approx([10.0, 20.0, 0.0, 60.0]), 'gas then wind, 2030 then 2050'
             assert '750.0' in Path('docs/examples/multi_period.md').read_text(), 'the page quotes another optimum'
+
+        def test_one_binary_gates_every_flow_of_its_component(self):
+            """A per-component binary is read on each of that component's flows, so c1 alone runs and gates f1 and f2 (#185)."""
+            sources = {
+                't': [0, 1],
+                'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
+                'component_of': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'component': ['c1', 'c1', 'c2']}),
+                'component': pl.DataFrame({'component': ['c1', 'c2']}),
+                'cost': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'value': [1.0, 2.0, 1.5]}),
+                'oncost': pl.DataFrame({'component': ['c1', 'c2'], 'value': [5.0, 7.0]}),
+            }
+            with sps.solve(GATED, sources) as result:
+                assert result.objective == pytest.approx(38.0, rel=1e-9, abs=1e-9), (
+                    'c1 runs at both times, and f1 and f2 carry the need'
+                )
+                assert by_coordinate(result.primal('on')) == pytest.approx(
+                    {('c1', '0'): 1.0, ('c1', '1'): 1.0, ('c2', '0'): 0.0, ('c2', '1'): 0.0}, rel=1e-9, abs=1e-9
+                ), 'c1 runs at both times and c2 at neither'
+                assert by_coordinate(result.primal('rate')) == pytest.approx(
+                    {
+                        ('f1', '0'): 10.0,
+                        ('f1', '1'): 10.0,
+                        ('f2', '0'): 2.0,
+                        ('f2', '1'): 2.0,
+                        ('f3', '0'): 0.0,
+                        ('f3', '1'): 0.0,
+                    },
+                    rel=1e-9,
+                    abs=1e-9,
+                ), 'f1 runs full and f2 tops it up to 12, both gated by c1'
+
+    class TestWhereAPullbackHasNothingToRead:
+        def test_at_through_a_null_relation_takes_the_row_with_it(self):
+            """A flow mapping nowhere has no value to read, so its row is not built and take[f3] is limited by its own bound (#897)."""
+            from tests.differential import differential
+
+            with differential(DANGLING, _dangling_sources()) as run:
+                assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), (
+                    'take[f3] is limited by its own bound alone'
+                )
+                labels = run.model.constraints['link'].labels
+                assert int((labels != -1).sum()) == 2, 'the linopy lane builds a row of link for f1 and f2 alone'
+                assert labels.values.ravel()[2] == -1, 'and none at f3'
+
+        def test_at_through_a_null_relation_agrees_between_lanes(self):
+            """The relational lane builds the two rows the linopy lane does, and the LP file re-solves to them (#897, #968)."""
+            from tests.differential import differential
+
+            with differential(DANGLING, _dangling_sources(), lp=True) as run:
+                assert run.relational.metrics().rows == 2, 'a row of link for f1 and f2 alone'
+                assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), (
+                    'take[f3] is limited by its own bound alone'
+                )
+
+        def test_at_over_a_narrowed_variable_takes_the_row_with_it(self):
+            """A pullback carries the condition under it and not only the relation's own gaps, so f3 reads an absent level (#968)."""
+            from tests.differential import differential
+
+            spec = override(
+                DANGLING, **{'parameters.usable': {'dims': ['component']}, 'variables.level.where': 'usable > 0'}
+            )
+            sources = {
+                'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
+                'component_of': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'component': ['c1', 'c1', 'c2']}),
+                'component': ['c1', 'c2'],
+                'usable': pl.DataFrame({'component': ['c1', 'c2'], 'value': [1.0, 0.0]}),
+            }
+            with differential(spec, sources, lp=True) as run:
+                assert run.relational.metrics().rows == 2, 'a row of link for f1 and f2 alone, as c2 is not usable'
+                assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), (
+                    'take[f3] is limited by its own bound alone'
+                )
+
+
+class TestRefusals:
+    class TestWhereAPullbackCannotBeWritten:
+        def test_a_constant_without_the_looked_up_dimension_is_refused_by_name(self):
+            """A constant beside the variable carries no row of the dimension at reads, and the refusal names the operator."""
+            sources = {'h': ['h1'], 'k': ['k1', 'k2'], 'r': pl.DataFrame({'k': ['k1', 'k2'], 'h': ['h1', 'h1']})}
+            with pytest.raises(
+                sps.errors.SpecsolveError, match=r"at\(by=\) acts along \['h'\].*specsolve cannot build that"
+            ):
+                sps.solve(AT_A_CONSTANT, sources)
 
 
 class TestEdgeCases:
@@ -142,9 +336,27 @@ class TestEdgeCases:
                 assert on.height == 3, 'exactly the three snapshots its own minimum up time forces'
                 assert set(on['unit']) == {'slow'}, 'and it is the slow unit that stays up, not the fast one'
 
+        def test_at_agrees_with_the_oracle_through_a_reduction(self):
+            """A pullback summed back over flow brings two copies of one column into a row, and they add."""
+            from tests.differential import differential
+
+            sources = {
+                'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
+                'component_of': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'component': ['c1', 'c1', 'c2']}),
+                'component': ['c1', 'c2'],
+                'cost': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'value': [1.0, 2.0, 1.5]}),
+                'share': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'value': [1.0, 2.0, 3.0]}),
+            }
+            with differential(THROUGH_A_REDUCTION, sources) as run:
+                assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), (
+                    'the two copies of one column add'
+                )
+
     class TestWhereAPullbackHasNothingToRead:
         def test_a_lookup_into_a_dimension_with_no_labels_reads_nothing_on_both_lanes(self):
             """A dimension with no labels gives the lookup nothing to read, so every row reading it is absent."""
+            from tests.differential import differential
+
             spec = {
                 'dimensions': {'g': {'dtype': 'str'}, 'k': {'dtype': 'str'}},
                 'relations': {'on': {'key': 'g', 'values': 'k', 'missing': 'absent'}},
@@ -161,3 +373,32 @@ class TestEdgeCases:
             }
             with differential(spec, sources) as run:
                 assert run.oracle == pytest.approx(10.0), 'no row reads a cap, so each y runs to its bound of 5'
+
+        def test_a_pullbacks_absence_reaches_a_shift_that_spans_more_dims(self):
+            """An absence that arrived before the shift is not the edge, so it is not filled and f3 keeps no row at either t (#987)."""
+            from tests.differential import differential
+
+            sources = _dangling_sources() | {'t': [0, 1], 'u': ['a', 'b']}
+            with differential(PULLBACK_INTO_SHIFT, sources, lp=True) as run:
+                assert run.relational.metrics().rows == 8, (
+                    'a row of link for f1 and f2 at each t and u, and none for f3'
+                )
+                assert run.result.objective == pytest.approx(40.0, rel=1e-9, abs=1e-9), (
+                    'f3 keeps no row at either t, so its take runs to its bound'
+                )
+
+        def test_at_through_a_pair_the_relation_leaves_out_takes_the_row_with_it(self):
+            """A pullback reads a tuple of labels, so one null anywhere leaves nothing and f3 has no row."""
+            from tests.differential import differential
+
+            sources = {
+                'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
+                'placed': pl.DataFrame({'flow': ['f1', 'f2'], 'component': ['c1', 'c1'], 'kind': ['k1', 'k1']}),
+                'component': ['c1', 'c2'],
+                'kind': ['k1'],
+            }
+            with differential(PAIRED, sources, lp=True) as run:
+                assert run.relational.metrics().rows == 2, 'a row of link for f1 and f2 alone'
+                assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), (
+                    'take[f3] is limited by its own bound alone'
+                )

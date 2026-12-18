@@ -8,14 +8,14 @@ using the harness that serves it — not a hand-rolled copy.
 | **corpus sweeps** | every model in the repo loads, round-trips, stays inside the language, and its gallery page is current | `helpers.SPEC_PATHS` (= `tools.constructs.models()`) — one list, so a model added anywhere is covered the day it lands |
 | **differential** | the same YAML means the same thing on the linopy lane and the relational one — the same objective, and the same shape in columns and rows — and in the written LP file, with `lp=True` | `tests.differential.differential()`; importing it *is* the `[linopy]` guard. `at_a_point()` for a read: no solver, every coordinate compared |
 | **probes** | one mechanism each, pinned on the smallest model whose data can reach it | `models.DISPATCH_SPEC` + `helpers.override`, or a purpose-built module constant |
-| **cases** | a model, its data and one call give what the case states: an objective, a row count, a table of values, or a refusal and its words | an entry in `tests/frozen/<construct>.yaml`, run by `test_frozen.py`; no Python |
+| **cases** | a model, its data and one call give what the case states: an objective, a row count, a table of values, or a refusal and its words | a test in the module of its construct: the spec as YAML text, its data, the call and plain asserts; cases that differ in one input are one test, a `pytest.param` each |
 | **goldens** | an example prints what the docs show | `helpers.run_example` + `assert_golden`; regenerate with `--update-golden` |
 | **fuzz** | a random model and its data, drawn from a seed, passes every oracle: both lanes build, read at a point, solve and write the LP alike, and a shuffle of the table rows moves nothing | `python -m tests.fuzz --seeds 0:2000` runs a campaign and `--reduce` shrinks a seed's findings; `test_fuzz.py` keeps each reduced finding as a strict `xfail`. CI (`fuzz.yml`) runs `pixi run fuzz` on every pull request, which compares a thousand seeds with `tests/fuzz/baseline.json` both ways, and `pixi run fuzz-fresh` every night, which fails only on a kind `tests/fuzz/kinds.json` does not name |
 
 ## Three categories
 
 The tiers say how a test checks. A category says how much it matters, and
-every test and every case has exactly one:
+every test has exactly one:
 
 | category | what it holds |
 |---|---|
@@ -24,8 +24,7 @@ every test and every case has exactly one:
 | **Edge cases** | corner inputs, `#nnn` regressions, and what no page states |
 
 A module nests its claim classes under `TestContract`, `TestRefusals` and
-`TestEdgeCases`, in that order, after its helpers. A frozen group files its
-cases under `contract`, `refusals` and `edge_cases`. `pytest -k Contract`
+`TestEdgeCases`, in that order, after its helpers. `pytest -k Contract`
 runs the first category across the suite, `-k Refusals` and `-k EdgeCases`
 the others. The modules that test the repository itself take none, and
 neither do the fuzzer's findings. `test_suite_layout.py` checks it.
@@ -65,56 +64,44 @@ linopy-free `test_ports` cannot reach.
 
 ## A case
 
-A test that is one model, its data, one call and what came back is not
-written in Python. It is an entry in the file of its construct under
-`tests/frozen/`:
+A test that is one model, its data, one call and what came back is a case.
+Its spec is YAML, as a constant of its module or a file under `tests/specs/`;
+the rest is Python:
 
-```yaml
-by_parameter:
-  spec:
-    dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
-    ...
-  sources: {g: [a], t: [0, 1, 2], lead: {g: [a], value: [1]}}
-  edge_cases:
-    a-per-entity-offset-fills-its-own-edge-and-not-the-condition-under-it:
-      why: Which coordinates are vacated is per entity; take at the last month is capped by nothing (#1049).
-      sources: {usable: {t: [0, 1, 2], value: [1.0, 0.0, 1.0]}}
-      lp: true
-      both: {rows: 2, objective: 10.0}
+```python
+#: Every kind of name a model declares, each once, for a name that collides with one.
+NAMED = spec_mapping("""
+dimensions:
+  t: {dtype: int, ordered: true}
+parameters:
+  load: {dims: [t]}
+variables:
+  p: {dims: [t], bounds: {lower: 0, upper: 10}}
+objective: {sense: minimize, expression: sum(p)}
+""")
+
+
+@pytest.mark.parametrize(
+    'patch',
+    [
+        pytest.param({'variables.P': {'dims': ['t']}}, id='two-variables'),
+        pytest.param({'dimensions.T': {'dtype': 'int'}}, id='two-dimensions'),
+    ],
+)
+def test_two_names_in_one_namespace_differing_only_by_case_are_refused(patch: dict) -> None:
+    """p beside P is refused, since on a case-insensitive filesystem their files fold into one."""
+    with pytest.raises(sps.errors.SpecsolveError, match='differ only by case'):
+        sps.check(override(NAMED, **patch))
 ```
 
-A file is groups of cases that share a model. A group holds:
-
-| word | what it holds |
-|---|---|
-| `spec` | a mapping, a path from the repository root, or the name of another group of the file, whose spec it shares |
-| `sources` | the data its cases share: a mapping of columns is a table, a list is labels, a scalar is a scalar; a relation leaves out the label it does not map |
-| `contract`, `refusals`, `edge_cases` | each case by its name in `pytest -k`, under its category |
-
-A case holds:
-
-| word | what it holds |
-|---|---|
-| `why` | one sentence with its `#nnn` |
-| `patch` | dotted paths of the spec to replace |
-| `sources` | the data it adds to the group's, or replaces by name |
-| `solver`, `options`, `over`, `lp`, `tolerance`, `xfail` | which solver and how; `over:` makes a solve a sweep; `lp: true` re-solves the written file; the relative tolerance is 1e-9 unless stated, and `0` compares exactly; `xfail` is the reason a filed bug still fails |
-| one call | `check`, `build`, `solve`, `both` for the two lanes, or `evaluate`, holding what it gives |
-
-What a call gives is a refusal (`raises` with `says`, `matches`, `unsaid`, or the whole `message`), a
-warning (`warns`), the model (`rows`, `columns`), the answer (`status`,
-`termination`, `objective`, `primal`, `dual`, `expression`), a sweep (`keys`,
-`objectives`), the reference lane (`linopy`), or for `evaluate`, the
-`expression` and its `value`.
-A table of values is a list in coordinate order, or a mapping by coordinate
-such as `'a,0': 1.0`, with the dimensions in name order.
-A model a Python test also reads is a file under `tests/frozen/models/`.
-A word the runner does not read fails the file, so an expectation cannot be
-skipped by a typo.
-
-A test stays in Python where it needs more than that: a fixture of generated
-data, a patched function, a file on disk, a solver's own handle, or two
-answers compared with each other.
+- **Cases that differ in one input are one test**, a `pytest.param` each,
+  its `id` the label `-k` selects, and the docstring says once what they share.
+- **A change to the spec is `helpers.override`** with dotted paths, so the
+  spec a case starts from is written once.
+- **A table of values is read with `helpers.by_coordinate`**, keyed by labels
+  with the dimensions in name order, or `helpers.in_coordinate_order`.
+- **Both lanes are `tests.differential.differential()`**, imported in the
+  test body where the module's other tests run on a bare install.
 
 ## Rules
 

@@ -31,7 +31,7 @@ import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from tests.helpers import EXAMPLES_DIR, expanded, override, raw_of, schema_of
+from tests.helpers import EXAMPLES_DIR, expanded, override, schema_of, spec_mapping
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -1640,11 +1640,46 @@ UPDATE_PER_ROW = override(
 )
 
 
+#: A dispatch already decided, so a spec with no variables whose expressions are a calculation.
+DISPATCHED = spec_mapping("""
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  generator: {dtype: str}
+  node: {dtype: str}
+parameters:
+  dispatch: {dims: [snapshot, generator]}
+  cost: {dims: [generator]}
+relations:
+  bus: {key: generator, values: node}
+expressions:
+  cost_by_gen: dispatch * cost
+  total_cost: sum(dispatch * cost)
+  served: sum(dispatch, over=generator)
+  by_node: sum(dispatch, over=generator, by=bus[node])
+""")
+
+
+def dispatched_sources() -> dict[str, Any]:
+    """Wind at a cost of 1 on n1 and gas at 50 on n2, over three snapshots."""
+    return {
+        'snapshot': [0, 1, 2],
+        'generator': ['wind', 'gas'],
+        'node': ['n1', 'n2'],
+        'cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [1.0, 50.0]}),
+        'dispatch': pl.DataFrame(
+            {
+                'snapshot': [0, 0, 1, 1, 2, 2],
+                'generator': ['wind', 'gas', 'wind', 'gas', 'wind', 'gas'],
+                'value': [10.0, 2.0, 20.0, 3.0, 5.0, 7.0],
+            }
+        ),
+        'bus': pl.DataFrame({'generator': ['wind', 'gas'], 'node': ['n1', 'n2']}),
+    }
+
+
 def evaluate_on_the_spec(expression: str | dict) -> pl.DataFrame:
-    """*expression* evaluated on the spec and sources of ``tests/frozen/evaluate.yaml``'s ``dispatched`` group."""
-    group = pyyaml.safe_load((Path(__file__).parent / 'frozen' / 'evaluate.yaml').read_text())['dispatched']
-    sources = {k: pl.DataFrame(v) if isinstance(v, dict) else v for k, v in group['sources'].items()}
-    return sps.evaluate(group['spec'], sources, expression)
+    """*expression* evaluated on [`DISPATCHED`][] and its sources."""
+    return sps.evaluate(DISPATCHED, dispatched_sources(), expression)
 
 
 # ---------------------------------------------------------------------------
@@ -1698,13 +1733,11 @@ LAW_DIMS = {'f': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}}
 
 def law_data() -> dict[str, Any]:
     """``gate`` leaves ``y`` absent at ``f=b``; ``w`` is a dense coefficient."""
-    import pandas as pd
-
     return {
         'f': ['a', 'b'],
         't': [0, 1],
-        'gate': pd.Series({'a': True}),
-        'w': pd.Series({'a': 2.0, 'b': 3.0}),
+        'gate': pl.DataFrame({'f': ['a'], 'value': [True]}),
+        'w': pl.DataFrame({'f': ['a', 'b'], 'value': [2.0, 3.0]}),
     }
 
 
@@ -1799,9 +1832,9 @@ def expression_reader_sources() -> dict[str, pl.DataFrame]:
 # piecewise: the curves, a copy of `mathspec`'s test models, since a test package is not shipped
 # ---------------------------------------------------------------------------
 
-NONCONVEX_YAML = (Path(__file__).parent / 'frozen' / 'models' / 'piecewise_nonconvex.yaml').read_text()
+NONCONVEX_YAML = (Path(__file__).parent / 'specs' / 'piecewise_nonconvex.yaml').read_text()
 #: The same restriction said as a set; it reaches the default's optimum on every sink.
-SOS2_SPEC = override(raw_of(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'sos2'})
+SOS2_SPEC = override(spec_mapping(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'sos2'})
 CHP_YAML = """
 dimensions:
   snapshot: {dtype: int, ordered: true}
@@ -1896,3 +1929,22 @@ def curve_table(points: dict) -> pl.DataFrame:
             'value': list(points.values()),
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# ports: an int label a relation carries as a column
+# ---------------------------------------------------------------------------
+
+#: A unit's ports, an int `port` carried as a column by a relation and by two parameters.
+PORTS_YAML = Path(__file__).parent / 'specs' / 'label_types_ports.yaml'
+
+
+def ports_sources(**replaced: object) -> dict[str, object]:
+    """The data of :data:`PORTS_YAML`, with any source replaced by name."""
+    return {
+        'unit': ['a', 'b'],
+        'port': [0, 1],
+        'home': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
+        'eff': pl.DataFrame({'unit': ['a', 'a', 'b', 'b'], 'port': [0, 1, 0, 1], 'value': [1.0, 1.0, 1.0, 1.0]}),
+        'delay': pl.DataFrame({'unit': ['a'], 'port': [1], 'value': [1.0]}),
+    } | replaced

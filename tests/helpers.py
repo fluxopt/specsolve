@@ -1,6 +1,6 @@
 """What tests share that is not a model: building a schema, the examples and ports, reading an answer, sweeping.
 
-`override`, `schema_of`, `expanded` and `raw_of` copy four names `mathspec`
+`override`, `schema_of`, `expanded` and `spec_mapping` copy four names `mathspec`
 owns; a test package is not shipped, so this is a copy. If they drift, a test
 passes here and fails there over a model that reads the same.
 
@@ -70,7 +70,7 @@ def schema_of(source: str | Path | dict[str, Any], **patch: Any) -> Spec:
     ``Path`` means a file, ``str`` means the YAML itself. ``**patch`` applies
     :func:`override` first.
     """
-    raw = raw_of(source)
+    raw = spec_mapping(source)
     return to_spec(override(raw, **patch) if patch else raw)
 
 
@@ -84,11 +84,11 @@ def expanded(source: str | Path | dict[str, Any] | Spec, *kinds: Any, **patch: A
     return schema.expand(*kinds)
 
 
-def raw_of(source: str | Path | dict[str, Any]) -> dict[str, Any]:
-    """The parsed mapping behind a path / YAML text / dict, unvalidated.
+def spec_mapping(source: str | Path | dict[str, Any]) -> dict[str, Any]:
+    """A spec as a mapping, from YAML text, a YAML file or a mapping, unvalidated.
 
-    Plain YAML: ``to_spec`` reads a ``str`` as a path, and callers patch the
-    mapping into shapes no loaded ``Spec`` could hold.
+    ``to_spec`` reads a ``str`` as a path, and callers patch the mapping into
+    shapes no loaded ``Spec`` could hold.
     """
     if isinstance(source, dict):
         return source
@@ -229,6 +229,22 @@ def primal_by_coordinate(result: Any, name: str, *dims: str) -> dict[Any, float]
     columns = [table[dim] for dim in dims]
     keys = columns[0] if len(dims) == 1 else zip(*columns, strict=True)
     return dict(zip(keys, table['value'], strict=True))
+
+
+#: Both lanes hand the same numbers to the same solver, so they agree to solver precision.
+RTOL = 1e-9
+
+
+def by_coordinate(table: pl.DataFrame) -> dict[tuple[str, ...], Any]:
+    """*table*'s values keyed by coordinate, dimensions sorted by name and labels as text, as the lanes differ in both."""
+    dims = sorted(c for c in table.columns if c != 'value')
+    return {tuple(str(label) for label in row[:-1]): row[-1] for row in table.select(*dims, 'value').iter_rows()}
+
+
+def in_coordinate_order(table: pl.DataFrame) -> list[Any]:
+    """*table*'s values with its rows sorted by its dimensions in name order."""
+    dims = sorted(c for c in table.columns if c != 'value')
+    return (table.sort(dims) if dims else table)['value'].to_list()
 
 
 def recomputed_row_values(built, result) -> Any:
