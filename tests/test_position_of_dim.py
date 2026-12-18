@@ -14,8 +14,8 @@ import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.conftest import EXAMPLES_DIR, override, primal_by_coordinate, raw_of, relation
 from tests.differential import RTOL, differential
+from tests.helpers import EXAMPLES_DIR, override, primal_by_coordinate, raw_of, relation
 from tests.oracle import specsolve_linopy
 
 #: One balance row whose edge the case under test swaps in. `release` carries an

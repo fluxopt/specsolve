@@ -6,7 +6,7 @@ import importlib.util
 import subprocess
 import sys
 import textwrap
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from unittest import mock
 
 import numpy as np
@@ -18,14 +18,16 @@ from mathspec.spec import Spec
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve._sinks import SOLVERS
-from tests.conftest import (
+from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
     DISPATCH_P_MAX,
     DISPATCH_SPEC,
-    _dispatch_load,
+    DISPATCH_YAML,
+    LP,
+    dispatch_load,
+    dispatch_table_inputs,
 )
-from tests.models import LP
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -36,12 +38,12 @@ _PLAIN = {
     'dict': {
         'p_max': dict(zip(DISPATCH_GENERATORS, DISPATCH_P_MAX, strict=True)),
         'cost': dict(zip(DISPATCH_GENERATORS, DISPATCH_COST, strict=True)),
-        'load': dict(enumerate(_dispatch_load())),
+        'load': dict(enumerate(dispatch_load())),
     },
     'sequence': {
         'p_max': list(DISPATCH_P_MAX),
         'cost': list(DISPATCH_COST),
-        'load': _dispatch_load(),
+        'load': dispatch_load(),
     },
 }
 
@@ -139,14 +141,14 @@ class TestContract:
     class TestTheVerbs:
         """What `check`, `solve`, `build` and `write` take."""
 
-        def test_solve(self, dispatch_result, dispatch_table_inputs):
-            sources = dispatch_table_inputs
+        def test_solve(self, dispatch_result):
+            sources = dispatch_table_inputs()
             assert dispatch_result.is_ok
             assert np.isfinite(dispatch_result.objective)
             balance = dispatch_result.primal('p').group_by('snapshot').agg(pl.col('value').sum()).sort('snapshot')
             assert np.allclose(balance['value'], sources['load']['value'])
 
-        def test_runtime_is_linopy_free(self, dispatch_yaml):
+        def test_runtime_is_linopy_free(self):
             """Import the package, build and solve on Arrow sources — linopy, xarray, pandas and pyarrow never load."""
             absent = ('linopy', 'xarray', 'pandas', 'pyarrow')
             script = textwrap.dedent(f"""
@@ -159,7 +161,7 @@ class TestContract:
             assert lib not in sys.modules, f"package import pulled in {{lib}}"
 
         result = sps.solve(
-            {str(dispatch_yaml)!r},
+            {str(DISPATCH_YAML)!r},
             {{
                 "p_max": pl.DataFrame({{"generator": ["wind", "solar", "gas"],
                                        "value": [100.0, 60.0, 200.0]}}),
@@ -184,40 +186,36 @@ class TestContract:
             assert 'LINOPY_FREE_OK' in out.stdout
 
         @pytest.mark.parametrize('form', ['path', 'str', 'dict', 'spec'])
-        def test_every_verb_opens_a_model_the_way_the_language_does(
-            self, dispatch_yaml: Path, dispatch_table_inputs: dict[str, pl.DataFrame], tmp_path: Path, form: str
-        ) -> None:
+        def test_every_verb_opens_a_model_the_way_the_language_does(self, tmp_path: Path, form: str) -> None:
             """One first argument across the five verbs, and it is `to_spec`'s own; both writes hand back their path (#2387)."""
             spec = {
-                'path': dispatch_yaml,
-                'str': str(dispatch_yaml),
-                'dict': to_spec(dispatch_yaml).to_dict(),
-                'spec': to_spec(dispatch_yaml),
+                'path': DISPATCH_YAML,
+                'str': str(DISPATCH_YAML),
+                'dict': to_spec(DISPATCH_YAML).to_dict(),
+                'spec': to_spec(DISPATCH_YAML),
             }[form]
-            with sps.solve(dispatch_yaml, dispatch_table_inputs) as reference:
+            with sps.solve(DISPATCH_YAML, dispatch_table_inputs()) as reference:
                 expected = reference.objective
 
             assert sps.check(spec).variables['p'].dims == ('generator', 'snapshot'), 'check reads every form alike'
-            with sps.build(spec, dispatch_table_inputs) as model:
+            with sps.build(spec, dispatch_table_inputs()) as model:
                 assert model.solve(solver_name='highs').objective == pytest.approx(expected, rel=1e-9), 'build takes it'
                 built = model.write(path=str(tmp_path / f'{form}-built.lp'))
-            with sps.solve(spec, dispatch_table_inputs) as result:
+            with sps.solve(spec, dispatch_table_inputs()) as result:
                 assert result.objective == pytest.approx(expected, rel=1e-9), 'and so does solve'
-            written = sps.write(spec, dispatch_table_inputs, path=str(tmp_path / f'{form}.lp'))
+            written = sps.write(spec, dispatch_table_inputs(), path=str(tmp_path / f'{form}.lp'))
             assert written == tmp_path / f'{form}.lp', 'and write, which hands back the path it wrote, as a Path'
             assert built == tmp_path / f'{form}-built.lp', "and so does the model's write"
             assert built.read_bytes() == written.read_bytes(), 'one model, one file'
 
-            one_draw = {**dispatch_table_inputs, 'load': dispatch_table_inputs['load'].with_columns(draw=pl.lit(0))}
+            one_draw = {**dispatch_table_inputs(), 'load': dispatch_table_inputs()['load'].with_columns(draw=pl.lit(0))}
             runs = sps.solve_over(spec, one_draw, sps.EachLabel('draw'))
             assert runs.keys == [0], 'a sweep of one slice still runs, whatever the model arrived as'
             assert runs.records['objective'].to_list() == pytest.approx([expected], rel=1e-9), (
                 'and a sweep of one slice'
             )
 
-        def test_every_refusal_is_one_catchable_tree_and_no_list_or_registry_is_offered(
-            self, dispatch_yaml: Path, dispatch_table_inputs: dict[str, Any]
-        ) -> None:
+        def test_every_refusal_is_one_catchable_tree_and_no_list_or_registry_is_offered(self) -> None:
             """One ``except`` covers the package; a list of models, an unknown solver and a registry are not offered."""
             for cls in (sps.errors.LanguageError, sps.errors.DataError):
                 assert issubclass(cls, sps.errors.SpecsolveError)
@@ -227,9 +225,9 @@ class TestContract:
             assert issubclass(sps.errors.SpecsolveError, ValueError)
 
             with pytest.raises(sps.errors.LanguageError, match='Merge the entries'):
-                sps.check([dispatch_yaml, dispatch_yaml])
+                sps.check([DISPATCH_YAML, DISPATCH_YAML])
             with pytest.raises(sps.errors.SpecsolveError, match='unknown solver'):
-                sps.solve(dispatch_yaml, dispatch_table_inputs, solver_name='cplex')
+                sps.solve(DISPATCH_YAML, dispatch_table_inputs(), solver_name='cplex')
             assert set(SOLVERS) == {'highs', 'gurobi', 'xpress'}, 'the set of solvers is closed, with no fallback'
             assert not hasattr(sps, 'register'), 'the operator set is closed, so both lanes accept the same language'
 
@@ -265,13 +263,11 @@ class TestContract:
     class TestTheShapesASourceArrivesIn:
         """Plain Python reaches the answer a table does, and a shape that does not fit is refused."""
 
-        def test_one_number_stands_for_every_coordinate_of_the_dimensions_its_parameter_declares(
-            self, dispatch_yaml: Path, dispatch_table_inputs: dict[str, pl.DataFrame]
-        ) -> None:
+        def test_one_number_stands_for_every_coordinate_of_the_dimensions_its_parameter_declares(self) -> None:
             spelled = pl.DataFrame({'generator': list(DISPATCH_GENERATORS), 'value': [7.0] * 3})
             with (
-                sps.solve(dispatch_yaml, dispatch_table_inputs | {'cost': spelled}) as table,
-                sps.solve(dispatch_yaml, dispatch_table_inputs | {'cost': 7.0}) as scalar,
+                sps.solve(DISPATCH_YAML, dispatch_table_inputs() | {'cost': spelled}) as table,
+                sps.solve(DISPATCH_YAML, dispatch_table_inputs() | {'cost': 7.0}) as scalar,
             ):
                 assert scalar.objective == pytest.approx(table.objective, rel=1e-9), 'a scalar is not only a 0-D source'
 
@@ -288,46 +284,44 @@ class TestContract:
             with pytest.raises(sps.errors.DataError, match=match):
                 sps.build(TWO_DIMS, {'cap': source}).close()
 
-        def test_parquet_path_sources(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
-            sources = dispatch_table_inputs
+        def test_parquet_path_sources(self, tmp_path):
+            sources = dispatch_table_inputs()
             paths = {}
             for name, table in sources.items():
                 p = tmp_path / f'{name}.parquet'
                 table.write_parquet(p)
                 paths[name] = str(p)
 
-            with sps.solve(dispatch_yaml, paths) as result:
+            with sps.solve(DISPATCH_YAML, paths) as result:
                 assert result.is_ok
                 objective = result.objective
 
-            with sps.solve(dispatch_yaml, sources) as ref:
+            with sps.solve(DISPATCH_YAML, sources) as ref:
                 assert objective == pytest.approx(ref.objective, rel=1e-9), (
                     'a parquet path reaches the answer a table does'
                 )
 
         @pytest.mark.parametrize('shape', sorted(_PLAIN), ids=sorted(_PLAIN))
-        def test_plain_python_sources_reach_the_same_answer_as_tables(
-            self, dispatch_yaml, dispatch_table_inputs, shape
-        ):
+        def test_plain_python_sources_reach_the_same_answer_as_tables(self, shape):
             """A dict carries its own labels, and a sequence is positional against the dimension's labels."""
-            tables = dispatch_table_inputs
-            with sps.solve(dispatch_yaml, tables) as from_tables:
+            tables = dispatch_table_inputs()
+            with sps.solve(DISPATCH_YAML, tables) as from_tables:
                 expected = from_tables.objective
 
             labels = {'snapshot': tables['snapshot'], 'generator': tables['generator']}
-            with sps.solve(dispatch_yaml, _PLAIN[shape] | labels) as plain:
+            with sps.solve(DISPATCH_YAML, _PLAIN[shape] | labels) as plain:
                 assert plain.objective == pytest.approx(expected, rel=1e-9), (
                     'plain Python reaches the answer a table does'
                 )
 
         def test_a_parquet_source_is_read_at_the_build_so_a_file_rewritten_afterwards_does_not_reach_the_model(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path
+            self, tmp_path
         ) -> None:
             path = tmp_path / 'cost.parquet'
-            dispatch_table_inputs['cost'].write_parquet(path)
-            with sps.build(dispatch_yaml, dispatch_table_inputs | {'cost': str(path)}) as model:
-                dispatch_table_inputs['cost'].with_columns(pl.col('value') * 10).write_parquet(path)
-                with model.solve() as after, sps.solve(dispatch_yaml, dispatch_table_inputs) as before:
+            dispatch_table_inputs()['cost'].write_parquet(path)
+            with sps.build(DISPATCH_YAML, dispatch_table_inputs() | {'cost': str(path)}) as model:
+                dispatch_table_inputs()['cost'].with_columns(pl.col('value') * 10).write_parquet(path)
+                with model.solve() as after, sps.solve(DISPATCH_YAML, dispatch_table_inputs()) as before:
                     assert after.objective == pytest.approx(before.objective, rel=1e-9), (
                         'the solve read the file as it was at the build'
                     )
@@ -338,8 +332,8 @@ class TestContract:
     class TestCheckAndTheErrorTree:
         """What is wrong with a model or a call is said before data is read, in one tree of errors."""
 
-        def test_check_and_the_spec_program_need_no_data(self, dispatch_yaml):
-            for program in (sps.check(dispatch_yaml), to_spec(dispatch_yaml).program):
+        def test_check_and_the_spec_program_need_no_data(self):
+            for program in (sps.check(DISPATCH_YAML), to_spec(DISPATCH_YAML).program):
                 assert program.variables['p'].dims == ('generator', 'snapshot'), 'the dimensions sorted by name'
                 assert program.parameters['load'].dims == ('snapshot',), 'and a parameter keeps its one dimension'
 
@@ -446,12 +440,12 @@ class TestContract:
         """A result is tables until it is closed, and pandas and xarray are bridges out of it."""
 
         def test_a_result_is_tables_and_pandas_and_xarray_are_bridges_out_of_it(
-            self, dispatch_result: sps.types.Result, dispatch_yaml: Path
+            self, dispatch_result: sps.types.Result
         ) -> None:
             """`to_pandas`, `to_dataarray` and `to_dataset` take `kind=`, one per call, `primal` by default."""
             table = dispatch_result.primal('p')
             assert table.columns == ['generator', 'snapshot', 'value'], 'the dimensions sorted by name, then the value'
-            constraint = next(iter(sps.check(dispatch_yaml).constraints))
+            constraint = next(iter(sps.check(DISPATCH_YAML).constraints))
 
             pytest.importorskip('pandas')
             tidy = dispatch_result.to_pandas('p')
@@ -471,17 +465,15 @@ class TestContract:
             assert float(array.sel(generator='wind', snapshot=0)) == pytest.approx(wind_0), 'the tidy form, indexed'
             assert dispatch_result.to_dataarray(constraint, 'dual').name == constraint
             assert set(dispatch_result.to_dataset(kind='dual').data_vars) == set(
-                sps.check(dispatch_yaml).constraints
+                sps.check(DISPATCH_YAML).constraints
             ), 'all of one kind by default, as to_dataset() is all of the variables'
 
-        def test_a_dataset_holds_every_variable_or_expression_by_default_each_over_its_own_dims(
-            self, dispatch_table_inputs: dict[str, pl.DataFrame]
-        ) -> None:
+        def test_a_dataset_holds_every_variable_or_expression_by_default_each_over_its_own_dims(self) -> None:
             pytest.importorskip('xarray')
             shed = {'dims': ['snapshot'], 'bounds': {'lower': 0}}
             spec = DISPATCH_SPEC | {'variables': DISPATCH_SPEC['variables'] | {'shed': shed}}
             spec['expressions'] = {'shed_twice': '2 * shed', 'total': 'sum(p, over=generator)'}
-            with sps.solve(spec, dispatch_table_inputs) as result:
+            with sps.solve(spec, dispatch_table_inputs()) as result:
                 variables, subset = result.to_dataset(), result.to_dataset('shed')
                 expressions, named = result.to_dataset(kind='expression'), result.to_dataset('total', kind='expression')
             assert set(variables.data_vars) == {'p', 'shed'}, 'every variable, none named'
@@ -492,11 +484,9 @@ class TestContract:
             assert list(expressions['total'].dims) == ['snapshot'], 'each over its own dimensions'
             assert set(named.data_vars) == {'total'}, 'named ones only'
 
-        def test_a_closed_result_says_it_was_closed_and_what_was_read_before_stays_valid(
-            self, dispatch_yaml: Path, dispatch_table_inputs: dict[str, pl.DataFrame]
-        ) -> None:
+        def test_a_closed_result_says_it_was_closed_and_what_was_read_before_stays_valid(self) -> None:
             """Every reader says so before it says anything else; a table read before the close is its own data."""
-            result = sps.solve(dispatch_yaml, dispatch_table_inputs, outputs=set(OUTPUTS))
+            result = sps.solve(DISPATCH_YAML, dispatch_table_inputs(), outputs=set(OUTPUTS))
             table, objective = result.primal('p'), result.objective
             result.close()
             assert table.height > 0, 'a table read before the close is its own data'
@@ -507,9 +497,9 @@ class TestContract:
                 with pytest.raises(sps.errors.SpecsolveError, match='this result was closed'):
                     getattr(result, reader)(name)
 
-        def test_a_result_stays_readable_until_it_is_closed(self, dispatch_yaml, dispatch_table_inputs):
-            sources = dispatch_table_inputs
-            result = sps.solve(dispatch_yaml, sources)
+        def test_a_result_stays_readable_until_it_is_closed(self):
+            sources = dispatch_table_inputs()
+            result = sps.solve(DISPATCH_YAML, sources)
             height = result.primal('p').height
             assert height > 0
             assert result.primal('p').height == height, 'still readable, with no close in sight'
@@ -571,26 +561,24 @@ class TestContract:
                 pytest.param(lambda result: result.constraint_basis('power_balance'), id='constraint-basis'),
             ],
         )
-        def test_a_closed_result_says_it_was_closed(self, dispatch_yaml, dispatch_table_inputs, read):
+        def test_a_closed_result_says_it_was_closed(self, read):
             """Every reader says so before it says anything else, whichever table it would have read."""
-            result = sps.solve(dispatch_yaml, dispatch_table_inputs, outputs=set(OUTPUTS))
+            result = sps.solve(DISPATCH_YAML, dispatch_table_inputs(), outputs=set(OUTPUTS))
             result.close()
             with pytest.raises(sps.errors.SpecsolveError, match='this result was closed'):
                 read(result)
 
     class TestTidy:
-        def test_tidy_returns_one_table_per_declared_name_in_its_canonical_columns(
-            self, dispatch_yaml, dispatch_table_inputs
-        ):
+        def test_tidy_returns_one_table_per_declared_name_in_its_canonical_columns(self):
             """A dimension is its labels in position order, a parameter its dimensions and `value` (#2383)."""
             generators = ['gas', 'wind', 'solar']
             sources = {
-                **dispatch_table_inputs,
+                **dispatch_table_inputs(),
                 'generator': pl.DataFrame({'generator': generators, 'colour': ['a', 'b', 'c']}),
                 'p_max': dict(zip(generators, DISPATCH_P_MAX, strict=True)),
                 'cost': pl.DataFrame({'generator': generators, 'value': DISPATCH_COST, 'note': ['x', 'y', 'z']}),
             }
-            tables = sps.tidy(dispatch_yaml, sources)
+            tables = sps.tidy(DISPATCH_YAML, sources)
 
             assert sorted(tables) == ['cost', 'generator', 'load', 'p_max', 'snapshot'], 'one table per declared name'
             assert tables['generator'].columns == ['generator'], (
@@ -604,11 +592,11 @@ class TestContract:
                 'a plain-Python shape comes back as the same table'
             )
 
-        def test_what_tidy_returns_solves_as_the_sources_did(self, dispatch_yaml, dispatch_table_inputs):
+        def test_what_tidy_returns_solves_as_the_sources_did(self):
             """The tidy tables are sources too, so an archive of them asks the same question."""
             with (
-                sps.solve(dispatch_yaml, dispatch_table_inputs) as direct,
-                sps.solve(dispatch_yaml, sps.tidy(dispatch_yaml, dispatch_table_inputs)) as tidied,
+                sps.solve(DISPATCH_YAML, dispatch_table_inputs()) as direct,
+                sps.solve(DISPATCH_YAML, sps.tidy(DISPATCH_YAML, dispatch_table_inputs())) as tidied,
             ):
                 assert tidied.objective == pytest.approx(direct.objective, rel=1e-9), (
                     'the tidy tables build the same model'
@@ -654,7 +642,7 @@ class TestEdgeCases:
         """Plain Python reaches the answer a table does, and a shape that does not fit is refused."""
 
         def test_a_points_parameter_supplied_as_a_parquet_path_keeps_its_own_curve_length(self, tmp_path):
-            from tests.conftest import expanded, port_sources, port_spec
+            from tests.helpers import expanded, port_sources, port_spec
 
             tables = port_sources('piecewise_ragged')
             paths = {}

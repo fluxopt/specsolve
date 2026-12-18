@@ -24,8 +24,9 @@ from mathspec.program import (
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.conftest import EXAMPLES_DIR, schema_of
 from tests.differential import RTOL, differential
+from tests.helpers import EXAMPLES_DIR, schema_of
+from tests.models import transport_data
 from tests.oracle import pd, transport_linopy_objective
 
 TRANSPORT_YAML = EXAMPLES_DIR / 'transport.yaml'
@@ -66,7 +67,6 @@ def _relationally(data):
     sps.build(schema_of(TRANSPORT_YAML), data).close()
 
 
-@pytest.fixture
 def monthly():
     """The `month_of` table and the sources: six snapshots over three calendar months, wind capped in the first."""
     hours = [dt.datetime(2030, 1, 1) + dt.timedelta(days=15 * i) for i in range(6)]
@@ -178,9 +178,9 @@ class TestContract:
                 duals = result.dual('monthly_budget').filter(pl.col('generator') == 'wind').sort('month')
                 assert duals['value'].to_list() == pytest.approx([-49.0, 0.0, 0.0]), 'January binds, at 50 - 1'
 
-        def test_a_monthly_budget_binds_and_prices_itself(self, monthly):
+        def test_a_monthly_budget_binds_and_prices_itself(self):
             """January's cap of 5 binds and prices at gas's 50 against wind's 1, the number the gallery page quotes."""
-            month_of, sources = monthly
+            month_of, sources = monthly()
             with sps.solve(MONTHLY_YAML, sources) as result:
                 assert result.is_ok
                 wind = (
@@ -200,9 +200,9 @@ class TestContract:
                     'January binds, at 50 - 1, and the other months do not'
                 )
 
-        def test_the_monthly_grouping_is_a_column_and_nothing_else(self, monthly):
+        def test_the_monthly_grouping_is_a_column_and_nothing_else(self):
             """Quarters instead of months is one different column in `month_of`, and the model is untouched."""
-            month_of, sources = monthly
+            month_of, sources = monthly()
             quarters = month_of.with_columns(pl.lit('2030-Q1').alias('month'))
             regrouped = {
                 **sources,
@@ -218,9 +218,9 @@ class TestContract:
                 wind = result.primal('p').filter(pl.col('generator') == 'wind')['value'].sum()
                 assert wind == pytest.approx(5.0), 'the cap now binds across the whole quarter'
 
-        def test_a_mistyped_month_is_a_typo_and_not_a_new_group(self, monthly):
+        def test_a_mistyped_month_is_a_typo_and_not_a_new_group(self):
             """`2030-3` beside `2030-03` is checked against the declared months, not made a fourth group with a cap."""
-            month_of, sources = monthly
+            month_of, sources = monthly()
             typo = month_of.with_columns(
                 pl.when(pl.col('month') == '2030-03').then(pl.lit('2030-3')).otherwise(pl.col('month')).alias('month')
             )
@@ -230,8 +230,8 @@ class TestContract:
                 sps.solve(MONTHLY_YAML, {**sources, 'month_of': typo})
 
     class TestTheTransportModel:
-        def test_transport_yaml_agrees_with_an_independent_oracle(self, transport_data):
-            gens, lines, load = transport_data
+        def test_transport_yaml_agrees_with_an_independent_oracle(self):
+            gens, lines, load = transport_data()
             data = _inputs(gens, lines, load)
 
             independent = transport_linopy_objective(gens, lines, load)
@@ -245,18 +245,18 @@ class TestContract:
     class TestTheHoleACoordinateCloses:
         """A label that is not a coordinate of its target is refused, and a label in no group is placed nowhere."""
 
-        def test_a_parameter_carrying_a_coordinate_twice_is_refused(self, transport_data):
+        def test_a_parameter_carrying_a_coordinate_twice_is_refused(self):
             """A parameter is a function of its dimensions, so two rows for one coordinate have no answer."""
-            gens, lines, load = transport_data
+            gens, lines, load = transport_data()
             data = _inputs(gens, lines, load)
             data['p_max'] = pd.concat([data['p_max'], data['p_max'].head(1)])
 
             with pytest.raises(DataError, match="parameter 'p_max' has more than one row"):
                 _relationally(data)
 
-        def test_a_coordinate_bearing_dim_needs_a_labels_source(self, transport_data):
+        def test_a_coordinate_bearing_dim_needs_a_labels_source(self):
             """Labels are inferred neither from the parameters over a dimension nor from a map over it."""
-            gens, lines, load = transport_data
+            gens, lines, load = transport_data()
             data = _inputs(gens, lines, load)
             del data['generator']
 

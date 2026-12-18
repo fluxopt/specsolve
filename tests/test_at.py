@@ -12,8 +12,8 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.conftest import EXAMPLES_DIR, relation
 from tests.differential import differential
+from tests.helpers import EXAMPLES_DIR, relation
 
 MULTI_PERIOD = EXAMPLES_DIR / 'multi_period.yaml'
 

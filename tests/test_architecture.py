@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, get_args, get_origin
 
 import pytest
 
-from tests.conftest import sources_annotations
+from tests.helpers import sources_annotations
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

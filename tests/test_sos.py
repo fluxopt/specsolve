@@ -16,7 +16,7 @@ from mathspec import to_spec
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveWarning
-from tests.conftest import EXAMPLES_DIR, expanded, solve_written_file
+from tests.helpers import EXAMPLES_DIR, expanded, solve_written_file
 from tests.models import (
     SOS_DATA,
     SOS_SITES,

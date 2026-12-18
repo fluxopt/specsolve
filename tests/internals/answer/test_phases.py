@@ -15,12 +15,11 @@ from specsolve._clock import Phase
 from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.solver import Solver
 from specsolve.types import Result
+from tests.models import DISPATCH_YAML, dispatch_table_inputs
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
-
-    import polars as pl
 
     from specsolve.types import Metrics
 
@@ -154,14 +153,14 @@ STEPS = [
 class TestContract:
     class TestThePhasesAddUpToTheCall:
         def test_the_phases_are_the_metrics_clocks_in_order_and_an_archive_reads_back_what_it_took(
-            self, dispatch_yaml: Path, dispatch_table_inputs: dict[str, pl.DataFrame], tmp_path: Path
+            self, tmp_path: Path
         ) -> None:
             """One clock per phase, from the spec as given to the archive on disk."""
             assert PHASES == ('load', 'tidy', 'attach', 'build', 'handoff', 'solve', 'readback', 'write', 'archive'), (
                 'one clock per phase, in the order the phases run'
             )
             assert get_args(Phase) == PHASES, 'a phase no Metrics column carries would be dropped from every archive'
-            result = sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'case')
+            result = sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path / 'case')
             taken = sps.read_archive(tmp_path / 'case').metrics
             assert taken == result.metrics._replace(specsolve_run='case'), (
                 'read_archive reads the row back, with its run'
@@ -173,16 +172,14 @@ class TestContract:
 
         def test_the_phases_tile_the_calls_and_two_answers_split_them(
             self,
-            dispatch_yaml: Path,
-            dispatch_table_inputs: dict[str, pl.DataFrame],
             tmp_path: Path,
             monkeypatch: pytest.MonkeyPatch,
         ) -> None:
             """Over a write, an update and a second solve every CPU second is in one phase, and each answer has its share."""
             monkeypatch.setattr(_clock, 'perf_counter', time.process_time)
-            load = dispatch_table_inputs['load']
+            load = dispatch_table_inputs()['load']
             started = time.process_time()
-            with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
                 model.write(tmp_path / 'model.lp')
                 first = model.solve().metrics
                 model.update({'load': load.with_columns(value=load['value'] * 0.5)})
@@ -208,13 +205,11 @@ class TestContract:
 
         @pytest.mark.parametrize('suffix', [pytest.param('.zip', id='a zip'), pytest.param('', id='a directory')])
         @pytest.mark.parametrize('with_assumption', [False, True], ids=['the build attaches', 'the assumptions attach'])
-        def test_the_phases_add_up_to_a_build_solved_into_an_archive(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path, clock, suffix, with_assumption
-        ):
+        def test_the_phases_add_up_to_a_build_solved_into_an_archive(self, tmp_path, clock, suffix, with_assumption):
             """From the spec as given to the archive on disk, every second is in one phase."""
-            spec = _with_assumption(dispatch_yaml) if with_assumption else dispatch_yaml
+            spec = _with_assumption(DISPATCH_YAML) if with_assumption else DISPATCH_YAML
             out = tmp_path / f'case{suffix}'
-            timed = _timed(_archived(spec, dispatch_table_inputs, out), out, clock)
+            timed = _timed(_archived(spec, dispatch_table_inputs(), out), out, clock)
 
             entered = {phase for phase, spent in timed.recorded.items() if spent > 0}
             assert entered == set(PHASES) - {'write'}, (
@@ -222,16 +217,14 @@ class TestContract:
             )
             timed.check()
 
-        def test_the_phases_add_up_across_a_write_an_update_and_a_second_solve(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path, clock
-        ):
+        def test_the_phases_add_up_across_a_write_an_update_and_a_second_solve(self, tmp_path, clock):
             """The model's clocks accumulate over its life, and still account for all of it."""
-            load = dispatch_table_inputs['load']
+            load = dispatch_table_inputs()['load']
             halved = {'load': load.with_columns(value=load['value'] * 0.5)}
             out = tmp_path / 'case.zip'
 
             def call() -> sps.types.Model:
-                model = sps.build(dispatch_yaml, dispatch_table_inputs)
+                model = sps.build(DISPATCH_YAML, dispatch_table_inputs())
                 model.write(tmp_path / 'model.lp')
                 model.solve()
                 model.update(halved)
@@ -248,12 +241,10 @@ class TestContract:
             )
             timed.check()
 
-        def test_each_answer_carries_its_share_and_the_shares_add_up_to_the_model(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path
-        ):
+        def test_each_answer_carries_its_share_and_the_shares_add_up_to_the_model(self, tmp_path):
             """Two answers of one model split its clocks between them, and every phase adds back up."""
-            load = dispatch_table_inputs['load']
-            with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            load = dispatch_table_inputs()['load']
+            with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
                 model.write(tmp_path / 'model.lp')
                 first = model.solve()
                 model.update({'load': load.with_columns(value=load['value'] * 0.5)})
@@ -277,11 +268,9 @@ class TestContract:
                 'the answer handed back carries the row its archive recorded'
             )
 
-        def test_the_model_keeps_the_archive_clock_its_row_recorded(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path
-        ):
+        def test_the_model_keeps_the_archive_clock_its_row_recorded(self, tmp_path):
             """The row adds the archive's time so far itself, so the model's own clocks are checked apart from it."""
-            with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
                 model.solve(archive=tmp_path / 'case.zip')
                 kept = model.metrics().archive_seconds
             recorded = sps.read_archive(tmp_path / 'case.zip').metrics.archive_seconds
@@ -291,16 +280,14 @@ class TestContract:
 
     class TestEachStepIsClockedInThePhaseThatNamesIt:
         @pytest.mark.parametrize(('steps', 'phase'), STEPS)
-        def test_a_slow_step_shows_in_its_own_phase(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock, steps, phase
-        ):
+        def test_a_slow_step_shows_in_its_own_phase(self, tmp_path, monkeypatch, clock, steps, phase):
             """A step that takes longer is found in the phase that names it, and the phases still add up."""
-            earlier = sps.solve(dispatch_yaml, dispatch_table_inputs)
+            earlier = sps.solve(DISPATCH_YAML, dispatch_table_inputs())
             start: sps.types.Start = {'primal': {'p': earlier.primal('p')}}
             for owner, name in steps:
                 monkeypatch.setattr(owner, name, _slowed(getattr(owner, name), clock))
             out = tmp_path / 'case.zip'
-            timed = _timed(_archived(dispatch_yaml, dispatch_table_inputs, out, start=start), out, clock)
+            timed = _timed(_archived(DISPATCH_YAML, dispatch_table_inputs(), out, start=start), out, clock)
 
             assert timed.recorded[phase] >= DELAY, f'the slowed step is recorded in {phase!r}: {timed.recorded}'
             others = {other: spent for other, spent in timed.kept.items() if other != phase}
@@ -308,28 +295,26 @@ class TestContract:
             timed.check()
 
         def test_a_slow_step_after_the_archive_lands_shows_in_the_models_archive_clock(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock
+            self, tmp_path, monkeypatch, clock
         ):
             """The answer is handed the sources its archive carries after the archive lands, and that is the archive's too."""
             monkeypatch.setattr(_api, 'carried_sources', _slowed(_api.carried_sources, clock))
             out = tmp_path / 'case.zip'
-            timed = _timed(_archived(dispatch_yaml, dispatch_table_inputs, out), out, clock)
+            timed = _timed(_archived(DISPATCH_YAML, dispatch_table_inputs(), out), out, clock)
 
             assert timed.kept['archive'] >= DELAY, f"the slowed step is in the model's archive clock: {timed.kept}"
             assert timed.recorded['archive'] < DELAY, f'and not in the row, written before it: {timed.recorded}'
             timed.check()
 
-        def test_the_digest_a_held_solver_reads_at_an_update_is_in_the_handoff(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path, monkeypatch, clock
-        ):
+        def test_the_digest_a_held_solver_reads_at_an_update_is_in_the_handoff(self, tmp_path, monkeypatch, clock):
             """An update makes the loaded solver read its model's digest before the build lets the tables go."""
-            load = dispatch_table_inputs['load']
+            load = dispatch_table_inputs()['load']
             halved = {'load': load.with_columns(value=load['value'] * 0.5)}
             out = tmp_path / 'case.zip'
             monkeypatch.setattr(Solver, 'structure', _slowed(Solver.structure, clock))
 
             def call() -> sps.types.Model:
-                model = sps.build(dispatch_yaml, dispatch_table_inputs)
+                model = sps.build(DISPATCH_YAML, dispatch_table_inputs())
                 model.solve()
                 model.update(halved)
                 model.solve(archive=out)
@@ -347,8 +332,6 @@ class TestEdgeCases:
     class TestThePhasesAddUpToTheCall:
         def test_a_pause_off_the_cpu_leaves_no_step_unclocked(
             self,
-            dispatch_yaml: Path,
-            dispatch_table_inputs: dict[str, pl.DataFrame],
             tmp_path: Path,
             monkeypatch: pytest.MonkeyPatch,
         ) -> None:
@@ -362,7 +345,7 @@ class TestEdgeCases:
 
             monkeypatch.setattr(_clock.Clock, 'next_run', paused)
             started = time.process_time()
-            with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
                 model.solve(archive=tmp_path / 'case.zip')
                 wall = time.process_time() - started
                 kept = _clocks(model.metrics())
@@ -370,15 +353,13 @@ class TestEdgeCases:
                 f'a pause four times the slack is in no phase: {kept}, {wall}'
             )
 
-        def test_time_between_calls_is_in_no_phase(
-            self, dispatch_yaml: Path, dispatch_table_inputs: dict[str, pl.DataFrame]
-        ) -> None:
+        def test_time_between_calls_is_in_no_phase(self) -> None:
             """Each call starts the clock, so a caller who waits between two calls is not billed for the wait."""
-            with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
                 before = sum(_clocks(model.metrics()).values())
                 time.sleep(0.1)
                 started = time.perf_counter()
-                model.update({'load': dispatch_table_inputs['load']})
+                model.update({'load': dispatch_table_inputs()['load']})
                 wall = time.perf_counter() - started
                 grown = sum(_clocks(model.metrics()).values()) - before
             assert grown <= wall, f'the wait before the call is in a phase: {grown} past the call, {wall}'
@@ -391,15 +372,13 @@ class TestEdgeCases:
                 pytest.param(lambda model, tmp_path, load: model.write(tmp_path / 'model.lp'), id='a write'),
             ],
         )
-        def test_time_before_a_solve_an_update_or_a_write_is_in_no_phase(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path, call
-        ):
+        def test_time_before_a_solve_an_update_or_a_write_is_in_no_phase(self, tmp_path, call):
             """Each call starts the clock, so a caller who waits between two calls is not billed for the wait."""
-            with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
                 before = _clocks(model.metrics())
                 time.sleep(WAIT)
                 started = time.perf_counter()
-                call(model, tmp_path, dispatch_table_inputs['load'])
+                call(model, tmp_path, dispatch_table_inputs()['load'])
                 wall = time.perf_counter() - started
                 after = _clocks(model.metrics())
             grown = {phase: after[phase] - before[phase] for phase in PHASES}

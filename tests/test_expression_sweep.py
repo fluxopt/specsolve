@@ -10,10 +10,11 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from specsolve.errors import SpecsolveError
-from tests.conftest import law_data, law_spec, relation
 from tests.differential import RTOL, NoFiniteAnswerError, at_a_point, by_coordinate, differential
 from tests.expression_space import rewrites, space, stride
+from tests.helpers import relation
 from tests.linopy_lane.loader import OracleCannotBuildError
+from tests.models import law_data, law_spec
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping

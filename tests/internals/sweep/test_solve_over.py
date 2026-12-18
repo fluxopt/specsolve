@@ -27,8 +27,9 @@ from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
 from specsolve._sweep.axes import axis_from
 from specsolve.types import Metrics, Provenance
-from tests.conftest import EXECUTORS, SWEEP_SHAPES, Inline, answer_of, entered, load_by_scenario, override
+from tests.helpers import EXECUTORS, SWEEP_SHAPES, Inline, answer_of, entered, override
 from tests.models import (
+    DISPATCH_YAML,
     SOLVE_OVER_DISPATCH,
     SPENDING,
     STATIC,
@@ -36,6 +37,8 @@ from tests.models import (
     WINDOW,
     WINDOW_AXIS,
     charging_at_each_horizon_end,
+    dispatch_table_inputs,
+    load_by_scenario,
     scenario_sources,
     solve_over_p_max_as_a_path,
     span_sources,
@@ -852,13 +855,11 @@ class TestContract:
             ):
                 sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario', key_name='generator'))
 
-        def test_a_sweep_refuses_a_compiled_program_before_it_solves_a_slice(
-            self, dispatch_yaml, dispatch_table_inputs
-        ):
+        def test_a_sweep_refuses_a_compiled_program_before_it_solves_a_slice(self):
             """A sweep refuses it in the same `as_program`, and before the first slice is taken."""
-            sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
+            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
             with pytest.raises(sps.errors.SpecsolveError, match='was compiled from'):
-                sps.solve_over(sps.check(dispatch_yaml), sources, sps.EachLabel('scenario'), archive='never.zip')
+                sps.solve_over(sps.check(DISPATCH_YAML), sources, sps.EachLabel('scenario'), archive='never.zip')
 
         @pytest.mark.parametrize(
             ('options', 'refusal'),

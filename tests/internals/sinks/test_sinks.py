@@ -23,10 +23,11 @@ from specsolve._sinks.highs import Highs
 from specsolve._sinks.tables import ranges
 from specsolve._sinks.writers import NUMBERED, _term, number
 from specsolve.errors import SpecsolveError, SpecsolveWarning
-from tests.conftest import override, scaled_dispatch
 from tests.differential import differential
+from tests.helpers import override
 from tests.models import (
     COMMITMENT_YAML,
+    DISPATCH_YAML,
     INFEASIBLE_SUBSYSTEM_SHORT,
     INFEASIBLE_SUBSYSTEM_SOURCES,
     LP,
@@ -40,8 +41,11 @@ from tests.models import (
     SINK_REFUSAL_PLAIN,
     SINK_REFUSAL_SOURCES,
     SINK_REFUSAL_WITH_A_SET,
+    commitment_inputs,
+    dispatch_table_inputs,
     lp_text_bits,
     reduced_cost_spec,
+    scaled_dispatch,
     sink_refusal_of,
 )
 
@@ -146,9 +150,9 @@ AWKWARD = [
 
 
 @pytest.fixture
-def commitment_run(commitment_inputs):
+def commitment_run():
     """The commitment model solved through both lanes, engine still open."""
-    data = commitment_inputs
+    data = commitment_inputs()
     with differential(COMMITMENT_YAML, data) as run:
         yield run
 
@@ -394,16 +398,14 @@ class TestContract:
 
 class TestRefusals:
     class TestASolverThisEnvironmentCannotRun:
-        def test_a_solver_this_environment_cannot_run_is_refused_before_the_build(
-            self, dispatch_yaml, dispatch_table_inputs, monkeypatch
-        ):
+        def test_a_solver_this_environment_cannot_run_is_refused_before_the_build(self, monkeypatch):
             """A name in the closed set is not a promise the package is installed, faked by naming a package nothing has."""
             from specsolve import _api as api
 
             monkeypatch.setattr(SOLVERS['gurobi'], 'requires', ('a_package_no_environment_has',))
             monkeypatch.setattr(api, 'build', lambda *_a, **_k: pytest.fail('the model was built before the refusal'))
             with pytest.raises(ModuleNotFoundError, match=r'not installed here.*\[gurobi\] extra'):
-                sps.solve(dispatch_yaml, dispatch_table_inputs, solver_name='gurobi')
+                sps.solve(DISPATCH_YAML, dispatch_table_inputs(), solver_name='gurobi')
 
     class TestHowARefusalNamesTheSinks:
         def test_a_sink_that_takes_nothing_is_refused_by_name_and_offered_the_others(self, monkeypatch):

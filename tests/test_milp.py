@@ -9,14 +9,14 @@ import numpy as np
 import pytest
 
 from tests.differential import differential
-from tests.models import COMMITMENT_YAML
+from tests.models import COMMITMENT_YAML, commitment_inputs
 
 
 class TestContract:
     class TestAUnitCommitmentOnBothLanes:
-        def test_commitment_milp_agrees_and_stays_integral(self, commitment_inputs):
+        def test_commitment_milp_agrees_and_stays_integral(self):
             """Both lanes agree, the binaries are integral, and the LP file says so."""
-            data = commitment_inputs
+            data = commitment_inputs()
 
             with differential(COMMITMENT_YAML, data, lp=True) as run:
                 assert float(run.model.solution['u'].sum()) < run.model.solution['u'].size, (

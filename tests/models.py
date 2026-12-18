@@ -9,7 +9,9 @@ A ``Model`` declared here is in ``MODELS`` by being declared, and
 ``test_solver_conformance.py`` runs each of them on every installed solver. A
 model a sweep cuts is a spec beside the function that makes its data, since the
 length of that data is what its tests vary. A model is small enough to read
-here and to solve under a size-limited licence.
+here and to solve under a size-limited licence. Data that is pandas comes
+from a function that imports pandas in its own body, so this module loads on a
+bare install.
 """
 
 from __future__ import annotations
@@ -29,8 +31,7 @@ import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from tests.conftest import schema_of
-from tests.fixtures import DISPATCH_SPEC, expanded, override
+from tests.helpers import EXAMPLES_DIR, expanded, override, raw_of, schema_of
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -112,6 +113,112 @@ SIMPLEX_ITERATIONS = {
     'gurobi': lambda solver: int(solver.handle.IterCount),
     'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
 }
+
+
+# ---------------------------------------------------------------------------
+# dispatch: `examples/dispatch.yaml`, and its math as a dict to vary
+# ---------------------------------------------------------------------------
+
+DISPATCH_YAML = EXAMPLES_DIR / 'dispatch.yaml'
+
+#: The math of ``examples/dispatch.yaml`` as a dict; vary it with :func:`override`.
+DISPATCH_SPEC: dict[str, Any] = {
+    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
+    'parameters': {
+        'p_max': {'dims': ['generator']},
+        'cost': {'dims': ['generator']},
+        'load': {'dims': ['snapshot']},
+    },
+    'variables': {'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
+    'constraints': {'balance': {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) == load'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
+}
+
+#: Generators of ``examples/dispatch.yaml``, and the snapshot count. Distinct
+#: costs, so the optimal vertex is unique and primals are comparable across
+#: lanes.
+DISPATCH_GENERATORS = ('wind', 'solar', 'gas')
+DISPATCH_P_MAX = (100.0, 60.0, 200.0)
+DISPATCH_COST = (1.0, 2.0, 50.0)
+DISPATCH_SNAPSHOTS = 48
+
+
+def dispatch_load() -> np.ndarray:
+    """The load series both shapes below carry — one draw, one seed."""
+    rng = np.random.default_rng(3)
+    return (rng.uniform(0.2, 0.8, DISPATCH_SNAPSHOTS) * sum(DISPATCH_P_MAX)).round(3)
+
+
+def dispatch_inputs():
+    """Dispatch data as pandas — the shape the linopy lane takes."""
+    import pandas as pd
+
+    return {
+        'p_max': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_P_MAX, strict=True))),
+        'cost': pd.Series(dict(zip(DISPATCH_GENERATORS, DISPATCH_COST, strict=True))),
+        'load': pd.Series(dispatch_load(), index=pd.RangeIndex(DISPATCH_SNAPSHOTS, name='snapshot')),
+        'snapshot': pd.RangeIndex(DISPATCH_SNAPSHOTS, name='snapshot'),
+        'generator': list(DISPATCH_GENERATORS),
+    }
+
+
+def dispatch_table_inputs():
+    """The same data as tidy tables — the shape the engine documents."""
+    generators = list(DISPATCH_GENERATORS)
+    return {
+        'p_max': pl.DataFrame({'generator': generators, 'value': list(DISPATCH_P_MAX)}),
+        'cost': pl.DataFrame({'generator': generators, 'value': list(DISPATCH_COST)}),
+        'load': pl.DataFrame({'snapshot': list(range(DISPATCH_SNAPSHOTS)), 'value': dispatch_load()}),
+        'snapshot': pl.DataFrame({'snapshot': range(DISPATCH_SNAPSHOTS)}),
+        'generator': pl.DataFrame({'generator': generators}),
+    }
+
+
+def load_by_scenario(names: list[str]) -> pl.DataFrame:
+    """The dispatch load once per name, keyed by a ``scenario`` column: what a sweep of ``dispatch.yaml`` cuts."""
+    return pl.concat(
+        [
+            pl.DataFrame({'snapshot': range(DISPATCH_SNAPSHOTS), 'value': dispatch_load()}).with_columns(
+                pl.lit(name).alias('scenario')
+            )
+            for name in names
+        ]
+    )
+
+
+def dispatch_spec_inputs():
+    """``DISPATCH_SPEC``'s data as pandas, labels included — one mapping, both lanes."""
+    import pandas as pd
+
+    return {
+        'p_max': pd.Series({'wind': 100.0, 'gas': 200.0}),
+        'cost': pd.Series({'wind': 0.0, 'gas': 50.0}),
+        'load': pd.Series([80.0] * 4, index=pd.RangeIndex(4, name='snapshot')),
+        'snapshot': pd.RangeIndex(4, name='snapshot'),
+        'generator': ['wind', 'gas'],
+    }
+
+
+def dispatch_spec_path(directory: Path, **patch: Any) -> Path:
+    """``DISPATCH_SPEC``, varied and written to disk — the linopy lane only takes a path."""
+    path = directory / 'spec.yaml'
+    path.write_text(pyyaml.safe_dump(override(DISPATCH_SPEC, **patch)))
+    return path
+
+
+def scaled_dispatch(n_generators: int, n_snapshots: int) -> tuple[dict, dict]:
+    """``DISPATCH_SPEC`` widened to the given size, with data to match."""
+    generators = [f'g{i}' for i in range(n_generators)]
+    data = {
+        'generator': generators,
+        'p_max': pl.DataFrame({'generator': generators, 'value': [100.0 + i for i in range(n_generators)]}),
+        'cost': pl.DataFrame({'generator': generators, 'value': [1.0 + i / 8 for i in range(n_generators)]}),
+        'snapshot': pl.DataFrame({'snapshot': list(range(n_snapshots))}),
+        'load': pl.DataFrame(
+            {'snapshot': list(range(n_snapshots)), 'value': [50.0 + t % 7 for t in range(n_snapshots)]}
+        ),
+    }
+    return DISPATCH_SPEC, data
 
 
 # ---------------------------------------------------------------------------
@@ -397,7 +504,7 @@ LIMIT_BEFORE_A_SOLUTION = Model(
 )
 
 #: Unit commitment: binary ``u`` with ``p <= p_max * u`` and a fixed cost of committing.
-#: Its data is ``conftest.commitment_inputs``, which is pandas and so a fixture.
+#: Its data is :func:`commitment_inputs`.
 COMMITMENT_YAML = """
 dimensions:
   snapshot: {dtype: int, ordered: true}
@@ -429,6 +536,28 @@ objective:
   sense: minimize
   expression: sum(p * cost) + sum(u * fix_cost)
 """
+
+
+def commitment_inputs():
+    """Data for the unit-commitment MILP of ``tests.models.COMMITMENT_YAML``."""
+    import pandas as pd
+
+    rng = np.random.default_rng(5)
+    n_s = 24
+    p_max = pd.Series({'coal': 120.0, 'gas': 80.0, 'peaker': 60.0})
+    data = {
+        'p_max': p_max,
+        'cost': pd.Series({'coal': 10.0, 'gas': 30.0, 'peaker': 90.0}),
+        'fix_cost': pd.Series({'coal': 400.0, 'gas': 150.0, 'peaker': 20.0}),
+        'load': pd.Series(
+            (rng.uniform(0.3, 0.9, n_s) * p_max.sum()).round(1),
+            index=pd.RangeIndex(n_s, name='snapshot'),
+        ),
+    }
+    return data | {
+        'snapshot': pd.RangeIndex(n_s, name='snapshot'),
+        'generator': pd.Index(p_max.index, name='generator'),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1424,6 +1553,20 @@ TIMINGS_GROUPED_DATA = {
 # update: what tests/internals/sinks/test_update.py uses
 # ---------------------------------------------------------------------------
 
+UPDATE_GENERATORS = ['wind', 'solar', 'gas']
+UPDATE_SNAPSHOTS = [0, 1, 2, 3]
+UPDATE_COORDINATES = {'snapshot': UPDATE_SNAPSHOTS, 'generator': UPDATE_GENERATORS}
+
+
+def update_sources() -> dict[str, pl.DataFrame]:
+    """`examples/dispatch.yaml`'s data, small enough to read in a failure."""
+    return {
+        'p_max': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [100.0, 60.0, 200.0]}),
+        'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [1.0, 2.0, 50.0]}),
+        'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [40.0, 80.0, 55.0, 95.0]}),
+    }
+
+
 #: Which plants may serve which zone, and how well. Every coefficient of
 #: `examples/dispatch.yaml` is a 1 and its objective has no constant, so this
 #: model moves what that one cannot: a coefficient, a coefficient's column, a
@@ -1502,3 +1645,254 @@ def evaluate_on_the_spec(expression: str | dict) -> pl.DataFrame:
     group = pyyaml.safe_load((Path(__file__).parent / 'frozen' / 'evaluate.yaml').read_text())['dispatched']
     sources = {k: pl.DataFrame(v) if isinstance(v, dict) else v for k, v in group['sources'].items()}
     return sps.evaluate(group['spec'], sources, expression)
+
+
+# ---------------------------------------------------------------------------
+# transport: a four-bus ring, generated
+# ---------------------------------------------------------------------------
+
+
+def transport_data():
+    """A four-bus ring plus one chord, feasible with zero flow and cheaper with some."""
+    import pandas as pd
+
+    rng = np.random.default_rng(11)
+    n_s, n_b, n_g, n_l = 24, 4, 9, 5
+    buses = [f'b{i}' for i in range(n_b)]
+    gens = pd.DataFrame(
+        {
+            'generator': [f'g{i}' for i in range(n_g)],
+            'bus': [buses[i % n_b] for i in range(n_g)],
+            'p_max': rng.uniform(80, 150, n_g).round(3),
+            'cost': rng.uniform(5, 100, n_g).round(3),
+        }
+    )
+    pairs = [(buses[i], buses[(i + 1) % n_b]) for i in range(n_b)] + [(buses[0], buses[2])]
+    lines = pd.DataFrame(
+        {
+            'line': [f'l{i}' for i in range(n_l)],
+            'from_bus': [a for a, _ in pairs],
+            'to_bus': [b for _, b in pairs],
+            'cap': rng.uniform(60, 120, n_l).round(3),
+        }
+    )
+    local_cap = gens.groupby('bus')['p_max'].sum().reindex(buses).to_numpy()
+    factors = rng.uniform(0.3, 0.8, (n_s, n_b))
+    load = pd.DataFrame(
+        {
+            'snapshot': np.repeat(np.arange(n_s), n_b),
+            'bus': buses * n_s,
+            'value': (factors * local_cap).round(3).ravel(),
+        }
+    )
+    return gens, lines, load
+
+
+# ---------------------------------------------------------------------------
+# laws: one model, one partly absent variable
+# ---------------------------------------------------------------------------
+
+#: The two dimensions every expression in the law and sweep tests is written over.
+LAW_DIMS = {'f': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}}
+
+
+def law_data() -> dict[str, Any]:
+    """``gate`` leaves ``y`` absent at ``f=b``; ``w`` is a dense coefficient."""
+    import pandas as pd
+
+    return {
+        'f': ['a', 'b'],
+        't': [0, 1],
+        'gate': pd.Series({'a': True}),
+        'w': pd.Series({'a': 2.0, 'b': 3.0}),
+    }
+
+
+def law_spec(
+    expression: str,
+    *,
+    dims: list[str],
+    objective: str = 'sum(x)',
+    also: dict | None = None,
+) -> dict:
+    """A model whose only variable content is *expression*, in a binding row.
+
+    Args:
+        expression: The constraint the model exists to state.
+        dims: The dimensions the row is repeated over.
+        objective: What is maximised.
+        also: A second named constraint, for the cases that need two rules.
+    """
+    return {
+        'dimensions': dict(LAW_DIMS),
+        'parameters': {'gate': {'dims': ['f'], 'dtype': 'bool', 'missing': False}, 'w': {'dims': ['f']}},
+        'variables': {
+            'x': {'dims': ['f', 't'], 'bounds': {'lower': 0, 'upper': 100}},
+            'y': {'dims': ['f', 't'], 'where': 'gate', 'bounds': {'lower': 0, 'upper': 50}},
+        },
+        'constraints': {'c': {'dims': dims, 'expression': expression}, **(also or {})},
+        'objective': {'sense': 'maximize', 'expression': objective},
+    }
+
+
+# ---------------------------------------------------------------------------
+# solver vectors: three columns, three rows
+# ---------------------------------------------------------------------------
+
+#: Three columns and three rows, every declared row built.
+SOLVER_VECTOR_SPEC = {
+    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+    'parameters': {'load': {'dims': ['t']}},
+    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}},
+    'constraints': {'meet': {'dims': ['t'], 'expression': 'x >= load'}},
+    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=t)'},
+}
+
+SOLVER_VECTOR_LOAD = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})}
+
+
+# ---------------------------------------------------------------------------
+# expression_reader: what tests/test_readers.py shares with its tests of the inside
+# ---------------------------------------------------------------------------
+
+EXPRESSION_READER_SPEC = {
+    'dimensions': {
+        'snapshot': {'dtype': 'int', 'ordered': True},
+        'generator': {'dtype': 'str'},
+    },
+    'parameters': {
+        'p_max': {'dims': ['generator']},
+        'cost': {'dims': ['generator']},
+        'load': {'dims': ['snapshot']},
+    },
+    'variables': {
+        'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
+    },
+    'expressions': {
+        'total_gen': 'sum(p, over=generator)',
+        'spend': 'sum(p * cost, over=generator)',
+        'answer': '21 * 2',
+        'total_cost': 'sum(sum(p * cost, over=generator), over=snapshot)',
+        'squared': 'sum(p * p, over=generator)',
+        'price': 'dual(balance)',
+        'weighted': 'dual(balance) * total_gen',
+        'rational': '1 / (1 + total_gen)',
+    },
+    'constraints': {
+        'balance': {'dims': ['snapshot'], 'expression': 'total_gen == load'},
+    },
+    'objective': {'sense': 'minimize', 'expression': 'sum(sum(p * cost, over=generator), over=snapshot)'},
+}
+
+
+def expression_reader_sources() -> dict[str, pl.DataFrame]:
+    return {
+        'snapshot': [0, 1, 2],
+        'generator': ['g1', 'g2'],
+        'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [100.0, 100.0]}),
+        'cost': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 20.0]}),
+        'load': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [50.0, 120.0, 80.0]}),
+    }
+
+
+# ---------------------------------------------------------------------------
+# piecewise: the curves, a copy of `mathspec`'s test models, since a test package is not shipped
+# ---------------------------------------------------------------------------
+
+NONCONVEX_YAML = (Path(__file__).parent / 'frozen' / 'models' / 'piecewise_nonconvex.yaml').read_text()
+#: The same restriction said as a set; it reaches the default's optimum on every sink.
+SOS2_SPEC = override(raw_of(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'sos2'})
+CHP_YAML = """
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  bp: {dtype: int, ordered: true}
+
+parameters:
+  load: {dims: [snapshot]}
+  power_bp: {dims: [bp]}
+  fuel_bp: {dims: [bp]}
+  heat_bp: {dims: [bp]}
+
+variables:
+  power:
+    dims: [snapshot]
+    bounds: {lower: 0, upper: 100}
+  fuel:
+    dims: [snapshot]
+    bounds: {lower: 0}
+  heat:
+    dims: [snapshot]
+    bounds: {lower: 0}
+
+piecewise:
+  chp:
+    along: bp
+    dims: [snapshot]
+    links:
+      power: [power, power_bp]
+      fuel: [fuel, fuel_bp]
+      heat: [heat, heat_bp]
+
+constraints:
+  balance:
+    dims: [snapshot]
+    expression: power == load
+
+objective:
+  sense: minimize
+  expression: sum(fuel, over=snapshot)
+"""
+GATED_YAML = """
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  bp: {dtype: int, ordered: true}
+
+parameters:
+  load: {dims: [snapshot]}
+  on_flag: {dims: [snapshot]}
+  bp_x: {dims: [bp]}
+  bp_y: {dims: [bp]}
+
+variables:
+  u:
+    dims: [snapshot]
+    domain: binary
+  p:
+    dims: [snapshot]
+    bounds: {lower: 0, upper: 100}
+  op_cost:
+    dims: [snapshot]
+    bounds: {lower: 0}
+
+piecewise:
+  cost_curve:
+    along: bp
+    dims: [snapshot]
+    links:
+      p: [p, bp_x]
+      op_cost: [op_cost, bp_y]
+    activity: u
+
+constraints:
+  commit:
+    dims: [snapshot]
+    expression: u == on_flag
+  balance:
+    dims: [snapshot]
+    expression: p == load * on_flag
+
+objective:
+  sense: minimize
+  expression: sum(op_cost, over=snapshot)
+"""
+
+
+def curve_table(points: dict) -> pl.DataFrame:
+    """A per-generator curve ``{(generator, bp): value}`` as the tidy table it is supplied as."""
+    return pl.DataFrame(
+        {
+            'generator': [g for g, _ in points],
+            'bp': [k for _, k in points],
+            'value': list(points.values()),
+        }
+    )

@@ -14,7 +14,7 @@ import pytest
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.conftest import schema_of, solve_written_file
+from tests.helpers import schema_of, solve_written_file
 from tests.oracle import linopy, specsolve_linopy, xr
 
 if TYPE_CHECKING:

@@ -17,11 +17,19 @@ import specsolve as sps
 from specsolve._api import attach_sources
 from specsolve._sources import tidy_sources
 from specsolve.errors import DataError, LanguageError, NoSolutionError, SpecsolveError
-from tests.conftest import EXAMPLES_DIR, expanded, schema_of, sources_annotations
 from tests.differential import ACTIVITY_ONLY, ACTIVITY_RTOL, differential
-from tests.models import COMMITMENT_YAML, DIAGNOSTICS_SCALING, DIAGNOSTICS_SCALING_SOURCES
+from tests.helpers import EXAMPLES_DIR, expanded, schema_of, sources_annotations
+from tests.models import (
+    COMMITMENT_YAML,
+    DIAGNOSTICS_SCALING,
+    DIAGNOSTICS_SCALING_SOURCES,
+    DISPATCH_YAML,
+    commitment_inputs,
+    curve_table,
+    dispatch_inputs,
+    dispatch_table_inputs,
+)
 from tests.oracle import builder, linopy, loader, operators, pd, specsolve_linopy, where, xr
-from tests.piecewise_models import curve_table
 
 if TYPE_CHECKING:
     from mathspec.spec import Spec
@@ -199,10 +207,10 @@ class TestBothLanesReadTheSameModel:
             if each is not None:
                 assert all(v == pytest.approx(each) for v in want.values()), f'each snapshot reads {each}'
 
-    def test_activity_matches_the_linopy_lane(self, dispatch_yaml, dispatch_inputs):
+    def test_activity_matches_the_linopy_lane(self):
         """The linopy lane has no accessor, so its half is ``lhs`` evaluated at the solution."""
-        data = dispatch_inputs
-        with differential(dispatch_yaml, data, outputs=ACTIVITY_ONLY) as run:
+        data = dispatch_inputs()
+        with differential(DISPATCH_YAML, data, outputs=ACTIVITY_ONLY) as run:
             oracle = run.model.constraints['power_balance'].lhs.solution
             expected = pd.Series(np.asarray(oracle), index=np.asarray(oracle.indexes['snapshot'])).sort_index()
             actual = run.result.activity('power_balance').sort('snapshot')['value'].to_numpy()
@@ -212,12 +220,12 @@ class TestBothLanesReadTheSameModel:
 
 
 class TestAnInfeasibleSolveHasNoActivityToRead:
-    def test_infeasible_solve_refuses_activity(self, dispatch_yaml, dispatch_inputs):
+    def test_infeasible_solve_refuses_activity(self):
         """No values at all is the refusal `primal` shares — same class, same gate."""
-        data = dispatch_inputs
+        data = dispatch_inputs()
         data = dict(data, load=pd.Series(1e6, index=data['snapshot']))  # more than every generator together
 
-        with sps.solve(dispatch_yaml, data, outputs=ACTIVITY_ONLY) as result:
+        with sps.solve(DISPATCH_YAML, data, outputs=ACTIVITY_ONLY) as result:
             assert not result.has_primal, 'a load past every generator leaves no values'
             with pytest.raises(NoSolutionError, match='cannot read the activity'):
                 result.activity('power_balance')
@@ -268,11 +276,11 @@ DUAL_RTOL = 1e-9
 
 
 class TestADualAgreesWithTheLinopyLane:
-    def test_dual_matches_the_linopy_lane(self, dispatch_yaml, dispatch_inputs):
+    def test_dual_matches_the_linopy_lane(self):
         """The price at each snapshot, both lanes, same sign and same magnitude."""
-        data = dispatch_inputs
+        data = dispatch_inputs()
 
-        with differential(dispatch_yaml, data) as run:
+        with differential(DISPATCH_YAML, data) as run:
             got = run.result.dual('power_balance')
 
             assert got.columns == ['snapshot', 'value'], 'a dual is tidy over the dimensions of its constraint'
@@ -291,21 +299,21 @@ class TestADualAgreesWithTheLinopyLane:
                 'every dual sits on one of the generator costs'
             )
 
-    def test_dual_respects_the_where_condition(self, dispatch_yaml, dispatch_inputs):
+    def test_dual_respects_the_where_condition(self):
         """Duals are a label join, so a row a condition leaves out is absent — never a zero."""
-        data = dispatch_inputs
+        data = dispatch_inputs()
         trimmed = dict(data, snapshot=data['snapshot'][:12], load=data['load'].iloc[:12])
 
-        with differential(dispatch_yaml, trimmed) as run:
+        with differential(DISPATCH_YAML, trimmed) as run:
             got = run.result.dual('power_balance')
             assert got.height == 12
             assert sorted(got['snapshot'].to_list()) == list(range(12))
 
 
 class TestADualThatIsNotThereIsRefusedOnTheRelationalLane:
-    def test_milp_refuses_duals_and_names_the_variable(self, commitment_inputs):
+    def test_milp_refuses_duals_and_names_the_variable(self):
         """Integrality is decidable from the program, so the message says which (#78)."""
-        data = commitment_inputs
+        data = commitment_inputs()
 
         with differential(COMMITMENT_YAML, data) as run:
             with pytest.raises(SpecsolveError) as excinfo:
@@ -316,12 +324,12 @@ class TestADualThatIsNotThereIsRefusedOnTheRelationalLane:
             assert "'u'" in message, 'the refusal should name the non-continuous variable'
             assert len(run.result.primal('u')) > 0, 'the primal is still perfectly readable — only duals are undefined'
 
-    def test_infeasible_solve_refuses_duals(self, dispatch_yaml, dispatch_inputs):
+    def test_infeasible_solve_refuses_duals(self):
         """No values at all is the *other* refusal: `NoSolutionError`, the one `primal` shares."""
-        data = dispatch_inputs
+        data = dispatch_inputs()
         data = dict(data, load=pd.Series(1e6, index=data['snapshot']))
 
-        with sps.solve(dispatch_yaml, data) as result:
+        with sps.solve(DISPATCH_YAML, data) as result:
             assert not result.has_primal, 'a load past every generator leaves no values'
             assert result.termination_condition == 'infeasible'
 
@@ -580,7 +588,6 @@ class TestTheLoaderTakesEveryShapeOfAParameter:
             loader.load_parameters(_program(s), tidy, loader.dimension_coords(_program(s), tidy)[0])
 
 
-@pytest.fixture
 def gens():
     """A dataset and its master coords, with one generator left absent by p_max."""
     ds = xr.Dataset({'p_max': xr.DataArray([100, 0, 50], dims=['g'], coords={'g': ['wind', 'solar', 'gas']})})
@@ -611,19 +618,19 @@ def _context(program, dataset, master_coords):
 class TestTheLaneReadsACompiledCondition:
     """The linopy reading of a compiled condition."""
 
-    def test_no_where_is_a_scalar_true(self, gens):
+    def test_no_where_is_a_scalar_true(self):
         program, _ = _compiled('p_max')
-        mask = where.evaluate_where(None, _context(program, *gens))
+        mask = where.evaluate_where(None, _context(program, *gens()))
         assert mask.ndim == 0
         assert bool(mask) is True
 
-    def test_a_bare_parameter_name_is_an_existence_check(self, gens):
+    def test_a_bare_parameter_name_is_an_existence_check(self):
         program, node = _compiled('p_max')
-        assert where.evaluate_where(node, _context(program, *gens)).all()
+        assert where.evaluate_where(node, _context(program, *gens())).all()
 
-    def test_a_comparison_is_decided_per_coordinate(self, gens):
+    def test_a_comparison_is_decided_per_coordinate(self):
         program, node = _compiled('p_max > 0')
-        mask = where.evaluate_where(node, _context(program, *gens))
+        mask = where.evaluate_where(node, _context(program, *gens()))
         assert [bool(mask.sel(g=g)) for g in ('wind', 'solar', 'gas')] == [True, False, True], (
             'only solar, whose p_max is 0, fails `p_max > 0`'
         )
@@ -842,14 +849,14 @@ TERM_ON_THE_RIGHT_DATA = {'g': ['a', 'b'], 'cap': {'a': 10.0, 'b': 20.0}, 'cost'
 
 
 class TestWhatTheLaneTakesAndRefuses:
-    def test_one_set_of_tables_reaches_both_lanes(self, dispatch_yaml, dispatch_table_inputs, tmp_path):
+    def test_one_set_of_tables_reaches_both_lanes(self, tmp_path):
         """One `sources` mapping of polars tables and a parquet path reaches either lane unchanged (#60)."""
-        tables = dispatch_table_inputs
+        tables = dispatch_table_inputs()
         path = tmp_path / 'load.parquet'
         tables['load'].write_parquet(path)
         sources = {**tables, 'load': path}
 
-        with differential(dispatch_yaml, sources) as run:
+        with differential(DISPATCH_YAML, sources) as run:
             assert run.result.primal('p').height, 'the relational lane built no rows'
             assert float(run.model.variables['p'].labels.count()), 'the linopy lane built no variables'
 
@@ -952,9 +959,9 @@ class TestWhatTheLaneTakesAndRefuses:
         with pytest.raises(ValueError, match="'pp' not found"):
             specsolve_linopy.build(f, {})
 
-    def test_dispatch_yaml_agrees_variable_by_variable(self, dispatch_inputs):
+    def test_dispatch_yaml_agrees_variable_by_variable(self):
         """The two lanes agree variable by variable, not only in total."""
-        data = dispatch_inputs
+        data = dispatch_inputs()
 
         with differential(EXAMPLES_DIR / 'dispatch.yaml', data, lp=True) as run:
             linopy_p = run.model.solution['p'].to_dataframe(name='value').reset_index()

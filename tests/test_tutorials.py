@@ -17,7 +17,7 @@ import pytest
 import yaml
 
 import specsolve as sps
-from tests.conftest import EXAMPLES_DIR
+from tests.helpers import EXAMPLES_DIR
 
 REPO = EXAMPLES_DIR.parent
 DOCS = REPO / 'docs'

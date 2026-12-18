@@ -17,11 +17,11 @@ from specsolve._archive_layout import _writer_for
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
 from specsolve.errors import SpecsolveError
-from tests.conftest import sweep_shapes
-from tests.fixtures import DISPATCH_SPEC
+from tests.helpers import sweep_shapes
 from tests.models import (
     BASIS_ONLY,
     DISPATCH,
+    DISPATCH_SPEC,
     NO_OUTPUTS,
     OUTPUTS_SCENARIO,
     VERTEX,

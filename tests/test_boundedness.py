@@ -12,7 +12,7 @@ from mathspec import advice, to_spec
 
 import specsolve as sps
 from specsolve.errors import SpecsolveWarning
-from tests.conftest import EXAMPLES_DIR
+from tests.helpers import EXAMPLES_DIR
 
 
 class TestEdgeCases:

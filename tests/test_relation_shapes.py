@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.conftest import primal_by_coordinate, solve_written_file
+from tests.helpers import primal_by_coordinate, solve_written_file
 
 if TYPE_CHECKING:
     from pathlib import Path

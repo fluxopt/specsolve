@@ -15,10 +15,10 @@ import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import DataError, SpecsolveError
-from tests.conftest import EXAMPLES_DIR, expanded, override, primal_by_coordinate, raw_of, schema_of
 from tests.differential import RTOL, both_lanes_refuse, differential
+from tests.helpers import EXAMPLES_DIR, expanded, override, primal_by_coordinate, raw_of, schema_of
+from tests.models import CHP_YAML, GATED_YAML, NONCONVEX_YAML, SOS2_SPEC, curve_table
 from tests.oracle import pd, specsolve_linopy
-from tests.piecewise_models import CHP_YAML, GATED_YAML, NONCONVEX_YAML, SOS2_SPEC, curve_table
 
 CONVEX = override(raw_of(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'convex'})
 
@@ -39,7 +39,6 @@ def curve(p, bp_x, bp_y) -> float:
     return float(np.interp(p, np.asarray(bp_x), np.asarray(bp_y)))
 
 
-@pytest.fixture
 def nonconvex_inputs():
     """A concave curve and a load that reaches into it, so the chord undercuts the curve and the binaries bear load."""
     rng = np.random.default_rng(13)
@@ -61,7 +60,6 @@ A_AND_SHORT_B = {
 }
 
 
-@pytest.fixture
 def short_curve_inputs():
     """B's rows stop at its second breakpoint, and the condition says so."""
     present = {(g, k): ((g, k) in A_AND_SHORT_B['x']) for g in ('A', 'B') for k in range(3)}
@@ -90,9 +88,9 @@ def _relational(load=None, xs=None, ys=None):
 
 class TestContract:
     class TestTheLambdaFormulationEndToEnd:
-        def test_the_solution_sits_on_the_curve_not_on_its_hull(self, nonconvex_inputs):
+        def test_the_solution_sits_on_the_curve_not_on_its_hull(self):
             """The λ formulation reaches the curve itself, not the chord under it."""
-            data = nonconvex_inputs
+            data = nonconvex_inputs()
             expected = sum(curve(v, data['bp_x'], data['bp_y']) for v in data['load'])
 
             with differential(NONCONVEX_YAML, data) as run:
@@ -104,9 +102,9 @@ class TestContract:
                         'each snapshot is priced on the curve at its load'
                     )
 
-        def test_the_convex_flag_gives_the_hull_and_stays_a_pure_lp(self, nonconvex_inputs):
+        def test_the_convex_flag_gives_the_hull_and_stays_a_pure_lp(self):
             """`method: convex` drops the binaries, so the concave curve relaxes to its chord and lands below the curve."""
-            data = nonconvex_inputs
+            data = nonconvex_inputs()
 
             program = expanded(CONVEX, 'piecewise').program
             assert all(v.domain == 'continuous' for v in program.variables.values()), 'method: convex is a pure LP'
@@ -146,9 +144,9 @@ class TestContract:
                         'heat sits on its curve at the same position'
                     )
 
-        def test_activity_gates_the_curve_off(self, nonconvex_inputs):
+        def test_activity_gates_the_curve_off(self):
             """Gated on, the cost sits on the curve at the pinned load; gated off, it is pinned to zero."""
-            data = nonconvex_inputs
+            data = nonconvex_inputs()
             on_flag = pd.Series([1.0, 0.0] * 6, index=pd.RangeIndex(12, name='snapshot'))
             data = {**data, 'on_flag': on_flag}
 
@@ -215,9 +213,9 @@ class TestContract:
                 'one set, over the weights, of the declared type'
             )
 
-        def test_the_sos2_method_reaches_the_curve_the_binaries_reach(self, nonconvex_inputs):
+        def test_the_sos2_method_reaches_the_curve_the_binaries_reach(self):
             """On the concave fixture a set that restricted nothing would give the chord rather than the curve."""
-            data = nonconvex_inputs
+            data = nonconvex_inputs()
             on_curve = sum(curve(v, data['bp_x'], data['bp_y']) for v in data['load'])
 
             with differential(SOS2_SPEC, data) as run:
@@ -228,16 +226,16 @@ class TestContract:
                         'each snapshot is priced on the curve at its load'
                     )
 
-        def test_the_sos2_method_solves_natively_where_the_sink_has_the_concept(self, nonconvex_inputs):
+        def test_the_sos2_method_solves_natively_where_the_sink_has_the_concept(self):
             pytest.importorskip('gurobipy', reason='the native SOS path needs the [gurobi] extra')
-            data = nonconvex_inputs
+            data = nonconvex_inputs()
             on_curve = sum(curve(v, data['bp_x'], data['bp_y']) for v in data['load'])
             assert sps.solve(expanded(SOS2_SPEC, 'piecewise'), data, solver_name='gurobi').objective == pytest.approx(
                 on_curve, rel=1e-6
             ), 'gurobi branches on the set and reaches the curve'
 
     class TestACurveTheLanesCannotRead:
-        def test_a_curve_left_as_written_backwards_or_short_is_refused(self, nonconvex_inputs, tmp_path):
+        def test_a_curve_left_as_written_backwards_or_short_is_refused(self, tmp_path):
             """Unexpanded, labelled backwards (#1122) or a `{label: value}` short of a breakpoint."""
             written = tmp_path / 'as_written.yaml'
             written.write_text(NONCONVEX_YAML)
@@ -251,7 +249,7 @@ class TestContract:
 
             convex = tmp_path / 'convex.yaml'
             convex.write_text(pyyaml.safe_dump(CONVEX))
-            backwards = nonconvex_inputs | {'bp': pd.Index([2, 1, 0], name='bp')}
+            backwards = nonconvex_inputs() | {'bp': pd.Index([2, 1, 0], name='bp')}
             with pytest.raises(DataError, match='strictly increasing'):
                 specsolve_linopy.build(expanded(convex), backwards)
             with pytest.raises(DataError, match='strictly increasing'):
@@ -278,16 +276,16 @@ class TestContract:
     class TestACurveShorterThanItsBreakpointDimension:
         """A `where:` on the block narrows the curve, alike on both lanes."""
 
-        def test_the_condition_is_smaller_than_padding_the_curve_out(self, short_curve_inputs):
+        def test_the_condition_is_smaller_than_padding_the_curve_out(self):
             """The padded breakpoint costs a weight and a binary that the condition does not declare."""
-            padded = {k: v for k, v in short_curve_inputs.items() if k != 'bp_present'}
+            padded = {k: v for k, v in short_curve_inputs().items() if k != 'bp_present'}
             padded['bp_x'] = curve_table({**A_AND_SHORT_B['x'], ('B', 2): 20.0})
             padded['bp_y'] = curve_table({**A_AND_SHORT_B['y'], ('B', 2): 130.0})
             unmasked = raw_of(SHORT_CURVE)
             del unmasked['piecewise']['cost_curve']['where']
             del unmasked['parameters']['bp_present']
 
-            with sps.build(expanded(raw_of(SHORT_CURVE)), short_curve_inputs) as masked_model:
+            with sps.build(expanded(raw_of(SHORT_CURVE)), short_curve_inputs()) as masked_model:
                 masked = masked_model.metrics()
                 assert masked_model.solve(solver_name='highs').objective == pytest.approx(155.0), (
                     'B runs at 20 on its own two points and A at 5'
@@ -308,9 +306,7 @@ class TestContract:
                 pytest.param(True, id='a-gate-declaring-missing-zero-pins-the-curve-off'),
             ],
         )
-        def test_a_gate_that_does_not_exist_leaves_the_curve_ungated_unless_it_says_it_is_zero(
-            self, nonconvex_inputs, missing_zero
-        ):
+        def test_a_gate_that_does_not_exist_leaves_the_curve_ungated_unless_it_says_it_is_zero(self, missing_zero):
             """The weights sum to 1 where the gate does not exist, as with no `activity:`, or to 0 under `missing: 0` (#1158)."""
             gate = {'dims': ['snapshot'], 'domain': 'binary', 'where': 'gate_rows'} | (
                 {'missing': 0} if missing_zero else {}
@@ -329,7 +325,7 @@ class TestContract:
             exists = [True, False] * 6
             on = [float(g) if missing_zero else float(not g) for g in exists]
             index = pd.RangeIndex(12, name='snapshot')
-            data = nonconvex_inputs | {
+            data = nonconvex_inputs() | {
                 'on_flag': pd.Series(on, index=index),
                 'gate_rows': pd.Series(exists, index=index),
             }
@@ -341,7 +337,7 @@ class TestContract:
             assert cost == pytest.approx(expected, abs=1e-6), 'the curve holds where it is on, and nowhere else'
 
         @pytest.mark.parametrize('method', ['adjacency', 'sos2'])
-        def test_a_gate_that_does_not_exist_leaves_the_curve_ungated(self, nonconvex_inputs, method):
+        def test_a_gate_that_does_not_exist_leaves_the_curve_ungated(self, method):
             """Where the gate does not exist the weights sum to 1, as in a block with no `activity:` at all (#1158)."""
             raw = raw_of(GATED_YAML)
             raw['piecewise']['cost_curve']['method'] = method
@@ -350,7 +346,7 @@ class TestContract:
 
             gated = [True, False] * 6
             data = {
-                **nonconvex_inputs,
+                **nonconvex_inputs(),
                 'on_flag': pd.Series([0.0 if g else 1.0 for g in gated], index=pd.RangeIndex(12, name='snapshot')),
                 'gate_rows': pd.Series(gated, index=pd.RangeIndex(12, name='snapshot')),
             }
@@ -366,7 +362,7 @@ class TestContract:
                     'the gate decides where it exists; where it does not, the curve holds unconditionally'
                 )
 
-        def test_a_narrowed_gate_declaring_its_absence_pins_the_curve_off(self, nonconvex_inputs):
+        def test_a_narrowed_gate_declaring_its_absence_pins_the_curve_off(self):
             """`missing: 0` on the gate builds the convexity row everywhere, ``sum(lam) == 0`` where the gate is absent."""
             raw = raw_of(GATED_YAML)
             raw['parameters']['gate_rows'] = {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}
@@ -387,7 +383,7 @@ class TestContract:
 
             gated = [True, False] * 6
             data = {
-                **nonconvex_inputs,
+                **nonconvex_inputs(),
                 'on_flag': pd.Series([float(g) for g in gated], index=pd.RangeIndex(12, name='snapshot')),
                 'gate_rows': pd.Series(gated, index=pd.RangeIndex(12, name='snapshot')),
             }
@@ -480,18 +476,16 @@ class TestRefusals:
 class TestEdgeCases:
     class TestWhatTheExpansionEmitsAndRefuses:
         @pytest.mark.parametrize('solver_name', ['gurobi', 'xpress'])
-        def test_a_model_whose_only_discrete_part_is_a_set_records_the_bound_it_proved(
-            self, nonconvex_inputs, solver_name
-        ):
+        def test_a_model_whose_only_discrete_part_is_a_set_records_the_bound_it_proved(self, solver_name):
             """No column is integral, so only the set makes the solve branch, and the record reads a bound for it."""
             pytest.importorskip({'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
-            with sps.solve(expanded(SOS2_SPEC, 'piecewise'), nonconvex_inputs, solver_name=solver_name) as result:
+            with sps.solve(expanded(SOS2_SPEC, 'piecewise'), nonconvex_inputs(), solver_name=solver_name) as result:
                 record = result.record
             assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), 'a set alone is a branched solve'
 
-        def test_the_sos2_method_gates_off_like_the_binaries_do(self, nonconvex_inputs):
+        def test_the_sos2_method_gates_off_like_the_binaries_do(self):
             """A gated-off block sets every weight to zero, a state the set admits, so `sos2` keeps `activity`."""
-            data = nonconvex_inputs
+            data = nonconvex_inputs()
             gated = override(raw_of(GATED_YAML), **{'piecewise.cost_curve.method': 'sos2'})
             on_flag = pd.Series([1.0, 0.0] * 6, index=pd.RangeIndex(12, name='snapshot'))
 
@@ -503,9 +497,9 @@ class TestEdgeCases:
                         'on where the gate is on, at zero where it is off'
                     )
 
-        def test_the_adjacency_row_survives_at_the_first_breakpoint(self, nonconvex_inputs):
+        def test_the_adjacency_row_survives_at_the_first_breakpoint(self):
             """The shifted term is filled at the first breakpoint, so its row reads ``lam <= seg`` and is kept (#289)."""
-            data = nonconvex_inputs
+            data = nonconvex_inputs()
             with differential(NONCONVEX_YAML, data) as run:
                 first = run.model.constraints['cost_curve_adjacency'].labels.isel({'bp': 0}).values
                 assert (first != -1).all(), 'the first breakpoint lost its adjacency row'
@@ -513,9 +507,9 @@ class TestEdgeCases:
     class TestACurveShorterThanItsBreakpointDimension:
         """A `where:` on the block narrows the curve, alike on both lanes."""
 
-        def test_an_absent_breakpoint_declares_no_segment_binary(self, short_curve_inputs):
+        def test_an_absent_breakpoint_declares_no_segment_binary(self):
             """A binary kept where no weight reaches is slack the objective cannot see, so the columns are read."""
-            result = sps.solve(expanded(raw_of(SHORT_CURVE)), short_curve_inputs)
+            result = sps.solve(expanded(raw_of(SHORT_CURVE)), short_curve_inputs())
 
             built = {(row['generator'], row['bp']) for row in result.primal('cost_curve_seg').to_dicts()}
 

@@ -19,8 +19,8 @@ import yaml
 
 import specsolve as sps
 from specsolve._sinks import SOLVERS
-from tests.conftest import expanded, port_spec
-from tests.conftest import port_sources as sources
+from tests.helpers import expanded, port_spec
+from tests.helpers import port_sources as sources
 
 if TYPE_CHECKING:
     from mathspec import Spec

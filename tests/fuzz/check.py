@@ -21,8 +21,8 @@ from mathspec.errors import MathSpecError
 import specsolve as sps
 from specsolve._names import InternalColumn
 from specsolve.errors import DataError, SpecsolveError
-from tests.conftest import solve_written_file
 from tests.differential import RTOL, _hold, _table, by_coordinate
+from tests.helpers import solve_written_file
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.oracle import specsolve_linopy
 

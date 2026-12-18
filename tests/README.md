@@ -5,11 +5,11 @@ using the harness that serves it — not a hand-rolled copy.
 
 | tier | the claim | the harness |
 |---|---|---|
-| **corpus sweeps** | every model in the repo loads, round-trips, stays inside the language, and its gallery page is current | `conftest.SPEC_PATHS` (= `tools.constructs.models()`) — one list, so a model added anywhere is covered the day it lands |
+| **corpus sweeps** | every model in the repo loads, round-trips, stays inside the language, and its gallery page is current | `helpers.SPEC_PATHS` (= `tools.constructs.models()`) — one list, so a model added anywhere is covered the day it lands |
 | **differential** | the same YAML means the same thing on the linopy lane and the relational one — the same objective, and the same shape in columns and rows — and in the written LP file, with `lp=True` | `tests.differential.differential()`; importing it *is* the `[linopy]` guard. `at_a_point()` for a read: no solver, every coordinate compared |
-| **probes** | one mechanism each, pinned on the smallest model whose data can reach it | `conftest.DISPATCH_SPEC` + `override`, or a purpose-built module constant |
+| **probes** | one mechanism each, pinned on the smallest model whose data can reach it | `models.DISPATCH_SPEC` + `helpers.override`, or a purpose-built module constant |
 | **cases** | a model, its data and one call give what the case states: an objective, a row count, a table of values, or a refusal and its words | an entry in `tests/frozen/<construct>.yaml`, run by `test_frozen.py`; no Python |
-| **goldens** | an example prints what the docs show | `conftest.run_example` + `assert_golden`; regenerate with `--update-golden` |
+| **goldens** | an example prints what the docs show | `helpers.run_example` + `assert_golden`; regenerate with `--update-golden` |
 | **fuzz** | a random model and its data, drawn from a seed, passes every oracle: both lanes build, read at a point, solve and write the LP alike, and a shuffle of the table rows moves nothing | `python -m tests.fuzz --seeds 0:2000` runs a campaign and `--reduce` shrinks a seed's findings; `test_fuzz.py` keeps each reduced finding as a strict `xfail`. CI (`fuzz.yml`) runs `pixi run fuzz` on every pull request, which compares a thousand seeds with `tests/fuzz/baseline.json` both ways, and `pixi run fuzz-fresh` every night, which fails only on a kind `tests/fuzz/kinds.json` does not name |
 
 ## Three categories
@@ -123,24 +123,32 @@ answers compared with each other.
   `examples/dispatch.yaml`, because they are all 1 (#658). Build the smallest
   model whose data reaches the guard, with data small enough to read in a
   failure.
-- **A probe moves to `conftest.py` on its second importer.** Not before.
+- **A probe moves to `tests/models.py` on its second importer.** Not before.
 - **A model two modules solve lives in `tests/models.py`**, as a `Model` with
   its sources, or as a spec beside the function that makes its data. A `Model`
   declared there is in `MODELS`, so `test_solver_conformance.py` runs it on
   every installed solver that takes it. No test module imports from another;
   `test_suite_layout.py` checks it.
+- **Three homes, by what is shared.** A model and its data are in
+  `tests/models.py`; anything else two modules share is in `tests/helpers.py`;
+  a fixture is in `conftest.py`, or in its module if no other module takes it.
+  A fixture is taken by name and never imported, and it does what a function
+  cannot: it sets something up and takes it down, runs once per parameter,
+  solves once for a whole module, or skips. Data alone is a function or a
+  constant, called where the test reads it, so a reader follows an import
+  rather than a name. `test_suite_layout.py` checks both.
 - **A test of the inside stands under `tests/internals/`.** A test that
   patches a function or reads a private name of specsolve goes in the folder
   of the component it reaches into: `engine`, `sinks`, `answer`, `sweep` or
   `sources`. A large topic keeps a file of its own there, and the small ones
   share `test_<component>.py`, a topic to a class. A module outside
   `internals/` calls specsolve as a user does. What the two halves of a topic
-  share is in `tests/models.py` under the topic's banner, or in `conftest.py`
-  where it is a fixture. `test_suite_layout.py` checks the rule, and names the
+  share is in `tests/models.py` under the topic's banner, or in
+  `tests/helpers.py` where it is not a model. `test_suite_layout.py` checks the rule, and names the
   modules that test the repository itself and so read what they check.
 - **A claim about every output, or every shape of answer, is one test over the
   list.** `OUTPUT_KINDS` names the tables an output carries and
-  `conftest.SWEEP_SHAPES` the shapes a sweep's answer takes: in memory, pooled,
+  `helpers.SWEEP_SHAPES` the shapes a sweep's answer takes: in memory, pooled,
   archived as it went, read and scanned. `internals/answer/test_answer.py` runs
   every output over every shape, so a new output or a new shape is covered by
   being listed, and a reader's own module keeps only what is particular to that
@@ -167,12 +175,13 @@ answers compared with each other.
   beside it. The package docstring carries the rule and the two tests that
   deliberately span both halves.
 - **Data is generated, seeded and feasible by construction**
-  (`conftest.transport_data` is the model). Committed data needs one of two
+  (`models.transport_data` is the model). Committed data needs one of two
   reasons: external provenance (the ports) or a golden whose diff is the
   review artifact.
 - **linopy, xarray and pandas arrive through `tests.oracle`.** Its docstring
-  says why any other spelling is a guard bypass; a fixture that hands out
-  pandas imports it in its own body (`conftest.py`'s docstring says why).
+  says why any other spelling is a guard bypass; a function that hands out
+  pandas imports it in its own body, so `tests/models.py` loads on a bare
+  install.
 - **A correctness guard lands with its mutation table** (AGENTS.md, Part 2):
   delete the guard, run the suite, show the result in the PR — a deletion the
   suite survives gets a probe first.

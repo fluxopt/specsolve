@@ -15,16 +15,17 @@ import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import LanguageError
-from tests.conftest import (
+from tests.differential import differential
+from tests.helpers import override
+from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
     DISPATCH_P_MAX,
     DISPATCH_SPEC,
+    RESOLUTION_PARITY_ACCEPTED,
+    dispatch_spec_inputs,
     dispatch_spec_path,
-    override,
 )
-from tests.differential import differential
-from tests.models import RESOLUTION_PARITY_ACCEPTED
 from tests.oracle import loader, pd, specsolve_linopy
 
 #: Conditions this sweep cannot host, with the test or frozen case that checks each instead. A
@@ -104,10 +105,10 @@ class TestContract:
     class TestARowLeftWithNothing:
         """A row the data leaves with no variable is built on both lanes, and binds on its constants alone."""
 
-        def test_a_constraint_row_left_with_no_variables(self, tmp_path, dispatch_spec_inputs):
+        def test_a_constraint_row_left_with_no_variables(self, tmp_path):
             """A variable left absent at the first snapshot leaves ``0 == demand`` in a sum there, which neither lane drops."""
             statuses, rows = _both_lanes(
-                dispatch_spec_path(tmp_path, **{'variables.p.where': 'snapshot > 0'}), dispatch_spec_inputs
+                dispatch_spec_path(tmp_path, **{'variables.p.where': 'snapshot > 0'}), dispatch_spec_inputs()
             )
             assert rows[0] == rows[1], f'the lanes build {rows} rows'
             assert statuses == ('infeasible', 'infeasible'), 'demand at the first snapshot has no generator to meet it'
@@ -173,11 +174,11 @@ class TestRefusals:
                 ),
             ],
         )
-        def test_both_lanes_refuse_the_same_spec_in_the_same_words(self, tmp_path, dispatch_spec_inputs, patch, match):
+        def test_both_lanes_refuse_the_same_spec_in_the_same_words(self, tmp_path, patch, match):
             """A where, a row deciding nothing (#1171) or degree 2: each refused at load on both lanes, in one sentence."""
             path = dispatch_spec_path(tmp_path, **patch)
             with pytest.raises(LanguageError, match=match) as linopy_lane:
-                specsolve_linopy.build(path, dispatch_spec_inputs)
+                specsolve_linopy.build(path, dispatch_spec_inputs())
             with pytest.raises(LanguageError, match=match) as relational:
                 sps.check(path)
             assert str(relational.value).endswith(str(linopy_lane.value)), 'one refusal, in the same words'

@@ -21,17 +21,19 @@ from specsolve._answer.result import Result
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from specsolve.types import Metrics
-from tests.conftest import load_by_scenario
+from tests.models import DISPATCH_YAML, dispatch_table_inputs, load_by_scenario
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from specsolve.types import Model
 
 
 @pytest.fixture
-def model(dispatch_yaml: Path, dispatch_table_inputs) -> Model:
-    return sps.build(dispatch_yaml, dispatch_table_inputs)
+def model() -> Iterator[Model]:
+    with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as built:
+        yield built
 
 
 def _provenance(
@@ -67,14 +69,12 @@ def _known_to_xpress(name):
 
 class TestContract:
     class TestWhatAnArchiveRecordsOfEachSolve:
-        def test_an_archive_stamps_its_name_its_layout_when_the_solve_returned_and_what_answered_it(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path
-        ):
+        def test_an_archive_stamps_its_name_its_layout_when_the_solve_returned_and_what_answered_it(self, tmp_path):
             """A warehouse of runs is keyed by the run and ordered by the time, and says what to install to solve it again."""
             before = datetime.now(UTC)
             out = tmp_path / 'nightly-2026-09-10.zip'
             options = {'time_limit': 60.0, 'presolve': 'on'}
-            with sps.solve(dispatch_yaml, dispatch_table_inputs, solver_options=options, archive=out) as solved:
+            with sps.solve(DISPATCH_YAML, dispatch_table_inputs(), solver_options=options, archive=out) as solved:
                 reached, provenance = solved.solved_at, solved.provenance
             case = sps.read_archive(out, tmp_path / 'out')
             row = pl.read_parquet(tmp_path / 'out' / 'answer' / 'record.parquet').row(0, named=True)
@@ -104,11 +104,9 @@ class TestContract:
             }, 'the solver, its options as one JSON string with sorted keys, and the three installed versions'
             assert case.provenance == provenance, 'and it reads back as it was written'
 
-        def test_an_archive_records_what_reaching_its_answer_cost(
-            self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
-        ) -> None:
+        def test_an_archive_records_what_reaching_its_answer_cost(self, tmp_path: Path) -> None:
             """The clocks: the one part of an archive that re-solving cannot recover."""
-            sps.solve(dispatch_yaml, dispatch_table_inputs, archive=tmp_path / 'case')
+            sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path / 'case')
             taken = sps.read_archive(tmp_path / 'case').metrics
 
             assert isinstance(taken, Metrics), 'the row comes back as the value its columns declare, not a table of one'
@@ -142,11 +140,9 @@ class TestContract:
             )
             assert taken.build_seconds > 0.0, 'the build ran, so its clock is not the zero that says a phase did not'
 
-        def test_the_cost_row_says_how_many_solves_its_clocks_cover(
-            self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
-        ) -> None:
+        def test_the_cost_row_says_how_many_solves_its_clocks_cover(self, tmp_path: Path) -> None:
             """A row off a model that solved before covers its own solve alone, and `solves` says so."""
-            with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+            with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
                 model.solve()
                 model.solve(archive=tmp_path / 'second')
 
@@ -156,16 +152,14 @@ class TestContract:
             )
 
         @pytest.mark.parametrize('sweep', [False, True], ids=['one solve', 'a sweep'])
-        def test_every_archive_records_each_solve_in_the_same_columns(
-            self, sweep: bool, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path
-        ) -> None:
+        def test_every_archive_records_each_solve_in_the_same_columns(self, sweep: bool, tmp_path: Path) -> None:
             """A solve writes one record and a sweep one per slice, and a glob over either reads one schema."""
             out = tmp_path / 'run'
             if sweep:
-                sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high', 'mid'])}
-                sps.solve_over(dispatch_yaml, sources, sps.EachLabel('scenario'), archive=out)
+                sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high', 'mid'])}
+                sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=out)
             else:
-                with sps.solve(dispatch_yaml, dispatch_table_inputs, archive=out):
+                with sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=out):
                     pass
 
             answer = out / 'answer'
@@ -203,15 +197,15 @@ class TestContract:
 
         @pytest.mark.parametrize('scale', [pytest.param(1.0, id='with-values'), pytest.param(100.0, id='infeasible')])
         def test_a_record_names_the_solver_and_the_packages_that_produced_it(
-            self, dispatch_yaml: Path, dispatch_table_inputs, tmp_path: Path, scale: float
+            self, tmp_path: Path, scale: float
         ) -> None:
             """An archive says what to install to solve it again, and an answer with no values reads back on its own."""
             inputs = {
-                **dispatch_table_inputs,
-                'load': dispatch_table_inputs['load'].with_columns(pl.col('value') * scale),
+                **dispatch_table_inputs(),
+                'load': dispatch_table_inputs()['load'].with_columns(pl.col('value') * scale),
             }
             with sps.solve(
-                dispatch_yaml, inputs, solver_options={'time_limit': 60.0, 'presolve': 'on'}, archive=tmp_path / 'case'
+                DISPATCH_YAML, inputs, solver_options={'time_limit': 60.0, 'presolve': 'on'}, archive=tmp_path / 'case'
             ) as solved:
                 provenance = solved.provenance
                 assert solved.has_primal == (scale == 1.0), 'the case is the one its id names'
@@ -236,16 +230,14 @@ class TestContract:
         )
         def test_a_caller_names_an_option_to_record_beside_the_solvers_list(
             self,
-            dispatch_yaml: Path,
-            dispatch_table_inputs,
             tmp_path: Path,
             also_record: list[str] | None,
             written: object,
         ) -> None:
             """`mip_max_nodes` is on no list, so only the caller's naming it keeps its value."""
             sps.solve(
-                dispatch_yaml,
-                dispatch_table_inputs,
+                DISPATCH_YAML,
+                dispatch_table_inputs(),
                 solver_options={'time_limit': 60.0, 'mip_max_nodes': 1000},
                 also_record=also_record,
                 archive=tmp_path / 'case',
@@ -257,12 +249,10 @@ class TestContract:
             )
 
     class TestSolvingAgainWithTheRecordedSettings:
-        def test_an_archived_answer_solves_again_once_a_value_it_did_not_keep_is_given(
-            self, dispatch_yaml, dispatch_table_inputs, tmp_path
-        ):
+        def test_an_archived_answer_solves_again_once_a_value_it_did_not_keep_is_given(self, tmp_path):
             """The spec, the sources and the settings are all a solve takes, and `<not recorded>` stands where no value was."""
             options = {'time_limit': math.inf, 'mip_max_nodes': 1000}
-            sps.solve(dispatch_yaml, dispatch_table_inputs, solver_options=options, archive=tmp_path / 'case').close()
+            sps.solve(DISPATCH_YAML, dispatch_table_inputs(), solver_options=options, archive=tmp_path / 'case').close()
             archived = sps.read_archive(tmp_path / 'case')
             settings = archived.solver_settings
 
@@ -297,28 +287,24 @@ class TestContract:
                 ),
             ],
         )
-        def test_options_no_solve_should_run_on_are_refused_by_name(
-            self, verb, options, also_record, refusal, dispatch_yaml, dispatch_table_inputs
-        ):
+        def test_options_no_solve_should_run_on_are_refused_by_name(self, verb, options, also_record, refusal):
             """A value nobody chose, or a string that would name each of its letters, is refused at every verb."""
             with pytest.raises(sps.errors.SpecsolveError, match=refusal):
                 if verb == 'solve':
-                    sps.solve(dispatch_yaml, dispatch_table_inputs, solver_options=options, also_record=also_record)
+                    sps.solve(DISPATCH_YAML, dispatch_table_inputs(), solver_options=options, also_record=also_record)
                 elif verb == 'solve_over':
-                    swept = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
-                    sps.solve_over(dispatch_yaml, swept, sps.EachLabel('scenario'), solver_options=options)
+                    swept = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
+                    sps.solve_over(DISPATCH_YAML, swept, sps.EachLabel('scenario'), solver_options=options)
                 else:
-                    with sps.build(dispatch_yaml, dispatch_table_inputs) as model:
+                    with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
                         model.solve(solver_options=options)
 
-        def test_a_sweep_solves_again_with_the_settings_every_slice_recorded_and_no_other(
-            self, dispatch_yaml, dispatch_table_inputs
-        ):
+        def test_a_sweep_solves_again_with_the_settings_every_slice_recorded_and_no_other(self):
             """The sweep forwards options and names to each slice, and slices solved apart can disagree."""
-            sources = {**dispatch_table_inputs, 'load': load_by_scenario(['low', 'high'])}
+            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
             options = {'time_limit': 60.0, 'mip_max_nodes': 1000}
             axis = sps.EachLabel('scenario')
-            sweep = sps.solve_over(dispatch_yaml, sources, axis, solver_options=options, also_record=['mip_max_nodes'])
+            sweep = sps.solve_over(DISPATCH_YAML, sources, axis, solver_options=options, also_record=['mip_max_nodes'])
 
             assert sweep.records['solver_options'].to_list() == ['{"mip_max_nodes": 1000, "time_limit": 60.0}'] * 2, (
                 'both slices keep the value the caller named'
