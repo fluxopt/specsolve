@@ -1,47 +1,60 @@
-"""What only the ``gurobi`` sink does, on models small enough for the licence in gurobipy's wheel; all skip without it.
-
-The two quadratic models HiGHS refuses and Gurobi solves are in ``frozen/gurobi_sink.yaml``.
-"""
+"""The two quadratic models HiGHS refuses, which the gurobi sink takes."""
 
 from __future__ import annotations
 
-import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.models import MIP, QP
+from specsolve._sinks import SOLVERS
+from tests.helpers import override
+from tests.models import QP
 
-gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
-
-
-class TestWhatGurobiTakesAndAnswers:
-    def test_a_pushed_quadratic_objective_replaces_rather_than_accumulates(self) -> None:
-        """``setMObjective`` replaces the whole objective, so an update passes the linear cost again too."""
-        scaled = QP.spec | {
-            'parameters': {'need': {'dims': []}, 'toll': {'dims': ['g']}, 'wear': {'dims': []}},
-            'objective': {'sense': 'minimize', 'expression': 'sum(p * p * wear + p * q + q * q + q * toll, over=g)'},
-        }
-        soft = QP.sources | {'wear': pl.DataFrame({'value': [1.0]})}
-        stiff = QP.sources | {'wear': pl.DataFrame({'value': [4.0]})}
-
-        with sps.build(scaled, soft) as model:
-            first = model.solve(solver_name='gurobi').objective
-            model.update(stiff)
-            pushed = model.solve(solver_name='gurobi').objective
-            assert model.metrics().solver_instances == 1, 'the pattern did not move, so the coefficients are pushed'
-
-        assert pushed != pytest.approx(first), 'a stiffer model is a different answer'
-        with sps.solve(scaled, stiff, solver_name='gurobi') as fresh:
-            assert pushed == pytest.approx(fresh.objective), (
-                'an update answers what a fresh build answers — a quadratic part left unreplaced would '
-                'report the old curvature, and one accumulated would report both'
-            )
+CONCAVE = {'objective': {'sense': 'minimize', 'expression': '-sum(p * p, over=g)'}}
+INTEGRAL = {'variables.p.domain': 'integer'}
 
 
-class TestOptionsLoadingAndDisposal:
-    def test_solver_options_reach_gurobi(self) -> None:
-        """Verbatim, in Gurobi's own vocabulary — ``TimeLimit``, not HiGHS' ``time_limit``."""
-        with sps.solve(*MIP.inputs, solver_options={'TimeLimit': 0.0}, solver_name='gurobi') as result:
-            assert result.termination_condition == 'time_limit'
-        with pytest.raises(gurobipy.GurobiError, match='no_such_parameter'):
-            sps.solve(*MIP.inputs, solver_options={'no_such_parameter': 1}, solver_name='gurobi')
+def _gurobi() -> None:
+    if not SOLVERS['gurobi'].is_available():
+        pytest.skip('gurobi is not installed')
+
+
+class TestContract:
+    class TestTheQuadraticModelsHighsRefuses:
+        @pytest.mark.parametrize(
+            ('patch', 'says'),
+            [
+                pytest.param(CONCAVE, 'not positive semidefinite', id='highs-refuses-a-concave-objective'),
+                pytest.param(
+                    INTEGRAL, 'separately and refuses them together', id='highs-refuses-a-square-beside-integrality'
+                ),
+            ],
+        )
+        def test_highs_refuses_the_two_quadratic_models_gurobi_takes(self, patch: dict, says: str) -> None:
+            """HiGHS solves convex QPs only and takes a quadratic objective and integrality apart, so it refuses both."""
+            with pytest.raises(sps.errors.SpecsolveError, match=says):
+                sps.solve(override(QP.spec, **patch), QP.sources)
+
+        @pytest.mark.parametrize(
+            ('patch', 'objective'),
+            [
+                pytest.param(CONCAVE, -200.0, id='gurobi-solves-a-concave-objective'),
+                pytest.param(INTEGRAL, 250.0, id='gurobi-solves-a-square-beside-integrality'),
+            ],
+        )
+        def test_gurobi_takes_the_two_quadratic_models_highs_refuses(self, patch: dict, objective: float) -> None:
+            """The concave objective is driven to the bound on both columns, and the integral pair reaches the relaxation's optimum."""
+            _gurobi()
+            with sps.solve(override(QP.spec, **patch), QP.sources, solver_name='gurobi') as result:
+                assert result.status == 'ok'
+                assert result.objective == pytest.approx(objective, rel=1e-6, abs=1e-9), (
+                    'to the 1e-6 a spatial branch-and-bound or a MIQP closes its gap to'
+                )
+
+
+class TestEdgeCases:
+    class TestTheQuadraticModelsHighsRefuses:
+        def test_the_relaxation_on_gurobi_reaches_the_integral_optimum(self) -> None:
+            """The relaxation of the integral pair reaches the same 250, so the integral optimum is integral here."""
+            _gurobi()
+            with sps.solve(QP.spec, QP.sources, solver_name='gurobi') as result:
+                assert result.objective == pytest.approx(250.0, rel=1e-9, abs=1e-9), 'the optimum of the integral pair'

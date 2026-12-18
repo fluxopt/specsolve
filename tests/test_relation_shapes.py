@@ -1,17 +1,19 @@
-"""The table shapes only the relational lane is checked against: each optimum hand-derived, and the LP file re-solved to it.
+"""Table shapes: a join onto a product, a dimension with members, two mappings into one dimension, and the refusals.
 
-A dimension with members on both lanes, a where over two columns and the two refusals are in ``frozen/relation_shapes.yaml``.
+Where only the relational lane is checked, each optimum is hand-derived and the LP file re-solved to it. A join onto a
+pair is in ``test_group_onto_a_pair.py``, and a self-map in ``test_self_map.py``.
 """
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.conftest import primal_by_coordinate, solve_written_file
+from tests.helpers import override, primal_by_coordinate, solve_written_file, spec_mapping
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -36,54 +38,6 @@ def _solved(spec: dict[str, Any], sources: dict[str, Any], tmp_path: Path) -> tu
     return objective, primals
 
 
-GENERATORS = ['g1', 'g2', 'g3', 'g4']
-
-#: `g3` and `g4` share (b, wind), so a limit binds across two generators, and
-#: nothing sits at (b, sun), which is the empty combination.
-GEN_BT = pl.DataFrame(
-    {'generator': GENERATORS, 'bus': ['a', 'a', 'b', 'b'], 'technology': ['wind', 'sun', 'wind', 'wind']}
-)
-
-
-def _two_value_spec(constraint: str, demand: float, headroom: bool = False) -> dict[str, Any]:
-    spec: dict[str, Any] = {
-        'dimensions': {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}, 'technology': {'dtype': 'str'}},
-        'mappings': {'generator': {'bus': {'dim': 'bus'}, 'technology': {'dim': 'technology'}}},
-        'parameters': {
-            'cost': {'dims': ['generator']},
-            'limit': {'dims': ['bus', 'technology']},
-            'bonus': {'dims': ['generator']},
-            'demand': {'dims': []},
-        },
-        'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 100}}},
-        'constraints': {
-            'capped': {'dims': ['bus', 'technology'], 'expression': constraint},
-            'meet_demand': {'dims': [], 'expression': 'sum(p, over=generator) >= demand'},
-        },
-        'objective': {'sense': 'minimize', 'expression': 'sum(p * cost, over=generator)'},
-    }
-    if headroom:
-        spec['variables']['headroom'] = {'dims': ['bus', 'technology'], 'bounds': {'lower': 0, 'upper': 100}}
-        spec['objective']['expression'] += ' - sum(headroom)'
-    return spec
-
-
-def _two_value_sources(demand: float) -> dict[str, Any]:
-    return {
-        'generator': GENERATORS,
-        'bus': ['a', 'b'],
-        'technology': ['wind', 'sun'],
-        'generator.bus': GEN_BT.select('generator', 'bus'),
-        'generator.technology': GEN_BT.select('generator', 'technology'),
-        'cost': pl.DataFrame({'generator': GENERATORS, 'value': [1.0, 2.0, 3.0, 4.0]}),
-        'limit': pl.DataFrame(
-            {'bus': ['a', 'a', 'b', 'b'], 'technology': ['wind', 'sun', 'wind', 'sun'], 'value': [10.0, 5.0, 7.0, 1.0]}
-        ),
-        'bonus': pl.DataFrame({'generator': GENERATORS, 'value': [1.0, 1.0, 1.0, 1.0]}),
-        'demand': demand,
-    }
-
-
 def _narrowed_sum_spec(expression: str) -> dict:
     return {
         'dimensions': {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}},
@@ -104,119 +58,67 @@ NARROWED_SUM_SOURCES = {
 }
 
 
-class TestSeveralValueColumns:
-    """One join onto a product of dimensions."""
-
-    def test_a_sum_through_two_mappings_lands_on_a_product_of_dimensions(self, tmp_path):
-        """One join lands on both value columns: (a, wind) caps `g1`, (a, sun) `g2`, and (b, wind) `g3` and `g4`."""
-        spec = _two_value_spec('sum(p, over=generator, by=generator[bus, technology]) <= limit', demand=20)
-        objective, primals = _solved(spec, _two_value_sources(20), tmp_path)
-        assert objective == pytest.approx(35.0, rel=RTOL), (
-            '10 at cost 1, 5 at cost 2, and 5 of the shared pair at cost 3'
-        )
-        assert primals['p'] == pytest.approx({'g1': 10.0, 'g2': 5.0, 'g3': 5.0, 'g4': 0.0}), (
-            'each generator capped by the limit at the pair its row names, and the shared pair by one limit'
-        )
-
-    def test_a_pullback_reads_a_two_column_slot_at_each_generator(self, tmp_path):
-        """`at()` is the adjoint, each generator's own limit, so `g3` and `g4` each take (b, wind)'s 7 and reach 24."""
-        spec = _two_value_spec('p <= at(limit, by=generator[bus, technology])', demand=24)
-        spec['constraints']['capped']['dims'] = ['generator']
-        objective, primals = _solved(spec, _two_value_sources(24), tmp_path)
-        assert objective == pytest.approx(10 * 1.0 + 5 * 2.0 + 7 * 3.0 + 2 * 4.0, rel=RTOL), (
-            'each generator fills its own limit, cheapest first'
-        )
-        assert primals['p']['g4'] == pytest.approx(2.0), 'the dearest generator serves what the others cannot'
-
-    def test_a_combination_no_member_lands_on_is_an_empty_sum_on_a_constant_side(self, tmp_path):
-        """(b, sun) has no generator, so a constant grouped there is a zero rather than a gap that refuses the row."""
-        spec = _two_value_spec(
-            'headroom <= limit - sum(bonus, over=generator, by=generator[bus, technology])', demand=0, headroom=True
-        )
-        objective, primals = _solved(spec, _two_value_sources(0), tmp_path)
-        assert primals['headroom'][('b', 'sun')] == pytest.approx(1.0), 'the empty combination is worth its whole limit'
-        assert objective == pytest.approx(-(9.0 + 4.0 + 5.0 + 1.0), rel=RTOL), (
-            'every other pair loses one bonus per generator sitting on it'
-        )
-
-    def test_the_factor_over_the_landed_dimension_multiplies_outside(self, tmp_path):
-        """The rewrite the refusal of a join onto a carried dimension names, and the answer it reaches."""
-        spec = _narrowed_sum_spec('load * sum(p, over=generator, by=generator[bus]) <= cap')
-        objective, primals = _solved(spec, NARROWED_SUM_SOURCES, tmp_path)
-        assert primals['p'] == pytest.approx({'g1': 4.0, 'g2': 2.0}), "each generator weighed by its own bus's load"
-        assert objective == pytest.approx(6.0, rel=RTOL), '4 under a load of 1, and 2 under a load of 2'
-
-
-#: `g1` reaches both buses, `g2` one, and nothing reaches `c`.
-CONNECTION = pl.DataFrame({'generator': ['g1', 'g1', 'g2'], 'bus': ['a', 'b', 'b']})
-
-
-def _bare_spec() -> dict[str, Any]:
-    return {
-        'dimensions': {
-            'generator': {'dtype': 'str'},
-            'bus': {'dtype': 'str'},
-            'connection': {'over': ['generator', 'bus'], 'missing': 'absent'},
-        },
-        'parameters': {'limit': {'dims': ['bus']}, 'w': {'dims': ['generator']}},
-        'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 10}}},
-        'constraints': {
-            'capped': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=connection[bus]) <= limit'}
-        },
-        'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
-    }
+#: A capacity per bus over the generators a dimension with members connects to it.
+BARE = spec_mapping("""
+dimensions:
+  generator: {dtype: str}
+  bus: {dtype: str}
+  connection: {over: [generator, bus], missing: absent}
+parameters:
+  limit: {dims: [bus]}
+  w: {dims: [generator]}
+variables:
+  p: {dims: [generator], bounds: {lower: 0, upper: 10}}
+constraints:
+  capped: {dims: [bus], expression: 'sum(p, over=generator, by=connection[bus]) <= limit'}
+objective: {sense: maximize, expression: sum(p)}
+""")
 
 
 def _bare_sources() -> dict[str, Any]:
+    """g1 connected to buses a and b, g2 to b alone, and nothing to c."""
     return {
         'generator': ['g1', 'g2'],
         'bus': ['a', 'b', 'c'],
-        'connection': CONNECTION,
+        'connection': pl.DataFrame({'generator': ['g1', 'g1', 'g2'], 'bus': ['a', 'b', 'b']}),
         'limit': pl.DataFrame({'bus': ['a', 'b', 'c'], 'value': [5.0, 5.0, 5.0]}),
         'w': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [1.0, 2.0]}),
     }
 
 
-class TestADimensionWithMembers:
-    """Many-to-many."""
+#: One start among four snapshots, opening a window over the snapshots a dimension with members covers from it.
+OVER_A_DIMENSION_AND_ITS_ALIAS = spec_mapping("""
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  start: {alias: snapshot}
+  cover: {over: [start, snapshot], missing: absent}
+parameters:
+  cost: {dims: [snapshot]}
+variables:
+  s: {dims: [start], bounds: {lower: 0, upper: 1}}
+  m: {dims: [snapshot], bounds: {lower: 0, upper: 1}}
+constraints:
+  window: {dims: [snapshot], expression: 'm == sum(s, over=start, by=cover[snapshot])'}
+  once: {dims: [], expression: sum(s) == 1}
+objective: {sense: minimize, expression: sum(m * cost)}
+""")
 
-    def test_a_sum_through_a_dimension_with_members_counts_a_member_in_every_group_it_is_related_to(self, tmp_path):
-        """`g1` is connected to both buses, so its term is in two sums; landed once, `p2` would run alone to 10."""
-        objective, primals = _solved(_bare_spec(), _bare_sources(), tmp_path)
-        assert objective == pytest.approx(5.0, rel=RTOL), 'bus b holds both generators under one limit'
-        assert primals['p']['g1'] + primals['p']['g2'] == pytest.approx(5.0), 'bus b holds both'
-
-    def test_a_constant_summed_through_a_dimension_with_members_reads_zero_where_nothing_reaches(self, tmp_path):
-        """The weights land on every bus a label reaches, and an unreached bus gets the empty sum."""
-        spec = _bare_spec()
-        spec['variables']['x'] = {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 10}}
-        spec['constraints']['under'] = {
-            'dims': ['bus'],
-            'expression': 'x <= sum(w, over=generator, by=connection[bus])',
-        }
-        spec['objective'] = {'sense': 'maximize', 'expression': 'sum(x)'}
-        objective, primals = _solved(spec, _bare_sources(), tmp_path)
-        assert primals['x'] == pytest.approx({'a': 1.0, 'b': 3.0, 'c': 0.0}), (
-            'a reads g1 alone, b reads both, and c — reached by nothing — reads the empty sum'
-        )
-        assert objective == pytest.approx(4.0, rel=RTOL), '1 at a, 3 at b, and the empty sum at c'
-
-    def test_a_bare_where_tests_that_a_row_exists(self, tmp_path):
-        """`where: connection[bus, generator]` over `[generator, bus]` keeps the pairs the table relates and no other."""
-        spec = _bare_spec()
-        spec['variables'] = {
-            'x': {
-                'dims': ['generator', 'bus'],
-                'where': 'connection[bus, generator]',
-                'bounds': {'lower': 0, 'upper': 1},
-            }
-        }
-        spec['constraints'] = {}
-        spec['objective'] = {'sense': 'maximize', 'expression': 'sum(x)'}
-        objective, primals = _solved(spec, _bare_sources(), tmp_path)
-        assert sorted(primals['x']) == [('g1', 'a'), ('g1', 'b'), ('g2', 'b')], 'one column per related pair'
-        assert objective == pytest.approx(3.0, rel=RTOL), 'one unit per related pair'
-
+#: A generator per peer of a bus in zone n, capped at its zone's capacity, where ``peer`` aliases ``bus``.
+PEERS_IN_A_ZONE = spec_mapping("""
+dimensions:
+  bus: {dtype: str}
+  peer: {alias: bus}
+  zone: {dtype: str}
+mappings:
+  bus: {zone: {dim: zone}}
+parameters:
+  cap: {dims: [zone]}
+variables:
+  g: {dims: [peer], where: "peer[zone] == 'n'", bounds: {lower: 0, upper: 10}}
+constraints:
+  capped: {dims: [peer], where: "peer[zone] == 'n'", expression: 'g <= at(cap, by=peer[zone])'}
+objective: {sense: maximize, expression: sum(g)}
+""")
 
 PERIODS = [1, 2, 3, 4]
 
@@ -256,107 +158,6 @@ def _conditioned_partition_sources() -> dict[str, Any]:
     }
 
 
-class TestAPartitionByAConditionedMap:
-    """A mapping of a dimension with members, keyed on more than the dimension it joins on."""
-
-    def test_a_shift_grouped_by_a_conditioned_map_stays_inside_each_generators_own_season(self, tmp_path):
-        """The neighbour is the period before in this generator's season, so each season ramps from its own edge."""
-        spec = _conditioned_partition_spec(
-            {
-                'dims': ['generator', 'period'],
-                'expression': 'p <= shift(p, along=period, offset=1, edge=0, within=gen_period[season]) + 1',
-            }
-        )
-        objective, primals = _solved(spec, _conditioned_partition_sources(), tmp_path)
-        assert objective == pytest.approx(13.0, rel=RTOL), "g1's 1 + 2 twice, and g2's 1 beside 1 + 2 + 3"
-        assert primals['p'][('g2', 4)] == pytest.approx(3.0), "the third period of g2's winter ramps to 3"
-        assert primals['p'][('g1', 3)] == pytest.approx(1.0), "g1's winter restarts from its edge"
-
-    def test_a_window_grouped_by_a_conditioned_map_stops_at_each_generators_own_season_edge(self, tmp_path):
-        """A window of two stays inside each (generator, season) group; across the axis it reaches 6 a generator."""
-        spec = _conditioned_partition_spec(
-            {
-                'dims': ['generator', 'period'],
-                'expression': 'sum_back(p, along=period, window=2, within=gen_period[season]) <= 3',
-            }
-        )
-        objective, _primals = _solved(spec, _conditioned_partition_sources(), tmp_path)
-        assert objective == pytest.approx(15.0, rel=RTOL), "g1's 3 per season, and g2's 3 beside 3 + 0 + 3"
-
-    def test_a_position_grouped_by_a_conditioned_map_marks_each_generators_own_first_period(self, tmp_path):
-        """`position(period, within=gen_period[season]) == 0` is the first period of each (generator, season) group."""
-        spec = _conditioned_partition_spec(
-            {
-                'dims': ['generator', 'period'],
-                'where': 'position(period, within=gen_period[season]) == 0',
-                'expression': 'p <= 0',
-            }
-        )
-        objective, primals = _solved(spec, _conditioned_partition_sources(), tmp_path)
-        pinned = sorted(coordinate for coordinate, value in primals['p'].items() if value == 0.0)
-        assert pinned == [('g1', 1), ('g1', 3), ('g2', 1), ('g2', 2)], 'the first period of each generator-season'
-        assert objective == pytest.approx(20.0, rel=RTOL), 'the four unpinned coordinates at their bound of 5'
-
-    def test_a_pair_the_conditioned_partition_leaves_out_reaches_nothing(self, tmp_path):
-        """`g2` in period 4 is in no season, so it has no neighbour, its row is not built and it runs to its bound."""
-        sources = _conditioned_partition_sources()
-        sources['gen_period.season'] = SEASON_OF.filter(~((pl.col('generator') == 'g2') & (pl.col('period') == 4)))
-        spec = _conditioned_partition_spec(
-            {
-                'dims': ['generator', 'period'],
-                'expression': 'p <= shift(p, along=period, offset=1, edge=0, within=gen_period[season]) + 1',
-            }
-        )
-        objective, primals = _solved(spec, sources, tmp_path)
-        assert primals['p'][('g2', 4)] == pytest.approx(5.0), 'in no group, so no rule reaches it'
-        assert objective == pytest.approx(6.0 + (1.0 + 3.0) + 5.0, rel=RTOL), (
-            "g1 unchanged, g2's shortened winter, and the ungrouped pair at its bound"
-        )
-
-
-SNAPSHOTS = [0, 1, 2]
-
-#: Snapshot 0 stands for itself and for 1; snapshot 2 stands for itself.
-REP_OF = pl.DataFrame({'snapshot': SNAPSHOTS, 'rep': [0, 0, 2]})
-
-
-def _self_map_spec(constraints: dict[str, Any]) -> dict[str, Any]:
-    return {
-        'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}},
-        'mappings': {'snapshot': {'rep': {'dim': 'snapshot'}}},
-        'parameters': {'price': {'dims': ['snapshot']}},
-        'variables': {'p': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 5}}},
-        'constraints': constraints,
-        'objective': {'sense': 'maximize', 'expression': 'sum(p * price)'},
-    }
-
-
-def _self_map_sources() -> dict[str, Any]:
-    return {
-        'snapshot': SNAPSHOTS,
-        'snapshot.rep': REP_OF,
-        'price': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [1.0, 2.0, 3.0]}),
-    }
-
-
-class TestAPartitionByASelfMap:
-    def test_a_shift_partitioned_by_a_self_map_walks_inside_each_representatives_group(self, tmp_path):
-        """The snapshots one representative stands for are one group, and the shift stays inside it."""
-        spec = _self_map_spec(
-            {
-                'ramp': {
-                    'dims': ['snapshot'],
-                    'expression': 'p <= shift(p, along=snapshot, offset=1, edge=0, within=snapshot[rep]) + 1',
-                }
-            }
-        )
-        objective, primals = _solved(spec, _self_map_sources(), tmp_path)
-        assert objective == pytest.approx(8.0, rel=RTOL), '1 + 4 + 3 under the ramp inside each group'
-        assert primals['p'] == pytest.approx({0: 1.0, 1: 2.0, 2: 1.0}), (
-            'the pair ramps 1 then 2, the singleton stays at 1'
-        )
-
-
 #: A chain a → b → c, and a self-loop at c that the where excludes.
 ENDS = pl.DataFrame({'line': ['l1', 'l2', 'l3'], 'bus0': ['a', 'b', 'c'], 'bus1': ['b', 'c', 'c']})
 
@@ -391,12 +192,192 @@ def _ends_sources() -> dict[str, Any]:
     }
 
 
-class TestTwoColumnsOverOneDimension:
-    """A line's two ends, two mappings in one table."""
+class TestContract:
+    class TestSeveralValueColumns:
+        """One join onto a product of dimensions."""
 
-    def test_one_table_walked_to_each_of_its_two_ends_is_the_nodal_balance(self, tmp_path):
-        """Flow enters at `bus1` and leaves at `bus0`, so the cheap generator at `a` serves the load at `c`."""
-        objective, primals = _solved(_ends_spec(), _ends_sources(), tmp_path)
-        assert objective == pytest.approx(5.0, rel=RTOL), 'the load at c served from a at cost 1'
-        assert primals['gen'] == pytest.approx({'a': 5.0, 'b': 0.0, 'c': 0.0}), 'the cheapest bus generates it all'
-        assert primals['f'] == pytest.approx({'l1': 5.0, 'l2': 5.0}), 'along the chain, and the self-loop has no column'
+        def test_the_factor_over_the_landed_dimension_multiplies_outside(self, tmp_path):
+            """The rewrite the refusal of a join onto a carried dimension names, and the answer it reaches."""
+            spec = _narrowed_sum_spec('load * sum(p, over=generator, by=generator[bus]) <= cap')
+            objective, primals = _solved(spec, NARROWED_SUM_SOURCES, tmp_path)
+            assert primals['p'] == pytest.approx({'g1': 4.0, 'g2': 2.0}), "each generator weighed by its own bus's load"
+            assert objective == pytest.approx(6.0, rel=RTOL), '4 under a load of 1, and 2 under a load of 2'
+
+        def test_a_walk_onto_a_dimension_the_operand_carries_is_refused_and_names_the_rewrite(self):
+            """A join brings the dimension it lands on, so an operand that already carries it is refused."""
+            spec = _narrowed_sum_spec('sum(load * p, over=generator, by=generator[bus]) <= cap')
+            says = "sum(by=generator[bus]) groups by ['bus'], which the expression already carries"
+            with pytest.raises(sps.errors.DimensionError, match=re.escape(says)):
+                sps.check(spec)
+
+    class TestADimensionWithMembers:
+        """A dimension with members, whose labels are the tuples it lists."""
+
+        def test_a_sum_through_a_dimension_with_members_counts_a_member_in_every_group_it_is_related_to(self):
+            """g1 is connected to both buses, so its term is in two sums and bus b holds both generators under one limit."""
+            from tests.differential import differential
+
+            with differential(BARE, _bare_sources(), lp=True) as run:
+                assert run.result.objective == pytest.approx(5.0, rel=1e-9, abs=1e-9), 'b caps g1 and g2 together at 5'
+
+        def test_a_dimension_with_members_listing_a_tuple_twice_is_refused(self):
+            """A label of a dimension with members is its whole tuple, so a tuple listed twice is one label twice."""
+            twice = pl.DataFrame({'generator': ['g1', 'g1', 'g2', 'g1'], 'bus': ['a', 'b', 'b', 'a']})
+            says = "dimension 'connection' holds 1 tuple(s) more than once: bus=a, generator=g1"
+            with pytest.raises(sps.errors.DataError, match=re.escape(says)):
+                sps.solve(BARE, _bare_sources() | {'connection': twice}).close()
+
+    class TestAPartitionByAConditionedMap:
+        """A mapping of a dimension with members, keyed on more than the dimension it joins on."""
+
+        def test_a_shift_grouped_by_a_conditioned_map_stays_inside_each_generators_own_season(self, tmp_path):
+            """The neighbour is the period before in this generator's season, so each season ramps from its own edge."""
+            spec = _conditioned_partition_spec(
+                {
+                    'dims': ['generator', 'period'],
+                    'expression': 'p <= shift(p, along=period, offset=1, edge=0, within=gen_period[season]) + 1',
+                }
+            )
+            objective, primals = _solved(spec, _conditioned_partition_sources(), tmp_path)
+            assert objective == pytest.approx(13.0, rel=RTOL), "g1's 1 + 2 twice, and g2's 1 beside 1 + 2 + 3"
+            assert primals['p'][('g2', 4)] == pytest.approx(3.0), "the third period of g2's winter ramps to 3"
+            assert primals['p'][('g1', 3)] == pytest.approx(1.0), "g1's winter restarts from its edge"
+
+        def test_a_window_grouped_by_a_conditioned_map_stops_at_each_generators_own_season_edge(self, tmp_path):
+            """A window of two stays inside each (generator, season) group; across the axis it reaches 6 a generator."""
+            spec = _conditioned_partition_spec(
+                {
+                    'dims': ['generator', 'period'],
+                    'expression': 'sum_back(p, along=period, window=2, within=gen_period[season]) <= 3',
+                }
+            )
+            objective, _primals = _solved(spec, _conditioned_partition_sources(), tmp_path)
+            assert objective == pytest.approx(15.0, rel=RTOL), "g1's 3 per season, and g2's 3 beside 3 + 0 + 3"
+
+        def test_a_position_grouped_by_a_conditioned_map_marks_each_generators_own_first_period(self, tmp_path):
+            """`position(period, within=gen_period[season]) == 0` is the first period of each (generator, season) group."""
+            spec = _conditioned_partition_spec(
+                {
+                    'dims': ['generator', 'period'],
+                    'where': 'position(period, within=gen_period[season]) == 0',
+                    'expression': 'p <= 0',
+                }
+            )
+            objective, primals = _solved(spec, _conditioned_partition_sources(), tmp_path)
+            pinned = sorted(coordinate for coordinate, value in primals['p'].items() if value == 0.0)
+            assert pinned == [('g1', 1), ('g1', 3), ('g2', 1), ('g2', 2)], 'the first period of each generator-season'
+            assert objective == pytest.approx(20.0, rel=RTOL), 'the four unpinned coordinates at their bound of 5'
+
+        def test_a_pair_the_conditioned_partition_leaves_out_reaches_nothing(self, tmp_path):
+            """`g2` in period 4 is in no season, so it has no neighbour, its row is not built and it runs to its bound."""
+            sources = _conditioned_partition_sources()
+            sources['gen_period.season'] = SEASON_OF.filter(~((pl.col('generator') == 'g2') & (pl.col('period') == 4)))
+            spec = _conditioned_partition_spec(
+                {
+                    'dims': ['generator', 'period'],
+                    'expression': 'p <= shift(p, along=period, offset=1, edge=0, within=gen_period[season]) + 1',
+                }
+            )
+            objective, primals = _solved(spec, sources, tmp_path)
+            assert primals['p'][('g2', 4)] == pytest.approx(5.0), 'in no group, so no rule reaches it'
+            assert objective == pytest.approx(6.0 + (1.0 + 3.0) + 5.0, rel=RTOL), (
+                "g1 unchanged, g2's shortened winter, and the ungrouped pair at its bound"
+            )
+
+    class TestTwoColumnsOverOneDimension:
+        """A line's two ends, two mappings in one table."""
+
+        def test_one_table_walked_to_each_of_its_two_ends_is_the_nodal_balance(self, tmp_path):
+            """Flow enters at `bus1` and leaves at `bus0`, so the cheap generator at `a` serves the load at `c`."""
+            objective, primals = _solved(_ends_spec(), _ends_sources(), tmp_path)
+            assert objective == pytest.approx(5.0, rel=RTOL), 'the load at c served from a at cost 1'
+            assert primals['gen'] == pytest.approx({'a': 5.0, 'b': 0.0, 'c': 0.0}), 'the cheapest bus generates it all'
+            assert primals['f'] == pytest.approx({'l1': 5.0, 'l2': 5.0}), (
+                'along the chain, and the self-loop has no column'
+            )
+
+        def test_a_where_compares_two_mappings_of_one_subject_row_by_row(self):
+            """line[bus0] != line[bus1] excludes the self-loop l3 and nothing else."""
+            with sps.solve(_ends_spec(), _ends_sources()) as result:
+                assert primal_by_coordinate(result, 'f', 'line') == pytest.approx(
+                    {'l1': 5.0, 'l2': 5.0}, rel=1e-9, abs=1e-9
+                ), 'l1 and l2 carry the load, and l3 has no column'
+
+        def test_both_lanes_carry_a_member_through_a_dimension_with_members_over_a_dimension_and_its_alias(self):
+            """start is an alias of snapshot, and the one start made opens the cheapest window, from 1 over 1 and 2."""
+            from tests.differential import differential
+
+            sources = {
+                'snapshot': [0, 1, 2, 3],
+                'cover': pl.DataFrame({'start': [0, 0, 1, 1, 2, 2, 3], 'snapshot': [0, 1, 1, 2, 2, 3, 3]}),
+                'cost': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [5.0, 1.0, 1.0, 5.0]}),
+            }
+            with differential(OVER_A_DIMENSION_AND_ITS_ALIAS, sources) as run:
+                assert run.result.objective == pytest.approx(2.0, rel=1e-9, abs=1e-9), 'the window over 1 and 2'
+
+    class TestAnAlias:
+        """An alias of a dimension, read through the mappings of that dimension."""
+
+        def test_an_alias_reads_the_mappings_of_its_dimension(self):
+            """peer aliases bus, so peer[zone] reads the source of bus[zone], and only a and b sit in zone n, each capped at its 3."""
+            from tests.differential import differential
+
+            sources = {
+                'bus': ['a', 'b', 'c'],
+                'zone': ['n', 's'],
+                'bus.zone': pl.DataFrame({'bus': ['a', 'b', 'c'], 'zone': ['n', 'n', 's']}),
+                'cap': pl.DataFrame({'zone': ['n', 's'], 'value': [3.0, 4.0]}),
+            }
+            with differential(PEERS_IN_A_ZONE, sources) as run:
+                assert run.result.objective == pytest.approx(6.0, rel=1e-9, abs=1e-9), 'a and b at 3 each'
+                assert primal_by_coordinate(run.result, 'g', 'peer') == pytest.approx(
+                    {'a': 3.0, 'b': 3.0}, rel=1e-9, abs=1e-9
+                ), 'only a and b sit in zone n, and c has no column'
+
+
+class TestEdgeCases:
+    class TestADimensionWithMembers:
+        """A dimension with members, whose labels are the tuples it lists."""
+
+        def test_a_constant_summed_through_a_dimension_with_members_reads_zero_where_nothing_reaches(self):
+            """The weights land on every bus a label reaches, a reads g1 alone, b both, and c the empty sum."""
+            from tests.differential import differential
+
+            spec = override(
+                BARE,
+                **{
+                    'variables.x': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 10}},
+                    'constraints.under': {
+                        'dims': ['bus'],
+                        'expression': 'x <= sum(w, over=generator, by=connection[bus])',
+                    },
+                    'objective.expression': 'sum(x)',
+                },
+            )
+            with differential(spec, _bare_sources(), lp=True) as run:
+                assert run.result.objective == pytest.approx(4.0, rel=1e-9, abs=1e-9), '1 at a and 3 at b'
+                assert primal_by_coordinate(run.result, 'x', 'bus') == pytest.approx(
+                    {'a': 1.0, 'b': 3.0, 'c': 0.0}, rel=1e-9, abs=1e-9
+                ), 'each bus capped by the weights of the generators connected to it'
+
+        def test_both_lanes_keep_the_tuples_a_where_on_a_dimension_with_members_lists(self):
+            """The linopy lane reads a where on the members as the relational lane does, one column per listed tuple, rather than crashing (#1897)."""
+            from tests.differential import differential
+
+            spec = override(
+                BARE,
+                variables={
+                    'x': {
+                        'dims': ['generator', 'bus'],
+                        'where': 'connection[bus, generator]',
+                        'bounds': {'lower': 0, 'upper': 1},
+                    }
+                },
+                constraints={},
+                **{'objective.expression': 'sum(x)'},
+            )
+            with differential(spec, _bare_sources(), lp=True) as run:
+                assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'one column per related pair'
+                assert primal_by_coordinate(run.result, 'x', 'bus', 'generator') == pytest.approx(
+                    {('a', 'g1'): 1.0, ('b', 'g1'): 1.0, ('b', 'g2'): 1.0}, rel=1e-9, abs=1e-9
+                ), 'each related pair at its bound, and no other'
