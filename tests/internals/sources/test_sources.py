@@ -8,7 +8,6 @@ import zoneinfo
 from dataclasses import replace
 
 import polars as pl
-import pyarrow
 import pytest
 
 import specsolve as sps
@@ -316,6 +315,7 @@ class TestEdgeCases:
             self, tmp_path, monkeypatch
         ):
             """The linopy lane brings pandas and xarray, and nothing says it brings pyarrow."""
+            pyarrow = pytest.importorskip('pyarrow')
             from tests.oracle import specsolve_linopy
 
             path = data_parity_written(tmp_path, DATA_PARITY_RELATION_SPEC)
