@@ -231,6 +231,10 @@ def primal_by_coordinate(result: Any, name: str, *dims: str) -> dict[Any, float]
     return dict(zip(keys, table['value'], strict=True))
 
 
+#: Both lanes hand the same numbers to the same solver, so they agree to solver precision.
+RTOL = 1e-9
+
+
 def by_coordinate(table: pl.DataFrame) -> dict[tuple[str, ...], Any]:
     """*table*'s values keyed by coordinate, dimensions sorted by name and labels as text, as the lanes differ in both."""
     dims = sorted(c for c in table.columns if c != 'value')

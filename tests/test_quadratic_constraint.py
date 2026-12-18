@@ -1,6 +1,6 @@
-"""A quadratic constraint, which the linopy lane cannot build: two encodings and a residual stand in for it.
+"""A quadratic constraint, which the linopy lane cannot build: the optimum done by hand, and who refuses one.
 
-The optimum done by hand and the refusals are in ``frozen/quadratic_constraint.yaml``.
+Two encodings and a residual stand in for the second lane.
 """
 
 from __future__ import annotations
@@ -9,10 +9,15 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveError
+from tests.helpers import in_coordinate_order
 from tests.models import QUADRATIC_ROW
 
-gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
+#: Gurobi is the one sink that takes a quadratic row, so every test but the ones that ask who refuses it skips without.
+GUROBI = pytest.mark.skipif(
+    not SOLVERS['gurobi'].is_available(), reason='a quadratic constraint has no other solver sink'
+)
 
 #: A spatial branch-and-bound stops on ``MIPGap`` (1e-4 relative by default), so two searches may end on different
 #: vertices of one optimal face. Wide enough for that, and two orders inside the ~30% that separates the models here.
@@ -25,6 +30,8 @@ def _spec(**patch) -> dict:
 
 def _read_back(path) -> float:
     """The written LP file, solved by Gurobi's own parser: the second encoding."""
+    import gurobipy
+
     with gurobipy.Env(params={'OutputFlag': 0}) as env:
         found = gurobipy.read(str(path), env=env)
         try:
@@ -36,8 +43,45 @@ def _read_back(path) -> float:
             found.dispose()
 
 
+class TestContract:
+    class TestTheOptimumDoneByHandAndWhoRefusesIt:
+        @GUROBI
+        def test_the_optimum_is_the_one_done_by_hand(self):
+            """The product is fixed, so the sum is least where the factors are equal; two encodings may share a misreading, arithmetic not."""
+            with sps.solve(*QUADRATIC_ROW.inputs, solver_name='gurobi') as result:
+                assert result.objective == pytest.approx(8.0, rel=1e-6, abs=1e-9), 'p = q = 2 on each generator'
+
+        @GUROBI
+        def test_the_optimum_sits_at_equal_factors(self):
+            """The factors are 2 each, to a looser tolerance than the objective, since the search closes a gap and not a point."""
+            with sps.solve(*QUADRATIC_ROW.inputs, solver_name='gurobi') as result:
+                assert in_coordinate_order(result.primal('p')) == pytest.approx([2.0, 2.0], rel=1e-3, abs=1e-9), (
+                    'p is 2 on each generator'
+                )
+                assert in_coordinate_order(result.primal('q')) == pytest.approx([2.0, 2.0], rel=1e-3, abs=1e-9), (
+                    'and so is q'
+                )
+
+        def test_highs_refuses_it_before_the_load_and_names_who_takes_it(self):
+            """A sink with no quadratic row refuses the model before the load, and names the sink that takes one."""
+            with pytest.raises(SpecsolveError, match='no such concept') as refused:
+                sps.solve(*QUADRATIC_ROW.inputs).close()
+            assert 'gurobi' in str(refused.value)
+
+        def test_a_bare_check_stays_silent_about_all_of_it(self):
+            """Whether a model is in the language does not depend on the solver, and this one is."""
+            sps.check(QUADRATIC_ROW.spec)
+
+
 class TestRefusals:
+    @GUROBI
     class TestWhereTheRowsLandAndWhatThatBuys:
+        def test_asking_for_prices_on_a_nonconvex_row_says_which_option_did_it(self):
+            """Convexity is data, so the refusal comes at the solve, and it names the option the caller set rather than a solver error."""
+            spec = _spec(constraints={'coupled': {'dims': ['g'], 'expression': 'p * p + q * q >= floor'}})
+            with pytest.raises(SpecsolveError, match=r'not convex.*QCPDual'):
+                sps.solve(spec, QUADRATIC_ROW.sources, solver_name='gurobi', solver_options={'QCPDual': 1}).close()
+
         def test_an_infeasible_model_of_quadratic_rows_alone_reads_back_with_no_dual_ray(self):
             """Gurobi computes no Farkas dual beside a quadratic row, so reading the ray raises rather than giving none."""
             alone = _spec(constraints={'coupled': QUADRATIC_ROW.spec['constraints']['coupled']})
@@ -79,6 +123,8 @@ class TestRefusals:
 
         def test_any_other_gurobi_refusal_reaches_the_caller_as_gurobi_raised_it(self):
             """A quadratic equality is refused under another code, which the advice to drop QCPDual does not answer (#2425)."""
+            import gurobipy
+
             spec = _spec(constraints={'coupled': {'dims': ['g'], 'expression': 'p * q == floor'}})
             options = {'QCPDual': 1, 'NonConvex': 0}
             with pytest.raises(gurobipy.GurobiError, match='equality'):
@@ -86,6 +132,26 @@ class TestRefusals:
 
 
 class TestEdgeCases:
+    @GUROBI
+    class TestARowWhosePairsAllCancel:
+        @pytest.mark.parametrize(
+            ('expression', 'termination'),
+            [
+                pytest.param('p * q * weight + p >= floor', 'optimal', id='a-linear-term-beside-the-cancelled-pairs'),
+                pytest.param('p * q * weight >= floor', 'infeasible', id='nothing-beside-them-so-0-ge-floor'),
+            ],
+        )
+        def test_a_quadratic_row_whose_pairs_all_cancel_reaches_gurobi(self, expression, termination):
+            """A row whose every pair is zero is still a row the sink loads, by its linear term, or with nothing beside it as 0 >= floor, which is infeasible rather than a row short."""
+            spec = _spec(
+                parameters={'floor': {'dims': []}, 'weight': {'dims': ['g']}},
+                constraints={'coupled': {'dims': ['g'], 'expression': expression}},
+            )
+            sources = QUADRATIC_ROW.sources | {'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 0.0]})}
+            with sps.solve(spec, sources, solver_name='gurobi') as result:
+                assert result.termination_condition == termination
+
+    @GUROBI
     class TestTheReplacementOracle:
         @pytest.mark.parametrize(
             'expression',
@@ -111,7 +177,15 @@ class TestEdgeCases:
                     'disagreement is an encoding error in one of them'
                 )
 
+    @GUROBI
     class TestWhereTheRowsLandAndWhatThatBuys:
+        @pytest.mark.parametrize('expression', [pytest.param('p * p + q * q >= floor', id='it-solves-by-default')])
+        def test_asking_for_prices_on_a_nonconvex_row_says_which_option_did_it(self, expression):
+            """A nonconvex region solves by default, since spatial branch-and-bound needs no parameter."""
+            spec = _spec(constraints={'coupled': {'dims': ['g'], 'expression': expression}})
+            with sps.solve(spec, QUADRATIC_ROW.sources, solver_name='gurobi') as result:
+                assert result.objective == pytest.approx(4.0, rel=1e-6, abs=1e-9), 'p = q = 2 on one generator alone'
+
         def test_a_quadratic_row_is_structure_whole_and_a_update_reloads(self):
             """Nothing replaces part of a quadratic row, so any change to one reloads, unlike the pushed objective."""
             weighted = _spec(

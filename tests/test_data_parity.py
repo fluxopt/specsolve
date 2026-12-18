@@ -1,15 +1,15 @@
 """What a source may hold, in which dtype, unit and encoding, with each verdict reached alike on both lanes (#351).
 
-The refusals and dtypes that plain tables reach are in ``frozen/data_parity.yaml``, ``frozen/dimension_dtypes.yaml``,
-``frozen/label_types.yaml`` and ``frozen/missing.yaml``.
+The dtype a dimension's labels and a label column hold are in ``test_dimension_dtypes.py`` and ``test_label_types.py``,
+and what a missing row means in ``test_missing.py``.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import re
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
@@ -18,19 +18,23 @@ import yaml as pyyaml
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve.errors import DataError
-from tests.differential import both_lanes_refuse, differential
 from tests.helpers import override, raw_of
 from tests.models import (
     DATA_PARITY_MAP,
     DATA_PARITY_P_MAX,
     DATA_PARITY_RELATION_SPEC,
     DENSE_SOURCES_SPEC,
+    PORTS_YAML,
     data_parity_tidy,
     data_parity_written,
     dense_sources_dense,
     dense_sources_sources,
+    ports_sources,
 )
-from tests.oracle import pd, specsolve_linopy
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
 
 #: One dimension, one variable, a coefficient and a bound.
 SPEC = {
@@ -50,7 +54,8 @@ class Case:
 
     label: str
     relational: dict[str, Any]
-    linopy_lane: dict[str, Any]
+    #: The same attachment as pandas, built from the pandas module it is handed.
+    linopy_lane: Callable[[Any], dict[str, Any]]
     #: `DataError` for a refusal both lanes owe the caller, or `ACCEPTED`.
     verdict: type[Exception] | str
 
@@ -62,67 +67,70 @@ def _cases() -> list[Case]:
         'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, 2.0]),
         'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, 5.0]),
     }
-    good_e = {**labels, 'cost': pd.Series({'a': 1.0, 'b': 2.0}), 'cap': pd.Series({'a': 5.0, 'b': 5.0})}
+
+    def good_e(pd: Any) -> dict[str, Any]:
+        return {**labels, 'cost': pd.Series({'a': 1.0, 'b': 2.0}), 'cap': pd.Series({'a': 5.0, 'b': 5.0})}
+
     return [
         Case('valid', good_r, good_e, ACCEPTED),
         Case(
             'parameter missing entirely',
             {**labels, 'cost': good_r['cost']},
-            {**labels, 'cost': good_e['cost']},
+            lambda pd: {**labels, 'cost': good_e(pd)['cost']},
             DataError,
         ),
         Case(
             'bound parameter sparse',
             {**good_r, 'cap': data_parity_tidy(f=['a'], value=[5.0])},
-            {**good_e, 'cap': pd.Series({'a': 5.0})},
+            lambda pd: {**good_e(pd), 'cap': pd.Series({'a': 5.0})},
             DataError,  # a missing bound has no reading, so law 8 refuses rather than guessing
         ),
         Case(
             'coefficient sparse',
             {**good_r, 'cost': data_parity_tidy(f=['a'], value=[1.0])},
-            {**good_e, 'cost': pd.Series({'a': 1.0})},
+            lambda pd: {**good_e(pd), 'cost': pd.Series({'a': 1.0})},
             # The ordinary case: a missing row is a zero coefficient (the data-attachment rules).
             ACCEPTED,
         ),
         Case(
             'duplicated coordinate row',
             {**good_r, 'cost': data_parity_tidy(f=['a', 'a', 'b'], value=[1.0, 9.0, 2.0])},
-            {**good_e, 'cost': pd.Series([1.0, 9.0, 2.0], index=pd.Index(['a', 'a', 'b'], name='f'))},
+            lambda pd: {**good_e(pd), 'cost': pd.Series([1.0, 9.0, 2.0], index=pd.Index(['a', 'a', 'b'], name='f'))},
             # Which value applies is undefined, so neither lane may pick one.
             DataError,
         ),
         Case(
             'label the dimension does not have',
             {**good_r, 'cost': data_parity_tidy(f=['a', 'zz'], value=[1.0, 2.0])},
-            {**good_e, 'cost': pd.Series({'a': 1.0, 'zz': 2.0})},
+            lambda pd: {**good_e(pd), 'cost': pd.Series({'a': 1.0, 'zz': 2.0})},
             # Present and unaddressable is a typo, not sparsity (#350).
             DataError,
         ),
         Case(
             'a null value',
             {**good_r, 'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, None])},
-            {**good_e, 'cost': pd.Series({'a': 1.0, 'b': None})},
+            lambda pd: {**good_e(pd), 'cost': pd.Series({'a': 1.0, 'b': None})},
             # A row claiming the coordinate while its value denies it says both at once.
             DataError,
         ),
         Case(
             'a NaN value',
             {**good_r, 'cost': data_parity_tidy(f=['a', 'b'], value=[1.0, float('nan')])},
-            {**good_e, 'cost': pd.Series({'a': 1.0, 'b': float('nan')})},
+            lambda pd: {**good_e(pd), 'cost': pd.Series({'a': 1.0, 'b': float('nan')})},
             # The same gap, in the only spelling pandas has for one.
             DataError,
         ),
         Case(
             'labels holding a label twice',
             {**good_r, 'f': ['a', 'b', 'a']},
-            {**good_e, 'f': ['a', 'b', 'a']},
+            lambda pd: {**good_e(pd), 'f': ['a', 'b', 'a']},
             # A label's row is its position, so a second row gives it two.
             DataError,
         ),
         Case(
             'a gap in a bound',
             {**good_r, 'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, None])},
-            {**good_e, 'cap': pd.Series({'a': 5.0, 'b': None})},
+            lambda pd: {**good_e(pd), 'cap': pd.Series({'a': 5.0, 'b': None})},
             DataError,
         ),
     ]
@@ -148,6 +156,8 @@ def _verdict_relational(path: Path, data: dict[str, Any]) -> type[Exception] | s
 
 
 def _verdict_linopy(path: Path, data: dict[str, Any]) -> type[Exception] | str:
+    from tests.oracle import specsolve_linopy
+
     try:
         m = specsolve_linopy.build(path, data)
         m.solve(solver_name='highs', output_flag=False)
@@ -170,6 +180,8 @@ TEMPORAL_RELATION_SPEC = {
 def _spelled(spelling: str, columns: dict[str, list[Any]], path: Path) -> Any:
     """*columns*, their ``d`` column of dates in *spelling*: the table a caller holds for the same instants."""
     if spelling.startswith('pandas'):
+        from tests.oracle import pd
+
         return pd.DataFrame(columns | ({'d': pd.to_datetime(columns['d'])} if spelling == 'pandas-datetime64' else {}))
     table = pl.DataFrame(columns)
     if spelling == 'polars-date':
@@ -224,17 +236,122 @@ MICROSECONDS = pl.Datetime('us')
 ENUM = pl.Enum(['a', 'b'])
 DAYS = [dt.date(2030, 1, 1), dt.date(2030, 1, 2)]
 
-PORTS = raw_of(Path(__file__).parent / 'specs' / 'label_types_ports.yaml')
+PORTS = raw_of(PORTS_YAML)
 
 
-def _ports(**replaced: object) -> dict[str, object]:
+#: A scalar rate on each of a dimension's variables.
+RATED = raw_of("""
+dimensions:
+  f: {dtype: str}
+parameters:
+  rate: {dims: []}
+variables:
+  x: {dims: [f], bounds: {lower: 0, upper: 1}}
+constraints:
+  k: {dims: [f], expression: x <= 1}
+objective: {sense: maximize, expression: sum(x * rate)}
+""")
+
+#: A demand met by a variable an integer lead shifts along `t`.
+LED = raw_of("""
+dimensions:
+  g: {dtype: str}
+  t: {dtype: int, ordered: true}
+parameters:
+  lead: {dims: [g], dtype: int}
+  demand: {dims: [g, t]}
+variables:
+  x: {dims: [g, t], bounds: {lower: 0}}
+constraints:
+  c: {dims: [g, t], expression: 'shift(x, along=t, offset=lead, edge=0) >= demand'}
+objective: {sense: minimize, expression: sum(x)}
+""")
+
+#: A cost declared float on each variable of a dimension.
+FLOAT_COST = raw_of("""
+dimensions:
+  g: {dtype: str}
+parameters:
+  cost: {dims: [g], dtype: float}
+variables:
+  x: {dims: [g], bounds: {lower: 0, upper: 1}}
+constraints:
+  k: {dims: [], expression: 'sum(x, over=g) <= 9'}
+objective: {sense: minimize, expression: sum(x * cost)}
+""")
+
+#: A variable that stands where a boolean flag reads true, false where it has no row.
+FLAG = raw_of("""
+dimensions:
+  g: {dtype: str}
+parameters:
+  active: {dims: [g], dtype: bool, missing: false}
+variables:
+  x: {dims: [g], where: active, bounds: {lower: 0, upper: 1}}
+constraints:
+  k: {dims: [], expression: 'sum(x, over=g) <= 9'}
+objective: {sense: maximize, expression: sum(x)}
+""")
+
+#: A variable that stands where a string parameter has a row.
+FUELLED = raw_of("""
+dimensions:
+  g: {dtype: str}
+parameters:
+  fuel: {dims: [g], dtype: str, missing: absent}
+variables:
+  x: {dims: [g], where: fuel, bounds: {lower: 0, upper: 1}}
+constraints:
+  k: {dims: [], expression: 'sum(x, over=g) <= 9'}
+objective: {sense: maximize, expression: sum(x)}
+""")
+
+#: Generators capped by an entity column of their labels, grouped onto the bus each sits on.
+ENTITIES = raw_of("""
+dimensions:
+  g: {}
+  b: {dtype: str}
+relations:
+  gen_bus: {key: g, values: b}
+parameters:
+  cap: {dims: [g]}
+variables:
+  x: {dims: [g], bounds: {lower: 0, upper: cap}}
+constraints:
+  k: {dims: [b], expression: 'sum(x, over=g, by=gen_bus[b]) <= 100'}
+objective: {sense: maximize, expression: sum(x)}
+""")
+
+#: The labels of `g` and `b` as tables, beside which the relation `gen_bus` is read.
+LABELLED = {'g': data_parity_tidy(g=['w', 's']), 'b': data_parity_tidy(b=['n', 'e'])}
+
+
+def entity_sources(**replaced: object) -> dict[str, object]:
+    """Two generators on two buses, the labels of `g` an entity table carrying `cap` and a note."""
     return {
-        'unit': ['a', 'b'],
-        'port': [0, 1],
-        'home': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
-        'eff': pl.DataFrame({'unit': ['a', 'a', 'b', 'b'], 'port': [0, 1, 0, 1], 'value': 1.0}),
-        'delay': pl.DataFrame({'unit': ['a'], 'port': [1], 'value': [1.0]}),
+        'g': data_parity_tidy(g=['w', 's'], cap=[10.0, 20.0], note=['a', 'b']),
+        'b': data_parity_tidy(b=['n', 'e']),
+        'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'e']),
+        'cap': data_parity_tidy(g=['w', 's'], value=[10.0, 20.0]),
     } | replaced
+
+
+def costed(*labels: str) -> dict[str, pl.DataFrame]:
+    """The cost of `SPEC`, 1, 2 or 3 at a, b or c, and its cap of 5, at each of *labels*."""
+    return {
+        'cost': data_parity_tidy(f=list(labels), value=[{'a': 1.0, 'b': 2.0, 'c': 3.0}[label] for label in labels]),
+        'cap': data_parity_tidy(f=list(labels), value=[5.0] * len(labels)),
+    }
+
+
+def led_sources(lead: pl.DataFrame) -> dict[str, object]:
+    """One entity over three periods, a demand of 0, 2 and 3, and *lead* as its lead."""
+    return {
+        't': [0, 1, 2],
+        'g': ['a'],
+        'demand': data_parity_tidy(g=['a', 'a', 'a'], t=[0, 1, 2], value=[0.0, 2.0, 3.0]),
+        'lead': lead,
+    }
 
 
 class TestContract:
@@ -242,8 +359,10 @@ class TestContract:
         @pytest.mark.parametrize('case', CASES, ids=lambda c: c.label)
         def test_both_lanes_reach_the_same_verdict(self, case: Case, spec_path: Path):
             """And it is the verdict the table names, not merely the same one."""
+            from tests.oracle import pd
+
             relational = _verdict_relational(spec_path, case.relational)
-            linopy_lane = _verdict_linopy(spec_path, case.linopy_lane)
+            linopy_lane = _verdict_linopy(spec_path, case.linopy_lane(pd))
 
             assert relational == case.verdict, f'{case.label}: relational lane'
             assert linopy_lane == case.verdict, f'{case.label}: linopy lane'
@@ -262,9 +381,17 @@ class TestContract:
         )
         def test_a_hole_is_refused_in_every_shape_a_source_arrives_in(self, spec_path: Path, holed: Any):
             """One source object, both lanes — the linopy lane asks at a different site per shape."""
+            from tests.differential import both_lanes_refuse
+
             sources = {'f': ['a', 'b'], 'cost': holed, 'cap': data_parity_tidy(f=['a', 'b'], value=[5.0, 5.0])}
 
             both_lanes_refuse(spec_path, sources, match='no value')
+
+        def test_a_gap_in_a_scalar_parameter_is_refused_on_both_lanes(self):
+            """A parameter with no dimensions attaches one value, and one value that is a gap is still a gap."""
+            from tests.differential import both_lanes_refuse
+
+            both_lanes_refuse(RATED, {'f': ['a', 'b'], 'rate': pl.DataFrame({'value': [None]})}, match='no value')
 
     class TestADenseTable:
         @pytest.mark.parametrize(
@@ -330,6 +457,8 @@ class TestContract:
     class TestADimensionlessParameterWithNoRow:
         def test_a_dimensionless_parameter_with_no_row_is_refused_unless_missing_says_what_it_is(self):
             """With no `missing:` the one coordinate needs its row; under `missing: 0` `z`, which needs it, is not built."""
+            from tests.differential import both_lanes_refuse, differential
+
             spec = {
                 'dimensions': {'f': {'dtype': 'str'}},
                 'parameters': {'omega': {'dims': [], 'missing': 0}},
@@ -365,7 +494,7 @@ class TestContract:
                 ),
                 pytest.param(
                     DATA_PARITY_RELATION_SPEC,
-                    {
+                    lambda pd: {
                         'p_max': pd.Series(
                             [5.0, 5.0], index=pd.MultiIndex.from_tuples([('w', 0), ('s', 0)], names=['g', 'k'])
                         ),
@@ -384,7 +513,7 @@ class TestContract:
                         'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
                         'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
                     },
-                    {'p_max': pd.Series([5.0, 5.0], index=pd.Index(['w', 's']))},
+                    lambda pd: {'p_max': pd.Series([5.0, 5.0], index=pd.Index(['w', 's']))},
                     'runs along one dimension',
                     "['b', 'g', 'value']",
                     id='a-series-shallower-than-the-declared-dimensions',
@@ -393,6 +522,10 @@ class TestContract:
         )
         def test_a_source_is_refused_on_both_lanes_unless_it_is_tidy(self, tmp_path, spec, sources, refusal, named):
             """A refusal names the tidy table the caller should pass, its columns sorted by name."""
+            from tests.differential import both_lanes_refuse
+            from tests.oracle import pd, specsolve_linopy
+
+            sources = sources(pd) if callable(sources) else sources
             path = data_parity_written(tmp_path, spec)
             if refusal is None:
                 with sps.solve(path, sources) as relational:
@@ -404,11 +537,20 @@ class TestContract:
                 return
             assert named in both_lanes_refuse(path, sources, match=refusal), 'the refusal names the table to pass'
 
+        def test_a_source_key_the_model_does_not_declare_is_refused_on_both_lanes(self):
+            """An undeclared source key is a typo, not something to ignore."""
+            from tests.differential import both_lanes_refuse
+
+            sources = {**costed('a', 'b'), 'csot': data_parity_tidy(f=['a', 'b'], value=[1.0, 2.0])}
+            both_lanes_refuse(SPEC, sources, match="Did you mean 'cost'")
+
     class TestADatetimeLabel:
         @pytest.mark.parametrize('column', SPELLINGS, ids=[f'column-{s}' for s in SPELLINGS])
         @pytest.mark.parametrize('labels', SPELLINGS, ids=[f'labels-{s}' for s in SPELLINGS])
         def test_a_relation_into_a_temporal_dimension_is_one_instant_on_both_lanes(self, tmp_path, labels, column):
             """A date and a midnight datetime are one instant, whichever spells the labels or the columns (#1630)."""
+            from tests.differential import differential
+
             days = [dt.date(2030, 1, 1), dt.date(2030, 1, 2)]
             sources = {
                 **DATA_PARITY_P_MAX,
@@ -432,6 +574,8 @@ class TestContract:
         )
         def test_datetime_labels_in_any_unit_bound_a_variable_on_both_lanes(self, tmp_path, labels, column, zone):
             """Labels in nanoseconds, pandas' default, crashed the bound attach: the labels it met were microseconds."""
+            from tests.differential import differential
+
             spec = {
                 'dimensions': {'t': {'dtype': 'datetime', 'ordered': True}},
                 'parameters': {'cap': {'dims': ['t']}},
@@ -496,6 +640,8 @@ class TestContract:
             self, tmp_path, sources, owner, match
         ):
             """A cast that drops a nanosecond, or a compare across two clocks, is refused rather than made."""
+            from tests.differential import both_lanes_refuse
+
             sentence = both_lanes_refuse(data_parity_written(tmp_path, TEMPORAL_RELATION_SPEC), sources, match=match)
             assert sentence.startswith(owner), 'the refusal names what carried the label'
 
@@ -550,14 +696,7 @@ class TestContract:
         )
         def test_an_empty_table_or_a_narrower_integer_is_read_in_its_labels_type(self, delay):
             """An empty table holds no label to misread, and Int32 beside Int64 labels is the same kind of label (#2220)."""
-            sources = {
-                'unit': ['a', 'b'],
-                'port': [0, 1],
-                'home': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
-                'eff': pl.DataFrame({'unit': ['a', 'a', 'b', 'b'], 'port': [0, 1, 0, 1], 'value': 1.0}),
-                'delay': delay,
-            }
-            with sps.build(raw_of(Path(__file__).parent / 'specs/label_types_ports.yaml'), sources) as model:
+            with sps.build(PORTS, ports_sources(delay=delay)) as model:
                 built = model.metrics()
             assert (built.columns, built.rows, built.nonzeros) == (4, delay.height, delay.height), (
                 'a column per (unit, port), and a row only where `delay` has one'
@@ -619,10 +758,11 @@ class TestContract:
         def test_an_empty_table_takes_its_labels_type(self, empty):
             """An empty table holds no label to misread, so its column is read in the labels' type."""
             with sps.build(
-                PORTS, _ports(delay=pl.DataFrame(schema={'unit': pl.String, 'port': pl.Int64, 'value': pl.Float64}))
+                PORTS,
+                ports_sources(delay=pl.DataFrame(schema={'unit': pl.String, 'port': pl.Int64, 'value': pl.Float64})),
             ) as typed:
                 expected = typed.metrics()
-            with sps.build(PORTS, _ports(delay=empty)) as model:
+            with sps.build(PORTS, ports_sources(delay=empty)) as model:
                 got = model.metrics()
             assert (got.columns, got.rows, got.nonzeros) == (expected.columns, expected.rows, expected.nonzeros), (
                 'an empty table of another column type builds the model an empty table of the labels type does'
@@ -659,6 +799,50 @@ class TestContract:
             with pytest.raises(DataError, match=f"is declared '{dtype}'") as refused:
                 sps.build(spec, sources)
             assert 'dtype: datetime' not in str(refused.value), 'a parameter cannot declare datetime'
+
+        def test_a_parameter_declared_int_takes_no_float_column_so_a_fraction_cannot_arrive(self):
+            """A parameter declared int takes an integer column, which has no fraction to hold."""
+            from tests.differential import both_lanes_refuse
+
+            sources = led_sources(data_parity_tidy(g=['a'], value=[1.5]))
+            both_lanes_refuse(LED, sources, match="declared 'int'")
+
+        def test_and_an_integer_column_is_the_ordinary_case(self):
+            """The same model with the lead as an integer column solves."""
+            from tests.differential import differential
+
+            with differential(LED, led_sources(data_parity_tidy(g=['a'], value=[1]))) as run:
+                assert run.result.status == 'ok'
+
+        def test_whole_numbers_serve_a_parameter_declared_float(self):
+            """An integer column serves a parameter declared float on both lanes, the one widening."""
+            from tests.differential import differential
+
+            sources = {'g': ['a', 'b'], 'cost': data_parity_tidy(g=['a', 'b'], value=[1, 2])}
+            with differential(FLOAT_COST, sources) as run:
+                assert run.result.status == 'ok'
+
+        def test_a_boolean_flag_leaves_the_inactive_generator_absent(self):
+            """A boolean column attaches and leaves the inactive generator absent."""
+            sources = {'g': ['a', 'b'], 'active': data_parity_tidy(g=['a', 'b'], value=[True, False])}
+            with sps.solve(FLAG, sources) as result:
+                assert result.objective == pytest.approx(1.0, rel=1e-9, abs=1e-9), 'a alone stands, at its bound of 1'
+
+        @pytest.mark.parametrize(
+            'active', [pytest.param([1, 0], id='a-1-0-int-column'), pytest.param([1.0, 0.0], id='a-1-0-float-column')]
+        )
+        def test_a_flag_narrows_by_its_declared_dtype_rather_than_by_its_storage(self, active):
+            """A column that is not what it declares does not attach, so a 1/0 flag cannot leave every row standing."""
+            from tests.differential import both_lanes_refuse
+
+            sources = {'g': ['a', 'b'], 'active': data_parity_tidy(g=['a', 'b'], value=active)}
+            both_lanes_refuse(FLAG, sources, match="declared 'bool'")
+
+        def test_a_bare_where_on_a_string_parameter_asks_whether_it_has_a_row(self):
+            """A string parameter is defined wherever it has a row, and only a has one."""
+            sources = {'g': ['a', 'b'], 'fuel': data_parity_tidy(g=['a'], value=['gas'])}
+            with sps.solve(FUELLED, sources) as result:
+                assert result.objective == pytest.approx(1.0, rel=1e-9, abs=1e-9), 'a alone stands, at its bound of 1'
 
     class TestAStrLabelLeavesAsAString:
         @pytest.mark.parametrize(
@@ -728,6 +912,99 @@ class TestContract:
             assert primal.schema['d'] == pl.String, 'what leaves is what a caller can join against'
             assert primal.rows() == [('b', 2.0), ('a', 1.0)], 'each label in the order of its row, at its own cap'
 
+    class TestARelationDefect:
+        @pytest.mark.parametrize(
+            ('sources', 'says'),
+            [
+                pytest.param(DATA_PARITY_MAP, 'has its maps', id='a-map-and-no-labels'),
+                pytest.param(
+                    {**DATA_PARITY_MAP, 'g': data_parity_tidy(g=['w', 's'], gen_bus=['n', 'e'])},
+                    "is a relation with a column over 'g'",
+                    id='a-map-carried-on-the-labels-it-runs-over',
+                ),
+                pytest.param(
+                    {**LABELLED, 'gen_bus': data_parity_tidy(g=['w', 's'], gen_bus=['n', 'e'])},
+                    "must carry a column per column it declares, ['g', 'b']",
+                    id='a-map-named-after-itself-and-not-its-target',
+                ),
+                pytest.param(
+                    {**LABELLED, 'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'zz'])},
+                    "not 'b' labels",
+                    id='a-relation-value-that-is-no-label-of-its-target',
+                ),
+                pytest.param(LABELLED, 'no data provided for relation', id='labels-and-no-map'),
+                pytest.param(
+                    {**LABELLED, 'gen_bus': data_parity_tidy(g=['w', 'w', 's'], b=['n', 'e', 'e'])},
+                    'more than once',
+                    id='a-relation-with-two-values-for-one-label',
+                ),
+                pytest.param(
+                    {**LABELLED, 'gen_bus': data_parity_tidy(g=['w', 's'], b=[None, 'e'])},
+                    "null in 'b'",
+                    id='a-relation-mapping-a-label-to-nothing',
+                ),
+            ],
+        )
+        def test_a_relation_defect_reads_the_same_on_both_lanes(self, sources, says):
+            """One wording, not two, from the reader both lanes take data through."""
+            from tests.differential import both_lanes_refuse
+
+            both_lanes_refuse(DATA_PARITY_RELATION_SPEC, {**DATA_PARITY_P_MAX, **sources}, match=re.escape(says))
+
+        def test_and_where_the_labels_are_clean_the_bus_caps_both_generators(self):
+            """Both generators are on the one bus, whose cap of 3 both lanes reach."""
+            from tests.differential import differential
+
+            spec = override(
+                DATA_PARITY_RELATION_SPEC, **{'constraints.k.expression': 'sum(x, over=g, by=gen_bus[b]) <= 3'}
+            )
+            sources = {**DATA_PARITY_P_MAX, **LABELLED, 'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'n'])}
+            with differential(spec, sources) as run:
+                assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'the cap of the one bus'
+
+    class TestTheLabelsOfADimension:
+        @pytest.mark.parametrize(
+            ('labels', 'fix', 'unsaid'),
+            [
+                pytest.param(
+                    ['a', 'b', 'a', 'c', 'b'], 'list(dict.fromkeys(labels))', ['.select('], id='a-bare-sequence'
+                ),
+                pytest.param(
+                    data_parity_tidy(f=['a', 'b', 'a', 'c', 'b'], colour=['v', 'w', 'x', 'y', 'z']),
+                    "table.select('f').unique(maintain_order=True)",
+                    [],
+                    id='a-table-with-another-column',
+                ),
+            ],
+        )
+        def test_labels_holding_a_label_twice_name_the_labels_and_the_fix(self, labels, fix, unsaid):
+            """Two rows give one label two positions, so the refusal names them and the rewrite for the shape that was given."""
+            with pytest.raises(DataError) as refused:
+                sps.build(SPEC, {'f': labels, **costed('a', 'b', 'c')}).close()
+            message = str(refused.value)
+            assert "the labels of dimension 'f' hold 2 label(s) more than once: 'a', 'b'" in message
+            assert fix in message, 'and the rewrite for the shape that was given'
+            for words in unsaid:
+                assert words not in message, f'and not the rewrite for another shape: {message}'
+
+    class TestAnEntityTable:
+        def test_an_entity_table_is_a_dimensions_labels_columns_and_all(self):
+            """An undeclared column of a labels table is ignored where an undeclared key is not."""
+            with sps.solve(ENTITIES, entity_sources()) as result:
+                assert result.objective == pytest.approx(30.0, rel=1e-9, abs=1e-9), 'both generators at their caps'
+
+        def test_and_a_misspelled_required_column_is_a_missing_one(self):
+            """A parameter whose dimension column is misspelled is refused for the column it lacks."""
+            sources = entity_sources(cap=data_parity_tidy(gg=['w', 's'], value=[10.0, 20.0]))
+            with pytest.raises(DataError, match=re.escape("missing columns ['g']")):
+                sps.build(ENTITIES, sources).close()
+
+        def test_and_a_column_named_after_a_relation_names_the_key_it_belongs_under(self):
+            """A labels table carrying a column named after a relation over its dimension is refused."""
+            sources = entity_sources(g=data_parity_tidy(g=['w', 's'], cap=[10.0, 20.0], gen_bus=['n', 'e']))
+            with pytest.raises(DataError, match="the labels table of dimension 'g' carries a 'gen_bus' column"):
+                sps.build(ENTITIES, sources).close()
+
 
 class TestRefusals:
     class TestAHole:
@@ -735,6 +1012,8 @@ class TestRefusals:
 
         def test_a_hole_is_named_where_it_sits_rather_than_as_a_divisor(self, spec_path: Path):
             """`x * cost` divides by nothing, so a gap in `cost` is refused at attach as a gap."""
+            from tests.oracle import pd, specsolve_linopy
+
             labels = {'f': ['a', 'b']}
             holed = {
                 **labels,
@@ -753,6 +1032,58 @@ class TestRefusals:
             )
             assert 'f=b' in str(relational_error.value), 'and names the coordinate the gap sits at'
             assert str(relational_error.value) == str(linopy_error.value), 'one defect, one sentence'
+
+    class TestARelationDefect:
+        @pytest.mark.parametrize(
+            'labels',
+            [pytest.param({}, id='without-the-target-labels'), pytest.param(LABELLED, id='with-the-target-labels')],
+        )
+        def test_labels_without_the_label_column_are_refused_before_the_map_is_read(self, labels):
+            """The shared reader both lanes take data through, not the engine, refuses a labels table without its label column."""
+            from tests.differential import both_lanes_refuse
+
+            sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, **labels, 'g': data_parity_tidy(gg=['w', 's'])}
+            both_lanes_refuse(DATA_PARITY_RELATION_SPEC, sources, match="without a 'g' column")
+
+        def test_a_stray_relation_value_reads_the_same_over_an_int_labelled_target(self):
+            """One sentence, with the label spelled as the caller wrote it and not as numpy holds it."""
+            from tests.differential import both_lanes_refuse
+
+            sources = {
+                **DATA_PARITY_P_MAX,
+                'g': data_parity_tidy(g=['w', 's']),
+                'b': data_parity_tidy(b=[1, 2]),
+                'gen_bus': data_parity_tidy(g=['w', 's'], b=[1, 99]),
+            }
+            spec = override(DATA_PARITY_RELATION_SPEC, **{'dimensions.b': {'dtype': 'int'}})
+            assert '99.' in both_lanes_refuse(spec, sources, match="not 'b' labels"), 'the label as the caller wrote it'
+
+        def test_a_relation_a_label_holds_twice_is_refused_before_it_can_drop_a_row(self):
+            """A label holding a null and a value is two values on both lanes, though pandas skips a null polars counts."""
+            from tests.differential import both_lanes_refuse
+
+            spec = override(
+                DATA_PARITY_RELATION_SPEC, **{'constraints.k.expression': 'sum(x, over=g, by=gen_bus[b]) <= 3'}
+            )
+            sources = {
+                **DATA_PARITY_P_MAX,
+                **LABELLED,
+                'gen_bus': data_parity_tidy(g=['w', 'w', 's'], b=[None, 'n', 'n']),
+            }
+            both_lanes_refuse(spec, sources, match="null in 'b'")
+
+    class TestTheLabelsOfADimension:
+        @pytest.mark.parametrize(
+            'labels',
+            [
+                pytest.param([None, 'a', 'c'], id='a-bare-sequence-leading-with-a-null'),
+                pytest.param(data_parity_tidy(f=['a', None, 'c']), id='a-table-with-a-null-inside'),
+            ],
+        )
+        def test_labels_holding_a_null_are_refused(self, labels):
+            """A null among a dimension's labels is refused at load, before it can become a coordinate."""
+            with pytest.raises(DataError, match="the labels of dimension 'f' hold a null"):
+                sps.build(SPEC, {'f': labels, **costed('a', 'c')}).close()
 
 
 class TestEdgeCases:

@@ -14,7 +14,7 @@ import pytest
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.helpers import by_coordinate, schema_of, solve_written_file
+from tests.helpers import RTOL, by_coordinate, schema_of, solve_written_file
 from tests.oracle import linopy, specsolve_linopy, xr
 
 if TYPE_CHECKING:
@@ -22,8 +22,6 @@ if TYPE_CHECKING:
 
     from specsolve.types import Model, Output, Result
 
-#: Both lanes hand the same numbers to the same solver, so they agree to solver precision.
-RTOL = 1e-9
 ACTIVITY_RTOL = 1e-9
 ACTIVITY_ONLY = frozenset({'activity'})
 

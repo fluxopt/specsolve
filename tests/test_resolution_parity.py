@@ -1,7 +1,7 @@
 """The linopy lane refuses what the relational lane refuses, in the same words, and builds the same model.
 
-Degree 1 lives in ``mathspec.degree`` and both lanes ask it. A bool condition and the empty coordinate are in
-``frozen/resolution_parity.yaml``, and a relation shape both lanes build in ``frozen/conditioned_relations.yaml``.
+Degree 1 lives in ``mathspec.degree`` and both lanes ask it. A relation shape both lanes build is in
+``test_conditioned_relations.py``.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import yaml as pyyaml
 import specsolve as sps
 from specsolve.errors import LanguageError
 from tests.differential import differential
-from tests.helpers import override
+from tests.helpers import in_coordinate_order, override, raw_of
 from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -28,15 +28,15 @@ from tests.models import (
 )
 from tests.oracle import loader, pd, specsolve_linopy
 
-#: Conditions this sweep cannot host, with the test or frozen case that checks each instead. A
+#: Conditions this sweep cannot host, with the test that checks each instead. A
 #: bare variable name is a self-reference in ``p``'s own where and spans a dimension
 #: ``balance`` does not (#469); dispatch declares no relation.
 COVERED_ELSEWHERE = {
-    'VariableDefined': 'tests/frozen/absence.yaml::a-bare-variable-name-in-a-where-asks-whether-it-exists',
-    'RelationComparison': 'tests/frozen/label_coords.yaml::a-where-reads-a-relation',
-    'RelationPairComparison': 'tests/frozen/label_coords.yaml::a-relation-where-agrees-with-the-oracle',
-    'RelationDefined': 'tests/frozen/label_coords.yaml::a-where-reads-a-relation',
-    'JoinedCondition': 'tests/frozen/label_coords.yaml::a-relation-where-agrees-with-the-oracle',
+    'VariableDefined': 'tests/test_absence.py::test_a_bare_variable_name_in_a_where_asks_whether_it_exists',
+    'RelationComparison': 'tests/test_label_coords.py::test_a_where_reads_a_relation',
+    'RelationPairComparison': 'tests/test_label_coords.py::test_a_relation_where_agrees_with_the_oracle',
+    'RelationDefined': 'tests/test_label_coords.py::test_a_where_reads_a_relation',
+    'JoinedCondition': 'tests/test_label_coords.py::test_a_relation_where_agrees_with_the_oracle',
     'ConditionReference': 'tests/internals/engine/test_engine.py::TestEdgeCases::TestBothLanesResolveAConditionAlike',
 }
 
@@ -68,6 +68,61 @@ def _both_lanes(spec, data) -> tuple[tuple[str, str], tuple[int, int]]:
 def _empty(**columns: str) -> pd.DataFrame:
     return pd.DataFrame({name: pd.Series([], dtype=dtype) for name, dtype in columns.items()})
 
+
+#: A floor on `x` where the bool parameter `active` holds.
+FLOORED_WHERE_ACTIVE = raw_of("""
+dimensions:
+  t: {dtype: int, ordered: true}
+parameters:
+  active: {dims: [t], dtype: bool, missing: false}
+  cap: {dims: [t]}
+variables:
+  x: {dims: [t], bounds: {lower: 0, upper: cap}}
+constraints:
+  floor: {dims: [t], expression: x >= cap, where: active}
+objective: {sense: minimize, expression: 'sum(x, over=t)'}
+""")
+
+#: A scalar row, a scalar column and a scalar parameter beside a column per `f`.
+SCALAR_ROW = raw_of("""
+dimensions:
+  f: {dtype: str}
+parameters:
+  cost: {dims: [f]}
+  budget: {dims: []}
+variables:
+  x: {dims: [f], bounds: {lower: 0, upper: 100}}
+  slack: {dims: [], bounds: {lower: 0, upper: 10}}
+constraints:
+  budget_row: {dims: [], expression: 'sum(x, over=f) - slack <= budget'}
+objective: {sense: maximize, expression: sum(x * cost)}
+""")
+
+
+def _scalar_row_sources() -> dict:
+    """Three columns of cost 1, 2 and 3 under a budget of 120."""
+    return {
+        'f': ['a', 'b', 'c'],
+        'cost': pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [1.0, 2.0, 3.0]}),
+        'budget': 120.0,
+    }
+
+
+#: A voltage law per cycle and snapshot, whose rows a network with no cycles leaves with no coordinate.
+OVER_NO_CYCLES = raw_of("""
+dimensions:
+  t: {dtype: int, ordered: true}
+  cycle: {dtype: str}
+  line: {dtype: str}
+parameters:
+  cost: {dims: [line]}
+variables:
+  s: {dims: [t, line], bounds: {lower: 0, upper: 10}}
+  f: {dims: [t, cycle], bounds: {lower: 0, upper: 1}}
+constraints:
+  kvl: {dims: [t, cycle], expression: 'f + sum(s, over=line) == 1'}
+objective: {sense: minimize, expression: sum(cost * s)}
+""")
 
 #: The same model the language's own expansion suite expands, copied rather
 #: than imported: that suite travels with the language and this one does not.
@@ -102,6 +157,28 @@ objective:
 
 
 class TestContract:
+    class TestBothLanesResolveAConditionAlike:
+        def test_a_bool_parameter_is_a_condition_on_both_lanes(self):
+            """A bool parameter reads as its own value, so true keeps the floor at t=0 and false or no row leaves it absent."""
+            sources = {
+                't': [0, 1, 2],
+                'active': pl.DataFrame({'t': [0, 1], 'value': [True, False]}),
+                'cap': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 1.0, 1.0]}),
+            }
+            with differential(FLOORED_WHERE_ACTIVE, sources) as run:
+                assert run.result.objective == 1.0, 'the floor of 1 at t=0 alone'
+
+    class TestTheEmptyCoordinate:
+        def test_the_empty_coordinate_builds_on_both_lanes(self):
+            """A scalar row, a scalar column and a scalar value in one model, each one coordinate and not one per f (#320)."""
+            with differential(SCALAR_ROW, _scalar_row_sources()) as run:
+                assert run.result.objective == 360.0
+                assert in_coordinate_order(run.result.dual('budget_row')) == [2.0], 'one price for the one row'
+                assert in_coordinate_order(run.result.primal('slack')) == [10.0], 'one slack, at its bound'
+                assert in_coordinate_order(run.result.primal('x')) == [0.0, 30.0, 100.0], (
+                    'the budget fills the dearest column first'
+                )
+
     class TestARowLeftWithNothing:
         """A row the data leaves with no variable is built on both lanes, and binds on its constants alone."""
 
@@ -208,6 +285,21 @@ class TestRefusals:
 
 
 class TestEdgeCases:
+    class TestTheEmptyCoordinate:
+        @pytest.mark.parametrize(
+            ('where', 'objective', 'dual'),
+            [
+                pytest.param('budget > 999.0', 600.0, [], id='left-absent'),
+                pytest.param('budget > 10.0', 360.0, [2.0], id='kept'),
+            ],
+        )
+        def test_a_narrowed_scalar_variable_takes_its_row_with_it(self, where, objective, dual):
+            """Absence spreads through arithmetic at no dimension too, so the budget decides whether the row exists (#340)."""
+            spec = override(SCALAR_ROW, **{'variables.slack.where': where})
+            with differential(spec, _scalar_row_sources()) as run:
+                assert run.result.objective == objective
+                assert in_coordinate_order(run.result.dual('budget_row')) == dual, 'the row has a price where it exists'
+
     class TestBothLanesResolveAConditionAlike:
         def test_every_resolved_condition_is_parity_tested(self):
             """Every resolved condition is in ACCEPTED or COVERED_ELSEWHERE, so a new node cannot arrive untested."""
@@ -289,6 +381,19 @@ class TestEdgeCases:
 
     class TestARowLeftWithNothing:
         """A row the data leaves with no variable is built on both lanes, and binds on its constants alone."""
+
+        def test_a_constraint_over_a_dimension_with_no_labels_is_not_built(self):
+            """PyPSA's voltage law on a network with no cycles ranges over none, so no row is built and nothing pins `s` off zero."""
+            sources = {
+                't': [0, 1],
+                'cycle': [],
+                'line': ['l1', 'l2'],
+                'cost': pl.DataFrame({'line': ['l1', 'l2'], 'value': [1.0, 2.0]}),
+            }
+            with differential(OVER_NO_CYCLES, sources) as run:
+                assert run.result.objective == pytest.approx(0.0, rel=1e-9, abs=1e-9), 'nothing pins s off zero'
+                assert run.relational.metrics().rows == 0, 'the relational lane builds no row'
+                assert int((run.model.constraints['kvl'].labels != -1).sum()) == 0, 'nor does the linopy lane'
 
         @pytest.mark.parametrize(
             ('sense', 'status'),

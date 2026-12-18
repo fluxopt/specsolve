@@ -1,6 +1,6 @@
 """Re-solving one built model with new numbers: an update answers what a fresh build answers, on a kept solver or not.
 
-`metrics().solver_instances` says which; the one case that is a build alone is in ``frozen/update.yaml``.
+`metrics().solver_instances` says which; the one case that is a build alone is in ``tests/test_update.py``.
 """
 
 from __future__ import annotations

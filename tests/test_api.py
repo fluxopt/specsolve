@@ -1,4 +1,4 @@
-"""Native API: YAML → streaming engine → solver; load-time refusals are in ``frozen/api.yaml``."""
+"""Native API: YAML → streaming engine → solver, and what a model or a source is refused for at load."""
 
 from __future__ import annotations
 

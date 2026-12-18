@@ -1,18 +1,19 @@
-"""The relation shapes only the relational lane is checked against: each optimum hand-derived, and the LP file re-solved to it.
+"""Relation shapes: a join onto a product, a bare relation, two columns over one dimension, and the refusals.
 
-A bare relation, a join onto a pair, a self-map and the refusals are in ``frozen/relation_shapes.yaml``,
-``frozen/group_onto_a_pair.yaml`` and ``frozen/self_map.yaml``.
+Where only the relational lane is checked, each optimum is hand-derived and the LP file re-solved to it. A join onto a
+pair is in ``test_group_onto_a_pair.py``, and a self-map in ``test_self_map.py``.
 """
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import primal_by_coordinate, solve_written_file
+from tests.helpers import override, primal_by_coordinate, raw_of, solve_written_file
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -56,6 +57,52 @@ NARROWED_SUM_SOURCES = {
     'cap': pl.DataFrame({'bus': ['a', 'b'], 'value': [4.0, 4.0]}),
 }
 
+
+#: A capacity per bus over the generators a bare relation connects to it.
+BARE = raw_of("""
+dimensions:
+  generator: {dtype: str}
+  bus: {dtype: str}
+relations:
+  connection: {key: [generator, bus], missing: absent}
+parameters:
+  limit: {dims: [bus]}
+  w: {dims: [generator]}
+variables:
+  p: {dims: [generator], bounds: {lower: 0, upper: 10}}
+constraints:
+  capped: {dims: [bus], expression: 'sum(p, over=generator, by=connection[bus]) <= limit'}
+objective: {sense: maximize, expression: sum(p)}
+""")
+
+
+def _bare_sources() -> dict[str, Any]:
+    """g1 connected to buses a and b, g2 to b alone, and nothing to c."""
+    return {
+        'generator': ['g1', 'g2'],
+        'bus': ['a', 'b', 'c'],
+        'connection': pl.DataFrame({'generator': ['g1', 'g1', 'g2'], 'bus': ['a', 'b', 'b']}),
+        'limit': pl.DataFrame({'bus': ['a', 'b', 'c'], 'value': [5.0, 5.0, 5.0]}),
+        'w': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [1.0, 2.0]}),
+    }
+
+
+#: One start among four snapshots, opening a window over the snapshots a bare relation covers from it.
+TWO_ROLES = raw_of("""
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+relations:
+  cover: {key: {start: snapshot, covered: snapshot}, missing: absent}
+parameters:
+  cost: {dims: [snapshot]}
+variables:
+  s: {dims: [snapshot], bounds: {lower: 0, upper: 1}}
+  m: {dims: [snapshot], bounds: {lower: 0, upper: 1}}
+constraints:
+  window: {dims: [snapshot], expression: 'm == sum(s, over=start, by=cover[covered])'}
+  once: {dims: [], expression: sum(s) == 1}
+objective: {sense: minimize, expression: sum(m * cost)}
+""")
 
 PERIODS = [1, 2, 3, 4]
 
@@ -132,6 +179,30 @@ class TestContract:
             assert primals['p'] == pytest.approx({'g1': 4.0, 'g2': 2.0}), "each generator weighed by its own bus's load"
             assert objective == pytest.approx(6.0, rel=RTOL), '4 under a load of 1, and 2 under a load of 2'
 
+        def test_a_walk_onto_a_dimension_the_operand_carries_is_refused_and_names_the_rewrite(self):
+            """A join brings the dimension it lands on, so an operand that already carries it is refused."""
+            spec = _narrowed_sum_spec('sum(load * p, over=generator, by=gen_bus[bus]) <= cap')
+            says = "sum(by=gen_bus[bus]) groups by ['bus'], which the expression already carries"
+            with pytest.raises(sps.errors.DimensionError, match=re.escape(says)):
+                sps.check(spec)
+
+    class TestABareRelation:
+        """A relation with no value column, whose rows are the pairs it relates."""
+
+        def test_a_sum_through_a_bare_relation_counts_a_member_in_every_group_it_is_related_to(self):
+            """g1 is connected to both buses, so its term is in two sums and bus b holds both generators under one limit."""
+            from tests.differential import differential
+
+            with differential(BARE, _bare_sources(), lp=True) as run:
+                assert run.result.objective == pytest.approx(5.0, rel=1e-9, abs=1e-9), 'b caps g1 and g2 together at 5'
+
+        def test_a_bare_relation_holding_a_pair_twice_is_refused(self):
+            """A table has each coordinate at most once, and a bare relation's coordinate is the whole row."""
+            twice = pl.DataFrame({'generator': ['g1', 'g1', 'g2', 'g1'], 'bus': ['a', 'b', 'b', 'a']})
+            says = 'relates 1 tuple(s) more than once: bus=a, generator=g1'
+            with pytest.raises(sps.errors.DataError, match=re.escape(says)):
+                sps.solve(BARE, _bare_sources() | {'connection': twice}).close()
+
     class TestAPartitionByAConditionedMap:
         """A map keyed on more than the dimension it joins on."""
 
@@ -200,3 +271,66 @@ class TestContract:
             assert primals['f'] == pytest.approx({'l1': 5.0, 'l2': 5.0}), (
                 'along the chain, and the self-loop has no column'
             )
+
+        def test_a_where_compares_two_columns_of_one_relation_row_by_row(self):
+            """ends[bus0] != ends[bus1] excludes the self-loop l3 and nothing else."""
+            with sps.solve(_ends_spec(), _ends_sources()) as result:
+                assert primal_by_coordinate(result, 'f', 'line') == pytest.approx(
+                    {'l1': 5.0, 'l2': 5.0}, rel=1e-9, abs=1e-9
+                ), 'l1 and l2 carry the load, and l3 has no column'
+
+        def test_both_lanes_carry_a_member_through_a_bare_relation_whose_two_roles_range_over_one_dimension(self):
+            """start and covered are both snapshots, and the one start made opens the cheapest window, from 1 over 1 and 2."""
+            from tests.differential import differential
+
+            sources = {
+                'snapshot': [0, 1, 2, 3],
+                'cover': pl.DataFrame({'start': [0, 0, 1, 1, 2, 2, 3], 'covered': [0, 1, 1, 2, 2, 3, 3]}),
+                'cost': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [5.0, 1.0, 1.0, 5.0]}),
+            }
+            with differential(TWO_ROLES, sources) as run:
+                assert run.result.objective == pytest.approx(2.0, rel=1e-9, abs=1e-9), 'the window over 1 and 2'
+
+
+class TestEdgeCases:
+    class TestABareRelation:
+        """A relation with no value column, whose rows are the pairs it relates."""
+
+        def test_a_constant_summed_through_a_bare_relation_reads_zero_where_nothing_reaches(self):
+            """The weights land on every bus a label reaches, a reads g1 alone, b both, and c the empty sum."""
+            from tests.differential import differential
+
+            spec = override(
+                BARE,
+                **{
+                    'variables.x': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 10}},
+                    'constraints.under': {
+                        'dims': ['bus'],
+                        'expression': 'x <= sum(w, over=generator, by=connection[bus])',
+                    },
+                    'objective.expression': 'sum(x)',
+                },
+            )
+            with differential(spec, _bare_sources(), lp=True) as run:
+                assert run.result.objective == pytest.approx(4.0, rel=1e-9, abs=1e-9), '1 at a and 3 at b'
+                assert primal_by_coordinate(run.result, 'x', 'bus') == pytest.approx(
+                    {'a': 1.0, 'b': 3.0, 'c': 0.0}, rel=1e-9, abs=1e-9
+                ), 'each bus capped by the weights of the generators connected to it'
+
+        def test_both_lanes_keep_the_pairs_a_bare_where_relates(self):
+            """The linopy lane reads a bare where as the relational lane does, one column per related pair, rather than crashing (#1897)."""
+            from tests.differential import differential
+
+            spec = override(
+                BARE,
+                variables={
+                    'x': {'dims': ['generator', 'bus'], 'where': 'connection', 'bounds': {'lower': 0, 'upper': 1}}
+                },
+                constraints={},
+                **{'objective.expression': 'sum(x)'},
+            )
+            with differential(spec, _bare_sources(), lp=True) as run:
+                assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'one column per related pair'
+                assert primal_by_coordinate(run.result, 'x', 'bus', 'generator') == pytest.approx(
+                    {('a', 'g1'): 1.0, ('b', 'g1'): 1.0, ('b', 'g2'): 1.0}, rel=1e-9, abs=1e-9
+                ), 'each related pair at its bound, and no other'

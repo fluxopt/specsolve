@@ -1,8 +1,8 @@
 """One word per meaning: the words the glossary does not use stay out of specsolve's prose and names.
 
 The tables of words not used end ``docs/reference/glossary.md`` and stand under ARCHITECTURE's Internal names,
-and this module reads them there. Prose is a docstring, comment or string in ``src/`` and ``tests/``, a case's
-``why:`` and ``xfail:``, and a page under ``docs/`` or at the top of the tree, outside code and generated blocks;
+and this module reads them there. Prose is a docstring, comment or string in ``src/`` and ``tests/``, and a page
+under ``docs/`` or at the top of the tree, outside code and generated blocks;
 a word matches whole, in any case, plural included. A name is one ``src/`` defines, split at ``_`` and capitals,
 so ``slot_index``, ``SlotIndex`` and ``LPSlot`` all use ``slot``.
 """
@@ -57,10 +57,14 @@ KEPT = {
     'src/specsolve/_engine/readback.py': {'frame'},
     'src/specsolve/_sinks/gurobi.py': {'owned'},
     'src/specsolve/_sinks/writers.py': {'rhs', 'owned'},
-    'tests/frozen/missing.yaml': {'declarations'},
     'tests/fuzz/run.py': {'lhs', 'rhs'},
     'tests/internals/engine/test_queries.py': {'dim'},
+    'tests/test_label_coords.py': {'dims'},
+    'tests/test_missing.py': {'declarations'},
+    'tests/test_objective.py': {'dims'},
+    'tests/test_position_of_dim.py': {'dims'},
     'tests/test_readers.py': {'lowers'},
+    'tests/test_sos.py': {'dim'},
     'tests/test_written_files.py': {'rhs'},
 }
 
@@ -69,6 +73,8 @@ KEPT = {
 CEILING = {
     'declaration': 3,
     'declarations': 1,
+    'dim': 1,
+    'dims': 4,
     'lhs': 2,
     'rhs': 5,
     'walked': 1,
@@ -122,13 +128,7 @@ def _markdown_prose(path: Path) -> list[tuple[int, str]]:
     return list(enumerate(text.splitlines(), start=1))
 
 
-def _case_prose(path: Path) -> list[tuple[int, str]]:
-    """``(line, text)`` for each sentence a case file gives for a case: its ``why:`` and its ``xfail:``."""
-    lines = enumerate(_blanked(path.read_text(), _CODE).splitlines(), start=1)
-    return [(number, line) for number, line in lines if re.match(r'\s*(- )?(why|xfail):', line)]
-
-
-_READ_AS = {'.py': _python_prose, '.md': _markdown_prose, '.yaml': _case_prose}
+_READ_AS = {'.py': _python_prose, '.md': _markdown_prose}
 
 
 def _prose() -> list[tuple[str, int, str]]:
@@ -136,7 +136,6 @@ def _prose() -> list[tuple[str, int, str]]:
     paths = [
         *(ROOT / 'src').rglob('*.py'),
         *(ROOT / 'tests').rglob('*.py'),
-        *(ROOT / 'tests' / 'frozen').glob('*.yaml'),
         *(ROOT / 'docs').rglob('*.md'),
         *ROOT.glob('*.md'),
     ]
