@@ -10,7 +10,7 @@ from __future__ import annotations
 import io
 import warnings
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -31,7 +31,7 @@ from specsolve._collect import collected
 from specsolve._encoding import refuse_unknown_statuses
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
-from specsolve._sources import table_sources
+from specsolve._sources import as_sources, table_sources
 from specsolve._sweep.axes import Axis, CarryRule, EachWindow, Slice, Stitch, as_built, axis_from
 from specsolve._sweep.sweep import SliceFiles, Sweep, slice_tables
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import Output, Reasons
     from specsolve._api import Model, Start
-    from specsolve._inputs import Label, Source, SpecLike
+    from specsolve._inputs import Label, ReadSource, Source, SpecLike
 
 
 def solve_over(
@@ -245,7 +245,10 @@ def _slice_starts(
     column = axis.dim
     given = _start_tables(start, column)
     refuse_unknown_start(given, program)
-    tables = {reader: {name: (obj, as_table(obj)) for name, obj in named.items()} for reader, named in given.items()}
+    tables = {
+        reader: {name: (obj, as_table(obj, f"start= under {reader!r} for '{name}'")) for name, obj in named.items()}
+        for reader, named in given.items()
+    }
     _refuse_unknown_statuses_of(tables)
     starts = [_slice_start(tables, column, current) for current in slices]
     if empty := [current.key for current, cut in zip(slices, starts, strict=True) if cut is None]:
@@ -323,7 +326,7 @@ def _by_slice(
 
 
 def _archived_sources(
-    program: Program, axis: Axis, sources: Mapping[str, Source], one_slice: Mapping[str, Source]
+    program: Program, axis: Axis, sources: Mapping[str, ReadSource], one_slice: Mapping[str, ReadSource]
 ) -> dict[str, pl.DataFrame | pl.LazyFrame]:
     """The tidy table each source of the sweep is archived as, keyed as *sources* are.
 
@@ -445,7 +448,7 @@ class Slicing:
 
     spec: Spec
     #: A one-shot iterator read into a list, since every slice reads a source the axis does not cut.
-    sources: dict[str, Source]
+    sources: dict[str, ReadSource]
     program: Program
     #: Each carry by the parameter it writes.
     carry: dict[str, CarryRule]
@@ -465,12 +468,12 @@ def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> 
     program, then the key name, then the slicing itself.
     """
     spec = as_spec(spec)
-    sources = {name: list(obj) if isinstance(obj, Iterator) else obj for name, obj in sources.items()}
     program = check(spec)
     windowed = axis.dim if isinstance(axis, EachWindow) else None
     carry = {parameter: CarryRule.resolved(program, parameter, variable) for parameter, variable in axis.carry.items()}
     for parameter, rule in carry.items():
         rule.refuse_unseeded_or_misshapen(program, sources, parameter, windowed)
+    sources = as_sources(program, sources)
     axis._refuse_an_uncuttable_program(program, sources)
     default = f'{axis.dim}_start' if isinstance(axis, EachWindow) else axis.dim
     key_name = default if axis.key_name is None else axis.key_name
@@ -634,7 +637,7 @@ def _run_slice(
 
 
 def _encode(
-    sources: Mapping[str, Source],
+    sources: Mapping[str, ReadSource],
     memo: dict[str, tuple[Any, Any]],  # pyrefly: ignore[explicit-any] — a source beside its encoding
 ) -> dict[str, Any]:  # pyrefly: ignore[explicit-any] — a table crosses as parquet bytes
     """Sources as a worker is handed them: a table as parquet ``bytes``, anything else as itself, *memo* encoding each table once."""

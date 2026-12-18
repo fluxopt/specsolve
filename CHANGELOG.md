@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- feat(data): numpy, pandas and plain Python sources are read once, where a verb receives them, by one rule that refuses a value it would have to guess at ([#2434](https://github.com/fluxopt/specsolve/pull/2434))
 - feat(engine): a parameter read through a mapping may bound a variable and takes a value where the mapping finds no row, as at(capacity, by=unit[technology]), at(limit, by=unit[kind], missing=0) and missing: {by: unit[kind], fill: {spare: 0}} ([#2399](https://github.com/fluxopt/specsolve/pull/2399))
 - perf(engine): a model with entries over a dimension with members builds faster ([#2405](https://github.com/fluxopt/specsolve/pull/2405))
 - feat(data)!: a label of a dimension with members is a struct of its members, so a parameter over one takes a struct column or a dict keyed by tuples, at inputs layout 6 and answer layout 9 ([#2403](https://github.com/fluxopt/specsolve/pull/2403))

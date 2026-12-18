@@ -31,6 +31,7 @@ from specsolve._engine.assembly import Assembly, Measured
 from specsolve._names import InternalColumn
 from specsolve._sinks import WRITERS
 from specsolve._sinks.highs import Highs
+from specsolve._sources import as_sources
 
 if TYPE_CHECKING:
     from mathspec.spec import Spec
@@ -148,7 +149,7 @@ def sink_tables(program: Any) -> BuiltModel:
     program, and the engine assembles the model from them.
     """
     banner(4, 'program + data -> the sink tables', '_engine/assembly.py')
-    built = Assembly(attach_sources(program, SOURCES)[1], Measured(), untimed).run()
+    built = Assembly(attach_sources(program, as_sources(program, SOURCES))[1], Measured(), untimed).run()
     tables = built.tables
     for name, table in (
         ('cols', tables.cols),

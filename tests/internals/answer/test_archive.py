@@ -18,9 +18,8 @@ from specsolve import _archive_layout as archive_layout
 from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
-from specsolve._inputs import as_program
 from specsolve._names import InternalColumn
-from specsolve._sources import attachable, tidy_sources
+from specsolve._sources import as_sources, attachable, tidy_sources
 from tests.helpers import PORT_REFERENCES, expanded, override, port_sources, port_spec, rolling_archive, spec_mapping
 from tests.models import (
     ARCHIVE_CATALOGED,
@@ -293,8 +292,8 @@ class TestContract:
                 'the archive holds one member per attachable key — every declared parameter, dimension and mapping, '
                 'and nothing a piecewise block derives'
             )
-            before = tidy_sources(program, sources)
-            after = tidy_sources(to_spec(spec).program, unpacked)
+            before = tidy_sources(program, as_sources(program, sources))
+            after = tidy_sources(to_spec(spec).program, as_sources(to_spec(spec).program, unpacked))
             differing = [key for key in before if not before[key].equals(after[key])]
             assert not differing, (
                 f'tables that came back changed: {differing} — the archive carries the labels, values and dtypes'
@@ -459,9 +458,9 @@ class TestContract:
                 assert result.sources is None, 'no archive holds this answer, so it holds no sources'
                 return
             assert result.sources is not None, 'an archive holds this answer, so it carries the sources'
-            assert set(result.sources) == set(
-                tidy_sources(as_program(to_spec(DISPATCH_YAML)), dispatch_table_inputs())
-            ), 'one source per key the file declares'
+            assert set(result.sources) == set(sps.tidy(DISPATCH_YAML, dispatch_table_inputs())), (
+                'one source per key the file declares'
+            )
             if held == 'paths':
                 assert all(
                     path == tmp_path / 'case' / 'sources' / f'{name}.parquet' for name, path in result.sources.items()

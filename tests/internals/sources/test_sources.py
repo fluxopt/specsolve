@@ -14,7 +14,7 @@ import specsolve as sps
 from specsolve import _collect as collect
 from specsolve import _parquet as parquet
 from specsolve._names import InternalColumn
-from specsolve._sources import attachable, tidy_sources
+from specsolve._sources import as_sources, attachable, tidy_sources
 from tests.helpers import expanded, override, spec_mapping
 from tests.models import (
     BASIS_ONLY,
@@ -52,6 +52,33 @@ def _take_parquet_away(monkeypatch, *, pyarrow=False):
     if not pyarrow:
         monkeypatch.setattr(parquet, 'find_spec', lambda name: None)
     parquet._polars_has_parquet.cache_clear()
+
+    def test_each_pandas_column_is_read_once_per_verb_however_often_it_is_read_after(self, dispatch_yaml, monkeypatch):
+        """A pandas source is converted where the verb receives it, so a dimension read twice and an update cost one read each."""
+        pd = pytest.importorskip('pandas')
+        from specsolve import _inputs
+
+        read = []
+        real = _inputs.read_column
+
+        def counted(values, owner):
+            read.append(owner)
+            return real(values, owner)
+
+        monkeypatch.setattr(_inputs, 'read_column', counted)
+        generators = pd.Index(['wind', 'gas'], name='generator')
+        sources = {
+            'snapshot': pd.DataFrame({'snapshot': range(4)}),
+            'generator': pd.DataFrame({'generator': generators}),
+            'p_max': pd.Series([100.0, 200.0], index=generators),
+            'cost': pd.Series([1.0, 50.0], index=generators),
+            'load': pd.DataFrame({'snapshot': range(4), 'value': [80.0, 90.0, 70.0, 60.0]}),
+        }
+        with sps.build(dispatch_yaml, sources) as model:
+            assert len(read) == 8, f'one read per pandas column, and each of the five sources read once: {read}'
+            read.clear()
+            model.update({'cost': sources['cost'] * 2})
+            assert len(read) == 2, f'an update reads the columns of the source it is given, and no other: {read}'
 
 
 @pytest.fixture
@@ -434,9 +461,13 @@ class TestEdgeCases:
             assert sorted(attachable(program)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
                 "the file's own parameters and dimensions, and nothing a block invented"
             )
-            assert sorted(tidy_sources(program, _ONE_DIM_CURVE)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
-                'and `tidy_sources` gives back one table per name it takes'
-            )
+            assert sorted(tidy_sources(program, as_sources(program, _ONE_DIM_CURVE))) == [
+                'bp',
+                'bp_x',
+                'bp_y',
+                'load',
+                'snapshot',
+            ], 'and `tidy_sources` gives back one table per name it takes'
             assert sps.solve(expanded(_nominated_condition_spec()), _ONE_DIM_CURVE).objective == pytest.approx(95.0), (
                 'and the data still attaches and the curve solves, narrowed to the rows of its own breakpoints'
             )

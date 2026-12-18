@@ -15,8 +15,9 @@ For a parameter declared `dims: [d1, d2]`, the value under its key is one of:
 - an **`int` or `float`**, one value for every
   [coordinate](glossary.md#the-data) the parameter covers;
 - a **`dict`** of label to value, over one dimension;
-- a **sequence** (list, tuple, `np.ndarray`) over one dimension, positional
-  against its dimension's labels.
+- a **sequence** (list, tuple, range, iterator, `np.ndarray`, `pd.Index`, a
+  polars `Series`) over one dimension, positional against its dimension's
+  labels.
 
 **A number, a dict and a sequence are dense**, so declare a constant as
 `dims: []`. A sequence carries no labels, so its dimension's labels come from
@@ -29,11 +30,20 @@ dimensions raises.
 **A `MultiIndex` and an `xr.DataArray` are refused.** Pass
 `series.reset_index()` or `array.to_series().reset_index()`.
 
+**A sequence and a pandas column are read by one rule.** A missing value is a
+null, whether it is written `None`, `NaN`, `NaT` or `pd.NA`. A nullable
+pandas column, such as `Int64`, keeps its type, and a `Categorical` is read as
+its values. Values of two types in one column are refused rather than
+converted, `[1, 2.5]` included: `.astype(float)` or `.astype(str)` says which
+was meant.
+
 ## Where coordinates come from
 
 **Each dimension's labels are a key in `sources` named after the dimension**:
 a table with a column of that name, a parquet path, or a bare sequence of
-labels. Other columns of the table are ignored.
+labels. Other columns of the table are ignored. A `pd.Series` and a `dict` are
+refused: each holds labels in two places. Pass `series.to_numpy()` or
+`series.index`, and `list(mapping)` for a dict's keys.
 
 **A dimension's labels, and every column over the dimension, are of its declared
 `dtype`, `str` unless it declares one.** Another type is refused, and the message
@@ -131,6 +141,11 @@ A reported quotient by zero is absent
 | a dict or a sequence for a parameter over more than one dimension | |
 | a sequence whose length is not the dimension's | |
 | a sequence for a dimension nothing else supplies labels for | names the three ways to supply them |
+| a column or a sequence holding values of more than one type | names the types, and the conversion |
+| values that are neither numbers, strings nor datetimes, such as a pandas `Period` | names the type, and `.dt.to_timestamp()` |
+| a numpy array of more than one dimension | |
+| a `pd.Series` or a `dict` as a dimension's labels | names what to pass instead |
+| a dimension's labels holding a null, `NaN` or `pd.NA` included | names how to drop it |
 | a key naming neither a parameter, a dimension nor a mapping | names the near miss |
 | a key naming an alias | names the dimension whose labels it takes |
 | a declared mapping with no source | names the `subject.mapping` key |

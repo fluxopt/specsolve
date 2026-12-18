@@ -57,6 +57,70 @@ TWO_DIMS = {
     'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
 }
 
+
+def _labelled(dtype: str) -> dict:
+    """A model over one dimension `d` of *dtype*, whose one parameter `p` is over it."""
+    return {
+        'dimensions': {'d': {'dtype': dtype}},
+        'parameters': {'p': {'dims': ['d']}},
+        'variables': {'x': {'dims': ['d'], 'bounds': {'lower': 0}}},
+        'constraints': {'c': {'dims': ['d'], 'expression': 'x >= p'}},
+        'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+    }
+
+
+#: Labels a read would give another meaning, each with the model they are given to and the refusal.
+_MISREAD_LABELS = [
+    pytest.param(
+        'str',
+        lambda pd: pd.DataFrame({'d': pd.Series([1, 'a'], dtype=object)}),
+        'more than one type',
+        id='a-pandas-object-column-of-two-types',
+    ),
+    pytest.param(
+        'int', lambda pd: np.array([1, 'a'], dtype=object), 'more than one type', id='a-numpy-object-array-of-two-types'
+    ),
+    pytest.param('float', lambda pd: np.array([1.0, np.nan]), 'hold a null', id='nan-in-a-numpy-array'),
+    pytest.param('float', lambda pd: pd.DataFrame({'d': [1.0, np.nan]}), 'hold a null', id='nan-in-a-pandas-column'),
+    pytest.param(
+        'int',
+        lambda pd: pd.DataFrame({'d': pd.array([1, None], dtype='Int64')}),
+        'hold a null',
+        id='a-gap-in-a-pandas-nullable-integer',
+    ),
+    pytest.param('int', lambda pd: pd.Index([1, None], dtype='Int64'), 'hold a null', id='a-gap-in-a-pandas-index'),
+    pytest.param(
+        'str',
+        lambda pd: pd.DataFrame({'d': pd.array(['a', None], dtype='string')}),
+        'hold a null',
+        id='a-gap-in-a-pandas-string-column',
+    ),
+    pytest.param(
+        'str', lambda pd: pd.Series(['a', 'b']), 'a pandas Series, which holds labels twice over', id='a-pandas-series'
+    ),
+    pytest.param('str', lambda pd: {'a': 1, 'b': 2}, 'are a dict, whose keys would be the labels', id='a-dict'),
+    pytest.param(
+        'datetime',
+        lambda pd: pd.DataFrame({'d': pd.period_range('2030-01', periods=2, freq='M')}),
+        'holds Period values',
+        id='a-pandas-period',
+    ),
+    pytest.param('int', lambda pd: np.array([[1, 2]]), 'a numpy array of shape', id='a-two-dimensional-array'),
+]
+
+#: Labels in each shape a caller holds them in, read to the same labels as the list of them.
+_LABEL_SHAPES = [
+    pytest.param('int', lambda pd: np.array([3, 1], dtype='int32'), id='a-numpy-int32-array'),
+    pytest.param('str', lambda pd: np.array(['b', 'a']), id='a-numpy-string-array'),
+    pytest.param('str', lambda pd: pl.Series(['b', 'a']), id='an-unnamed-polars-series'),
+    pytest.param('str', lambda pd: pd.Index(['b', 'a']), id='a-pandas-index'),
+    pytest.param(
+        'int', lambda pd: pd.DataFrame({'d': pd.array([3, 1], dtype='Int64')}), id='a-pandas-nullable-integer'
+    ),
+    pytest.param('str', lambda pd: pd.DataFrame({'d': pd.Categorical(['b', 'a'])}), id='a-pandas-categorical'),
+    pytest.param('int', lambda pd: iter([3, 1]), id='an-iterator'),
+]
+
 #: A model whose variables `p` and `P` differ only by case.
 CASE_PAIR = {**LP.spec, 'variables': {**LP.spec['variables'], 'P': LP.spec['variables']['p']}}
 
@@ -371,6 +435,16 @@ class TestContract:
                 assert plain.objective == pytest.approx(expected, rel=1e-9), (
                     'plain Python reaches the answer a table does'
                 )
+
+        @pytest.mark.parametrize(('dtype', 'labels'), _LABEL_SHAPES)
+        def test_labels_read_the_same_in_every_shape_a_caller_holds_them_in(self, dtype, labels):
+            """numpy, pandas and polars sequences are read by one rule, to the labels the plain list gives."""
+            pd = pytest.importorskip('pandas')
+            given = labels(pd)
+            listed = [3, 1] if dtype == 'int' else ['b', 'a']
+            assert sps.tidy(_labelled(dtype), {'d': given, 'p': 1.0})['d'].equals(
+                sps.tidy(_labelled(dtype), {'d': listed, 'p': 1.0})['d']
+            ), 'the same labels, in the order they arrived'
 
         def test_a_parquet_source_is_read_at_the_build_so_a_file_rewritten_afterwards_does_not_reach_the_model(
             self, tmp_path
@@ -787,6 +861,31 @@ class TestRefusals:
             series = pandas.Series([1.0, 2.0], index=pandas.Index(['wind', 'gas'], name='g'))
             with pytest.raises(sps.errors.DataError, match='a sequence runs along one dimension'):
                 sps.build(TWO_DIMS, {'cap': series}).close()
+
+        @pytest.mark.parametrize(('dtype', 'labels', 'match'), _MISREAD_LABELS)
+        def test_labels_a_read_would_give_another_meaning_are_refused_as_they_arrive(self, dtype, labels, match):
+            """Two types in one column, a gap written as NaN or NA, or a shape with labels in two places is refused rather than guessed."""
+            pd = pytest.importorskip('pandas')
+            with pytest.raises(sps.errors.DataError, match=match):
+                sps.build(_labelled(dtype), {'d': labels(pd), 'p': 1.0}).close()
+
+        def test_values_of_two_types_in_a_list_are_refused_by_name(self):
+            """A list read strictly is refused with the types it mixes, where polars raised a TypeError."""
+            with pytest.raises(
+                sps.errors.DataError, match=r"^parameter 'p' holds values of more than one type \(float, int\)"
+            ):
+                sps.build(_labelled('str'), {'d': ['a', 'b'], 'p': [1, 2.5]}).close()
+
+        def test_a_relation_given_as_a_sequence_is_refused_before_any_source_is_read(self):
+            """Only a table carries a mapping's columns, which its kind alone says."""
+            spec = {
+                'dimensions': {'g': {'dtype': 'str'}, 'bus': {'dtype': 'str'}},
+                'mappings': {'g': {'bus': {'dim': 'bus'}}},
+                'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
+                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
+            }
+            with pytest.raises(sps.errors.DataError, match=r"^mapping 'g.bus': cannot adapt list to a table"):
+                sps.build(spec, {'g': ['a'], 'bus': ['n'], 'g.bus': ['n']}).close()
 
     class TestAResultAndItsBridges:
         """A result is tables until it is closed, and pandas and xarray are bridges out of it."""
