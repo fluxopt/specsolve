@@ -879,11 +879,15 @@ class TestEdgeCases:
         def test_an_entry_whose_dims_changed_starts_as_new(self) -> None:
             """Its coordinates are not the earlier ones, so none of its statuses carry, and the rest still do."""
             scalar = named_spec(
-                'scalar', **{'constraints.cap': {'dims': [], 'expression': 'x <= 3'}, 'objective.sense': 'maximize'}
+                'scalar',
+                {'constraints': {'cap': {'dims': [], 'expression': 'x <= 3'}}, 'objective': {'sense': 'maximize'}},
             )
             indexed = named_spec(
                 'over_g',
-                **{'constraints.cap': {'dims': [], 'expression': 'sum(x, over=g) <= 3'}, 'objective.sense': 'maximize'},
+                {
+                    'constraints': {'cap': {'dims': [], 'expression': 'sum(x, over=g) <= 3'}},
+                    'objective': {'sense': 'maximize'},
+                },
             )
             before = sps.solve(scalar, {}, outputs=START_BASIS_ONLY)
             with sps.solve(indexed, {'g': ['a', 'b']}, start=before) as after:

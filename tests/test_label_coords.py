@@ -6,28 +6,31 @@ import re
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import by_coordinate, named_spec, override
+from tests.helpers import by_coordinate, named_spec
 
 #: Steps grouped into periods by a relation nothing reads yet, each step covering its load.
 PERIODS = named_spec(
     'over_t',
-    **{
-        'dimensions.period': {'dtype': 'int', 'ordered': True},
-        'relations.period_of': {'key': 't', 'values': 'period'},
-        'parameters.load': {'dims': ['t']},
-        'constraints.c': {'dims': ['t'], 'expression': 'x >= load'},
+    {
+        'dimensions': {'period': {'dtype': 'int', 'ordered': True}},
+        'relations': {'period_of': {'key': 't', 'values': 'period'}},
+        'parameters': {'load': {'dims': ['t']}},
+        'constraints': {'c': {'dims': ['t'], 'expression': 'x >= load'}},
     },
 )
 
 #: ``PERIODS`` beside a map into months that no constraint groups by.
 UNUSED_TARGET = override(
     PERIODS,
-    **{
-        'dimensions.month': {'dtype': 'str', 'ordered': True},
-        'relations.month_of': {'key': 't', 'values': 'month'},
-    },
+    [
+        {
+            'dimensions': {'month': {'dtype': 'str', 'ordered': True}},
+            'relations': {'month_of': {'key': 't', 'values': 'month'}},
+        }
+    ],
 )
 
 NETWORK = named_spec('label_coords_network')
@@ -37,16 +40,18 @@ GENERATORS = named_spec('label_coords_generators')
 TWO_MAPS = named_spec('label_coords_two_maps')
 
 #: A map from steps into periods, beside a positional cost and a load each step must reach.
-GROUPED_PERIODS = override(PERIODS, **{'parameters.cost': {'dims': ['t']}, 'objective.expression': 'sum(x * cost)'})
+GROUPED_PERIODS = override(
+    PERIODS, [{'parameters': {'cost': {'dims': ['t']}}, 'objective': {'expression': 'sum(x * cost)'}}]
+)
 
 #: An objective that groups ``g`` onto buses, with no entry declared over buses.
 GROUPED_INTO_DRAWS = named_spec(
     'over_g',
-    **{
-        'dimensions.bus': {},
-        'relations.gen_bus': {'key': 'g', 'values': 'bus'},
-        'parameters.cost': {'dims': ['g']},
-        'objective.expression': 'sum(sum(x * cost, over=g, by=gen_bus[bus]), over=bus)',
+    {
+        'dimensions': {'bus': {}},
+        'relations': {'gen_bus': {'key': 'g', 'values': 'bus'}},
+        'parameters': {'cost': {'dims': ['g']}},
+        'objective': {'expression': 'sum(sum(x * cost, over=g, by=gen_bus[bus]), over=bus)'},
     },
 )
 
@@ -120,24 +125,24 @@ class TestContract:
         def test_a_relation_joins_the_flat_namespace(self) -> None:
             """A parameter cannot take the name of a relation."""
             with pytest.raises(sps.errors.SpecsolveError, match="Parameter 'period_of' collides with the relation"):
-                sps.check(override(PERIODS, **{'parameters.period_of': {'dims': ['t']}}))
+                sps.check(override(PERIODS, [{'parameters': {'period_of': {'dims': ['t']}}}]))
 
         def test_a_relation_cannot_take_a_dimensions_name(self) -> None:
             """A relation cannot take the name of a dimension."""
             with pytest.raises(sps.errors.SpecsolveError, match="Relation 'period' collides with the dimension"):
-                sps.check(override(PERIODS, **{'relations.period': {'key': 't', 'values': 'period'}}))
+                sps.check(override(PERIODS, [{'relations': {'period': {'key': 't', 'values': 'period'}}}]))
 
         def test_a_by_typo_is_offered_the_relations_it_could_have_meant(self) -> None:
             """A misspelt by= names the relations on offer rather than only refusing."""
             misspelt = {
-                'dimensions.bus': {'dtype': 'str'},
-                'relations.bus_of': {'key': 't', 'values': 'bus'},
-                'constraints.c': {'dims': ['bus'], 'expression': 'sum(x, over=t, by=bus_ov[bus]) >= load'},
+                'dimensions': {'bus': {'dtype': 'str'}},
+                'relations': {'bus_of': {'key': 't', 'values': 'bus'}},
+                'constraints': {'c': {'dims': ['bus'], 'expression': 'sum(x, over=t, by=bus_ov[bus]) >= load'}},
             }
             with pytest.raises(
                 sps.errors.SpecsolveError, match=re.escape('by=bus_ov[...]) does not name a relation')
             ) as refused:
-                sps.check(override(PERIODS, **misspelt))
+                sps.check(override(PERIODS, [misspelt]))
             assert "'bus_of'" in str(refused.value), f'the refusal offers the relation on offer: {refused.value}'
 
     class TestTheAdviceCheckGivesOnADimension:
@@ -148,7 +153,7 @@ class TestContract:
         def test_check_advises_an_unused_dimension(self) -> None:
             """A dimension nothing spans and no relation targets is advised against."""
             with pytest.warns(sps.errors.SpecsolveWarning, match="'scenario' is never used"):
-                sps.check(override(PERIODS, **{'dimensions.scenario': {'dtype': 'str'}}))
+                sps.check(override(PERIODS, [{'dimensions': {'scenario': {'dtype': 'str'}}}]))
 
         def test_a_dimension_grouped_into_draws_no_advice(self) -> None:
             """by= lands terms on its target, so the target is an axis with nothing declared over it and no warning fires."""
@@ -306,7 +311,13 @@ class TestContract:
         def test_a_where_reads_a_map_that_leaves_a_label_out(self) -> None:
             """A label the map has no row for satisfies no comparison over it, so nothing constrains step 2."""
             spec = override(
-                PERIODS, **{'relations.period_of.missing': 'absent', 'constraints.c.where': 'period_of == 1'}
+                PERIODS,
+                [
+                    {
+                        'relations': {'period_of': {'missing': 'absent'}},
+                        'constraints': {'c': {'where': 'period_of == 1'}},
+                    }
+                ],
             )
             sources = {
                 't': [0, 1, 2],
@@ -347,7 +358,7 @@ class TestContract:
         )
         def test_a_where_reads_a_relation(self, where: str, primal: dict[str, float]) -> None:
             """A where reads a relation as a comparison, a bare name or at(), and a line the map leaves out satisfies none (#553)."""
-            with sps.solve(override(NETWORK, **{'variables.f.where': where}), network_sources()) as result:
+            with sps.solve(override(NETWORK, [{'variables': {'f': {'where': where}}}]), network_sources()) as result:
                 assert by_coordinate(result.primal('f')) == pytest.approx(
                     {(line,): flow for line, flow in primal.items()}, rel=1e-9, abs=1e-9
                 ), 'f is built at the lines the where admits, each at its cap'
@@ -368,7 +379,7 @@ class TestContract:
             """A wrong condition still solves, so the lanes must reach one objective on which rows survive, and the linopy lane has to exclude a null itself, as numpy answers None != 'north' with True (#553)."""
             from tests.differential import differential
 
-            with differential(override(NETWORK, **{'variables.f.where': where}), network_sources()) as run:
+            with differential(override(NETWORK, [{'variables': {'f': {'where': where}}}]), network_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the caps of the lines the where admits'
                 )
@@ -384,27 +395,27 @@ class TestContract:
                 sps.errors.SpecsolveError,
                 match=re.escape("where-relation 'voltage' reads dims ['line'] outside the declared dims"),
             ):
-                sps.check(override(NETWORK, **{'constraints.ceiling': ceiling}))
+                sps.check(override(NETWORK, [{'constraints': {'ceiling': ceiling}}]))
 
         def test_two_relations_over_different_dims_cannot_be_compared(self) -> None:
             """No row carries both relations, so the comparison has nothing to test."""
             compared = {
-                'dimensions.zone': {'dtype': 'str'},
-                'relations.zone_of': {'key': 'bus', 'values': 'zone'},
-                'variables.f.where': 'send != zone_of',
+                'dimensions': {'zone': {'dtype': 'str'}},
+                'relations': {'zone_of': {'key': 'bus', 'values': 'zone'}},
+                'variables': {'f': {'where': 'send != zone_of'}},
             }
             with pytest.raises(sps.errors.SpecsolveError, match='over different dimensions'):
-                sps.check(override(NETWORK, **compared))
+                sps.check(override(NETWORK, [compared]))
 
         def test_a_relation_comparison_is_checked_against_its_dtype(self) -> None:
             """voltage is an int, so a quoted label on the right is refused rather than matching nothing (#460)."""
             with pytest.raises(sps.errors.SpecsolveError, match="has dtype 'int'"):
-                sps.check(override(NETWORK, **{'variables.f.where': "voltage == 'high'"}))
+                sps.check(override(NETWORK, [{'variables': {'f': {'where': "voltage == 'high'"}}}]))
 
         def test_a_relation_compares_against_a_label_the_target_lacks(self) -> None:
             """A label no bus carries matches nothing and does not raise, so no f is built."""
             with sps.build(
-                override(NETWORK, **{'variables.f.where': "send == 'atlantis'"}), network_sources()
+                override(NETWORK, [{'variables': {'f': {'where': "send == 'atlantis'"}}}]), network_sources()
             ) as model:
                 assert model.metrics().columns == 0
 
@@ -412,16 +423,19 @@ class TestContract:
             'patch',
             [
                 pytest.param(
-                    {'relations.area': {'key': 'line', 'values': 'zone'}, 'variables.f.where': 'send != area'},
+                    {
+                        'relations': {'area': {'key': 'line', 'values': 'zone'}},
+                        'variables': {'f': {'where': 'send != area'}},
+                    },
                     id='two-targets-of-the-same-dtype',
                 ),
-                pytest.param({'variables.f.where': 'send != voltage'}, id='two-targets-of-different-dtypes'),
+                pytest.param({'variables': {'f': {'where': 'send != voltage'}}}, id='two-targets-of-different-dtypes'),
             ],
         )
         def test_two_relations_into_different_label_sets_cannot_be_compared(self, patch: dict) -> None:
             """One dimension is necessary but not sufficient, since a bus label is never a zone label."""
             with pytest.raises(sps.errors.SpecsolveError, match='over the same dimension'):
-                sps.check(override(NETWORK, **{'dimensions.zone': {'dtype': 'str'}, **patch}))
+                sps.check(override(NETWORK, [{'dimensions': {'zone': {'dtype': 'str'}}}, patch]))
 
 
 class TestEdgeCases:

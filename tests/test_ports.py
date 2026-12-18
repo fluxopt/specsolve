@@ -16,11 +16,12 @@ from typing import TYPE_CHECKING, Any
 import polars as pl
 import pytest
 import yaml
+from mathspec import to_spec
 
 import specsolve as sps
 from specsolve._sinks import SOLVERS
-from tests.helpers import expanded, port_spec
 from tests.helpers import port_sources as sources
+from tests.helpers import port_spec
 
 if TYPE_CHECKING:
     from mathspec import Spec
@@ -36,7 +37,7 @@ OVER_THE_LICENCE = {'gurobi': {'osemosys_utopia'}, 'xpress': {'osemosys_utopia'}
 def _as_handed_to(solver_name: str, port: dict[str, Any]) -> Spec:
     """*port* with its curves written out, and its sets too for a solver with no set concept."""
     takes_sets = 'sos' in SOLVERS[solver_name].capabilities.supports
-    return expanded(port['spec'], 'piecewise') if takes_sets else expanded(port['spec'])
+    return to_spec(port['spec']).expand('piecewise') if takes_sets else to_spec(port['spec']).expand()
 
 
 #: A rule a port claims, and the wrong row it is claimed against: model file,
@@ -77,7 +78,7 @@ class TestContract:
             """Compiles with no data attached, so a language regression fails separately
             from a semantics one: this breaks when compiling stops accepting the model,
             the test above when it compiles and misses the number."""
-            sps.check(expanded(port['spec']))
+            sps.check(to_spec(port['spec']).expand())
 
         def test_port_reaches_the_reference_duals(self, port: dict[str, Any]) -> None:
             """The shadow prices, against the same outside implementation."""
@@ -85,7 +86,7 @@ class TestContract:
             if not expected:
                 pytest.skip(f'{port["name"]} records no duals (a MILP has none)')
 
-            with sps.solve(expanded(port['spec']), sources(port['name'])) as result:
+            with sps.solve(to_spec(port['spec']).expand(), sources(port['name'])) as result:
                 for constraint, table in expected.items():
                     dims = [c for c in table if c != 'value']
                     got = result.dual(constraint).sort(dims)
@@ -107,9 +108,9 @@ class TestContract:
             )
             spec['constraints'][constraint]['expression'] = misread
 
-            with sps.solve(expanded(port_spec(name)), sources(name)) as result:
+            with sps.solve(to_spec(port_spec(name)).expand(), sources(name)) as result:
                 as_shipped = result.objective
-            with sps.solve(expanded(spec), sources(name)) as result:
+            with sps.solve(to_spec(spec).expand(), sources(name)) as result:
                 misreading = result.objective
 
             assert misreading != pytest.approx(as_shipped, rel=1e-09), (

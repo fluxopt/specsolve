@@ -18,6 +18,7 @@ from unittest import mock
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve._inputs import as_program
@@ -26,7 +27,7 @@ from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
 from specsolve._sweep.axes import axis_from
 from specsolve.types import Metrics, Provenance
-from tests.helpers import EXECUTORS, SWEEP_SHAPES, Inline, answer_of, entered, override
+from tests.helpers import EXECUTORS, SWEEP_SHAPES, Inline, answer_of, entered, named_spec
 from tests.models import (
     DISPATCH_YAML,
     MULTI_STORE,
@@ -107,6 +108,9 @@ def overlapping() -> sweep_module.Sweep:
 
 HOURS = [datetime.datetime(2030, 1, 1, h) for h in range(6)]
 
+#: The window model over hours, a datetime dimension.
+BY_THE_HOUR = named_spec('solve_over_window_by_the_hour')
+
 #: Six coordinates, three windows of two, whatever the coordinates *are*:
 #: `horizon` and `lookahead` count coordinates rather than coordinate values.
 COORDINATE_TYPES = [
@@ -161,8 +165,11 @@ def _in_unit(unit, *, nanoseconds=0):
 def windowed(coordinates):
     """``WINDOW`` with ``snapshot`` declared the dtype its *coordinates* are."""
     first = coordinates[0]
-    dtype = 'datetime' if isinstance(first, datetime.datetime) else 'str' if isinstance(first, str) else 'int'
-    return override(WINDOW, **{'dimensions.snapshot': {'dtype': dtype, 'ordered': True}})
+    if isinstance(first, datetime.datetime):
+        return BY_THE_HOUR
+    if isinstance(first, str):
+        return named_spec('solve_over_window_by_name')
+    return WINDOW
 
 
 def coordinate_sources(coordinates, load=10.0):
@@ -204,8 +211,7 @@ def _window_with(constraint, **parameters):
     """`WINDOW` with one more constraint over `snapshot`, and any parameter it reads."""
     return override(
         WINDOW,
-        **{f'parameters.{name}': entry for name, entry in parameters.items()},
-        **{'constraints.extra': constraint},
+        [{'parameters': parameters, 'constraints': {'extra': constraint}}],
     )
 
 
@@ -227,10 +233,6 @@ class Elsewhere(Inline):
     def submit(self, fn, /, *args, **kwargs):
         with contextlib.chdir(self.directory):
             return super().submit(fn, *args, **kwargs)
-
-
-#: The window model over hours, a datetime dimension.
-BY_THE_HOUR = override(WINDOW, **{'dimensions.snapshot': {'dtype': 'datetime', 'ordered': True}})
 
 
 def _dated_sources(labels: list[datetime.datetime], load_labels: pl.Series) -> dict[str, object]:
@@ -511,7 +513,7 @@ class TestContract:
 
         def test_each_slice_expression_matches_solving_that_slice_alone(self):
             """The fold must not change an expression's value — the oracle is `solve`."""
-            spec = override(SOLVE_OVER_DISPATCH, **{'expressions.spend': 'sum(p * cost, over=generator)'})
+            spec = override(SOLVE_OVER_DISPATCH, [{'expressions': {'spend': 'sum(p * cost, over=generator)'}}])
             runs = sps.solve_over(spec, scenario_sources(), sps.EachLabel('scenario'))
 
             for scenario in runs.keys:
@@ -526,7 +528,9 @@ class TestContract:
 
         def test_an_expression_no_slice_could_evaluate_carries_its_reason(self):
             """`price` reads the duals of a model with an integer variable, so it fails in every slice and only on read."""
-            spec = override(SPENDING, **{'variables.charge.domain': 'integer', 'expressions.price': 'dual(balance)'})
+            spec = override(
+                SPENDING, [{'variables': {'charge': {'domain': 'integer'}}, 'expressions': {'price': 'dual(balance)'}}]
+            )
             runs = sps.solve_over(spec, span_sources(12), sps.EachWindow('snapshot', horizon=6, lookahead=0))
 
             assert runs.primal('p').height > 0, 'the failing expression must not fail the sweep'
@@ -579,7 +583,7 @@ class TestContract:
         def test_the_lookahead_the_model_needs_is_one_number_whatever_the_horizons(self):
             """A shift by -1 reads one label ahead, so a lookahead of zero is refused and one is enough at any horizon."""
             ahead = 'soc == shift(soc, along=snapshot, offset=-1) + charge * 0.9 - discharge'
-            reaching = override(WINDOW, **{'constraints.soc_step.expression': ahead})
+            reaching = override(WINDOW, [{'constraints': {'soc_step': {'expression': ahead}}}])
 
             for horizon in (3, [1, 2, 3, 6]):
                 with pytest.raises(
@@ -1127,7 +1131,7 @@ class TestContract:
 
         def test_a_slice_without_duals_does_not_fail_the_sweep(self):
             """An integer variable leaves duals undefined, which the sweep says on read as a single solve does."""
-            integral = override(SOLVE_OVER_DISPATCH, **{'variables.p.domain': 'integer'})
+            integral = override(SOLVE_OVER_DISPATCH, [{'variables': {'p': {'domain': 'integer'}}}])
             runs = sps.solve_over(integral, scenario_sources(), sps.EachLabel('scenario'))
 
             assert len(runs) == 3, 'every slice is still a row of the record'
@@ -1417,7 +1421,7 @@ class TestEdgeCases:
         @pytest.mark.parametrize('make_executor', EXECUTORS)
         def test_every_executor_carries_expressions_the_same(self, make_executor):
             """A thread pool never encodes, so only the process pools take an expression table through `_encode`."""
-            spec = override(SOLVE_OVER_DISPATCH, **{'expressions.spend': 'sum(p * cost, over=generator)'})
+            spec = override(SOLVE_OVER_DISPATCH, [{'expressions': {'spend': 'sum(p * cost, over=generator)'}}])
             sources = scenario_sources()
             sequential = sps.solve_over(spec, sources, sps.EachLabel('scenario'))
 

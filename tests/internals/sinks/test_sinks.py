@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, get_args
 import numpy as np
 import polars as pl
 import pytest
-from mathspec import program
+from mathspec import override, program
 
 import specsolve as sps
 from specsolve import _sinks as sinks
@@ -24,7 +24,6 @@ from specsolve._sinks.tables import ranges
 from specsolve._sinks.writers import NUMBERED, _term, number
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 from tests.differential import differential
-from tests.helpers import override
 from tests.models import (
     COMMITMENT_YAML,
     DISPATCH_YAML,
@@ -163,8 +162,10 @@ def _native_reduced_costs(solver_name: str, handle: Any) -> list[float]:
 
 # --- sink capabilities and refusal ---
 
-WITH_A_QUADRATIC_ROW = override(SINK_REFUSAL_PLAIN, **{'constraints.ball': {'dims': ['g'], 'expression': 'p * p <= 9'}})
-SQUARED_BESIDE_INTEGRALITY = override(SINK_REFUSAL_INTEGRAL, **{'objective.expression': 'sum(p * p, over=g)'})
+WITH_A_QUADRATIC_ROW = override(
+    SINK_REFUSAL_PLAIN, [{'constraints': {'ball': {'dims': ['g'], 'expression': 'p * p <= 9'}}}]
+)
+SQUARED_BESIDE_INTEGRALITY = override(SINK_REFUSAL_INTEGRAL, [{'objective': {'expression': 'sum(p * p, over=g)'}}])
 
 
 EMPTY = Capabilities(supports=frozenset({}))
@@ -222,7 +223,7 @@ class TestContract:
                 pytest.param(SINK_REFUSAL_PLAIN, set(), id='a-plain-lp'),
                 pytest.param(SINK_REFUSAL_WITH_A_SET, {'highs'}, id='a-set'),
                 pytest.param(
-                    override(SINK_REFUSAL_PLAIN, **{'objective.expression': 'sum(p * p, over=g)'}),
+                    override(SINK_REFUSAL_PLAIN, [{'objective': {'expression': 'sum(p * p, over=g)'}}]),
                     {'xpress', '.mps'},
                     id='a-quadratic-objective',
                 ),
@@ -239,13 +240,16 @@ class TestContract:
             ('spec', 'cost'),
             [
                 pytest.param(
-                    override(SINK_REFUSAL_INTEGRAL, **{'objective.expression': 'sum(p * cost + p * p * cost, over=g)'}),
+                    override(
+                        SINK_REFUSAL_INTEGRAL, [{'objective': {'expression': 'sum(p * cost + p * p * cost, over=g)'}}]
+                    ),
                     [0.0, 0.0],
                     id='a-square-the-data-prices-at-zero-beside-integrality',
                 ),
                 pytest.param(
                     override(
-                        SINK_REFUSAL_PLAIN, **{'constraints.ball': {'dims': ['g'], 'expression': 'p * p * cost <= 9'}}
+                        SINK_REFUSAL_PLAIN,
+                        [{'constraints': {'ball': {'dims': ['g'], 'expression': 'p * p * cost <= 9'}}}],
                     ),
                     [0.0, 0.0],
                     id='a-quadratic-row-whose-squares-are-all-zero',
@@ -253,15 +257,19 @@ class TestContract:
                 pytest.param(
                     override(
                         SINK_REFUSAL_PLAIN,
-                        **{
-                            'variables.n': {
-                                'dims': ['g'],
-                                'domain': 'integer',
-                                'where': 'cost > 100',
-                                'bounds': {'lower': 0},
-                            },
-                            'objective.expression': 'sum(p * cost, over=g) + sum(p * p, over=g)',
-                        },
+                        [
+                            {
+                                'variables': {
+                                    'n': {
+                                        'dims': ['g'],
+                                        'domain': 'integer',
+                                        'where': 'cost > 100',
+                                        'bounds': {'lower': 0},
+                                    }
+                                },
+                                'objective': {'expression': 'sum(p * cost, over=g) + sum(p * p, over=g)'},
+                            }
+                        ],
                     ),
                     [1.0, 3.0],
                     id='an-integer-variable-no-column-is-built-for-beside-a-square',
@@ -269,10 +277,14 @@ class TestContract:
                 pytest.param(
                     override(
                         SINK_REFUSAL_PLAIN,
-                        **{
-                            'variables.s': {'dims': ['g'], 'where': 'cost > 100', 'bounds': {'lower': 0, 'upper': 1}},
-                            'sos': {'pick': {'variable': 's', 'along': 'g', 'type': 1}},
-                        },
+                        [
+                            {
+                                'variables': {
+                                    's': {'dims': ['g'], 'where': 'cost > 100', 'bounds': {'lower': 0, 'upper': 1}}
+                                },
+                                'sos': {'pick': {'variable': 's', 'along': 'g', 'type': 1}},
+                            }
+                        ],
                     ),
                     [1.0, 3.0],
                     id='a-set-on-a-variable-no-column-is-built-for',
@@ -422,7 +434,7 @@ class TestRefusals:
             monkeypatch.setitem(SOLVERS, 'stub', Stub)
             message = sinks.refusal(
                 _sink_refusal_tables(
-                    override(SINK_REFUSAL_INTEGRAL, **{'sos.pick': {'variable': 'p', 'along': 'g', 'type': 1}})
+                    override(SINK_REFUSAL_INTEGRAL, [{'sos': {'pick': {'variable': 'p', 'along': 'g', 'type': 1}}}])
                 ),
                 'stub',
             )

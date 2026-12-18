@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import RTOL, SPECS, by_coordinate, named_spec, override
+from tests.helpers import RTOL, SPECS, by_coordinate, named_spec
 
 CAPPED_BY_REGION = named_spec('cases_capped_by_region')
 CARRIED_IN = named_spec('cases_carried_in')
@@ -14,10 +15,10 @@ CARRIED_IN = named_spec('cases_carried_in')
 #: ``CAPPED_BY_REGION`` with ``hi`` over a second dimension, summed over it inside the flagged region.
 SUMMED = named_spec(
     'cases_capped_by_region',
-    **{
-        'dimensions.g': {'dtype': 'str'},
-        'parameters.hi': {'dims': ['t', 'g'], 'missing': 0},
-        'expressions.cap.cases.flagged.expression': 'sum(hi, over=g)',
+    {
+        'dimensions': {'g': {'dtype': 'str'}},
+        'parameters': {'hi': {'dims': ['t', 'g'], 'missing': 0}},
+        'expressions': {'cap': {'cases': {'flagged': {'expression': 'sum(hi, over=g)'}}}},
     },
 )
 
@@ -28,20 +29,22 @@ OUTAGE_FLOW = named_spec('cases_outage_flow')
 #: A variable that exists where ``has_p`` holds, read both by a late region and outside it.
 READ_INSIDE_AND_OUTSIDE = named_spec(
     'over_t',
-    **{
-        'parameters.has_p': {'dims': ['t'], 'dtype': 'bool', 'missing': False},
-        'variables.x.where': 'has_p',
-        'expressions.e': {'dims': ['t'], 'cases': {'late': {'when': 't >= 2', 'expression': 'x'}}, 'otherwise': 0},
-        'constraints.floor': {'dims': ['t'], 'expression': 'e + x >= 1'},
+    {
+        'parameters': {'has_p': {'dims': ['t'], 'dtype': 'bool', 'missing': False}},
+        'variables': {'x': {'where': 'has_p'}},
+        'expressions': {'e': {'dims': ['t'], 'cases': {'late': {'when': 't >= 2', 'expression': 'x'}}, 'otherwise': 0}},
+        'constraints': {'floor': {'dims': ['t'], 'expression': 'e + x >= 1'}},
     },
 )
 
 #: A region whose ``otherwise`` reads ``b``, which is ``missing: 0``.
 OTHERWISE_MISSING_ZERO = named_spec(
     'over_t',
-    **{
+    {
         'parameters': {'a': {'dims': ['t']}, 'b': {'dims': ['t'], 'missing': 0}},
-        'expressions.e': {'dims': ['t'], 'cases': {'flagged': {'when': 'a > 0', 'expression': 'a'}}, 'otherwise': 'b'},
+        'expressions': {
+            'e': {'dims': ['t'], 'cases': {'flagged': {'when': 'a > 0', 'expression': 'a'}}, 'otherwise': 'b'}
+        },
     },
 )
 
@@ -83,9 +86,9 @@ def _divided_by_rate(missing: float) -> dict:
     """``CAPPED_BY_REGION`` with the flagged region's ``hi`` divided by ``rate``, which reads *missing* where it has no row."""
     return named_spec(
         'cases_capped_by_region',
-        **{
-            'parameters.rate': {'dims': ['t'], 'missing': missing},
-            'expressions.cap.cases.flagged.expression': 'hi / rate',
+        {
+            'parameters': {'rate': {'dims': ['t'], 'missing': missing}},
+            'expressions': {'cap': {'cases': {'flagged': {'expression': 'hi / rate'}}}},
         },
     )
 
@@ -93,12 +96,14 @@ def _divided_by_rate(missing: float) -> dict:
 #: A cap that is ``hi`` where ``flag_all`` holds and 5 elsewhere, ``flag_all`` reading no dimension.
 EVERYWHERE_OR_NOWHERE = named_spec(
     'cases_capped_by_region',
-    **{
-        'parameters.flag_all': {'dims': [], 'dtype': 'bool'},
-        'expressions.cap': {
-            'dims': ['t'],
-            'cases': {'flagged': {'when': 'flag_all', 'expression': 'hi'}},
-            'otherwise': 5,
+    {
+        'parameters': {'flag_all': {'dims': [], 'dtype': 'bool'}},
+        'expressions': {
+            'cap': {
+                'dims': ['t'],
+                'cases': {'flagged': {'when': 'flag_all', 'expression': 'hi'}},
+                'otherwise': 5,
+            }
         },
     },
 )
@@ -181,16 +186,20 @@ class TestContract:
 
             spec = override(
                 CAPPED_BY_REGION,
-                **{
-                    'expressions.cap': {
-                        'dims': ['t'],
-                        'cases': {
-                            'flagged': {'when': 'flag', 'expression': 'hi'},
-                            'unflagged': {'when': 'not flag', 'expression': 'hi * 2'},
-                        },
-                        'otherwise': 0,
+                [
+                    {
+                        'expressions': {
+                            'cap': {
+                                'dims': ['t'],
+                                'cases': {
+                                    'flagged': {'when': 'flag', 'expression': 'hi'},
+                                    'unflagged': {'when': 'not flag', 'expression': 'hi * 2'},
+                                },
+                                'otherwise': 0,
+                            }
+                        }
                     }
-                },
+                ],
             )
             hi = pl.DataFrame({'t': [0, 1, 2, 3], 'value': [40.0, 10.0, 60.0, 20.0]})
             with differential(spec, _capped_sources(hi=hi)) as run:
@@ -266,9 +275,17 @@ class TestEdgeCases:
 
             spec = named_spec(
                 'cases_carried_in',
-                **{
-                    'parameters.everywhere': {'dims': [], 'dtype': 'bool'},
-                    'expressions.carried.cases': {'always': {'when': 'everywhere', 'expression': 1}},
+                {
+                    'parameters': {'everywhere': {'dims': [], 'dtype': 'bool'}},
+                    'expressions': {
+                        'carried': {
+                            'cases': {
+                                'never_off': None,
+                                'boundary': None,
+                                'always': {'when': 'everywhere', 'expression': 1},
+                            }
+                        }
+                    },
                 },
             )
             sources = _carried_sources([False, True], [1.0, 0.0]) | cases_tables({'everywhere': {'value': [True]}})
@@ -402,11 +419,11 @@ class TestEdgeCases:
         def test_a_read_keeps_the_dimension_only_a_region_that_claims_nothing_spans(self, solved):
             """`flat` claims every step, so `otherwise`, the one region over `g`, claims none, and a read still has `g`."""
             solve = {
-                'variables.x': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
+                'variables': {'x': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}}},
                 'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-                'expressions.e.otherwise': 'x',
+                'expressions': {'e': {'otherwise': 'x'}},
             }
-            spec = named_spec('cases_claims_nothing', **(solve if solved else {}))
+            spec = named_spec('cases_claims_nothing', solve if solved else {})
             sources = cases_tables(
                 {
                     'g': ['a', 'b'],

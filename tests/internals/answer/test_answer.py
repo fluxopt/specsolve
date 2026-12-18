@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve._answer import ENTRIES, NO_BASIS, OUTPUT_KINDS, OUTPUTS
@@ -17,7 +18,7 @@ from specsolve._archive_layout import _writer_for
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
 from specsolve.errors import SpecsolveError
-from tests.helpers import override, sweep_shapes
+from tests.helpers import sweep_shapes
 from tests.models import (
     BASIS_ONLY,
     DISPATCH,
@@ -90,7 +91,7 @@ NO_CROSSOVER = {
 
 
 #: ``VERTEX`` with an integer column, so its solve ends on no basis.
-INTEGRAL = {'variables.u.domain': 'integer'}
+INTEGRAL = {'variables': {'u': {'domain': 'integer'}}}
 
 
 # --- outputs ---
@@ -142,7 +143,7 @@ class TestContract:
                 pytest.skip(f'{solver} is not installed here')
             with (
                 sps.solve(
-                    override(VERTEX.spec, **change), {}, solver_name=solver, solver_options=options, outputs=BASIS_ONLY
+                    override(VERTEX.spec, [change]), {}, solver_name=solver, solver_options=options, outputs=BASIS_ONLY
                 ) as answer,
                 pytest.raises(SpecsolveError, match=NO_BASIS[:40]),
             ):
@@ -151,7 +152,7 @@ class TestContract:
         def test_a_model_with_a_quadratic_constraint_ends_on_no_basis(self) -> None:
             """Gurobi solves one by barrier, which has no crossover to a vertex for it to take."""
             pytest.importorskip('gurobipy')
-            spec = override(VERTEX.spec, **{'constraints.disc': {'dims': [], 'expression': 'x*x + y*y <= 9'}})
+            spec = override(VERTEX.spec, [{'constraints': {'disc': {'dims': [], 'expression': 'x*x + y*y <= 9'}}}])
             with (
                 sps.solve(spec, {}, solver_name='gurobi', outputs=BASIS_ONLY) as answer,
                 pytest.raises(SpecsolveError, match=NO_BASIS[:40]),

@@ -8,11 +8,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from mathspec import override
 
 from specsolve.errors import SpecsolveError
 from tests.differential import RTOL, NoFiniteAnswerError, at_a_point, by_coordinate, differential
 from tests.expression_space import rewrites, space, stride
-from tests.helpers import override, relation
+from tests.helpers import relation
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.models import law_data, law_spec
 
@@ -45,15 +46,17 @@ def agreed() -> Iterator[Read]:
 
     spec = override(
         law_spec('x <= 100', dims=['f', 't']),
-        **{
-            'dimensions.s': {'dtype': 'str'},
-            'parameters.lead': {'dims': ['f'], 'dtype': 'int'},
-            'relations': {
-                'season_of': {'key': 't', 'values': 's'},
-                'tariff_of': {'key': 't', 'values': 's', 'missing': 'absent'},
-            },
-            'variables.z': {'dims': [], 'bounds': {'lower': 0, 'upper': 1}},
-        },
+        [
+            {
+                'dimensions': {'s': {'dtype': 'str'}},
+                'parameters': {'lead': {'dims': ['f'], 'dtype': 'int'}},
+                'relations': {
+                    'season_of': {'key': 't', 'values': 's'},
+                    'tariff_of': {'key': 't', 'values': 's', 'missing': 'absent'},
+                },
+                'variables': {'z': {'dims': [], 'bounds': {'lower': 0, 'upper': 1}}},
+            }
+        ],
     )
     snapshots = [0, 1, 2]
     data = law_data() | {

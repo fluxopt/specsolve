@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from mathspec import rename
 
 import specsolve as sps
 from tests.helpers import by_coordinate, in_coordinate_order, named_spec
@@ -12,69 +13,66 @@ from tests.models import BUS_PAIRS, CAPPED_COST
 #: A bound read off a parameter that declares a zero for the coordinate it has no row at.
 DEFAULT_CAP = named_spec(
     'over_t',
-    **{
-        'parameters.cap': {'dims': ['t'], 'missing': 0},
-        'variables.x.bounds.upper': 'cap',
-        'objective.sense': 'maximize',
+    {
+        'parameters': {'cap': {'dims': ['t'], 'missing': 0}},
+        'variables': {'x': {'bounds': {'upper': 'cap'}}},
+        'objective': {'sense': 'maximize'},
     },
 )
 
 #: A parameter with no dimensions, read as a bound and a cost.
 SCALAR = named_spec(
     'over_t',
-    **{
-        'parameters.s': {'dims': []},
-        'variables.x.bounds.upper': 's',
-        'constraints.floor': {'dims': ['t'], 'expression': 'x >= 1'},
-        'objective.expression': 'sum(x * s, over=t)',
+    {
+        'parameters': {'s': {'dims': []}},
+        'variables': {'x': {'bounds': {'upper': 's'}}},
+        'constraints': {'floor': {'dims': ['t'], 'expression': 'x >= 1'}},
+        'objective': {'expression': 'sum(x * s, over=t)'},
     },
 )
 
 #: A model over a dimension called ``n``.
-NAMED_N = named_spec(
-    'over_t',
-    **{
-        'dimensions': {'n': {'dtype': 'int'}},
-        'parameters.cost': {'dims': ['n']},
-        'variables.x.dims': ['n'],
-        'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-    },
+NAMED_N = rename(
+    named_spec(
+        'over_t',
+        {'parameters': {'cost': {'dims': ['t']}}, 'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'}},
+    ),
+    {'t': 'n'},
 )
 
 #: A row whose where names a label no data declares.
 UNDECLARED_LABEL = named_spec(
     'over_g',
-    **{
-        'parameters.cap': {'dims': ['g']},
-        'variables.x.bounds.upper': 'cap',
-        'constraints.k': {'dims': ['g'], 'where': "g == 'zzz'", 'expression': 'x >= cap'},
+    {
+        'parameters': {'cap': {'dims': ['g']}},
+        'variables': {'x': {'bounds': {'upper': 'cap'}}},
+        'constraints': {'k': {'dims': ['g'], 'where': "g == 'zzz'", 'expression': 'x >= cap'}},
     },
 )
 
 #: A constraint named ``x`` beside the variable ``x``, after a variable ``pad`` that takes the first columns, since columns are numbered in name order.
 SHARED_NAME = named_spec(
     'over_t',
-    **{
-        'parameters.cap': {'dims': ['t']},
-        'variables.pad': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 0}},
-        'constraints.x': {'dims': ['t'], 'expression': 'x >= cap'},
+    {
+        'parameters': {'cap': {'dims': ['t']}},
+        'variables': {'pad': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 0}}},
+        'constraints': {'x': {'dims': ['t'], 'expression': 'x >= cap'}},
     },
 )
 
 #: ``x`` under an envelope of ``size``, which equal bounds pin for one entity and leave free for the other.
 PINNED_REGIMES = named_spec(
     'relational_envelope',
-    **{
-        'parameters.size_lb': {'dims': ['f']},
-        'parameters.size_ub': {'dims': ['f']},
-        'variables.size.bounds': {'lower': 'size_lb', 'upper': 'size_ub'},
+    {
+        'parameters': {'size_lb': {'dims': ['f']}, 'size_ub': {'dims': ['f']}},
+        'variables': {'size': {'bounds': {'lower': 'size_lb', 'upper': 'size_ub'}}},
     },
 )
 
 
 def balance(lhs: str) -> dict[str, object]:
     """The patch that adds the row ``bal``: *lhs* ``>= load``, with no dimensions."""
-    return {'constraints.bal': {'dims': [], 'expression': f'{lhs} >= load'}}
+    return {'constraints': {'bal': {'dims': [], 'expression': f'{lhs} >= load'}}}
 
 
 def constant_beside_a_term_sources() -> dict[str, object]:
@@ -236,7 +234,7 @@ class TestContract:
             """Every operator that moves along a dimension drops the constant with the term, and the linopy lane is the reference (#1142)."""
             from tests.differential import differential
 
-            spec = named_spec('relational_constant_beside_a_term', **balance(lhs))
+            spec = named_spec('relational_constant_beside_a_term', balance(lhs))
             with differential(spec, absent_slot_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the load less the constants the operator keeps'
@@ -318,7 +316,7 @@ class TestEdgeCases:
         )
         def test_the_rewrite_the_lane_gap_names_reaches_the_answer(self, lhs: str, objective: float) -> None:
             """Declared over the dimension, the constant has its rows and reaches the linopy lane's answer for the file as written (#1137)."""
-            spec = named_spec('relational_constant_beside_a_term', **balance(lhs))
+            spec = named_spec('relational_constant_beside_a_term', balance(lhs))
             with sps.solve(spec, constant_beside_a_term_sources()) as result:
                 assert result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the load less the constants the operator keeps'
@@ -334,7 +332,7 @@ class TestEdgeCases:
             """Every operator that moves along a dimension drops the constant with the term, and the linopy lane is the reference (#1142)."""
             from tests.differential import differential
 
-            spec = named_spec('relational_constant_beside_a_term', **balance(lhs))
+            spec = named_spec('relational_constant_beside_a_term', balance(lhs))
             with differential(spec, absent_slot_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the load less the constants the operator keeps'

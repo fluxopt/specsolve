@@ -6,38 +6,43 @@ import re
 
 import polars as pl
 import pytest
+from mathspec import override
 
 from tests.differential import both_lanes_refuse, differential
-from tests.helpers import in_coordinate_order, named_spec, override
+from tests.helpers import in_coordinate_order, named_spec
 
 LP_LINES = named_spec('piecewise_lp_lines')
 
 #: A cost curve per generator, bounded below by its segment lines.
 PER_UNIT = named_spec(
     'piecewise_per_generator',
-    **{
-        'piecewise.cost_curve.method': 'lp',
-        'piecewise.cost_curve.links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y', '>=']},
+    {
+        'piecewise': {
+            'cost_curve': {'method': 'lp', 'links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y', '>=']}}
+        }
     },
 )
 
 #: [`PER_UNIT`][] whose curves run as far as their values do.
 RAGGED_BY_VALUES = override(
     PER_UNIT,
-    **{
-        'parameters.bp_x.missing': 'absent',
-        'parameters.bp_y.missing': 'absent',
-        'piecewise.cost_curve.where': 'bp_x',
-    },
+    [
+        {
+            'parameters': {'bp_x': {'missing': 'absent'}, 'bp_y': {'missing': 'absent'}},
+            'piecewise': {'cost_curve': {'where': 'bp_x'}},
+        }
+    ],
 )
 
 #: A cost curve per generator that runs as far as the condition `runs_to` marks.
 RAGGED_BY_MASK = override(
     RAGGED_BY_VALUES,
-    **{
-        'parameters.runs_to': {'dims': ['generator', 'bp'], 'dtype': 'bool', 'missing': False},
-        'piecewise.cost_curve.where': 'runs_to',
-    },
+    [
+        {
+            'parameters': {'runs_to': {'dims': ['generator', 'bp'], 'dtype': 'bool', 'missing': False}},
+            'piecewise': {'cost_curve': {'where': 'runs_to'}},
+        }
+    ],
 )
 
 
@@ -123,8 +128,10 @@ class TestContract:
                 ),
                 pytest.param(
                     {
-                        'piecewise.cost_curve.links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y', '<=']},
-                        'objective.sense': 'maximize',
+                        'piecewise': {
+                            'cost_curve': {'links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y', '<=']}}
+                        },
+                        'objective': {'sense': 'maximize'},
                     },
                     {},
                     'exact only for a concave curve',
@@ -134,7 +141,7 @@ class TestContract:
         )
         def test_the_curvature_the_sign_states_is_required(self, patch, sources, says):
             """Lines through the breakpoints of a curve bent against its sign lie on the wrong side of it, so a cost bounded below by a concave curve, or a yield bounded above by a convex one, is refused rather than cut silently."""
-            both_lanes_refuse(override(LP_LINES, **patch), _three_loads() | sources, says)
+            both_lanes_refuse(override(LP_LINES, [patch]), _three_loads() | sources, says)
 
         def test_breakpoints_that_do_not_increase_are_refused(self):
             """The repeated breakpoint repeats its cost, so it bends neither way and only the check on the run refuses it."""
@@ -145,7 +152,7 @@ class TestContract:
             """Which link is the x of the curve is the sign, not the position in `links:`, so the chords still run against `bp_x`."""
             spec = override(
                 LP_LINES,
-                **{'piecewise.cost_curve.links': {'op_cost': ['op_cost', 'bp_y', '>='], 'p': ['p', 'bp_x']}},
+                [{'piecewise': {'cost_curve': {'links': {'op_cost': ['op_cost', 'bp_y', '>='], 'p': ['p', 'bp_x']}}}}],
             )
             with differential(spec, _three_loads()) as run:
                 assert run.result.objective == pytest.approx(70.0, rel=1e-9, abs=1e-9), 'the curve as written x first'
@@ -233,7 +240,7 @@ class TestRefusals:
     class TestACostBoundedBelowByTheSegmentLines:
         def test_a_curve_that_bends_the_wrong_way_twice_is_named_at_its_first_bend(self):
             """Of two wrong bends, at bp=1 and bp=2, the refusal names bp=1, on every build (#1124, #2296)."""
-            spec = override(LP_LINES, **{'variables.p.bounds.upper': 3000000.0})
+            spec = override(LP_LINES, [{'variables': {'p': {'bounds': {'upper': 3000000.0}}}}])
             sources = {
                 'snapshot': [0, 1, 2],
                 'bp': [0, 1, 2, 3],
@@ -270,10 +277,16 @@ class TestEdgeCases:
             """One weight, forced to 1, puts both links on the only breakpoint there is, the number `lp` refuses to give rather than leave the cost on its bound."""
             spec = override(
                 LP_LINES,
-                **{
-                    'piecewise.cost_curve.method': method,
-                    'piecewise.cost_curve.links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y']},
-                },
+                [
+                    {
+                        'piecewise': {
+                            'cost_curve': {
+                                'method': method,
+                                'links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y']},
+                            }
+                        }
+                    }
+                ],
             )
             with differential(spec, _one_point()) as run:
                 assert run.result.objective == pytest.approx(75.0, rel=1e-9, abs=1e-9), '25 at each of three snapshots'

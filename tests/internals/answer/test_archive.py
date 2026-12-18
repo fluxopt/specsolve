@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
-from mathspec import to_spec
+from mathspec import override, to_spec
 from mathspec.spec import Spec
 
 import specsolve as sps
@@ -20,7 +20,7 @@ from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
 from specsolve._inputs import as_program
 from specsolve._names import InternalColumn
 from specsolve._sources import tidy_sources
-from tests.helpers import PORT_REFERENCES, expanded, named_spec, override, port_sources, port_spec, rolling_archive
+from tests.helpers import PORT_REFERENCES, named_spec, port_sources, port_spec, rolling_archive
 from tests.models import (
     ARCHIVE_CATALOGED,
     ARCHIVE_IN_ANOTHER_LAYOUT,
@@ -58,7 +58,7 @@ def archive_question(archive: sps.types.Result | sps.types.Sweep) -> tuple[Spec,
 INTEGER_SOURCES = {'t': range(2), 'load': [1.5, 2.5]}
 
 #: ``ARCHIVE_CATALOGED`` with an integer dispatch.
-INTEGER_DISPATCH = {'variables.p.domain': 'integer'}
+INTEGER_DISPATCH = {'variables': {'p': {'domain': 'integer'}}}
 
 
 @pytest.fixture
@@ -278,9 +278,9 @@ class TestContract:
         def test_what_attaches_from_the_archive_is_what_attached_from_the_tables(
             self, name: str, tmp_path: Path
         ) -> None:
-            program = expanded(port_spec(name)).program
+            program = to_spec(port_spec(name)).expand().program
             sources = port_sources(name)
-            archive = archive_written(expanded(port_spec(name)), sources, tmp_path / 'model.zip')
+            archive = archive_written(to_spec(port_spec(name)).expand(), sources, tmp_path / 'model.zip')
             spec, unpacked = archive_question(sps.read_archive(archive, tmp_path / 'out'))
 
             assert set(unpacked) == {*program.parameters, *program.dimensions, *program.relations}, (
@@ -293,7 +293,7 @@ class TestContract:
             assert not differing, (
                 f'tables that came back changed: {differing} — the archive carries the labels, values and dtypes'
             )
-            tidied = sps.tidy(expanded(port_spec(name)), sources)
+            tidied = sps.tidy(to_spec(port_spec(name)).expand(), sources)
             unlike = [key for key, table in tidied.items() if not unpacked[key].equals(table)]
             assert not unlike, f'members that are not the table tidy() returns: {unlike}'
 
@@ -610,7 +610,7 @@ class TestContract:
         @pytest.mark.parametrize('sweep', [pytest.param(False, id='solve'), pytest.param(True, id='sweep')])
         def test_every_parquet_file_an_archive_holds_carries_the_run(self, sweep: bool, tmp_path: Path) -> None:
             """Every writer adds the run itself, so ``reasons.parquet`` and an activity, off the catalog, are checked."""
-            integer = override(ARCHIVE_CATALOGED, **INTEGER_DISPATCH)
+            integer = override(ARCHIVE_CATALOGED, [INTEGER_DISPATCH])
             out, sources = tmp_path / 'case', archive_cataloged_sources(50.0)
             if sweep:
                 load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
@@ -651,7 +651,7 @@ class TestContract:
 
         def test_archived_cases_say_whether_they_are_comparable(self, tmp_path) -> None:
             """An archived answer carries the spec it answered, so two cases are like with like only where it matches."""
-            other = override(to_spec(DISPATCH_YAML), **{'variables.p.bounds.upper': 1000.0})
+            other = override(to_spec(DISPATCH_YAML), [{'variables': {'p': {'bounds': {'upper': 1000.0}}}}])
             for name, spec in (('base', DISPATCH_YAML), ('capped', other)):
                 sps.solve(spec, dispatch_table_inputs(), archive=tmp_path / name)
 
@@ -915,7 +915,7 @@ class TestEdgeCases:
 
         def test_an_archive_reads_back_an_undeclared_expression_however_its_rebuild_sums(self, tmp_path):
             """``osemosys_utopia`` sums in no fixed order, so builds differ in the last bit, which a digest once refused."""
-            spec = expanded(port_spec('osemosys_utopia'))
+            spec = to_spec(port_spec('osemosys_utopia')).expand()
             sps.solve(spec, port_sources('osemosys_utopia'), archive=tmp_path / 'run.zip').close()
             variable = next(iter(sps.check(spec).variables))
             assert sps.read_archive(tmp_path / 'run.zip').evaluate(f'sum({variable})').height == 1
@@ -1011,7 +1011,7 @@ class TestEdgeCases:
             """The catalog listed what the spec declares, so an infeasible solve's named tables it has no file for."""
             out, sources = tmp_path / 'case', archive_cataloged_sources(north)
             if sweep:
-                spec = override(ARCHIVE_CATALOGED, **INTEGER_DISPATCH)
+                spec = override(ARCHIVE_CATALOGED, [INTEGER_DISPATCH])
                 load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
                 axis = sps.EachLabel('scenario')
                 sps.solve_over(spec, {**sources, 'load': load}, axis, archive=out, outputs=frozenset({'activity'}))
@@ -1056,7 +1056,8 @@ class TestEdgeCases:
         ) -> None:
             """A parameter passed as a path in another column order is archived as its tidy table, in the spec's order."""
             spec = named_spec(
-                'over_g_t', **{'parameters.p_max': {'dims': ['g', 't']}, 'variables.x.bounds.upper': 'p_max'}
+                'over_g_t',
+                {'parameters': {'p_max': {'dims': ['g', 't']}}, 'variables': {'x': {'bounds': {'upper': 'p_max'}}}},
             )
             path = tmp_path / 'p_max.parquet'
             pl.DataFrame(

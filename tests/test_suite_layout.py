@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
+from mathspec import to_spec
+from mathspec.errors import MathSpecError
 
 if TYPE_CHECKING:
     import pytest
@@ -49,7 +51,7 @@ CATEGORIES = frozenset({'TestContract', 'TestRefusals', 'TestEdgeCases'})
 UNFILED = OF_THE_REPOSITORY | {'test_fuzz.py'}
 #: The modules that write a spec in their own text: the fuzzer draws one from a seed.
 DRAWS_SPECS = frozenset({'fuzz/generate.py'})
-#: The keys that mark a dictionary literal as a spec rather than a table or a patch.
+#: The keys that mark a dictionary literal as one that may be a spec; it is one if it loads as a whole model.
 SPEC_KEYS = (frozenset({'variables', 'objective'}), frozenset({'dimensions', 'variables'}))
 PATCHES = frozenset({'setattr', 'setitem', 'delattr', 'delitem'})
 OF_A_NAMEDTUPLE = frozenset({'_asdict', '_replace', '_fields', '_make'})
@@ -178,8 +180,18 @@ def _spec_text(node: ast.AST) -> dict | None:
         return held if isinstance(held, dict) and isinstance(held.get('variables'), dict) else None
     if isinstance(node, ast.Dict):
         keys = {key.value for key in node.keys if isinstance(key, ast.Constant)}
-        return {} if any(marks <= keys for marks in SPEC_KEYS) else None
+        return _loaded(node) if any(marks <= keys for marks in SPEC_KEYS) else None
     return None
+
+
+def _loaded(node: ast.Dict) -> dict | None:
+    """The dictionary *node* writes if it loads as a whole model, and ``None`` for a patch, which does not."""
+    try:
+        held = ast.literal_eval(node)
+        to_spec(held)
+    except (ValueError, MathSpecError):
+        return None
+    return held
 
 
 def _inline_specs() -> list[str]:
@@ -254,7 +266,7 @@ class TestTheSuiteLayout:
         inline = _inline_specs()
         assert not inline, (
             'a spec is written in a module rather than read from tests/specs/ — move it to a file there, or vary a '
-            'file that is already there with named_spec(name, **patch):\n  ' + '\n  '.join(inline)
+            'file that is already there with named_spec(name, patch):\n  ' + '\n  '.join(inline)
         )
         alike = _spec_files_alike()
         assert not alike, (
@@ -319,8 +331,8 @@ class TestTheSuiteLayout:
             '  x: {dims: []}\n'
             'objective: {sense: minimize, expression: x}\n'
             '""")\n'
-            "AS_A_DICT = {'variables': {'y': {}}, 'objective': {'sense': 'minimize', 'expression': 'y'}}\n"
-            "PATCHED = named_spec('over_t', **{'constraints.c': {'dims': ['t'], 'expression': 'x >= 1'}})\n"
+            "AS_A_DICT = {'variables': {'y': {'dims': []}}, 'objective': {'sense': 'minimize', 'expression': 'y'}}\n"
+            "PATCHED = named_spec('over_t', {'variables': {'x': {'bounds': {'upper': 5}}}, 'objective': {'sense': 'maximize'}})\n"
         )
         assert _inline_specs() == ['tests/test_a.py:3', 'tests/test_a.py:8'], (
             'the YAML text and the dictionary are found, the patch is not'

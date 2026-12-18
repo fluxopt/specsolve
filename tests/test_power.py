@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import in_coordinate_order, named_spec, override
+from tests.helpers import in_coordinate_order, named_spec
 
 #: Twelve units bought from three entries at a cost of 5 each, discounted by growth over the period of each.
 DISCOUNTED = named_spec(
     'over_g',
-    **{
+    {
         'parameters': {'cost': {'dims': ['g']}, 'growth': {'dims': []}, 'period': {'dims': ['g']}},
-        'constraints.meet': {'dims': [], 'expression': 'sum(x) >= 12'},
-        'objective.expression': 'sum(x * cost / growth ** period)',
+        'constraints': {'meet': {'dims': [], 'expression': 'sum(x) >= 12'}},
+        'objective': {'expression': 'sum(x * cost / growth ** period)'},
     },
 )
 
@@ -39,7 +40,10 @@ class TestContract:
             [
                 pytest.param({}, {}, id='a-growth-parameter'),
                 pytest.param(
-                    {'parameters.rate': {'dims': []}, 'objective.expression': 'sum(x * cost / (1 + rate) ** period)'},
+                    {
+                        'parameters': {'rate': {'dims': []}},
+                        'objective': {'expression': 'sum(x * cost / (1 + rate) ** period)'},
+                    },
                     {'rate': pl.DataFrame({'value': [0.1]})},
                     id='a-base-that-adds',
                 ),
@@ -47,7 +51,7 @@ class TestContract:
         )
         def test_the_discount_factor_is_the_one_a_hand_computes(self, patch: dict, sources: dict) -> None:
             """Unit costs discount to 5, 5/1.1 and 5/1.21, a base of (1 + rate) added up before the power rather than read term by term as 1 ** period, so the cheapest twelve units are all ten of c and two of b."""
-            with sps.solve(override(DISCOUNTED, **patch), discounted_sources() | sources) as result:
+            with sps.solve(override(DISCOUNTED, [patch]), discounted_sources() | sources) as result:
                 assert result.objective == pytest.approx(50.41322314049587, rel=1e-9, abs=1e-9), (
                     'ten units at 5/1.21 and two at 5/1.1'
                 )
@@ -61,10 +65,12 @@ class TestContract:
 
             spec = override(
                 DISCOUNTED,
-                **{
-                    'parameters.period': PERIOD_MISSING_ZERO,
-                    'objective.expression': 'sum(x * cost * (1 + period) ** 2)',
-                },
+                [
+                    {
+                        'parameters': {'period': PERIOD_MISSING_ZERO},
+                        'objective': {'expression': 'sum(x * cost * (1 + period) ** 2)'},
+                    }
+                ],
             )
             sources = discounted_sources() | {'period': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 1.0]})}
             with differential(spec, sources) as run:
@@ -88,7 +94,7 @@ class TestContract:
             """A power is one number per coordinate on either lane."""
             from tests.differential import differential
 
-            spec = override(DISCOUNTED, **{'objective.expression': expression})
+            spec = override(DISCOUNTED, [{'objective': {'expression': expression}}])
             with differential(spec, discounted_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the optimum a hand computes'
@@ -109,7 +115,7 @@ class TestEdgeCases:
             from tests.differential import differential
 
             spec = override(
-                DISCOUNTED, **{'parameters.period': PERIOD_MISSING_ZERO, 'objective.expression': expression}
+                DISCOUNTED, [{'parameters': {'period': PERIOD_MISSING_ZERO}, 'objective': {'expression': expression}}]
             )
             sources = discounted_sources() | {'period': pl.DataFrame({'g': ['b', 'c'], 'value': [1.0, 2.0]})}
             with differential(spec, sources) as run:
@@ -119,7 +125,12 @@ class TestEdgeCases:
             """An expression read at the solution takes 0 ** 0 as 1 where period has no row, as the build does (#2309)."""
             spec = override(
                 DISCOUNTED,
-                **{'parameters.period': PERIOD_MISSING_ZERO, 'objective.expression': 'sum(x * cost * period ** 0)'},
+                [
+                    {
+                        'parameters': {'period': PERIOD_MISSING_ZERO},
+                        'objective': {'expression': 'sum(x * cost * period ** 0)'},
+                    }
+                ],
             )
             sources = discounted_sources() | {'period': pl.DataFrame({'g': ['b', 'c'], 'value': [1.0, 2.0]})}
             with sps.solve(spec, sources) as result:
@@ -135,7 +146,7 @@ class TestEdgeCases:
             """A power is one number per coordinate on either lane."""
             from tests.differential import differential
 
-            spec = override(DISCOUNTED, **{'objective.expression': expression})
+            spec = override(DISCOUNTED, [{'objective': {'expression': expression}}])
             with differential(spec, discounted_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the optimum a hand computes'

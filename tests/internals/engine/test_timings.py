@@ -6,6 +6,7 @@ import time
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve import _clock, _encoding, _sources
@@ -13,7 +14,6 @@ from specsolve._answer.records import PHASES
 from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
-from tests.helpers import override
 from tests.models import TIMINGS_BUILD, TIMINGS_DATA, TIMINGS_GROUPED, TIMINGS_GROUPED_DATA, TIMINGS_GROWN, TIMINGS_SPEC
 
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
@@ -43,7 +43,7 @@ class TestContract:
         )
         def test_a_build_logs_each_entry_and_its_stacking_in_build_order(self, objective: bool) -> None:
             """Each entry, then the two stacking steps; nothing for an objective the spec does not declare."""
-            spec = TIMINGS_SPEC if objective else override(TIMINGS_SPEC, objective=None)
+            spec = TIMINGS_SPEC if objective else override(TIMINGS_SPEC, [{'objective': None}])
             with sps.build(spec, TIMINGS_DATA) as model:
                 build = model.timings().filter(phase='build')
             expected = [row for row in TIMINGS_BUILD if objective or row[0] != 'objective']
@@ -142,7 +142,12 @@ class TestContract:
             """Ten seconds added to re-reading `balance`'s coefficients land in its row, not in a `matrix` row of their own."""
             spec = override(
                 TIMINGS_SPEC,
-                **{'parameters.eff': {'dims': ['t']}, 'constraints.balance.expression': 'eff * p + q == load'},
+                [
+                    {
+                        'parameters': {'eff': {'dims': ['t']}},
+                        'constraints': {'balance': {'expression': 'eff * p + q == load'}},
+                    }
+                ],
             )
             eff = pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 0.9, 0.8]})
             with sps.build(spec, TIMINGS_DATA | {'eff': eff}) as model:

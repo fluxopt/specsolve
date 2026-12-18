@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import override, rename, to_spec
 from mathspec import program as mp
-from mathspec import to_spec
 
 import specsolve as sps
 from specsolve import _api as api
@@ -26,9 +26,7 @@ from tests.helpers import (
     PORT_REFERENCES,
     PORTS_DIR,
     build_program,
-    expanded,
     named_spec,
-    override,
     port_sources,
     port_spec,
     recomputed_row_values,
@@ -99,14 +97,13 @@ GROWN = {'e': ['p', 'q'], 'size': pl.DataFrame({'e': ['p', 'q'], 'value': [0.5, 
 #: `y` and three constraints over `(g, e)`, where `e` has no label.
 UNLABELLED = override(
     EMPTY_ENTRIES_TABLED_SPEC,
-    **{'variables.y': {'dims': ['g', 'e'], 'bounds': {'lower': 0}}},
-    constraints={f'unlabelled_{i}': {'dims': ['g', 'e'], 'expression': 'y >= 0'} for i in range(3)},
+    [
+        {'variables': {'y': {'dims': ['g', 'e'], 'bounds': {'lower': 0}}}},
+        {'constraints': {f'unlabelled_{i}': {'dims': ['g', 'e'], 'expression': 'y >= 0'} for i in range(3)}},
+    ],
 )
 #: The patch that leaves :data:`EMPTY_ENTRIES_SPEC` with `live` alone, the one entry that holds a row.
-ONLY_LIVE = {
-    'constraints': {'live': {'dims': ['g'], 'expression': 'x + sum(y, over=e) <= 1'}},
-    'assumptions': {},
-}
+ONLY_LIVE = {'constraints': {'over_nothing': None, 'admits_nothing': None}, 'assumptions': {'sized': None}}
 
 
 def _written(tmp_path: Path, name: str, spec: Spec, sources: dict) -> str:
@@ -153,9 +150,11 @@ def _folded(row: str, objective: str | None = None, **expressions: Any) -> Any:
     """`COEFFICIENT_FOLD_SPEC` with *row* as its one constraint, for `_one_coefficient` switched off."""
     spec = override(
         COEFFICIENT_FOLD_SPEC,
-        constraints={'row': {'dims': ['i', 'j'] if 'y' in row else ['i'], 'expression': row}},
-        **{f'expressions.{name}': expression for name, expression in expressions.items()},
-        **({'objective': {'sense': 'minimize', 'expression': objective}} if objective else {}),
+        [
+            {'constraints': {'row': {'dims': ['i', 'j'] if 'y' in row else ['i'], 'expression': row}}},
+            {'expressions': expressions} if expressions else {},
+            {'objective': {'sense': 'minimize', 'expression': objective}} if objective else {},
+        ],
     )
     return pytest.param(spec, COEFFICIENT_FOLD_SOURCES, queries, '_one_coefficient')
 
@@ -165,8 +164,7 @@ def _zeros(constraints: str | dict, objective: str | None = None) -> Any:
     rows = {'row': {'dims': ['i'], 'expression': constraints}} if isinstance(constraints, str) else constraints
     spec = override(
         ZERO_TERMS_SPEC,
-        constraints=rows,
-        **({'objective': {'sense': 'minimize', 'expression': objective}} if objective else {}),
+        [{'constraints': rows}, {'objective': {'sense': 'minimize', 'expression': objective}} if objective else {}],
     )
     return pytest.param(spec, ZERO_TERMS_SOURCES, assembly, '_without_zeros')
 
@@ -269,7 +267,7 @@ MOVES = {'osemosys_utopia': 'a cost or a constant summed over rows in no fixed o
 
 def _built(spec: Any, given: dict[str, Any]) -> tuple[bytes, ...]:
     """The built model to the last bit, the objective through the dense cost vector, since ``obj`` has no order."""
-    with sps.build(expanded(spec), given) as model:
+    with sps.build(to_spec(spec).expand(), given) as model:
         tables = model._built.tables
         numbers = (
             tables.matrix[InternalColumn.COEFFICIENT],
@@ -332,7 +330,7 @@ BROADCAST_OBJECTIVE_SOURCES = {
 # --- quadratic objective ---
 
 #: `q` only where its weight is above 2, which is one generator of two.
-Q_WHERE_HEAVY = {'variables.q.where': 'weight > 2'}
+Q_WHERE_HEAVY = {'variables': {'q': {'where': 'weight > 2'}}}
 
 
 def quad_of(expression: str, sources=None) -> pl.DataFrame:
@@ -377,11 +375,11 @@ class TestContract:
 
     class TestAnEntryThatHoldsNoRow:
         def test_a_where_that_holds_everywhere_builds_the_model_without_it(self, tmp_path: Path):
-            spec = override(EMPTY_ENTRIES_TABLED_SPEC, **EMPTY_ENTRIES_EVERYWHERE)
+            spec = override(EMPTY_ENTRIES_TABLED_SPEC, [EMPTY_ENTRIES_EVERYWHERE])
             gated = override(
-                spec, constraints={'probe': {'dims': ['g', 't'], 'where': 'active', 'expression': 'x <= 0.5'}}
+                spec, [{'constraints': {'probe': {'dims': ['g', 't'], 'where': 'active', 'expression': 'x <= 0.5'}}}]
             )
-            plain = override(spec, constraints={'probe': {'dims': ['g', 't'], 'expression': 'x <= 0.5'}})
+            plain = override(spec, [{'constraints': {'probe': {'dims': ['g', 't'], 'expression': 'x <= 0.5'}}}])
             sps.write(gated, EMPTY_ENTRIES_EVERYWHERE_SOURCES, tmp_path / 'gated.lp')
             sps.write(plain, EMPTY_ENTRIES_EVERYWHERE_SOURCES, tmp_path / 'plain.lp')
             assert (tmp_path / 'gated.lp').read_text() == (tmp_path / 'plain.lp').read_text(), (
@@ -423,7 +421,7 @@ class TestContract:
         def test_a_condition_that_leaves_no_column_leaves_every_row_on_its_constants(self, tmp_path):
             """``where: False`` leaves ``0 == demand`` at every balance row; the linopy lane holds no row without a column."""
             with sps.build(
-                dispatch_spec_path(tmp_path, **{'variables.p.where': 'False'}), dispatch_spec_inputs()
+                dispatch_spec_path(tmp_path, variables={'p': {'where': 'False'}}), dispatch_spec_inputs()
             ) as model:
                 assert (model.metrics().columns, model.metrics().rows > 0) == (0, True), 'rows with no column at all'
                 assert model.diagnostics().omissions.is_empty(), 'no row was left out'
@@ -435,10 +433,10 @@ class TestContract:
         def test_a_row_with_no_terms_reaches_every_solver(self, solver_name):
             spec = named_spec(
                 'over_g_t',
-                **{
-                    'parameters.load': {'dims': ['t']},
-                    'variables.x.where': 't > 0',
-                    'constraints.balance': {'dims': ['t'], 'expression': 'sum(x, over=g) == load'},
+                {
+                    'parameters': {'load': {'dims': ['t']}},
+                    'variables': {'x': {'where': 't > 0'}},
+                    'constraints': {'balance': {'dims': ['t'], 'expression': 'sum(x, over=g) == load'}},
                 },
             )
             data = {'t': [0, 1, 2], 'g': ['a', 'b'], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [0.0, 4.0, 6.0]})}
@@ -519,7 +517,7 @@ class TestRefusals:
 class TestEdgeCases:
     class TestAnEntryThatHoldsNoRow:
         @pytest.mark.parametrize(('spec', 'sources', 'without'), [
-            pytest.param(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES, override(EMPTY_ENTRIES_SPEC, **ONLY_LIVE),
+            pytest.param(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES, override(EMPTY_ENTRIES_SPEC, [ONLY_LIVE]),
                          id='a-constraint-and-an-assumption-over-nothing'),
             pytest.param(UNLABELLED, EMPTY_ENTRIES_TABLED_SOURCES, EMPTY_ENTRIES_TABLED_SPEC,
                          id='a-variable-and-constraints-sharing-a-dimension-without-a-label'),
@@ -528,7 +526,7 @@ class TestEdgeCases:
             assert _written(tmp_path, 'with', spec, sources) == _written(tmp_path, 'without', without, sources)
 
         def test_a_model_with_entries_that_hold_no_row_is_the_model_without_them(self, tmp_path: Path):
-            without = override(EMPTY_ENTRIES_SPEC, **ONLY_LIVE)
+            without = override(EMPTY_ENTRIES_SPEC, [ONLY_LIVE])
             sps.write(EMPTY_ENTRIES_SPEC, EMPTY_ENTRIES_SOURCES, tmp_path / 'with.lp')
             sps.write(without, EMPTY_ENTRIES_SOURCES, tmp_path / 'without.lp')
             assert (tmp_path / 'with.lp').read_text() == (tmp_path / 'without.lp').read_text(), (
@@ -560,13 +558,15 @@ class TestEdgeCases:
             gated = {'dims': ['g', 't'], 'where': where, 'bounds': {'lower': 0, 'upper': 1}}
             spec = override(
                 EMPTY_ENTRIES_TABLED_SPEC,
-                **EMPTY_ENTRIES_EVERYWHERE,
-                **{
-                    'parameters.unset': {'dims': ['g', 't'], 'missing': 0.0},
-                    'variables.gated': gated,
-                    'constraints.probe': {'dims': ['g', 't'], 'where': where, 'expression': 'x >= 0'},
-                    'objective.expression': 'sum(x) + sum(gated)',
-                },
+                [
+                    EMPTY_ENTRIES_EVERYWHERE,
+                    {
+                        'parameters': {'unset': {'dims': ['g', 't'], 'missing': 0.0}},
+                        'variables': {'gated': gated},
+                        'constraints': {'probe': {'dims': ['g', 't'], 'where': where, 'expression': 'x >= 0'}},
+                        'objective': {'expression': 'sum(x) + sum(gated)'},
+                    },
+                ],
             )
             unset = pl.DataFrame(schema={'g': pl.String, 't': pl.Int64, 'value': pl.Float64})
             with sps.build(spec, EMPTY_ENTRIES_EVERYWHERE_SOURCES | {'unset': unset}) as model:
@@ -632,7 +632,7 @@ class TestEdgeCases:
         ])  # fmt: skip
         def test_a_zero_term_is_not_stacked(self, monkeypatch, expression, terms):
             """The matrix share stacks the terms a row is built from; a zero left out is one fewer."""
-            spec = override(ZERO_TERMS_SPEC, constraints={'row': {'dims': ['i'], 'expression': expression}})
+            spec = override(ZERO_TERMS_SPEC, [{'constraints': {'row': {'dims': ['i'], 'expression': expression}}}])
             stacked = _stacked(monkeypatch, spec, ZERO_TERMS_SOURCES, rows=True)
             assert stacked == [terms], f'{expression} stacked {stacked} terms, not {terms}'
 
@@ -647,7 +647,7 @@ class TestEdgeCases:
         def test_a_variable_times_a_difference_stacks_one_term_per_cell(self, monkeypatch):
             """Distributed, the row stacked one table per parameter and summed the copies at assembly."""
             spec = override(
-                COEFFICIENT_FOLD_SPEC, constraints={'row': {'dims': ['i'], 'expression': 'x * (a - b) <= 10'}}
+                COEFFICIENT_FOLD_SPEC, [{'constraints': {'row': {'dims': ['i'], 'expression': 'x * (a - b) <= 10'}}}]
             )
             stacked = _stacked(monkeypatch, spec, COEFFICIENT_FOLD_SOURCES, rows=False)
             assert stacked == [1], f'x * (a - b) stacked {stacked} tables, not one'
@@ -763,7 +763,7 @@ class TestEdgeCases:
             given = port_sources(port['name'])
             if above_the_limit:
                 monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
-            dimensions = sps.check(expanded(port['spec'])).dimensions
+            dimensions = sps.check(to_spec(port['spec']).expand()).dimensions
             again = {
                 key: table.sample(fraction=1.0, shuffle=True, seed=seed)
                 if seed is not None and isinstance(table, pl.DataFrame) and key not in dimensions
@@ -776,7 +776,7 @@ class TestEdgeCases:
             """The rows that fill a missing value come back from two joins in no fixed order, and the build still holds."""
             rng = np.random.default_rng(0)
             items, periods = 200, 50
-            spec = named_spec('engine_priced_items', **{'parameters.cost.missing': 1})
+            spec = named_spec('engine_priced_items', {'parameters': {'cost': {'missing': 1}}})
             rows = rng.random(items * periods) < 0.5
             cost = pl.DataFrame(
                 {
@@ -810,10 +810,13 @@ class TestEdgeCases:
     class TestBothLanesResolveAConditionAlike:
         @pytest.mark.parametrize(
             'patch',
-            [pytest.param({'variables.p.where': w}, id=w) for w in RESOLUTION_PARITY_ACCEPTED if w != 'False']
+            [pytest.param({'variables': {'p': {'where': w}}}, id=w) for w in RESOLUTION_PARITY_ACCEPTED if w != 'False']
             + [
                 pytest.param(
-                    {'conditions.generates': {'condition': 'p_max > 150'}, 'variables.p.where': 'NOT generates'},
+                    {
+                        'conditions': {'generates': {'condition': 'p_max > 150'}},
+                        'variables': {'p': {'where': 'NOT generates'}},
+                    },
                     id='a-named-condition',
                 )
             ],
@@ -872,10 +875,12 @@ class TestEdgeCases:
             """When the variable carries the grouped dimension, each merged row has its own column and nothing is added."""
             spec = override(
                 BROADCAST_GROUP_SUM,
-                **{
-                    'variables.x.dims': ['snapshot', 'generator'],
-                    'constraints.cap.expression': 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit',
-                },
+                [
+                    {
+                        'variables': {'x': {'dims': ['snapshot', 'generator']}},
+                        'constraints': {'cap': {'expression': 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit'}},
+                    }
+                ],
             )
             with sps.build(spec, BROADCAST_SOURCES) as model:
                 tables = model._built.tables
@@ -895,7 +900,7 @@ class TestEdgeCases:
 
         def test_an_objective_over_the_variables_own_dims_keeps_its_coefficients(self):
             """A projection that merges nothing changes nothing: each column holds one row and keeps its coefficient."""
-            spec = override(BROADCAST_OBJECTIVE, **{'objective.expression': 'sum(y * floor)'})
+            spec = override(BROADCAST_OBJECTIVE, [{'objective': {'expression': 'sum(y * floor)'}}])
             with sps.build(spec, BROADCAST_OBJECTIVE_SOURCES) as model:
                 obj = model._built.tables.obj.sort(InternalColumn.COL)
                 assert obj.height == 3
@@ -939,9 +944,17 @@ class TestEdgeCases:
             """With size 1 absent the members are 0, 2 and 3, and a weight orders them without closing the gap."""
             raw = override(
                 sos_spec(2),
-                variables={
-                    'take': {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}, 'where': 'size != 1'}
-                },
+                [
+                    {
+                        'variables': {
+                            'take': {
+                                'dims': ['site', 'size'],
+                                'bounds': {'lower': 0, 'upper': 'cap'},
+                                'where': 'size != 1',
+                            }
+                        }
+                    }
+                ],
             )
             with sps.build(raw, SOS_DATA) as model:
                 sets = model._built.tables.sos
@@ -953,10 +966,12 @@ class TestEdgeCases:
             """Two builds that differ only in which sets their columns fall into have different structure digests."""
             raw = override(
                 sos_spec(1),
-                **{
-                    'parameters.live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False},
-                    'variables.take.where': 'live',
-                },
+                [
+                    {
+                        'parameters': {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}},
+                        'variables': {'take': {'where': 'live'}},
+                    }
+                ],
             )
             worth = by_site_and_size({('north', 0): 3.0, ('north', 1): 5.0, ('south', 0): 5.0, ('south', 1): 0.0})
             together = {'north': [True, True], 'south': [False, False]}
@@ -982,7 +997,7 @@ class TestEdgeCases:
 
         def test_a_set_that_runs_along_a_leading_dim_still_arrives_grouped(self):
             """A set along the leading dimension interleaves with every other in index order, and still arrives grouped by set."""
-            raw = to_spec(sos_spec(1).to_yaml().replace('site', 'unit'))
+            raw = rename(sos_spec(1), {'site': 'unit'})
             data = {
                 'unit': SOS_SITES,
                 'size': SOS_SIZES,
@@ -1004,13 +1019,15 @@ class TestEdgeCases:
         def test_a_condition_that_drops_nothing_places_the_sets_where_the_arithmetic_does(self, dims: list[str]):
             """A condition that drops nothing sends one model down the counted path and the arithmetic one, to one table."""
             take = {'dims': dims, 'bounds': {'lower': 0, 'upper': 'cap'}}
-            raw = override(sos_spec(2), variables={'take': take})
+            raw = override(sos_spec(2), [{'variables': {'take': take}}])
             masked = override(
                 raw,
-                **{
-                    'parameters.live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False},
-                    'variables.take.where': 'live',
-                },
+                [
+                    {
+                        'parameters': {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}},
+                        'variables': {'take': {'where': 'live'}},
+                    }
+                ],
             )
             live = by_site_and_size(
                 dict.fromkeys(((site, size) for site in SOS_SITES for size in SOS_SIZES), 1.0)
@@ -1025,8 +1042,10 @@ class TestEdgeCases:
             take = {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}, 'where': 'live'}
             raw = override(
                 sos_spec(1),
-                variables={'take': take},
-                **{'parameters.live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}},
+                [
+                    {'variables': {'take': take}},
+                    {'parameters': {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}}},
+                ],
             )
             live = by_site_and_size(
                 {(site, size): float(site == 'south') for site in SOS_SITES for size in SOS_SIZES}

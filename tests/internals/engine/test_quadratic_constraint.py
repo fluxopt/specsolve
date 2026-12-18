@@ -6,10 +6,11 @@ from dataclasses import replace
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve._names import InternalColumn
-from tests.helpers import named_spec, override, recomputed_row_values
+from tests.helpers import named_spec, recomputed_row_values
 from tests.models import QUADRATIC_ROW
 
 gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
@@ -19,7 +20,9 @@ QUADRATIC_CONSTRAINT_RTOL = 1e-6
 
 def _coefficients(expression: str, sources=None) -> pl.DataFrame:
     """The quadratic stream of a model whose row is *expression*."""
-    varied = override(QUADRATIC_ROW.spec, constraints={'coupled': {'dims': ['g'], 'expression': expression}})
+    varied = override(
+        QUADRATIC_ROW.spec, [{'constraints': {'cap': None, 'coupled': {'dims': ['g'], 'expression': expression}}}]
+    )
     with sps.build(varied, dict(sources or QUADRATIC_ROW.sources)) as model:
         return model._built.tables.qmatrix
 
@@ -47,10 +50,14 @@ class TestEdgeCases:
             """Quadratic rows are contiguous at the tail however the file orders them, so every read-back is a slice."""
             first = override(
                 QUADRATIC_ROW.spec,
-                constraints={
-                    'coupled': {'dims': ['g'], 'expression': 'p * q >= floor'},
-                    'cap': {'dims': [], 'expression': 'sum(p, over=g) <= 9'},
-                },
+                [
+                    {
+                        'constraints': {
+                            'coupled': {'dims': ['g'], 'expression': 'p * q >= floor'},
+                            'cap': {'dims': [], 'expression': 'sum(p, over=g) <= 9'},
+                        }
+                    }
+                ],
             )
             with sps.build(first, QUADRATIC_ROW.sources) as model:
                 tables = model._built.tables
@@ -64,10 +71,10 @@ class TestEdgeCases:
             """A row the data leaves with no term is built, and every quadratic coefficient stays on its own row."""
             sparse = named_spec(
                 'over_g',
-                **{
-                    'parameters.k': {'dims': ['g'], 'missing': 0},
-                    'constraints.quad': {'dims': ['g'], 'expression': 'k * x * x <= 10'},
-                    'objective.sense': 'maximize',
+                {
+                    'parameters': {'k': {'dims': ['g'], 'missing': 0}},
+                    'constraints': {'quad': {'dims': ['g'], 'expression': 'k * x * x <= 10'}},
+                    'objective': {'sense': 'maximize'},
                 },
             )
             sources = {'g': ['a', 'b', 'c'], 'k': pl.DataFrame({'g': ['b', 'c'], 'value': [1.0, 4.0]})}

@@ -72,24 +72,25 @@ Python:
 @pytest.mark.parametrize(
     'patch',
     [
-        pytest.param({'variables.X': {'dims': ['t']}}, id='two-variables'),
-        pytest.param({'dimensions.T': {'dtype': 'int'}}, id='two-dimensions'),
+        pytest.param({'variables': {'X': {'dims': ['t']}}}, id='two-variables'),
+        pytest.param({'dimensions': {'T': {'dtype': 'int'}}}, id='two-dimensions'),
     ],
 )
 def test_two_names_in_one_namespace_differing_only_by_case_are_refused(patch: dict) -> None:
     """x beside X is refused, since on a case-insensitive filesystem their files fold into one."""
     with pytest.raises(sps.errors.SpecsolveError, match='differ only by case'):
-        sps.check(named_spec('over_t', **patch))
+        sps.check(named_spec('over_t', patch))
 ```
 
 - **Cases that differ in one input are one test**, a `pytest.param` each,
   its `id` the label `-k` selects, and the docstring says once what they share.
 - **A spec is a file, and a variant is a patch.** A model is always a `Spec`
-  that `to_spec` loaded; a patch is a plain dict of dotted paths.
-  `helpers.named_spec(name, **patch)` loads `tests/specs/<name>.yaml`, and
-  `helpers.override(spec, **patch)` lays a patch over a loaded one, so a case
-  names only the row, bound or parameter it is about and never reads a spec as
-  a dict. A patch that makes the model one `to_spec` refuses raises where it is
+  that `to_spec` loaded; a patch is a nested dict, as `mathspec.override`
+  takes it, where `None` removes an entry or a field.
+  `helpers.named_spec(name, *patches)` loads `tests/specs/<name>.yaml` with
+  the patches laid over it, `mathspec.override(spec, [patch])` lays one over a
+  loaded spec and `mathspec.rename` renames a dimension, so a case names only
+  the row, bound or parameter it is about and never reads a spec as a dict. A patch that makes the model one `to_spec` refuses raises where it is
   laid, so a refusal test patches inside its `raises`. Look for a file
   that already holds the model before writing one: the skeletons `over_t`,
   `over_g`, `over_g_t` and `scalar` hold one bounded `x` for a case to add to,

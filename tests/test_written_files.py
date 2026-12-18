@@ -8,19 +8,12 @@ from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
+from mathspec import override, rename, to_spec
 
 import specsolve as sps
 from specsolve._sinks import WRITERS
 from specsolve.errors import SpecsolveError
-from tests.helpers import (
-    PORT_REFERENCES,
-    expanded,
-    named_spec,
-    override,
-    port_sources,
-    port_spec,
-    solve_written_file,
-)
+from tests.helpers import PORT_REFERENCES, named_spec, port_sources, port_spec, solve_written_file
 from tests.models import (
     DISPATCH_SPEC,
     MPS_TEXT_COMMITMENT,
@@ -43,6 +36,9 @@ if TYPE_CHECKING:
 
 SUFFIXES = ['.lp', '.mps']
 
+#: `x` over the labels `g` of each dtype a test writes.
+OVER_G = {'str': named_spec('over_g'), 'datetime': rename(named_spec('over_t_datetime'), {'t': 'g'})}
+
 MASKED_SPEC = named_spec('written_files_masked')
 
 MASKED_DATA = {
@@ -54,14 +50,14 @@ MASKED_DATA = {
 
 #: Two labels that clean to one name, on a variable and on a constraint alone.
 SHARED = [
-    pytest.param(named_spec('over_g', **{'parameters.lo': {'dims': ['g']}}), "variable 'x'", id='a-variable'),
+    pytest.param(named_spec('over_g', {'parameters': {'lo': {'dims': ['g']}}}), "variable 'x'", id='a-variable'),
     pytest.param(
         named_spec(
             'scalar',
-            **{
-                'dimensions.g': {'dtype': 'str'},
-                'parameters.lo': {'dims': ['g']},
-                'constraints.floor': {'dims': ['g'], 'expression': 'x >= lo'},
+            {
+                'dimensions': {'g': {'dtype': 'str'}},
+                'parameters': {'lo': {'dims': ['g']}},
+                'constraints': {'floor': {'dims': ['g'], 'expression': 'x >= lo'}},
             },
         ),
         "constraint 'floor'",
@@ -113,10 +109,9 @@ def _gurobi_objective(path: Path) -> float:
 #: coefficient, and magnitudes far from one that HiGHS still keeps as written.
 ROUND_TRIP_SPEC = named_spec(
     'objective_feasibility',
-    **{
-        'parameters.eff': {'dims': ['g']},
-        'parameters.cost': {'dims': ['g']},
-        'constraints.meet.expression': 'sum(x * eff, over=g) >= need',
+    {
+        'parameters': {'eff': {'dims': ['g']}, 'cost': {'dims': ['g']}},
+        'constraints': {'meet': {'expression': 'sum(x * eff, over=g) >= need'}},
         'objective': {'sense': 'minimize', 'expression': 'sum(x * cost, over=g)'},
     },
 )
@@ -192,7 +187,7 @@ class TestContract:
         ) -> None:
             """The corpus at its own sizes, where a collision or a keyword would first turn up."""
             path = sps.write(
-                expanded(port['spec']), port_sources(port['name']), tmp_path / f'model{suffix}', names=True
+                to_spec(port['spec']).expand(), port_sources(port['name']), tmp_path / f'model{suffix}', names=True
             )
             assert solve_written_file(path) == pytest.approx(port['objective'], rel=1e-6), (
                 'the named file misses the published optimum to 1e-6'
@@ -240,7 +235,7 @@ class TestContract:
         def test_every_referenced_model_reaches_its_optimum_through_the_file(self, name: str, tmp_path: Path) -> None:
             """The corpus against its published numbers, each formulation written out so a set reaches HiGHS as binaries."""
             path = tmp_path / f'{name}.mps'
-            sps.write(expanded(port_spec(name)), port_sources(name), path)
+            sps.write(to_spec(port_spec(name)).expand(), port_sources(name), path)
             assert solve_written_file(path) == pytest.approx(PORT_REFERENCES[name]['objective'], rel=1e-6), (
                 'the MPS file misses the published optimum to 1e-6'
             )
@@ -357,7 +352,7 @@ class TestContract:
             self, label: object, dtype: str, written: str, tmp_path: Path
         ) -> None:
             """One spelling of the names for both formats, read back from the one whose fields split on a space."""
-            spec = named_spec('over_g', **{'dimensions.g.dtype': dtype})
+            spec = OVER_G[dtype]
             path = sps.write(spec, {'g': [label]}, tmp_path / 'model.mps', names=True)
             assert _highs(path).getLp().col_names_ == [written], f'{label!r} did not come back as {written!r}'
 
@@ -413,10 +408,14 @@ class TestEdgeCases:
             """A quadratic row is built after every linear one, so the names follow the build, not the file."""
             spec = override(
                 MPS_TEXT_QUADRATIC_ROW_SPEC,
-                constraints={
-                    'coupled': {'dims': ['g'], 'expression': 'p * p <= 9'},
-                    'meet': {'dims': [], 'expression': 'sum(p, over=g) + sum(q, over=g) >= need'},
-                },
+                [
+                    {
+                        'constraints': {
+                            'coupled': {'dims': ['g'], 'expression': 'p * p <= 9'},
+                            'meet': {'dims': [], 'expression': 'sum(p, over=g) + sum(q, over=g) >= need'},
+                        }
+                    }
+                ],
             )
             numbered = sps.write(spec, QUADRATIC_COST.sources, tmp_path / 'numbered.lp')
             named = sps.write(spec, QUADRATIC_COST.sources, tmp_path / 'named.lp', names=True)
@@ -512,7 +511,9 @@ class TestEdgeCases:
             """LP opens with a direction even over nothing; MPS minimises unless ``OBJSENSE`` says otherwise."""
             schema, data = scaled_dispatch(n_generators=2, n_snapshots=3)
             schema = (
-                override(schema, objective=None) if sense is None else override(schema, **{'objective.sense': sense})
+                override(schema, [{'objective': None}])
+                if sense is None
+                else override(schema, [{'objective': {'sense': sense}}])
             )
             text = sps.write(schema, data, tmp_path / f'model{suffix}').read_text()
             assert text.startswith(opening), 'the opening keyword is the direction the file asked for'
@@ -521,10 +522,15 @@ class TestEdgeCases:
             """The quadratic rows are one sorted stream, so its key decides every line's place: a term, a pair, a row."""
             schema = override(
                 QUADRATIC_ROW.spec,
-                constraints={
-                    'coupled': {'dims': ['g'], 'expression': 'p * q + q + p >= floor'},
-                    'squares': {'dims': [], 'expression': 'sum(p * p, over=g) <= 40'},
-                },
+                [
+                    {
+                        'constraints': {
+                            'cap': None,
+                            'coupled': {'dims': ['g'], 'expression': 'p * q + q + p >= floor'},
+                            'squares': {'dims': [], 'expression': 'sum(p * p, over=g) <= 40'},
+                        }
+                    }
+                ],
             )
             lp = sps.write(schema, QUADRATIC_ROW.sources, tmp_path / 'model.lp')
             constraints = lp.read_text().split('s.t.\n\n')[1].split('\n\nbounds')[0]
@@ -536,7 +542,7 @@ class TestEdgeCases:
 
         def test_an_objective_constant_is_written_negated_in_mps(self, tmp_path: Path) -> None:
             """MPS carries the constant as the objective row's ``RHS`` entry, sign flipped."""
-            spec = override(DISPATCH_SPEC, **{'objective.expression': 'sum(p * cost) + 12.5'})
+            spec = override(DISPATCH_SPEC, [{'objective': {'expression': 'sum(p * cost) + 12.5'}}])
             with sps.build(spec, MPS_TEXT_DISPATCH_DATA) as model:
                 direct = model.solve().objective
                 model.write(tmp_path / 'model.mps')
@@ -593,7 +599,7 @@ class TestEdgeCases:
             )
 
         def test_a_datetime_label_is_written_in_its_iso_spelling(self, tmp_path: Path) -> None:
-            spec = named_spec('over_g', **{'dimensions.g.dtype': 'datetime'})
+            spec = OVER_G['datetime']
             path = sps.write(spec, {'g': [datetime.datetime(2030, 1, 1, 6)]}, tmp_path / 'model.lp', names=True)
             assert _highs(path).getLp().col_names_ == ['x(2030_01_01_06_00_00.000000)'], (
                 'the dashes, colons and space a reader refuses become underscores'

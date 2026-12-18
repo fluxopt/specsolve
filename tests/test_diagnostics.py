@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import named_spec, override
+from tests.helpers import named_spec
 from tests.models import (
     DIAGNOSTICS_SCALING,
     DIAGNOSTICS_SCALING_SOURCES,
@@ -18,13 +19,14 @@ from tests.models import (
 #: `DIAGNOSTICS_SCALING` with `cap` the outlier bound, and `free` a variable with no finite one.
 SCALING = override(
     DIAGNOSTICS_SCALING,
-    **{
-        'parameters.cap': {'dims': ['unit']},
-        'variables.p.bounds.upper': 'cap',
-        'variables.free': {'dims': ['unit']},
-        'constraints.ordinary.expression': 'p * small + free >= 1',
-        'objective.expression': 'sum(p * cost + free, over=unit)',
-    },
+    [
+        {
+            'parameters': {'cap': {'dims': ['unit']}},
+            'variables': {'p': {'bounds': {'upper': 'cap'}}, 'free': {'dims': ['unit']}},
+            'constraints': {'ordinary': {'expression': 'p * small + free >= 1'}},
+            'objective': {'expression': 'sum(p * cost + free, over=unit)'},
+        }
+    ],
 )
 
 SCALING_SOURCES = DIAGNOSTICS_SCALING_SOURCES | {'cap': pl.DataFrame({'unit': ['a', 'b'], 'value': [50.0, 1e9]})}
@@ -40,10 +42,10 @@ BOUNDS_SOURCES = {
 #: A coefficient short of its dimensions, and a bound that is not.
 SPARSE_SOURCE = named_spec(
     'over_g_t',
-    **{
+    {
         'parameters': {'p_max': {'dims': ['g']}, 'avail': {'dims': ['t', 'g'], 'missing': 0}},
-        'variables.x.bounds.upper': 'p_max',
-        'constraints.capped': {'dims': ['t', 'g'], 'expression': 'x * avail <= 1'},
+        'variables': {'x': {'bounds': {'upper': 'p_max'}}},
+        'constraints': {'capped': {'dims': ['t', 'g'], 'expression': 'x * avail <= 1'}},
     },
 )
 
@@ -62,10 +64,10 @@ def _ran(metrics: sps.types.Metrics) -> set[str]:
 #: ``y`` is absent at ``b``, and the absence travels out of it into the ``both`` row there.
 ABSENCE_DELETES_A_ROW = named_spec(
     'over_g',
-    **{
-        'parameters.extra': {'dims': ['g'], 'missing': 'absent'},
-        'variables.y': {'dims': ['g'], 'where': 'extra', 'bounds': {'lower': 0, 'upper': 0}},
-        'constraints.both': {'dims': ['g'], 'expression': 'x + y >= 5'},
+    {
+        'parameters': {'extra': {'dims': ['g'], 'missing': 'absent'}},
+        'variables': {'y': {'dims': ['g'], 'where': 'extra', 'bounds': {'lower': 0, 'upper': 0}}},
+        'constraints': {'both': {'dims': ['g'], 'expression': 'x + y >= 5'}},
     },
 )
 
@@ -99,10 +101,10 @@ class TestContract:
         def test_a_row_a_presence_removed_is_counted_and_a_row_with_no_term_is_built(self):
             spec = named_spec(
                 'over_g',
-                **{
+                {
                     'parameters': {'on': {'dims': ['g']}, 'k': {'dims': ['g'], 'missing': 0}},
-                    'variables.x.where': 'on > 0',
-                    'constraints.cap': {'dims': ['g'], 'expression': 'k * x <= 5'},
+                    'variables': {'x': {'where': 'on > 0'}},
+                    'constraints': {'cap': {'dims': ['g'], 'expression': 'k * x <= 5'}},
                 },
             )
             data = {
@@ -179,7 +181,7 @@ class TestContract:
             assert held.objective_range == (0.5, 2.0), 'the objective is read off `obj`, never off the matrix'
             assert model.diagnostics().coefficient_range.equals(held.coefficient_range), 'a released model still says'
 
-            feasibility = override(SCALING, objective=None)
+            feasibility = override(SCALING, [{'objective': None}])
             with sps.build(feasibility, SCALING_SOURCES) as model:
                 assert model.diagnostics().objective_range is None, 'no objective is not an empty span'
 
@@ -219,7 +221,7 @@ class TestContract:
 
         def test_a_model_with_no_objective_has_no_objective_range(self):
             """A feasibility model has no costs to be badly scaled, and says so rather than lying with zeros."""
-            feasibility = override(DIAGNOSTICS_SCALING, objective=None)
+            feasibility = override(DIAGNOSTICS_SCALING, [{'objective': None}])
             with sps.build(feasibility, DIAGNOSTICS_SCALING_SOURCES) as model:
                 seen = model.diagnostics()
 
@@ -266,7 +268,7 @@ class TestEdgeCases:
     class TestTheMagnitudeRanges:
         def test_a_constraint_that_reads_no_coefficient_off_the_data_is_in_the_coefficient_range(self):
             """A constraint over one variable alone at every coordinate computes its coefficients, and still reports their range."""
-            spec = named_spec('over_t', **{'constraints.c': {'dims': ['t'], 'expression': 'x <= 10'}})
+            spec = named_spec('over_t', {'constraints': {'c': {'dims': ['t'], 'expression': 'x <= 10'}}})
             with sps.build(spec, {'t': [0, 1]}) as model:
                 spread = model.diagnostics().coefficient_range
 

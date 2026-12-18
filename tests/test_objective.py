@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import SPECS, named_spec, override
+from tests.helpers import SPECS, named_spec
 
 DISJOINT = named_spec('objective_disjoint')
 
@@ -42,7 +43,7 @@ class TestContract:
             """Two readings, both in the language; 32 against 66, and 6400 against 13200, differ only in where the bracket closes."""
             from tests.differential import differential
 
-            spec = override(DISJOINT, **{'objective.expression': expression})
+            spec = override(DISJOINT, [{'objective': {'expression': expression}}])
             with differential(spec, disjoint_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the objective counts each term as often as its sum spans'
@@ -51,7 +52,7 @@ class TestContract:
         def test_an_objective_carrying_dims_is_refused_with_the_wrapper_named(self) -> None:
             """An objective that carries dimensions is a load error that asks for a sum around each term."""
             with pytest.raises(sps.errors.DimensionError, match=r"carries dims \['i', 'j'\].*Wrap each additive term"):
-                sps.check(override(DISJOINT, **{'objective.expression': 'x * a + y * b'}))
+                sps.check(override(DISJOINT, [{'objective': {'expression': 'x * a + y * b'}}]))
 
         @pytest.mark.parametrize(
             ('expression', 'objective'),
@@ -66,7 +67,9 @@ class TestContract:
             """c * (x + y) carrying dimensions is refused, so both readings are written down: bracketed, a unit of x[0] costs 30 here, and distributed by hand, where the sum closes around each term, 10 (#1046)."""
             from tests.differential import differential
 
-            spec = named_spec('objective_disjoint', **{'parameters.c.dims': ['i'], 'objective.expression': expression})
+            spec = named_spec(
+                'objective_disjoint', {'parameters': {'c': {'dims': ['i']}}, 'objective': {'expression': expression}}
+            )
             sources = disjoint_sources() | {'c': pl.DataFrame({'i': [0, 1], 'value': [10.0, 100.0]})}
             with differential(spec, sources, lp=True) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
@@ -104,7 +107,7 @@ class TestEdgeCases:
             """Two readings, both in the language; 32 against 66, and 6400 against 13200, differ only in where the bracket closes."""
             from tests.differential import differential
 
-            spec = override(DISJOINT, **{'objective.expression': expression})
+            spec = override(DISJOINT, [{'objective': {'expression': expression}}])
             with differential(spec, disjoint_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the objective counts each term as often as its sum spans'

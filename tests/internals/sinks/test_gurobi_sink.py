@@ -8,12 +8,12 @@ from typing import Any
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve._names import InternalColumn
 from specsolve._sinks import gurobi as gurobi_sink
 from specsolve._sinks.gurobi import Gurobi
-from tests.helpers import override
 from tests.models import LP, MAX, MIP, QP, QUADRATIC_ROW, SOS_DATA, sos_spec
 
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
@@ -61,8 +61,15 @@ class TestEdgeCases:
             """``setMObjective`` replaces the whole objective, so an update passes the linear cost again too."""
             scaled = override(
                 QP.spec,
-                parameters={'need': {'dims': []}, 'toll': {'dims': ['g']}, 'wear': {'dims': []}},
-                objective={'sense': 'minimize', 'expression': 'sum(p * p * wear + p * q + q * q + q * toll, over=g)'},
+                [
+                    {
+                        'parameters': {'need': {'dims': []}, 'toll': {'dims': ['g']}, 'wear': {'dims': []}},
+                        'objective': {
+                            'sense': 'minimize',
+                            'expression': 'sum(p * p * wear + p * q + q * q + q * toll, over=g)',
+                        },
+                    }
+                ],
             )
             stiff = QP.sources | {'wear': pl.DataFrame({'value': [4.0]})}
             with sps.build(scaled, QP.sources | {'wear': pl.DataFrame({'value': [1.0]})}) as model:
@@ -141,7 +148,7 @@ class TestEdgeCases:
 
         def test_an_infeasible_model_with_a_quadratic_row_has_no_dual_ray(self) -> None:
             """Gurobi refuses ``FarkasDual`` on a model with a quadratic row, asked or not, and the sink says ``None``."""
-            spec = override(QUADRATIC_ROW.spec, **{'constraints.cap.expression': 'sum(p, over=g) >= 25'})
+            spec = override(QUADRATIC_ROW.spec, [{'constraints': {'cap': {'expression': 'sum(p, over=g) >= 25'}}}])
             with sps.build(spec, QUADRATIC_ROW.sources) as model:
                 tables = model._built.tables
                 with Gurobi(tables, solver_options={'InfUnbdInfo': 1}) as sink:

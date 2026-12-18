@@ -12,8 +12,8 @@ from tests.models import COMMITMENT_YAML, commitment_inputs
 #: An integer `x` bounded by two scalar parameters under a fractional cap, patched onto `over_g`.
 ONE_INTEGER = {
     'parameters': {'lo': {'dims': []}, 'hi': {'dims': []}},
-    'variables.x': {'dims': ['g'], 'bounds': {'lower': 'lo', 'upper': 'hi'}, 'domain': 'integer'},
-    'constraints.c': {'dims': ['g'], 'expression': 'x <= 1.5'},
+    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 'lo', 'upper': 'hi'}, 'domain': 'integer'}},
+    'constraints': {'c': {'dims': ['g'], 'expression': 'x <= 1.5'}},
 }
 
 
@@ -58,7 +58,7 @@ class TestEdgeCases:
             self, sense: str, lo: float, hi: float, objective: float
         ) -> None:
             """HiGHS answered a lower bound of -0.5 as optimal with no feasible values, and the linopy lane as -0.5 (#2048)."""
-            spec = named_spec('over_g', **ONE_INTEGER, **{'objective.sense': sense})
+            spec = named_spec('over_g', ONE_INTEGER, {'objective': {'sense': sense}})
             with differential(spec, {'g': ['g3'], 'lo': lo, 'hi': hi}, lp=True) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the bounds of x are the whole numbers inside them'

@@ -8,9 +8,10 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import override, rename
 
 import specsolve as sps
-from tests.helpers import EXAMPLES_DIR, by_coordinate, in_coordinate_order, named_spec, override
+from tests.helpers import EXAMPLES_DIR, by_coordinate, in_coordinate_order, named_spec
 from tests.models import DISPATCH_SPEC
 
 STORAGE_YAML = EXAMPLES_DIR / 'storage.yaml'
@@ -60,35 +61,41 @@ def _dimmed(storage_inputs: dict) -> dict:
 
 RAMP_SPEC = override(
     DISPATCH_SPEC,
-    **{
-        'parameters.ramp_max': {'dims': ['generator']},
-        'constraints.ramp_up': {
-            'dims': ['snapshot', 'generator'],
-            'where': 'snapshot > 0',
-            'expression': 'p - shift(p, along=snapshot, offset=1) <= ramp_max',
-        },
-    },
+    [
+        {
+            'parameters': {'ramp_max': {'dims': ['generator']}},
+            'constraints': {
+                'ramp_up': {
+                    'dims': ['snapshot', 'generator'],
+                    'where': 'snapshot > 0',
+                    'expression': 'p - shift(p, along=snapshot, offset=1) <= ramp_max',
+                }
+            },
+        }
+    ],
 )
 
 ZERO_EDGE = named_spec(
     'shift_narrowed_operand',
-    **{'constraints.link': {'dims': ['t'], 'expression': 'take <= shift(level, along=t, offset=1, edge=0)'}},
+    {'constraints': {'link': {'dims': ['t'], 'expression': 'take <= shift(level, along=t, offset=1, edge=0)'}}},
 )
 
 #: ``take`` capped by ``level`` a per-entity ``steps`` back, ``level`` absent where ``usable`` is not positive.
 BY_PARAMETER = named_spec(
-    'shift_per_entity', **{'parameters.usable': {'dims': ['t']}, 'variables.level.where': 'usable > 0'}
+    'shift_per_entity', {'parameters': {'usable': {'dims': ['t']}}, 'variables': {'level': {'where': 'usable > 0'}}}
 )
 
 #: ``take`` capped by ``level`` one step back within its season, ``level`` absent where ``usable`` is not positive.
 IN_GROUPS = named_spec(
     'shift_narrowed_operand',
-    **{
-        'dimensions.season': {'dtype': 'str'},
-        'relations.season_of': {'key': 't', 'values': 'season'},
-        'constraints.link': {
-            'dims': ['t'],
-            'expression': 'take <= shift(level, along=t, offset=1, edge=0, within=season_of[season])',
+    {
+        'dimensions': {'season': {'dtype': 'str'}},
+        'relations': {'season_of': {'key': 't', 'values': 'season'}},
+        'constraints': {
+            'link': {
+                'dims': ['t'],
+                'expression': 'take <= shift(level, along=t, offset=1, edge=0, within=season_of[season])',
+            }
         },
     },
 )
@@ -96,43 +103,47 @@ IN_GROUPS = named_spec(
 #: ``x`` capped by an efficiency a per-entity lead back, the edge filled with one.
 BY_PARAMETER_CONSTANT = named_spec(
     'over_g_t',
-    **{
+    {
         'parameters': {'lead': {'dims': ['g'], 'dtype': 'int'}, 'eff': {'dims': ['g', 't']}},
-        'constraints.link': {'dims': ['g', 't'], 'expression': 'x * shift(eff, along=t, offset=lead, edge=1) <= 10'},
-        'objective.sense': 'maximize',
+        'constraints': {
+            'link': {'dims': ['g', 't'], 'expression': 'x * shift(eff, along=t, offset=lead, edge=1) <= 10'}
+        },
+        'objective': {'sense': 'maximize'},
     },
 )
 
 #: ``x`` reads ``v`` a lead back that is given per entity and per season.
 PER_ENTITY_AND_PER_GROUP = named_spec(
     'over_g_t',
-    **{
-        'dimensions.season': {'dtype': 'str'},
-        'relations.season_of': {'key': 't', 'values': 'season'},
+    {
+        'dimensions': {'season': {'dtype': 'str'}},
+        'relations': {'season_of': {'key': 't', 'values': 'season'}},
         'parameters': {'lead': {'dims': ['g', 'season'], 'dtype': 'int'}, 'v': {'dims': ['g', 't']}},
-        'constraints.reads': {
-            'dims': ['g', 't'],
-            'expression': 'x == shift(v, along=t, offset=lead, within=season_of[season], edge=0)',
+        'constraints': {
+            'reads': {
+                'dims': ['g', 't'],
+                'expression': 'x == shift(v, along=t, offset=lead, within=season_of[season], edge=0)',
+            }
         },
     },
 )
 
 #: ``take`` capped by ``level`` a number of ``steps`` back that has no row for ``b``.
-ABSENT_OFFSET = named_spec('shift_per_entity', **{'parameters.steps.missing': 'absent'})
+ABSENT_OFFSET = named_spec('shift_per_entity', {'parameters': {'steps': {'missing': 'absent'}}})
 
 #: The patch to ``shift_per_entity`` that gives a per-entity offset saying nothing of the positions it vacates.
-NAMED_OFFSET_WITH_NO_EDGE = {'constraints.link.expression': 'take <= shift(level, along=t, offset=steps)'}
+NAMED_OFFSET_WITH_NO_EDGE = {'constraints': {'link': {'expression': 'take <= shift(level, along=t, offset=steps)'}}}
 
 #: ``x`` under a row over the parameter ``dt`` that a test writes.
-REINDEXED = named_spec('over_t', **{'parameters.dt': {'dims': ['t']}, 'objective.sense': 'maximize'})
+REINDEXED = named_spec('over_t', {'parameters': {'dt': {'dims': ['t']}}, 'objective': {'sense': 'maximize'}})
 
 #: A model that declares a dimension called ``wrap``, under a row a test writes.
 A_DIMENSION_CALLED_WRAP = named_spec(
-    'over_t', **{'dimensions.wrap': {'dtype': 'str'}, 'variables.x.dims': ['t', 'wrap']}
+    'over_t', {'dimensions': {'wrap': {'dtype': 'str'}}, 'variables': {'x': {'dims': ['t', 'wrap']}}}
 )
 
 #: The patch to :data:`REINDEXED` that caps ``x`` by a bare shift of the parameter ``dt``.
-OVER_DATA = {'constraints.c': {'dims': ['t'], 'expression': 'x <= shift(dt, along=t, offset=1)'}}
+OVER_DATA = {'constraints': {'c': {'dims': ['t'], 'expression': 'x <= shift(dt, along=t, offset=1)'}}}
 
 #: The refusal of a bare shift over data, whole.
 BARE_SHIFT_REFUSAL = (
@@ -147,10 +158,10 @@ BARE_SHIFT_REFUSAL = (
 #: ``x`` over two dimensions under a row of nested shifts a test writes.
 NESTED = named_spec(
     'over_g_t',
-    **{
-        'dimensions.g.ordered': True,
-        'parameters.c': {'dims': ['g']},
-        'variables.x.bounds.upper': 5,
+    {
+        'dimensions': {'g': {'ordered': True}},
+        'parameters': {'c': {'dims': ['g']}},
+        'variables': {'x': {'bounds': {'upper': 5}}},
         'objective': {'sense': 'maximize', 'expression': 'sum(x * c)'},
     },
 )
@@ -160,12 +171,16 @@ PER_GROUP_OFFSET_VARIABLE = named_spec('shift_per_group')
 #: ``take`` capped by ``cap`` a lead back given per period.
 PER_GROUP_OFFSET = named_spec(
     'shift_per_group',
-    **{'constraints.link.expression': 'take <= shift(cap, along=t, offset=lead, within=period_of[period], edge=0)'},
+    {
+        'constraints': {
+            'link': {'expression': 'take <= shift(cap, along=t, offset=lead, within=period_of[period], edge=0)'}
+        }
+    },
 )
 
 #: Orders ``x`` that arrive a per-entity lead time later, under a row a test writes.
 PER_ENTITY_OFFSET = named_spec(
-    'over_g_t', parameters={'lead': {'dims': ['g'], 'dtype': 'int'}, 'demand': {'dims': ['g', 't']}}
+    'over_g_t', {'parameters': {'lead': {'dims': ['g'], 'dtype': 'int'}, 'demand': {'dims': ['g', 't']}}}
 )
 
 
@@ -272,7 +287,7 @@ class TestContract:
             """A condition that removes no row decides no row, with a presence table or without one."""
             from tests.differential import differential
 
-            spec = override(IN_GROUPS, **{'relations.season_of.missing': 'absent'})
+            spec = override(IN_GROUPS, [{'relations': {'season_of': {'missing': 'absent'}}}])
             sources = {
                 't': [0, 1, 2, 3],
                 'season_of': pl.DataFrame({'t': [0, 1, 2], 'season': ['s1', 's1', 's2']}),
@@ -303,11 +318,13 @@ class TestContract:
 
             spec = override(
                 IN_GROUPS,
-                **{
-                    'relations.season_of.missing': 'absent',
-                    'parameters': {},
-                    'variables.level': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}},
-                },
+                [
+                    {
+                        'relations': {'season_of': {'missing': 'absent'}},
+                        'parameters': {'usable': None},
+                        'variables': {'level': {'where': None}},
+                    }
+                ],
             )
             sources = {
                 't': [0, 1, 2, 3],
@@ -324,7 +341,7 @@ class TestContract:
 
             spec = override(
                 REINDEXED,
-                **{'constraints.r': {'dims': ['t'], 'expression': 'shift(x, along=t, offset=-1, edge=0) <= dt'}},
+                [{'constraints': {'r': {'dims': ['t'], 'expression': 'shift(x, along=t, offset=-1, edge=0) <= dt'}}}],
             )
             with differential(spec, reindexed_sources(), lp=True) as run:
                 assert run.relational.metrics().rows == 3, 'every row, the last as 0 <= 7'
@@ -333,16 +350,16 @@ class TestContract:
             ('where', 'objective', 'x'),
             [
                 pytest.param({}, 2.0, [0.0, 1.0, 1.0], id='edge-zero-alone-binds-the-vacated-row'),
-                pytest.param({'constraints.c.where': 't > 0'}, 12.0, [10.0, 1.0, 1.0], id='and-a-where-frees-it'),
+                pytest.param(
+                    {'constraints': {'c': {'where': 't > 0'}}}, 12.0, [10.0, 1.0, 1.0], id='and-a-where-frees-it'
+                ),
             ],
         )
         def test_edge_zero_alone_binds_the_vacated_row(self, where: dict, objective: float, x: list[float]) -> None:
             """edge=0 alone solves, and the answer is wrong in the direction that looks like a tight model; a where frees the row."""
             spec = override(
                 REINDEXED,
-                **OVER_DATA,
-                **{'constraints.c.expression': 'x <= shift(dt, along=t, offset=1, edge=0)'},
-                **where,
+                [OVER_DATA, {'constraints': {'c': {'expression': 'x <= shift(dt, along=t, offset=1, edge=0)'}}}, where],
             )
             sources = {'t': [0, 1, 2], 'dt': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 1.0, 1.0]})}
             with sps.solve(spec, sources) as result:
@@ -350,12 +367,13 @@ class TestContract:
                 assert in_coordinate_order(result.primal('x')) == pytest.approx(x, rel=1e-9, abs=1e-9), 'x by t'
 
         @pytest.mark.parametrize(
-            'patch', [pytest.param({}, id='bare'), pytest.param({'constraints.c.where': 't > 0'}, id='under-a-where')]
+            'patch',
+            [pytest.param({}, id='bare'), pytest.param({'constraints': {'c': {'where': 't > 0'}}}, id='under-a-where')],
         )
         def test_the_bare_shift_refusal_names_the_pair_that_omits_the_row(self, patch: dict) -> None:
             """edge=0 alone builds, solves and is wrong, so the refusal names where and the trap, and a where does not lift it."""
             with pytest.raises(sps.errors.LanguageError) as refused:
-                sps.check(override(REINDEXED, **OVER_DATA, **patch))
+                sps.check(override(REINDEXED, [OVER_DATA, patch]))
             assert str(refused.value) == BARE_SHIFT_REFUSAL, 'the refusal is this sentence, to the letter'
 
     class TestAnOffsetThatDiffersPerEntityOrPerGroup:
@@ -403,17 +421,23 @@ class TestContract:
             ('patch', 'rows', 'objective'),
             [
                 pytest.param({}, 3, 30.0, id='fill-bare-operand'),
-                pytest.param({'variables.level.where': 't > 0'}, 2, 40.0, id='fill-narrowed-operand'),
+                pytest.param({'variables': {'level': {'where': 't > 0'}}}, 2, 40.0, id='fill-narrowed-operand'),
                 pytest.param(
-                    {'constraints.link.expression': "take <= shift(level, along=t, offset=steps, edge='wrap')"},
+                    {
+                        'constraints': {
+                            'link': {'expression': "take <= shift(level, along=t, offset=steps, edge='wrap')"}
+                        }
+                    },
                     3,
                     30.0,
                     id='wrap-bare-operand',
                 ),
                 pytest.param(
                     {
-                        'constraints.link.expression': "take <= shift(level, along=t, offset=steps, edge='wrap')",
-                        'variables.level.where': 't > 0',
+                        'constraints': {
+                            'link': {'expression': "take <= shift(level, along=t, offset=steps, edge='wrap')"}
+                        },
+                        'variables': {'level': {'where': 't > 0'}},
                     },
                     2,
                     40.0,
@@ -426,14 +450,14 @@ class TestContract:
             from tests.differential import differential
 
             sources = {'g': ['a', 'b'], 't': [0, 1, 2], 'steps': pl.DataFrame({'g': ['a'], 'value': [1]})}
-            with differential(override(ABSENT_OFFSET, **patch), sources) as run:
+            with differential(override(ABSENT_OFFSET, [patch]), sources) as run:
                 assert run.relational.metrics().rows == rows, 'a row at each t of a whose shift has a value'
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'the sum of take'
 
         def test_a_named_offset_must_say_what_the_vacated_positions_contribute(self) -> None:
             """A per-entity offset vacates a different coordinate per entity, which a presence table keyed by the dimension cannot carry."""
             with pytest.raises(sps.errors.LanguageError, match='vacated positions absent'):
-                sps.check(named_spec('shift_per_entity', **NAMED_OFFSET_WITH_NO_EDGE))
+                sps.check(named_spec('shift_per_entity', NAMED_OFFSET_WITH_NO_EDGE))
 
         def test_a_per_group_offset_translates_each_group_by_its_own_lag(self) -> None:
             """Two periods lead by one and by two, which no single offset reproduces (#1161)."""
@@ -474,7 +498,7 @@ class TestContract:
                     }
                 ),
             }
-            with differential(override(PER_ENTITY_OFFSET, **{'constraints.arrive': arrive}), sources) as run:
+            with differential(override(PER_ENTITY_OFFSET, [{'constraints': {'arrive': arrive}}]), sources) as run:
                 assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), 'five ordered by each unit'
                 assert by_coordinate(run.result.primal('x')) == pytest.approx(
                     {
@@ -508,14 +532,14 @@ class TestContract:
             from tests.differential import differential
 
             row = {'dims': ['t'], 'expression': f'x <= shift(dt, along=t, offset=1, edge={edge})'}
-            with differential(override(REINDEXED, **{'constraints.r': row}), reindexed_sources(), lp=True) as run:
+            with differential(override(REINDEXED, [{'constraints': {'r': row}}]), reindexed_sources(), lp=True) as run:
                 assert in_coordinate_order(run.result.primal('x')) == pytest.approx(x, rel=1e-9, abs=1e-9), 'x by t'
 
         def test_a_bare_shift_over_data_is_refused_rather_than_filled(self) -> None:
             """A parameter has no absence to propagate, so the coordinate with no value is refused at load (#289)."""
-            bare = {'constraints.r': {'dims': ['t'], 'expression': 'x <= shift(dt, along=t, offset=1)'}}
+            bare = {'constraints': {'r': {'dims': ['t'], 'expression': 'x <= shift(dt, along=t, offset=1)'}}}
             with pytest.raises(sps.errors.LanguageError) as refused:
-                sps.check(override(REINDEXED, **bare))
+                sps.check(override(REINDEXED, [bare]))
             for words in ('edge=0', "edge='wrap'"):
                 assert words in str(refused.value), f'the refusal names {words}: {refused.value}'
 
@@ -525,7 +549,7 @@ class TestContract:
 
             row = {'dims': ['t'], 'expression': 'x * shift(dt, along=t, offset=1, edge=1) <= 10'}
             sources = {'t': [0, 1, 2], 'dt': pl.DataFrame({'t': [0, 1, 2], 'value': [2.0, 4.0, 5.0]})}
-            with differential(override(REINDEXED, **{'constraints.c': row}), sources, lp=True) as run:
+            with differential(override(REINDEXED, [{'constraints': {'c': row}}]), sources, lp=True) as run:
                 assert in_coordinate_order(run.result.primal('x')) == pytest.approx(
                     [10.0, 5.0, 2.5], rel=1e-9, abs=1e-9
                 ), 'x by t'
@@ -535,11 +559,17 @@ class TestContract:
             from tests.differential import differential
 
             spec = override(
-                REINDEXED,
-                **{
-                    'dimensions.t': {'dtype': 'str', 'ordered': True},
-                    'constraints.r': {'dims': ['t'], 'expression': "x <= shift(dt, along=t, offset=1, edge='wrap')"},
-                },
+                rename(named_spec('over_g'), {'g': 't'}),
+                [
+                    {
+                        'dimensions': {'t': {'ordered': True}},
+                        'parameters': {'dt': {'dims': ['t']}},
+                        'constraints': {
+                            'r': {'dims': ['t'], 'expression': "x <= shift(dt, along=t, offset=1, edge='wrap')"}
+                        },
+                        'objective': {'sense': 'maximize'},
+                    }
+                ],
             )
             sources = {
                 't': ['t8', 't9', 't10'],
@@ -562,20 +592,20 @@ class TestContract:
         def test_an_edge_policy_is_quoted_or_a_number(self, edge: str) -> None:
             """A bare word in a kwarg value is a name to resolve, so the closed keyword is quoted and a number is bare."""
             row = {'dims': ['t', 'wrap'], 'expression': f'x - shift(x, along=t, offset=1, edge={edge}) <= 1'}
-            sps.check(override(A_DIMENSION_CALLED_WRAP, **{'constraints.r': row}))
+            sps.check(override(A_DIMENSION_CALLED_WRAP, [{'constraints': {'r': row}}]))
 
         def test_a_bare_wrap_names_a_dimension_and_is_refused(self) -> None:
             """The model declares a dimension called wrap, so one token cannot mean two things."""
             row = {'dims': ['t', 'wrap'], 'expression': 'x - shift(x, along=t, offset=1, edge=wrap) <= 1'}
             with pytest.raises(ValueError, match='has no quotes') as refused:
-                sps.check(override(A_DIMENSION_CALLED_WRAP, **{'constraints.r': row}))
+                sps.check(override(A_DIMENSION_CALLED_WRAP, [{'constraints': {'r': row}}]))
             assert "edge='wrap'" in str(refused.value), f'the refusal names the quoted spelling: {refused.value}'
 
         def test_a_quoted_keyword_outside_a_kwarg_does_not_parse(self) -> None:
             """Quotes are for closed keywords in kwarg values, not for arithmetic."""
             row = {'dims': ['t', 'wrap'], 'expression': "x - 'wrap' <= 1"}
             with pytest.raises(ValueError, match='Cannot parse the expression'):
-                sps.check(override(A_DIMENSION_CALLED_WRAP, **{'constraints.r': row}))
+                sps.check(override(A_DIMENSION_CALLED_WRAP, [{'constraints': {'r': row}}]))
 
 
 class TestEdgeCases:
@@ -626,7 +656,7 @@ class TestEdgeCases:
             from tests.differential import differential
 
             spec = override(
-                REINDEXED, **{'constraints.r': {'dims': ['t'], 'expression': 'shift(x, along=t, offset=-1) <= dt'}}
+                REINDEXED, [{'constraints': {'r': {'dims': ['t'], 'expression': 'shift(x, along=t, offset=-1) <= dt'}}}]
             )
             with differential(spec, reindexed_sources(), lp=True) as run:
                 assert run.relational.metrics().rows == 2, 'no row at the last t'
@@ -648,7 +678,7 @@ class TestEdgeCases:
             sources = {'t': [1, 2, 3], 'k': 1, 'p': [1.0, 2.0, 4.0]}
             spec = named_spec(
                 'over_t',
-                **{'parameters': {'k': {'dims': [], 'dtype': 'int'}, 'p': {'dims': ['t']}}, 'constraints.c': row},
+                {'parameters': {'k': {'dims': [], 'dtype': 'int'}, 'p': {'dims': ['t']}}, 'constraints': {'c': row}},
             )
             with differential(spec, sources) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
@@ -697,5 +727,5 @@ class TestEdgeCases:
 
             row = {'dims': ['g', 't'], 'expression': f'x <= 0.5 * {shifted} + 1'}
             sources = {'t': [0, 1, 2, 3, 4], 'g': ['a', 'b'], 'c': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 2.0]})}
-            with differential(override(NESTED, **{'constraints.k': row}), sources) as run:
+            with differential(override(NESTED, [{'constraints': {'k': row}}]), sources) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'the weighted sum of x'

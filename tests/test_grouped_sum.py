@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
-from mathspec import to_spec
+from mathspec import override, to_spec
 from mathspec.program import (
     Add,
     ExpressionReference,
@@ -25,7 +25,7 @@ from mathspec.program import (
 import specsolve as sps
 from specsolve.errors import DataError
 from tests.differential import RTOL, differential
-from tests.helpers import EXAMPLES_DIR, named_spec, override
+from tests.helpers import EXAMPLES_DIR, named_spec
 from tests.models import BROADCAST_OBJECTIVE, TIMINGS_GROUPED, transport_data
 from tests.oracle import pd, transport_linopy_objective
 
@@ -98,22 +98,22 @@ def monthly():
 #: `tap` has no labels, so the angle each `g` reads is a sum over nothing that still keeps the `g` it is read at.
 SUM_OVER_NOTHING = named_spec(
     'over_g',
-    **{
-        'dimensions.tap': {'dtype': 'str'},
-        'parameters.angle': {'dims': ['g', 'tap']},
-        'constraints.floor': {'dims': ['g'], 'expression': 'x >= sum(angle, over=tap) + 1'},
+    {
+        'dimensions': {'tap': {'dtype': 'str'}},
+        'parameters': {'angle': {'dims': ['g', 'tap']}},
+        'constraints': {'floor': {'dims': ['g'], 'expression': 'x >= sum(angle, over=tap) + 1'}},
     },
 )
 
 #: Generators grouped onto a bus each, through a relation that may leave a generator out.
-GROUPED_ITEMS = override(TIMINGS_GROUPED, **{'relations.gen_bus.missing': 'absent'})
+GROUPED_ITEMS = override(TIMINGS_GROUPED, [{'relations': {'gen_bus': {'missing': 'absent'}}}])
 
 BUDGET = named_spec(
     'over_g_t',
-    **{
+    {
         'parameters': {'p_max': {'dims': ['g']}, 'cost': {'dims': ['g']}, 'cap': {'dims': []}},
-        'variables.x.bounds.upper': 'p_max',
-        'objective.sense': 'maximize',
+        'variables': {'x': {'bounds': {'upper': 'p_max'}}},
+        'objective': {'sense': 'maximize'},
     },
 )
 
@@ -132,7 +132,7 @@ BARE_AND_NESTED = {
 
 
 def _budget_spec(budget: str) -> dict:
-    return override(BUDGET, **{'constraints.budget': {'dims': [], 'expression': f'{budget} <= cap'}})
+    return override(BUDGET, [{'constraints': {'budget': {'dims': [], 'expression': f'{budget} <= cap'}}}])
 
 
 def _budget_sources(p_max: list[float]) -> dict[str, pl.DataFrame]:
@@ -299,7 +299,7 @@ class TestContract:
 
         def test_a_bare_sum_skips_the_coordinates_its_operand_does_not_reach(self):
             """A reduction skips absent coordinates, so with gas absent the budget row is wind's two terms and does not bind."""
-            spec = override(_budget_spec('sum(x * cost)'), **{'variables.x.where': 'p_max > 0'})
+            spec = override(_budget_spec('sum(x * cost)'), [{'variables': {'x': {'where': 'p_max > 0'}}}])
             with differential(spec, _budget_sources([20.0, 0.0])) as run:
                 assert run.result.objective == pytest.approx(40.0, rel=1e-9, abs=1e-9), (
                     'wind at its 20 in both snapshots, under the budget of 60'

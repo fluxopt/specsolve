@@ -14,7 +14,7 @@ from tests.helpers import EXAMPLES_DIR, named_spec
 
 #: A cost that sums a variable with no bound and no constraint, so no data bounds the minimum.
 FREE_SLACK = named_spec(
-    'over_t', **{'variables.slack': {'dims': ['t']}, 'objective.expression': 'sum(x + slack, over=t)'}
+    'over_t', {'variables': {'slack': {'dims': ['t']}}, 'objective': {'expression': 'sum(x + slack, over=t)'}}
 )
 
 

@@ -13,12 +13,12 @@ from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
-from mathspec import to_spec
+from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve.errors import DataError
-from tests.helpers import named_spec, override
+from tests.helpers import named_spec
 from tests.models import (
     CAPPED_COST,
     DATA_PARITY_MAP,
@@ -206,8 +206,18 @@ EVEN = _instants('ns')
 UTC = _instants('us', 'UTC')
 
 
+#: The file of the capped model for each dtype its dimension `d` declares, ``None`` leaving it at its default.
+CAPPED = {
+    None: 'data_parity_capped',
+    'str': 'data_parity_capped',
+    'int': 'data_parity_capped_int',
+    'float': 'data_parity_capped_float',
+    'datetime': 'data_parity_capped_datetime',
+}
+
+
 def _spec(dtype: str | None, **patch: Any) -> Spec:
-    return named_spec('data_parity_capped', **({} if dtype is None else {'dimensions.d.dtype': dtype}), **patch)
+    return named_spec(CAPPED[dtype], patch)
 
 
 def _sources(labels: pl.Series) -> dict[str, object]:
@@ -222,39 +232,39 @@ PORTS = to_spec(PORTS_YAML)
 
 
 #: A scalar rate on each of a dimension's variables.
-RATED = named_spec('over_g', **{'parameters.rate': {'dims': []}, 'objective.expression': 'sum(x * rate)'})
+RATED = named_spec('over_g', {'parameters': {'rate': {'dims': []}}, 'objective': {'expression': 'sum(x * rate)'}})
 
 #: A demand met by a variable an integer lead shifts along `t`.
 LED = named_spec(
     'over_g_t',
-    **{
+    {
         'parameters': {'lead': {'dims': ['g'], 'dtype': 'int'}, 'demand': {'dims': ['g', 't']}},
-        'constraints.c': {'dims': ['g', 't'], 'expression': 'shift(x, along=t, offset=lead, edge=0) >= demand'},
+        'constraints': {'c': {'dims': ['g', 't'], 'expression': 'shift(x, along=t, offset=lead, edge=0) >= demand'}},
     },
 )
 
 #: A cost declared float on each variable of a dimension.
 FLOAT_COST = named_spec(
-    'over_g', **{'parameters.cost': {'dims': ['g'], 'dtype': 'float'}, 'objective.expression': 'sum(x * cost)'}
+    'over_g', {'parameters': {'cost': {'dims': ['g'], 'dtype': 'float'}}, 'objective': {'expression': 'sum(x * cost)'}}
 )
 
 #: A variable that stands where a boolean flag reads true, false where it has no row.
 FLAG = named_spec(
     'over_g',
-    **{
-        'parameters.active': {'dims': ['g'], 'dtype': 'bool', 'missing': False},
-        'variables.x.where': 'active',
-        'objective.sense': 'maximize',
+    {
+        'parameters': {'active': {'dims': ['g'], 'dtype': 'bool', 'missing': False}},
+        'variables': {'x': {'where': 'active'}},
+        'objective': {'sense': 'maximize'},
     },
 )
 
 #: A variable that stands where a string parameter has a row.
 FUELLED = named_spec(
     'over_g',
-    **{
-        'parameters.fuel': {'dims': ['g'], 'dtype': 'str', 'missing': 'absent'},
-        'variables.x.where': 'fuel',
-        'objective.sense': 'maximize',
+    {
+        'parameters': {'fuel': {'dims': ['g'], 'dtype': 'str', 'missing': 'absent'}},
+        'variables': {'x': {'where': 'fuel'}},
+        'objective': {'sense': 'maximize'},
     },
 )
 
@@ -397,15 +407,15 @@ class TestContract:
 
             spec = named_spec(
                 'over_g',
-                **{
-                    'parameters.omega': {'dims': [], 'missing': 0},
-                    'variables.z': {'dims': [], 'where': 'omega', 'bounds': {'lower': 0, 'upper': 5}},
-                    'constraints.c': {'dims': [], 'expression': 'sum(x, over=g) <= 4'},
-                    'objective.sense': 'maximize',
+                {
+                    'parameters': {'omega': {'dims': [], 'missing': 0}},
+                    'variables': {'z': {'dims': [], 'where': 'omega', 'bounds': {'lower': 0, 'upper': 5}}},
+                    'constraints': {'c': {'dims': [], 'expression': 'sum(x, over=g) <= 4'}},
+                    'objective': {'sense': 'maximize'},
                 },
             )
             sources = {'g': ['a', 'b'], 'omega': pl.DataFrame({'value': []}, schema={'value': pl.Float64})}
-            refused = override(spec, **{'parameters.omega': {'dims': []}})
+            refused = override(spec, [{'parameters': {'omega': {'missing': None}}}])
             both_lanes_refuse(refused, sources, match="parameter 'omega' is declared with no dimensions")
             with differential(spec, sources) as run:
                 assert run.oracle == pytest.approx(4.0), 'the x sum to their cap of 4'
@@ -443,7 +453,7 @@ class TestContract:
                 ),
                 pytest.param(
                     named_spec(
-                        'over_g', **{'dimensions.b': {'dtype': 'str'}, 'parameters.p_max': {'dims': ['g', 'b']}}
+                        'over_g', {'dimensions': {'b': {'dtype': 'str'}}, 'parameters': {'p_max': {'dims': ['g', 'b']}}}
                     ),
                     lambda pd: {'p_max': pd.Series([5.0, 5.0], index=pd.Index(['w', 's']))},
                     'runs along one dimension',
@@ -508,7 +518,7 @@ class TestContract:
             """Labels in nanoseconds, pandas' default, crashed the bound attach: the labels it met were microseconds."""
             from tests.differential import differential
 
-            spec = named_spec('data_parity_capped', **{'dimensions.d': {'dtype': 'datetime', 'ordered': True}})
+            spec = named_spec('data_parity_capped_datetime', {'dimensions': {'d': {'ordered': True}}})
             sources = {
                 'd': pl.DataFrame({'d': _instants(labels, zone)}),
                 'cap': pl.DataFrame({'d': _instants(column, zone), 'value': [3.0, 4.0]}),
@@ -885,7 +895,8 @@ class TestContract:
             from tests.differential import differential
 
             spec = override(
-                DATA_PARITY_RELATION_SPEC, **{'constraints.k.expression': 'sum(x, over=g, by=gen_bus[b]) <= 3'}
+                DATA_PARITY_RELATION_SPEC,
+                [{'constraints': {'k': {'expression': 'sum(x, over=g, by=gen_bus[b]) <= 3'}}}],
             )
             sources = {**DATA_PARITY_P_MAX, **LABELLED, 'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'n'])}
             with differential(spec, sources) as run:
@@ -986,7 +997,7 @@ class TestRefusals:
                 'b': data_parity_tidy(b=[1, 2]),
                 'gen_bus': data_parity_tidy(g=['w', 's'], b=[1, 99]),
             }
-            spec = override(DATA_PARITY_RELATION_SPEC, **{'dimensions.b': {'dtype': 'int'}})
+            spec = named_spec('data_parity_relation_int')
             assert '99.' in both_lanes_refuse(spec, sources, match="not 'b' labels"), 'the label as the caller wrote it'
 
         def test_a_relation_a_label_holds_twice_is_refused_before_it_can_drop_a_row(self):
@@ -994,7 +1005,8 @@ class TestRefusals:
             from tests.differential import both_lanes_refuse
 
             spec = override(
-                DATA_PARITY_RELATION_SPEC, **{'constraints.k.expression': 'sum(x, over=g, by=gen_bus[b]) <= 3'}
+                DATA_PARITY_RELATION_SPEC,
+                [{'constraints': {'k': {'expression': 'sum(x, over=g, by=gen_bus[b]) <= 3'}}}],
             )
             sources = {
                 **DATA_PARITY_P_MAX,

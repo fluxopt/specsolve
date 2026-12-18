@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve import _archive_layout as archive_layout
@@ -24,16 +25,7 @@ from specsolve._names import InternalColumn
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep.axes import CarryRule, Slice, as_built
 from specsolve.types import Metrics, Record
-from tests.helpers import (
-    EXECUTORS,
-    CrashError,
-    answer_of,
-    entered,
-    named_spec,
-    objective_alone,
-    override,
-    rolling_archive,
-)
+from tests.helpers import EXECUTORS, CrashError, answer_of, entered, named_spec, objective_alone, rolling_archive
 from tests.models import (
     CARRIED_AXIS,
     DISPATCH_SPEC,
@@ -130,11 +122,15 @@ def _attached_differently(spec, sources, archived: sps.types.Sweep) -> list[tupl
 #: so each window solves one and it has no answer over `snapshot`.
 CAPPED = override(
     WINDOW,
-    **{
-        'variables.cap': {'dims': ['generator'], 'bounds': {'lower': 0}},
-        'constraints.capped': {'dims': ['snapshot', 'generator'], 'expression': 'p <= cap'},
-        'constraints.cap_limit': {'dims': ['generator'], 'expression': 'cap <= 50'},
-    },
+    [
+        {
+            'variables': {'cap': {'dims': ['generator'], 'bounds': {'lower': 0}}},
+            'constraints': {
+                'capped': {'dims': ['snapshot', 'generator'], 'expression': 'p <= cap'},
+                'cap_limit': {'dims': ['generator'], 'expression': 'cap <= 50'},
+            },
+        }
+    ],
 )
 
 
@@ -383,7 +379,7 @@ class TestContract:
                 ),
                 pytest.param(
                     (DISPATCH_SPEC, scenario_sources(), SCENARIO),
-                    (override(DISPATCH_SPEC, **{'objective.expression': 'sum(p * cost) * 2'}), scenario_sources(), SCENARIO),
+                    (override(DISPATCH_SPEC, [{'objective': {'expression': 'sum(p * cost) * 2'}}]), scenario_sources(), SCENARIO),
                     'spec.yaml', id='the spec',
                 ),
                 pytest.param(
@@ -650,7 +646,7 @@ class TestContract:
     class TestEvaluateAcrossASweep:
         def test_a_live_sweep_has_no_model_to_evaluate_against(self):
             """A live sweep keeps no model, so an undeclared expression names the archive and a declared one still reads."""
-            spec = override(DISPATCH_SPEC, **{'expressions.spend': 'sum(p * cost, over=generator)'})
+            spec = override(DISPATCH_SPEC, [{'expressions': {'spend': 'sum(p * cost, over=generator)'}}])
             runs = sps.solve_over(spec, scenario_sources(), SCENARIO)
             with pytest.raises(sps.errors.SpecsolveError, match='no model behind it') as refused:
                 runs.evaluate('sum(p, over=generator)')
@@ -729,10 +725,12 @@ class TestContract:
             """A source over the windowed dimension is cut per window whatever shape it arrived in, and archived whole."""
             spec = override(
                 WINDOW,
-                **{
-                    'parameters.price': {'dims': ['snapshot'], 'missing': 0},
-                    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost) + sum(price * charge)'},
-                },
+                [
+                    {
+                        'parameters': {'price': {'dims': ['snapshot'], 'missing': 0}},
+                        'objective': {'sense': 'minimize', 'expression': 'sum(p * cost) + sum(price * charge)'},
+                    }
+                ],
             )
             axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=0, carry={'soc_initial': 'soc'})
             sources = {**span_sources(10), 'price': price, 'soc_initial': 0.0}
@@ -850,7 +848,7 @@ class TestContract:
         def test_a_kind_with_no_answer_over_the_window_names_what_it_left_out(self, tmp_path):
             """Every slice solved, so `to_dataset()` names the expression it could not stitch and blames no solve."""
             window_total = override(
-                WINDOW, **{'expressions.window_spend': 'sum(sum(p * cost, over=generator), over=snapshot)'}
+                WINDOW, [{'expressions': {'window_spend': 'sum(sum(p * cost, over=generator), over=snapshot)'}}]
             )
             runs = rolling_archive(tmp_path, window_total)
             for sweep in (runs, sps.read_archive(tmp_path / 'roll.zip', tmp_path / 'loaded')):
@@ -1028,7 +1026,7 @@ class TestRefusals:
     class TestArchivingAsTheFoldGoes:
         def test_a_sweep_its_assumptions_refuse_leaves_no_archive_behind(self, tmp_path):
             """The inputs were written before the first slice refused the data, so the corrected call was refused too."""
-            assumed = override(DISPATCH_SPEC, **LOAD_IS_NON_NEGATIVE)
+            assumed = override(DISPATCH_SPEC, [LOAD_IS_NON_NEGATIVE])
             good = scenario_sources()
             negative_at_the_start = (
                 pl.when(pl.col('snapshot') == 0).then(-1.0).otherwise(pl.col('value')).alias('value')
@@ -1053,7 +1051,7 @@ class TestRefusals:
             self, spec, sources, axis, tmp_path
         ) -> None:
             """The inputs were written before the first slice refused the data, so the corrected call was refused too."""
-            assumed = override(spec, **LOAD_IS_NON_NEGATIVE)
+            assumed = override(spec, [LOAD_IS_NON_NEGATIVE])
             good = sources()
             negative_at_the_start = (
                 pl.when(pl.col('snapshot') == 0).then(-1.0).otherwise(pl.col('value')).alias('value')

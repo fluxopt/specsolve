@@ -9,7 +9,7 @@ import pytest
 import yaml as pyyaml
 from mathspec import to_spec
 
-from tests.helpers import SPEC_PATHS, expanded, named_spec
+from tests.helpers import SPEC_PATHS, named_spec
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,7 +23,7 @@ class TestEdgeCases:
             assert len(SPEC_PATHS) >= 10, (
                 f'the model corpus looks wrong, and every case below passes on it: {SPEC_PATHS}'
             )
-            expanded(path, 'piecewise')
+            to_spec(path).expand('piecewise')
             spec = to_spec(path)
             dumped = spec.to_yaml()
             assert to_spec(pyyaml.safe_load(dumped)).model_dump() == spec.model_dump(), (
@@ -46,9 +46,9 @@ class TestEdgeCases:
             """A model built as a dict gets a reviewable file, and it is the same spec."""
             built = named_spec(
                 'over_t',
-                **{
-                    'parameters.cost': {'dims': ['t']},
-                    'constraints.cap': {'dims': ['t'], 'expression': 'x <= 4'},
+                {
+                    'parameters': {'cost': {'dims': ['t']}},
+                    'constraints': {'cap': {'dims': ['t'], 'expression': 'x <= 4'}},
                     'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
                 },
             )
@@ -77,7 +77,7 @@ class TestEdgeCases:
 
         def test_json_carries_a_model_too(self):
             """`model_dump_json` round-trips, because an open bound is `null` and not an infinity."""
-            spec = to_spec(named_spec('over_t', **{'variables.x.bounds': {'lower': 0}, 'variables.y': {'dims': ['t']}}))
+            spec = named_spec('over_t', {'variables': {'x': {'bounds': {'upper': None}}, 'y': {'dims': ['t']}}})
             assert json.loads(spec.model_dump_json()) == spec.to_dict()
             assert to_spec(json.loads(spec.model_dump_json())).to_dict() == spec.to_dict()
 

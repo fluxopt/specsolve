@@ -198,7 +198,7 @@ an existing file or output holds still raises it.
   not yet fixed keeps its `xfail`, `reason` naming the issue.
 - **A test that is one model, its data, one call and what came back is a
   case**: its spec is a file under `tests/specs/`, a variant of one is
-  `named_spec(name, **patch)`, and the cases that differ in one input are one
+  `named_spec(name, patch)`, and the cases that differ in one input are one
   parametrized test, as [tests/README.md](tests/README.md#a-case) shows.
 - **A test that patches a function or reads a private name stands under
   `tests/internals/<component>/`**, and a test outside it calls what a user

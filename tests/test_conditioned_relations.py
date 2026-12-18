@@ -6,9 +6,10 @@ import re
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import by_coordinate, named_spec, override
+from tests.helpers import by_coordinate, named_spec
 
 ZONAL = named_spec('conditioned_zonal')
 
@@ -83,12 +84,16 @@ class TestContract:
 
             spec = override(
                 ZONAL,
-                **{
-                    'constraints.zonal': {
-                        'dims': ['generator', 'period'],
-                        'expression': 'p <= at(zone_cap, by=zone_of[zone])',
+                [
+                    {
+                        'constraints': {
+                            'zonal': {
+                                'dims': ['generator', 'period'],
+                                'expression': 'p <= at(zone_cap, by=zone_of[zone])',
+                            }
+                        }
                     }
-                },
+                ],
             )
             with differential(spec, _zonal_sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(21.0, rel=1e-9, abs=1e-9), (
@@ -136,9 +141,9 @@ class TestContract:
                 ),
                 pytest.param(
                     {
-                        'constraints.rule.expression': (
-                            'sum_back(p, along=period, window=2, within=season_of[season]) <= 3'
-                        )
+                        'constraints': {
+                            'rule': {'expression': 'sum_back(p, along=period, window=2, within=season_of[season]) <= 3'}
+                        }
                     },
                     15.0,
                     None,
@@ -146,10 +151,12 @@ class TestContract:
                 ),
                 pytest.param(
                     {
-                        'constraints.rule': {
-                            'dims': ['generator', 'period'],
-                            'where': 'position(period, within=season_of[season]) == 0',
-                            'expression': 'p <= 0',
+                        'constraints': {
+                            'rule': {
+                                'dims': ['generator', 'period'],
+                                'where': 'position(period, within=season_of[season]) == 0',
+                                'expression': 'p <= 0',
+                            }
                         }
                     },
                     20.0,
@@ -171,7 +178,7 @@ class TestContract:
             self, patch, objective, primal
         ):
             """A shift ramps from the edge of this generator's own season, so g2 ramps 1, 1, 2, 3, a window stops at that edge, and a position marks the generator's own first period of each season."""
-            with sps.solve(override(SEASONAL, **patch), _seasonal_sources()) as result:
+            with sps.solve(override(SEASONAL, [patch]), _seasonal_sources()) as result:
                 assert result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'each generator keeps to its own seasons'
                 )
@@ -199,7 +206,7 @@ class TestEdgeCases:
             """zone_of == 'n' selects the pairs and not the generators, and only (g1, 1) sits in zone n."""
             from tests.differential import differential
 
-            spec = override(ZONAL, **{'variables.p.where': "zone_of == 'n'"})
+            spec = override(ZONAL, [{'variables': {'p': {'where': "zone_of == 'n'"}}}])
             sources = _zonal_sources(demand=pl.DataFrame({'period': [1, 2], 'value': [4.0, 0.0]}))
             with differential(spec, sources, lp=True) as run:
                 assert run.result.objective == pytest.approx(4.0, rel=1e-9, abs=1e-9), (

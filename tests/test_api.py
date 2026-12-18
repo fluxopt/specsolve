@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import re
 import subprocess
 import sys
 import textwrap
@@ -13,13 +12,13 @@ from unittest import mock
 import numpy as np
 import polars as pl
 import pytest
-from mathspec import to_spec
+from mathspec import override, rename, to_spec
 from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve._sinks import SOLVERS
-from tests.helpers import named_spec, override, patched_file
+from tests.helpers import named_spec, patched_file
 from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -51,35 +50,41 @@ _PLAIN = {
 }
 
 #: One parameter over two dimensions — what a dict and a sequence cannot cover.
-TWO_DIMS = named_spec('over_g_t', **{'parameters.cap': {'dims': ['g', 't']}, 'variables.x.bounds.upper': 'cap'})
+TWO_DIMS = named_spec(
+    'over_g_t', {'parameters': {'cap': {'dims': ['g', 't']}}, 'variables': {'x': {'bounds': {'upper': 'cap'}}}}
+)
 
 #: A model whose variables `p` and `P` differ only by case.
-CASE_PAIR = override(LP.spec, **{'variables.P': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}})
+CASE_PAIR = override(LP.spec, [{'variables': {'P': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}}}])
 
 #: Every kind of name a model declares, each once, for a name that collides with one.
 NAMED = named_spec(
     'over_t',
-    **{
-        'parameters.load': {'dims': ['t']},
-        'constraints.meet': {'dims': ['t'], 'expression': 'x >= load'},
-        'expressions.spend': '2 * x',
+    {
+        'parameters': {'load': {'dims': ['t']}},
+        'constraints': {'meet': {'dims': ['t'], 'expression': 'x >= load'}},
+        'expressions': {'spend': '2 * x'},
     },
 )
 
 #: One parameter, read as a bound, whose dimension has no labels of its own.
-CAPPED = named_spec('over_g', **{'parameters.cap': {'dims': ['g']}, 'variables.x.bounds.upper': 'cap'})
+CAPPED = named_spec(
+    'over_g', {'parameters': {'cap': {'dims': ['g']}}, 'variables': {'x': {'bounds': {'upper': 'cap'}}}}
+)
 
 #: A window and a shift over ``g``, which a test renames.
 WINDOWED = named_spec(
     'over_g_t',
-    **{
+    {
         'parameters': {
             'width': {'dims': ['g'], 'dtype': 'int'},
             'lead': {'dims': ['g'], 'dtype': 'int'},
             'need': {'dims': ['g', 't']},
         },
-        'constraints.window': {'dims': ['g', 't'], 'expression': 'sum_back(x, along=t, window=width) >= need'},
-        'constraints.moved': {'dims': ['g', 't'], 'expression': 'shift(x, along=t, offset=lead, edge=0) <= 10'},
+        'constraints': {
+            'window': {'dims': ['g', 't'], 'expression': 'sum_back(x, along=t, window=width) >= need'},
+            'moved': {'dims': ['g', 't'], 'expression': 'shift(x, along=t, offset=lead, edge=0) <= 10'},
+        },
     },
 )
 
@@ -90,23 +95,23 @@ BOUNDED = {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}
 SCALAR_SOURCES = {'f': ['a', 'b', 'c'], 'cost': {'a': 1.0, 'b': 2.0, 'c': 3.0}, 'budget': 120.0}
 
 #: [`SCALAR_ROW`][] with an expression that reads the dual of its one row.
-PRICED_SCALAR_SPEC = override(SCALAR_ROW, **{'expressions.price': {'dims': [], 'expression': 'dual(budget_row)'}})
+PRICED_SCALAR_SPEC = override(SCALAR_ROW, [{'expressions': {'price': {'dims': [], 'expression': 'dual(budget_row)'}}}])
 
 
 def _renamed(spec: Spec, name: str) -> Spec:
     """*spec* with its dimension ``g`` called *name*."""
-    return to_spec(re.sub(r'\bg\b', name, spec.to_yaml()))
+    return rename(spec, {'g': name})
 
 
 def _over(name: str) -> Spec:
     """A model whose one dimension is called *name*."""
-    met = {'parameters.need': {'dims': ['g']}, 'constraints.meet': {'dims': ['g'], 'expression': 'x >= need'}}
-    return _renamed(named_spec('over_g', **met), name)
+    met = {'parameters': {'need': {'dims': ['g']}}, 'constraints': {'meet': {'dims': ['g'], 'expression': 'x >= need'}}}
+    return _renamed(named_spec('over_g', met), name)
 
 
 def _left_absent(missing: str) -> Spec:
     """[`SCALAR_ROW`][] with ``slack`` left absent under *missing*."""
-    return override(SCALAR_ROW, **{'variables.slack.where': 'budget > 999', 'variables.slack.missing': missing})
+    return override(SCALAR_ROW, [{'variables': {'slack': {'where': 'budget > 999', 'missing': missing}}}])
 
 
 def _archived(spec, sources, tmp_path):
@@ -134,11 +139,11 @@ def _walked(relations: dict, expression: str) -> Spec:
     """A model whose one constraint joins through *relations*, with both ends named."""
     return named_spec(
         'over_g_t',
-        **{
-            'dimensions.bus': {'dtype': 'str'},
+        {
+            'dimensions': {'bus': {'dtype': 'str'}},
             'relations': relations,
-            'parameters.load': {'dims': ['bus']},
-            'constraints.bal': {'dims': ['bus', 't'], 'expression': expression},
+            'parameters': {'load': {'dims': ['bus']}},
+            'constraints': {'bal': {'dims': ['bus', 't'], 'expression': expression}},
         },
     )
 
@@ -394,7 +399,7 @@ class TestContract:
             self, verb: str, objective: str, says: str, tmp_path: Path
         ) -> None:
             """check enforces the ceiling with no data attached, and build reports the same refusal with the data attached."""
-            spec = patched_file(tmp_path, 'dispatch', objective={'sense': 'minimize', 'expression': objective})
+            spec = patched_file(tmp_path, 'dispatch', {'objective': {'sense': 'minimize', 'expression': objective}})
             call = {
                 'check': lambda: sps.check(spec),
                 'build': lambda: sps.build(spec, dispatch_table_inputs()).close(),
@@ -406,7 +411,7 @@ class TestContract:
             """check reaches a dimension rule without a byte of data."""
             stray = {'dims': ['snapshot'], 'expression': 'p <= p_max'}
             with pytest.raises(sps.errors.DimensionError):
-                sps.check(override(DISPATCH_SPEC, **{'constraints.stray': stray}))
+                sps.check(override(DISPATCH_SPEC, [{'constraints': {'stray': stray}}]))
 
     class TestTheNamesAModelMayNotTake:
         """A name that differs from another only by case, or that the build reserves, is refused at load."""
@@ -435,22 +440,24 @@ class TestContract:
         @pytest.mark.parametrize(
             'patch',
             [
-                pytest.param({'variables.X': BOUNDED}, id='two-variables'),
-                pytest.param({'parameters.X': {'dims': ['t']}}, id='a-parameter-beside-a-variable'),
-                pytest.param({'dimensions.T': {'dtype': 'int'}}, id='two-dimensions'),
-                pytest.param({'expressions.SPEND': '3 * x'}, id='two-named-expressions'),
-                pytest.param({'expressions.X': '3 * x'}, id='a-named-expression-beside-a-variable'),
-                pytest.param({'constraints.MEET': {'dims': ['t'], 'expression': 'x >= load'}}, id='two-constraints'),
+                pytest.param({'variables': {'X': BOUNDED}}, id='two-variables'),
+                pytest.param({'parameters': {'X': {'dims': ['t']}}}, id='a-parameter-beside-a-variable'),
+                pytest.param({'dimensions': {'T': {'dtype': 'int'}}}, id='two-dimensions'),
+                pytest.param({'expressions': {'SPEND': '3 * x'}}, id='two-named-expressions'),
+                pytest.param({'expressions': {'X': '3 * x'}}, id='a-named-expression-beside-a-variable'),
+                pytest.param(
+                    {'constraints': {'MEET': {'dims': ['t'], 'expression': 'x >= load'}}}, id='two-constraints'
+                ),
             ],
         )
         def test_two_names_in_one_namespace_differing_only_by_case_are_refused(self, patch: dict) -> None:
             """x beside X is refused, since on a case-insensitive filesystem their files fold into one."""
             with pytest.raises(sps.errors.SpecsolveError, match='differ only by case'):
-                sps.check(override(NAMED, **patch))
+                sps.check(override(NAMED, [patch]))
 
         def test_a_case_pair_across_two_namespaces_is_allowed(self) -> None:
             """The rule is per namespace, so a constraint named as a variable is built beside meet, two rows each."""
-            spec = override(NAMED, **{'constraints.X': {'dims': ['t'], 'expression': 'x >= load'}})
+            spec = override(NAMED, [{'constraints': {'X': {'dims': ['t'], 'expression': 'x >= load'}}}])
             with sps.build(spec, {'t': [0, 1], 'load': [1.0, 2.0]}) as model:
                 metrics = model.metrics()
             assert (metrics.rows, metrics.columns) == (4, 2), 'two rows each of meet and X, over the two values of x'
@@ -458,23 +465,25 @@ class TestContract:
         @pytest.mark.parametrize(
             ('patch', 'refused'),
             [
-                pytest.param({'dimensions.specsolve_t': {'dtype': 'int'}}, "dimension 'specsolve_t'", id='a-dimension'),
                 pytest.param(
-                    {'dimensions.specsolve_position': {'dtype': 'int'}},
+                    {'dimensions': {'specsolve_t': {'dtype': 'int'}}}, "dimension 'specsolve_t'", id='a-dimension'
+                ),
+                pytest.param(
+                    {'dimensions': {'specsolve_position': {'dtype': 'int'}}},
                     "dimension 'specsolve_position'",
                     id='a-dimension-named-as-the-column-that-numbers-its-labels',
                 ),
                 pytest.param(
-                    {'parameters.specsolve_load': {'dims': ['t']}}, "parameter 'specsolve_load'", id='a-parameter'
+                    {'parameters': {'specsolve_load': {'dims': ['t']}}}, "parameter 'specsolve_load'", id='a-parameter'
                 ),
-                pytest.param({'variables.specsolve_x': BOUNDED}, "variable 'specsolve_x'", id='a-variable'),
+                pytest.param({'variables': {'specsolve_x': BOUNDED}}, "variable 'specsolve_x'", id='a-variable'),
                 pytest.param(
-                    {'constraints.specsolve_meet': {'dims': ['t'], 'expression': 'x >= load'}},
+                    {'constraints': {'specsolve_meet': {'dims': ['t'], 'expression': 'x >= load'}}},
                     "constraint 'specsolve_meet'",
                     id='a-constraint',
                 ),
                 pytest.param(
-                    {'expressions.specsolve_spend': '3 * x'},
+                    {'expressions': {'specsolve_spend': '3 * x'}},
                     "named expression 'specsolve_spend'",
                     id='a-named-expression',
                 ),
@@ -513,7 +522,7 @@ class TestContract:
             with pytest.raises(
                 sps.errors.SpecsolveError, match=rf"^{refused} starts with 'specsolve_', which is reserved"
             ):
-                sps.check(override(NAMED, **patch))
+                sps.check(override(NAMED, [patch]))
 
         @pytest.mark.parametrize('name', ['Specsolve_run', 'SPECSOLVE_RUN', 'specSolve_p'], ids=str)
         def test_the_reserved_prefix_is_refused_in_any_letter_case(self, name: str) -> None:
@@ -521,7 +530,7 @@ class TestContract:
             with pytest.raises(
                 sps.errors.SpecsolveError, match=rf"^variable '{name}' starts with 'specsolve_', which is reserved"
             ):
-                sps.check(override(NAMED, **{f'variables.{name}': BOUNDED}))
+                sps.check(override(NAMED, [{'variables': {name: BOUNDED}}]))
 
     class TestAnEntryWithNoDimensions:
         @pytest.mark.parametrize(
@@ -593,7 +602,7 @@ class TestContract:
             self, spec, read, expected, tmp_path
         ):
             """A scalar variable reads through an expression as a dimensioned one does at one coordinate (#1858)."""
-            spec = override(spec, expressions={'twice': {'dims': [], 'expression': '2 * slack'}})
+            spec = override(spec, [{'expressions': {'twice': {'dims': [], 'expression': '2 * slack'}}}])
             assert read(spec, SCALAR_SOURCES, tmp_path).to_dicts() == expected, (
                 'the solved value, zero where the variable is neutral, and no row where it is absent'
             )
@@ -635,8 +644,10 @@ class TestContract:
             shed = {'dims': ['snapshot'], 'bounds': {'lower': 0}}
             spec = override(
                 DISPATCH_SPEC,
-                **{'variables.shed': shed},
-                expressions={'shed_twice': '2 * shed', 'total': 'sum(p, over=generator)'},
+                [
+                    {'variables': {'shed': shed}},
+                    {'expressions': {'shed_twice': '2 * shed', 'total': 'sum(p, over=generator)'}},
+                ],
             )
             with sps.solve(spec, dispatch_table_inputs()) as result:
                 variables, subset = result.to_dataset(), result.to_dataset('shed')
@@ -807,7 +818,7 @@ class TestEdgeCases:
         """Plain Python reaches the answer a table does, and a shape that does not fit is refused."""
 
         def test_a_points_parameter_supplied_as_a_parquet_path_keeps_its_own_curve_length(self, tmp_path):
-            from tests.helpers import expanded, port_sources, port_spec
+            from tests.helpers import port_sources, port_spec
 
             tables = port_sources('piecewise_ragged')
             paths = {}
@@ -816,8 +827,8 @@ class TestEdgeCases:
                 paths[name] = str(tmp_path / f'{name}.parquet')
 
             with (
-                sps.solve(expanded(port_spec('piecewise_ragged')), paths) as from_paths,
-                sps.solve(expanded(port_spec('piecewise_ragged')), tables) as from_tables,
+                sps.solve(to_spec(port_spec('piecewise_ragged')).expand(), paths) as from_paths,
+                sps.solve(to_spec(port_spec('piecewise_ragged')).expand(), tables) as from_tables,
             ):
                 assert from_paths.objective == pytest.approx(from_tables.objective, rel=1e-9), (
                     'a curve read from a file is the curve read from a table'

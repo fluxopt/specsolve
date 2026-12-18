@@ -262,13 +262,11 @@ class TestContract:
         ):
             """Each of these reached ``sources/`` and ``answer/`` as it arrived."""
             spec = named_spec(
-                'over_t',
-                **{
-                    'dimensions.t.dtype': 'datetime' if labels.dtype.is_temporal() else 'int',
-                    'parameters.load': {'dims': ['t']},
-                    'parameters.weight': {'dims': ['t'], 'dtype': 'int'},
-                    'constraints.covered': {'dims': ['t'], 'expression': 'x >= load'},
-                    'objective.expression': 'sum(x * weight)',
+                'over_t_datetime' if labels.dtype.is_temporal() else 'over_t',
+                {
+                    'parameters': {'load': {'dims': ['t']}, 'weight': {'dims': ['t'], 'dtype': 'int'}},
+                    'constraints': {'covered': {'dims': ['t'], 'expression': 'x >= load'}},
+                    'objective': {'expression': 'sum(x * weight)'},
                 },
             )
             steps = labels.alias('t')

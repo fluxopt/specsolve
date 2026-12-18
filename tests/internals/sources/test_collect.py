@@ -61,11 +61,11 @@ def _build_wide() -> None:
     sps.build(
         named_spec(
             'over_g',
-            **{
-                'dimensions.b': {'dtype': 'str'},
-                'parameters.c': {'dims': ['g', 'b']},
-                'variables.y': {'dims': ['b']},
-                'constraints.cap': {'dims': ['g', 'b'], 'expression': 'x + y <= c'},
+            {
+                'dimensions': {'b': {'dtype': 'str'}},
+                'parameters': {'c': {'dims': ['g', 'b']}},
+                'variables': {'y': {'dims': ['b']}},
+                'constraints': {'cap': {'dims': ['g', 'b'], 'expression': 'x + y <= c'}},
             },
         ),
         {

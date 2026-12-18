@@ -6,9 +6,10 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import EXAMPLES_DIR, by_coordinate, named_spec, override, relation
+from tests.helpers import EXAMPLES_DIR, by_coordinate, named_spec, relation
 
 MULTI_PERIOD = EXAMPLES_DIR / 'multi_period.yaml'
 
@@ -21,14 +22,14 @@ DANGLING = named_spec('at_dangling')
 #: ``DANGLING`` over two more dimensions, with the pullback shifted along ``t``.
 PULLBACK_INTO_SHIFT = named_spec(
     'at_dangling',
-    **{
-        'dimensions.t': {'dtype': 'int', 'ordered': True},
-        'dimensions.u': {'dtype': 'str'},
-        'variables.level.dims': ['component', 't', 'u'],
-        'variables.take.dims': ['flow', 't', 'u'],
-        'constraints.link': {
-            'dims': ['flow', 't', 'u'],
-            'expression': 'take <= shift(at(level, by=component_of[component]), along=t, offset=1, edge=0)',
+    {
+        'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'u': {'dtype': 'str'}},
+        'variables': {'level': {'dims': ['component', 't', 'u']}, 'take': {'dims': ['flow', 't', 'u']}},
+        'constraints': {
+            'link': {
+                'dims': ['flow', 't', 'u'],
+                'expression': 'take <= shift(at(level, by=component_of[component]), along=t, offset=1, edge=0)',
+            }
         },
     },
 )
@@ -38,26 +39,20 @@ GATED = named_spec('at_gated')
 #: A pullback read in a row of its own and summed back over flow in another.
 THROUGH_A_REDUCTION = named_spec(
     'at_dangling',
-    **{
+    {
         'parameters': {'cost': {'dims': ['flow']}, 'share': {'dims': ['flow']}},
-        'constraints.draw': {
-            'dims': [],
-            'expression': 'sum(at(level, by=component_of[component]) * share, over=flow) >= 9',
+        'constraints': {
+            'draw': {
+                'dims': [],
+                'expression': 'sum(at(level, by=component_of[component]) * share, over=flow) >= 9',
+            }
         },
         'objective': {'sense': 'minimize', 'expression': 'sum(level * 1.0) + sum(take * cost)'},
     },
 )
 
 #: A flow reads a level over a pair of labels, through a relation that leaves ``f3`` out.
-PAIRED = named_spec(
-    'at_dangling',
-    **{
-        'dimensions.kind': {'dtype': 'str'},
-        'relations': {'placed': {'key': 'flow', 'values': ['component', 'kind'], 'missing': 'absent'}},
-        'variables.level.dims': ['component', 'kind'],
-        'constraints.link.expression': 'take <= at(level, by=placed[component, kind])',
-    },
-)
+PAIRED = named_spec('at_paired')
 
 
 def _dangling_sources() -> dict:
@@ -168,7 +163,8 @@ class TestContract:
             from tests.differential import differential
 
             spec = override(
-                DANGLING, **{'parameters.usable': {'dims': ['component']}, 'variables.level.where': 'usable > 0'}
+                DANGLING,
+                [{'parameters': {'usable': {'dims': ['component']}}, 'variables': {'level': {'where': 'usable > 0'}}}],
             )
             sources = {
                 'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
@@ -189,10 +185,10 @@ class TestRefusals:
             """A constant beside the variable carries no row of the dimension at reads, and the refusal names the operator."""
             spec = named_spec(
                 'over_g',
-                **{
-                    'dimensions.k': {'dtype': 'str'},
-                    'relations.r': {'key': 'k', 'values': 'g'},
-                    'constraints.c': {'dims': ['k'], 'expression': 'at(x + 3, by=r[g]) <= 5'},
+                {
+                    'dimensions': {'k': {'dtype': 'str'}},
+                    'relations': {'r': {'key': 'k', 'values': 'g'}},
+                    'constraints': {'c': {'dims': ['k'], 'expression': 'at(x + 3, by=r[g]) <= 5'}},
                 },
             )
             sources = {'g': ['h1'], 'k': ['k1', 'k2'], 'r': pl.DataFrame({'k': ['k1', 'k2'], 'g': ['h1', 'h1']})}
@@ -268,12 +264,12 @@ class TestEdgeCases:
 
             spec = named_spec(
                 'over_g',
-                **{
-                    'dimensions.k': {'dtype': 'str'},
-                    'relations.on': {'key': 'g', 'values': 'k', 'missing': 'absent'},
-                    'parameters.cap': {'dims': ['k']},
-                    'constraints.c': {'dims': ['g'], 'expression': 'x <= at(cap, by=on[k])'},
-                    'objective.sense': 'maximize',
+                {
+                    'dimensions': {'k': {'dtype': 'str'}},
+                    'relations': {'on': {'key': 'g', 'values': 'k', 'missing': 'absent'}},
+                    'parameters': {'cap': {'dims': ['k']}},
+                    'constraints': {'c': {'dims': ['g'], 'expression': 'x <= at(cap, by=on[k])'}},
+                    'objective': {'sense': 'maximize'},
                 },
             )
             sources = {

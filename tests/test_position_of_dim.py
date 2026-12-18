@@ -12,11 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
-from mathspec import to_spec
+from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.helpers import EXAMPLES_DIR, RTOL, named_spec, override, primal_by_coordinate, relation
+from tests.helpers import EXAMPLES_DIR, RTOL, named_spec, primal_by_coordinate, relation
 
 if TYPE_CHECKING:
     from mathspec.spec import Spec
@@ -35,14 +35,18 @@ def _partitioned(edge: str, **patch: Any) -> Spec:
     """
     return override(
         to_spec(SEASONS),
-        **{
-            'relations.season_of.missing': 'absent',
-            'variables.release.bounds.upper': 100,
-            'constraints.season_balance.expression': (
-                f'soc == shift(soc, along=snapshot, offset=1, {edge}) + inflow - release'
-            ),
-        },
-        **patch,
+        [
+            {
+                'relations': {'season_of': {'missing': 'absent'}},
+                'variables': {'release': {'bounds': {'upper': 100}}},
+                'constraints': {
+                    'season_balance': {
+                        'expression': f'soc == shift(soc, along=snapshot, offset=1, {edge}) + inflow - release'
+                    }
+                },
+            },
+            patch,
+        ],
     )
 
 
@@ -58,7 +62,7 @@ def _seeded_sources(*snapshots: int) -> dict:
 
 def _pinned(where: str, **patch: Any) -> Spec:
     """`position_of_dim_pinned` with `pin` placed where *where* holds."""
-    return named_spec('position_of_dim_pinned', **{'constraints.pin.where': where}, **patch)
+    return named_spec('position_of_dim_pinned', {'constraints': {'pin': {'where': where}}}, patch)
 
 
 def _pinned_sources() -> dict[str, pl.DataFrame]:
@@ -102,7 +106,7 @@ class TestContract:
 
             final = {'dims': ['snapshot'], 'where': 'position(snapshot) == -1', 'expression': 'soc >= 10'}
             with differential(
-                override(SEEDED, **{'constraints.soc_final': final}), _seeded_sources(4, 5, 6), lp=True
+                override(SEEDED, [{'constraints': {'soc_final': final}}]), _seeded_sources(4, 5, 6), lp=True
             ) as run:
                 assert run.result.objective == pytest.approx(75.0, rel=1e-9, abs=1e-9), '25 units sold at 3'
 
@@ -117,7 +121,7 @@ class TestContract:
             """Three snapshots hold positions 0..2 and -1..-3, and a position outside them is refused by both lanes, not matched nowhere."""
             from tests.differential import both_lanes_refuse
 
-            spec = override(SEEDED, **{'constraints.soc_start.where': where})
+            spec = override(SEEDED, [{'constraints': {'soc_start': {'where': where}}}])
             both_lanes_refuse(spec, _seeded_sources(4, 5, 6), re.escape('which has 3 coordinate(s)'))
 
         def test_the_label_that_happens_to_be_first_is_not_the_rule(self):
@@ -129,7 +133,7 @@ class TestContract:
 
         def test_the_hardcoded_label_is_what_this_replaces(self):
             """A clause naming the label seeds no row on the relabelled snapshots, and solves to 420 against the true 105 (#707)."""
-            spec = override(SEEDED, **{'constraints.soc_start.where': 'snapshot == 0'})
+            spec = override(SEEDED, [{'constraints': {'soc_start': {'where': 'snapshot == 0'}}}])
             sources = _seeded_sources(4, 5, 6) | {
                 'snapshot': pl.DataFrame({'snapshot': [4, 5, 6]}),
                 'soc_initial': pl.DataFrame({'value': [20.0]}),
@@ -325,14 +329,14 @@ class TestRefusals:
         def test_a_position_along_a_dimension_the_entry_lacks_is_refused(self):
             """`position(dim)` yields an integer, so the dimension rule every where-comparison meets is the one that speaks."""
             elsewhere = {
-                'dimensions.other': {'dtype': 'int', 'ordered': True},
-                'constraints.soc_start.where': 'position(other) == 0',
+                'dimensions': {'other': {'dtype': 'int', 'ordered': True}},
+                'constraints': {'soc_start': {'where': 'position(other) == 0'}},
             }
             with pytest.raises(
                 sps.errors.SpecsolveError,
                 match=re.escape("where-dimension 'other' reads dims ['other'] outside the declared dims ['snapshot']"),
             ):
-                sps.check(override(SEEDED, **elsewhere))
+                sps.check(override(SEEDED, [elsewhere]))
 
     class TestTheBoundaryOfEachGroup:
         def test_a_group_shorter_than_the_position_is_refused_on_both_lanes(self):
@@ -352,8 +356,8 @@ class TestRefusals:
         def test_a_relation_over_another_dimension_carries_no_position(self):
             """A relation over another dimension names groups no row of this one is in, so there is no position within one."""
             plants = {
-                'dimensions.plant': {'dtype': 'str'},
-                'relations.plant_period': {'key': 'plant', 'values': 'period'},
+                'dimensions': {'plant': {'dtype': 'str'}},
+                'relations': {'plant_period': {'key': 'plant', 'values': 'period'}},
             }
             with pytest.raises(sps.errors.LanguageError, match="'plant_period' has no key column over 'snapshot'"):
                 sps.check(_pinned('position(snapshot, within=plant_period[period]) == 0', **plants))
@@ -361,8 +365,8 @@ class TestRefusals:
         def test_a_relation_over_another_dimension_cannot_partition_a_translation(self):
             """within= groups the axis being stepped along, or no coordinate has a neighbour in a group."""
             plants = {
-                'dimensions.plant': {'dtype': 'str'},
-                'relations.plant_season': {'key': 'plant', 'values': 'season'},
+                'dimensions': {'plant': {'dtype': 'str'}},
+                'relations': {'plant_season': {'key': 'plant', 'values': 'season'}},
             }
             with pytest.raises(sps.errors.SpecsolveError, match="'plant_season' has no key column over 'snapshot'"):
                 sps.check(_partitioned("edge='wrap', within=plant_season[season]", **plants))
@@ -384,8 +388,10 @@ class TestEdgeCases:
                 pytest.param(
                     'position(snapshot, within=calendar[period]) == 0 OR position(snapshot, within=calendar[season]) == 0',
                     {
-                        'dimensions.season': {'dtype': 'str'},
-                        'relations.calendar': {'key': 'snapshot', 'values': ['period', 'season'], 'missing': 'absent'},
+                        'dimensions': {'season': {'dtype': 'str'}},
+                        'relations': {
+                            'calendar': {'key': 'snapshot', 'values': ['period', 'season'], 'missing': 'absent'}
+                        },
                     },
                     {
                         'calendar': pl.DataFrame(

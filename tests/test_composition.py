@@ -28,14 +28,16 @@ SOURCES = {
 #: A balance that reads its supply variable from a file it was not merged with.
 GIVEN_SUPPLY = named_spec(
     'over_t',
-    **{
-        'given.variables.supply': {'dims': ['t']},
-        'constraints.meet': {'dims': ['t'], 'expression': 'supply >= x'},
+    {
+        'given': {'variables': {'supply': {'dims': ['t']}}},
+        'constraints': {'meet': {'dims': ['t'], 'expression': 'supply >= x'}},
     },
 )
 
 #: A variable whose condition is declared by a file it was not merged with.
-GIVEN_CONDITION = named_spec('over_g', **{'given.conditions.on': {'dims': ['g']}, 'variables.x.where': 'on'})
+GIVEN_CONDITION = named_spec(
+    'over_g', {'given': {'conditions': {'on': {'dims': ['g']}}}, 'variables': {'x': {'where': 'on'}}}
+)
 
 
 class TestContract:

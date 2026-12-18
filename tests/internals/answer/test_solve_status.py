@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve._answer import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
@@ -24,7 +25,7 @@ from specsolve._sinks.solver import Loaded, SolutionVectors, SolveAnswer, Solver
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
 from specsolve.types import Metrics, Record
-from tests.helpers import named_spec, override
+from tests.helpers import named_spec
 from tests.models import HARD_KNAPSACK, INFEASIBLE, INFEASIBLE_MIP, INTEGER_NO_ROWS, KNAPSACK, LP, MIP
 
 if TYPE_CHECKING:
@@ -151,7 +152,7 @@ def _knapsack_with_a_constant(knapsack, sense: str) -> tuple[Spec, dict[str, Any
     """
     spec, sources = knapsack
     objective = {'sense': sense, 'expression': f'{"" if sense == "maximize" else "-"}sum(x * w, over=i) + 1000000000'}
-    return override(spec, objective=objective), sources
+    return override(spec, [{'objective': objective}]), sources
 
 
 def knapsack():
@@ -256,7 +257,7 @@ class TestContract:
             """The bound is the solver's own, on the objective the record holds, its `+ 1e9` constant included."""
             sign = '' if sense == 'maximize' else '-'
             objective = {'sense': sense, 'expression': f'{sign}sum(take * worth) + 1000000000'}
-            with sps.solve(override(KNAPSACK.spec, objective=objective), HARD_KNAPSACK) as result:
+            with sps.solve(override(KNAPSACK.spec, [{'objective': objective}]), HARD_KNAPSACK) as result:
                 record = result.record
             assert record.termination_condition == 'optimal'
             assert record.objective is not None
@@ -530,9 +531,9 @@ class TestEdgeCases:
             pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
             spec = named_spec(
                 'over_g',
-                **{
-                    'variables.x.domain': 'integer',
-                    'constraints.odd': {'dims': [], 'expression': '2 * sum(x) == 3'},
+                {
+                    'variables': {'x': {'domain': 'integer'}},
+                    'constraints': {'odd': {'dims': [], 'expression': '2 * sum(x) == 3'}},
                 },
             )
             with sps.solve(spec, {'g': ['a', 'b']}, solver_name=solver_name) as result:

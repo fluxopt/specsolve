@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
+from mathspec import override, rename
 
 from tests.differential import both_lanes_refuse
 from tests.helpers import named_spec
@@ -15,8 +16,8 @@ from tests.models import PORTS_YAML, ports_sources
 if TYPE_CHECKING:
     from pathlib import Path
 
-#: A load over `g` that `x` meets, patched onto `over_g`.
-LOADED = {'parameters.load': {'dims': ['g']}, 'constraints.meet': {'dims': ['g'], 'expression': 'x >= load'}}
+#: A load over `g` that `x` meets, patched onto `over_g` or onto `over_t_datetime` with `t` renamed `g`.
+LOADED = {'parameters': {'load': {'dims': ['g']}}, 'constraints': {'meet': {'dims': ['g'], 'expression': 'x >= load'}}}
 
 STAMPS = ['2013-05-01 00:00:00', '2013-05-01 03:00:00']
 INSTANTS = [dt.datetime(2013, 5, 1, 0), dt.datetime(2013, 5, 1, 3)]
@@ -40,13 +41,13 @@ class TestContract:
                     id='an-int-dimension-given-as-strings-in-a-relation',
                 ),
                 pytest.param(
-                    named_spec('over_g', **LOADED),
+                    named_spec('over_g', LOADED),
                     {'g': STAMPS, 'load': pl.DataFrame({'g': INSTANTS, 'value': [1.0, 2.0]})},
                     "^parameter 'load' holds 'g' as Datetime",
                     id='string-labels-given-as-datetimes',
                 ),
                 pytest.param(
-                    named_spec('over_g', **LOADED, **{'dimensions.g': {'dtype': 'datetime'}}),
+                    override(rename(named_spec('over_t_datetime'), {'t': 'g'}), [LOADED]),
                     {'g': pl.DataFrame({'g': INSTANTS}), 'load': pl.DataFrame({'g': STAMPS, 'value': [1.0, 2.0]})},
                     "^parameter 'load' holds 'g' as String",
                     id='datetime-labels-given-as-strings',

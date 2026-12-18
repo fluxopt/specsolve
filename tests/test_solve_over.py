@@ -7,9 +7,10 @@ import re
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import by_coordinate, named_spec, override
+from tests.helpers import by_coordinate, named_spec
 from tests.models import DISPATCH, DISPATCH_SPEC, MULTI_STORE, WINDOW, scenario_sources, span_sources
 
 #: A sweep over the scenarios of [`scenario_sources`][tests.models.scenario_sources], as plain data.
@@ -24,33 +25,38 @@ MYOPIC = named_spec('solve_over_myopic')
 #: [`WINDOW`][tests.models.WINDOW] with a row that reads the load two snapshots ahead.
 READS_AHEAD = override(
     WINDOW,
-    **{
-        'constraints.extra': {
-            'dims': ['snapshot'],
-            'expression': 'sum(p, over=generator) >= shift(load, along=snapshot, offset=-2, edge=0)',
+    [
+        {
+            'constraints': {
+                'extra': {
+                    'dims': ['snapshot'],
+                    'expression': 'sum(p, over=generator) >= shift(load, along=snapshot, offset=-2, edge=0)',
+                }
+            }
         }
-    },
+    ],
 )
 
 #: [`WINDOW`][tests.models.WINDOW] with a row that reads `p` as far along the snapshots as `delay` says.
 DELAYED = override(
     WINDOW,
-    **{
-        'parameters.delay': {'dims': ['generator'], 'dtype': 'int'},
-        'constraints.extra': {
-            'dims': ['snapshot', 'generator'],
-            'expression': 'p >= shift(p, along=snapshot, offset=delay, edge=0) - 100',
-        },
-    },
+    [
+        {
+            'parameters': {'delay': {'dims': ['generator'], 'dtype': 'int'}},
+            'constraints': {
+                'extra': {
+                    'dims': ['snapshot', 'generator'],
+                    'expression': 'p >= shift(p, along=snapshot, offset=delay, edge=0) - 100',
+                }
+            },
+        }
+    ],
 )
 
 #: [`WINDOW`][tests.models.WINDOW] with a season per snapshot, read through a relation.
 SEASONED = override(
     WINDOW,
-    **{
-        'dimensions.season': {'dtype': 'str'},
-        'relations.season_of': {'key': 'snapshot', 'values': 'season'},
-    },
+    [{'dimensions': {'season': {'dtype': 'str'}}, 'relations': {'season_of': {'key': 'snapshot', 'values': 'season'}}}],
 )
 
 
@@ -142,7 +148,7 @@ class TestContract:
 
         def test_a_window_over_a_dimension_not_declared_ordered_is_refused(self) -> None:
             """A window is a run of consecutive labels, and only an ordered dimension says which labels are consecutive."""
-            spec = override(DISPATCH_SPEC, **{'dimensions.snapshot': {'dtype': 'int'}})
+            spec = named_spec('solve_over_unordered')
             with pytest.raises(
                 sps.errors.SpecsolveError,
                 match=re.escape("EachWindow('snapshot') reads the order of 'snapshot', which is not declared ordered"),
@@ -266,7 +272,7 @@ class TestContract:
         ) -> None:
             """A sum over every snapshot couples every window, and the refusal names the rolling form that windows."""
             spec = override(
-                WINDOW, **{'constraints.extra': {'dims': [], 'expression': 'sum(discharge, over=snapshot) <= 100'}}
+                WINDOW, [{'constraints': {'extra': {'dims': [], 'expression': 'sum(discharge, over=snapshot) <= 100'}}}]
             )
             with pytest.raises(sps.errors.SpecsolveError, match="constraint 'extra': sums over snapshot") as refused:
                 sps.solve_over(spec, span_sources(8), WINDOWS)
@@ -343,10 +349,12 @@ class TestContract:
                 pytest.param(
                     override(
                         MULTI_STORE,
-                        **{
-                            'parameters.budget': {'dims': []},
-                            'variables.built': {'dims': ['storage'], 'bounds': {'lower': 0, 'upper': 100}},
-                        },
+                        [
+                            {
+                                'parameters': {'budget': {'dims': []}},
+                                'variables': {'built': {'dims': ['storage'], 'bounds': {'lower': 0, 'upper': 100}}},
+                            }
+                        ],
                     ),
                     span_sources(12)
                     | {
@@ -391,7 +399,7 @@ class TestContract:
             cost = pl.DataFrame(
                 {'period': [1, 1, 2, 2], 'generator': ['wind', 'gas', 'wind', 'gas'], 'value': [1.0, 50.0, 1.0, 50.0]}
             )
-            spec = override(MYOPIC, **{'parameters.cost.missing': 0})
+            spec = override(MYOPIC, [{'parameters': {'cost': {'missing': 0}}}])
             over = {'each': 'label', 'dim': 'period', 'carry': {'existing': 'total'}}
             with pytest.warns(
                 sps.errors.SpecsolveWarning, match=re.escape("'cost' has no rows for period 3, which 'demand' has")
@@ -473,7 +481,7 @@ class TestRefusals:
     class TestWhatASweepRefusesInItsData:
         def test_a_window_cuts_its_tables_before_it_refuses_a_horizon_list_that_stops_short(self) -> None:
             """A parameter the windows cannot cut is refused ahead of a horizon list that stops short (#2369)."""
-            spec = override(WINDOW, **{'parameters.price': {'dims': ['snapshot', 'generator']}})
+            spec = override(WINDOW, [{'parameters': {'price': {'dims': ['snapshot', 'generator']}}}])
             with pytest.raises(
                 sps.errors.DataError, match="parameter 'price': a sequence runs along one dimension"
             ) as refused:
@@ -485,18 +493,22 @@ class TestRefusals:
             """A shift within the groups of a relation reaches as far as the groups do, which the driver does not compute."""
             spec = override(
                 WINDOW,
-                **{
-                    'dimensions.day': {'dtype': 'int', 'ordered': True},
-                    'relations.day_of': {'key': 'snapshot', 'values': 'day'},
-                    'parameters.day_cap': {'dims': ['day']},
-                    'constraints.extra': {
-                        'dims': ['snapshot', 'generator'],
-                        'expression': (
-                            'p >= shift(p, along=snapshot, offset=1, within=day_of[day], edge=0)'
-                            ' - at(day_cap, by=day_of[day])'
-                        ),
-                    },
-                },
+                [
+                    {
+                        'dimensions': {'day': {'dtype': 'int', 'ordered': True}},
+                        'relations': {'day_of': {'key': 'snapshot', 'values': 'day'}},
+                        'parameters': {'day_cap': {'dims': ['day']}},
+                        'constraints': {
+                            'extra': {
+                                'dims': ['snapshot', 'generator'],
+                                'expression': (
+                                    'p >= shift(p, along=snapshot, offset=1, within=day_of[day], edge=0)'
+                                    ' - at(day_cap, by=day_of[day])'
+                                ),
+                            }
+                        },
+                    }
+                ],
             )
             with pytest.raises(sps.errors.SpecsolveError, match="constraint 'extra': through the relation 'day_of'"):
                 sps.solve_over(spec, span_sources(8), WINDOWS)

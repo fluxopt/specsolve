@@ -1,9 +1,5 @@
 """What tests share that is not a model: building a schema, the examples and ports, reading an answer, sweeping.
 
-`override` and `expanded` copy two names `mathspec` owns; a test package is not
-shipped, so this is a copy. If they drift, a test passes here and fails there
-over a model that reads the same.
-
 Everything here is linopy-free and pandas-free at import, so it loads on a bare
 install. A helper that drives the build below ``specsolve.build`` imports what
 it drives in its own body: `bench.ab` loads this module against an older
@@ -22,6 +18,7 @@ import json
 import multiprocessing
 import re
 import sys
+from collections.abc import Mapping
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -30,13 +27,13 @@ import numpy as np
 import polars as pl
 import pytest
 import yaml as pyyaml
-from mathspec import to_spec
+from mathspec import override, to_spec
 
 import specsolve as sps
 from tools import constructs
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from mathspec.spec import Spec
 
@@ -49,55 +46,41 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
-def override(base: Spec, **patch: Any) -> Spec:
-    """``base`` with dotted paths replaced, loaded again: a variant of a model.
-
-    ``override(DISPATCH_SPEC, **{'variables.p.where': 'p_max > 0'})``. Missing
-    intermediate keys are created. A patch that makes the model one ``to_spec``
-    refuses raises here, so a test of that refusal patches inside its ``raises``.
-    """
-    return to_spec(_patched(base.to_dict(), patch))
-
-
-def _patched(raw: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
-    """*raw* with each dotted path in *patch* replaced, creating missing parents; *raw* is changed in place."""
-    for dotted, value in patch.items():
-        node = raw
-        *parents, leaf = dotted.split('.')
-        for key in parents:
-            node = node.setdefault(key, {})
-        node[leaf] = copy.deepcopy(value)
-    return raw
-
-
-def expanded(source: Path | Spec, *kinds: Any) -> Spec:
-    """*source* loaded, with its formulations written out — the shape every lane is handed.
-
-    Every ``piecewise:`` block, and every ``sos:`` block too unless *kinds*
-    names ``'piecewise'`` alone.
-    """
-    return to_spec(source).expand(*kinds)
-
-
 #: Every spec a test reads, one model to a file: ``<topic>_<name>.yaml``, or a bare name for a skeleton many topics vary.
 SPECS = Path(__file__).parent / 'specs'
 
 
-def named_spec(name: str, **patch: Any) -> Spec:
-    """``tests/specs/<name>.yaml`` loaded, with dotted paths replaced as `override` replaces them."""
-    spec = to_spec(SPECS / f'{name}.yaml')
-    return override(spec, **patch) if patch else spec
+def named_spec(name: str, *patches: Mapping[str, Any]) -> Spec:
+    """``tests/specs/<name>.yaml`` with each patch laid over it in turn by ``mathspec.override``, loaded."""
+    return override(SPECS / f'{name}.yaml', list(patches))
 
 
-def patched_file(directory: Path, name: str, **patch: Any) -> Path:
-    """``tests/specs/<name>.yaml`` with *patch* laid over it, written to *directory* and not loaded here.
+def patched_file(directory: Path, name: str, *patches: Mapping[str, Any]) -> Path:
+    """``tests/specs/<name>.yaml`` with each patch laid over it, written to *directory* and not loaded here.
 
     For a verb that has to be handed a path, and for a refusal the verb under test has to make itself: its words,
-    the file it names, or which of two verbs makes it. Every other test loads its model with `named_spec`.
+    the file it names, or which of two verbs makes it. ``mathspec.override`` loads what it returns, so a spec meant
+    to be refused cannot come out of it; this lays the patches as plain data, mappings merging and ``None``
+    dropping a field, as ``override`` does.
     """
+    raw = pyyaml.safe_load((SPECS / f'{name}.yaml').read_text())
+    for patch in patches:
+        raw = _laid(raw, patch)
     path = directory / f'{name}.yaml'
-    path.write_text(pyyaml.safe_dump(_patched(pyyaml.safe_load((SPECS / f'{name}.yaml').read_text()), patch)))
+    path.write_text(pyyaml.safe_dump(raw))
     return path
+
+
+def _laid(under: object, over: object) -> object:
+    if not (isinstance(under, dict) and isinstance(over, Mapping)):
+        return copy.deepcopy(over)
+    laid = dict(under)
+    for key, value in over.items():
+        if value is None:
+            laid.pop(key, None)
+        else:
+            laid[key] = _laid(laid.get(key), value)
+    return laid
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +110,7 @@ def port_sources(name: str) -> dict[str, Any]:
     """
     data = json.loads((PORTS_DIR / 'data' / f'{name}.json').read_text())
     spec = PORTS_DIR / f'{name}.yaml'
-    program = expanded(spec if spec.exists() else EXAMPLES_DIR / f'{name}.yaml', 'piecewise').program
+    program = to_spec(spec if spec.exists() else EXAMPLES_DIR / f'{name}.yaml').expand('piecewise').program
     timed = {d for d, dim in program.dimensions.items() if dim.dtype == 'datetime'}
     timed_roles = {name: {r for r, d in rel.columns if d in timed} for name, rel in program.relations.items()}
     declared = {*program.parameters, *program.dimensions, *program.relations}

@@ -11,9 +11,10 @@ from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import named_spec, override, primal_by_coordinate, solve_written_file
+from tests.helpers import named_spec, primal_by_coordinate, solve_written_file
 from tests.models import TIMINGS_GROUPED
 
 if TYPE_CHECKING:
@@ -44,11 +45,13 @@ def _solved(spec: Spec, sources: dict[str, Any], tmp_path: Path) -> tuple[float,
 def _narrowed_sum_spec(expression: str) -> Spec:
     return override(
         TIMINGS_GROUPED,
-        **{
-            'parameters.cap': {'dims': ['bus']},
-            'constraints.balance.expression': expression,
-            'objective.sense': 'maximize',
-        },
+        [
+            {
+                'parameters': {'cap': {'dims': ['bus']}},
+                'constraints': {'balance': {'expression': expression}},
+                'objective': {'sense': 'maximize'},
+            }
+        ],
     )
 
 
@@ -63,15 +66,7 @@ NARROWED_SUM_SOURCES = {
 
 
 #: A cap per bus over the generators a bare relation connects to it.
-BARE = override(
-    TIMINGS_GROUPED,
-    **{
-        'relations': {'connection': {'key': ['generator', 'bus'], 'missing': 'absent'}},
-        'parameters.w': {'dims': ['generator']},
-        'constraints.balance.expression': 'sum(p, over=generator, by=connection[bus]) <= load',
-        'objective.sense': 'maximize',
-    },
-)
+BARE = named_spec('relation_shapes_bare')
 
 
 def _bare_sources() -> dict[str, Any]:
@@ -165,10 +160,12 @@ class TestContract:
             """A window of two stays inside each (generator, season) group; across the axis it reaches 6 a generator."""
             spec = named_spec(
                 'conditioned_seasons',
-                **{
-                    'constraints.rule': {
-                        'dims': ['generator', 'period'],
-                        'expression': 'sum_back(p, along=period, window=2, within=season_of[season]) <= 3',
+                {
+                    'constraints': {
+                        'rule': {
+                            'dims': ['generator', 'period'],
+                            'expression': 'sum_back(p, along=period, window=2, within=season_of[season]) <= 3',
+                        }
                     }
                 },
             )
@@ -179,11 +176,13 @@ class TestContract:
             """`position(period, within=season_of[season]) == 0` is the first period of each (generator, season) group."""
             spec = named_spec(
                 'conditioned_seasons',
-                **{
-                    'constraints.rule': {
-                        'dims': ['generator', 'period'],
-                        'where': 'position(period, within=season_of[season]) == 0',
-                        'expression': 'p <= 0',
+                {
+                    'constraints': {
+                        'rule': {
+                            'dims': ['generator', 'period'],
+                            'where': 'position(period, within=season_of[season]) == 0',
+                            'expression': 'p <= 0',
+                        }
                     }
                 },
             )
@@ -245,14 +244,18 @@ class TestEdgeCases:
 
             spec = override(
                 BARE,
-                **{
-                    'variables.x': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 10}},
-                    'constraints.under': {
-                        'dims': ['bus'],
-                        'expression': 'x <= sum(w, over=generator, by=connection[bus])',
-                    },
-                    'objective.expression': 'sum(x)',
-                },
+                [
+                    {
+                        'variables': {'x': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 10}}},
+                        'constraints': {
+                            'under': {
+                                'dims': ['bus'],
+                                'expression': 'x <= sum(w, over=generator, by=connection[bus])',
+                            }
+                        },
+                        'objective': {'expression': 'sum(x)'},
+                    }
+                ],
             )
             with differential(spec, _bare_sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(4.0, rel=1e-9, abs=1e-9), '1 at a and 3 at b'
@@ -266,11 +269,19 @@ class TestEdgeCases:
 
             spec = override(
                 BARE,
-                variables={
-                    'x': {'dims': ['generator', 'bus'], 'where': 'connection', 'bounds': {'lower': 0, 'upper': 1}}
-                },
-                constraints={},
-                **{'objective.expression': 'sum(x)'},
+                [
+                    {
+                        'variables': {
+                            'x': {
+                                'dims': ['generator', 'bus'],
+                                'where': 'connection',
+                                'bounds': {'lower': 0, 'upper': 1},
+                            }
+                        },
+                        'constraints': {'balance': None},
+                    },
+                    {'objective': {'expression': 'sum(x)'}},
+                ],
             )
             with differential(spec, _bare_sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'one column per related pair'

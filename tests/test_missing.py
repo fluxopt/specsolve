@@ -6,17 +6,18 @@ import re
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import named_spec, override
+from tests.helpers import named_spec
 
 #: Two entries capped by a parameter, each at most 10.
 CAPPED = named_spec(
     'over_g',
-    **{
-        'parameters.cap': {'dims': ['g']},
-        'constraints.c': {'dims': ['g'], 'expression': 'x <= cap'},
-        'objective.sense': 'maximize',
+    {
+        'parameters': {'cap': {'dims': ['g']}},
+        'constraints': {'c': {'dims': ['g'], 'expression': 'x <= cap'}},
+        'objective': {'sense': 'maximize'},
     },
 )
 
@@ -42,22 +43,28 @@ class TestContract:
             [
                 pytest.param({}, 4.0, 14.0, id='absent-constant-side-drops-the-row'),
                 pytest.param(
-                    {'variables.x.bounds': {'lower': 0, 'upper': 'cap'}, 'constraints.c.expression': 'x <= 7'},
+                    {
+                        'variables': {'x': {'bounds': {'lower': 0, 'upper': 'cap'}}},
+                        'constraints': {'c': {'expression': 'x <= 7'}},
+                    },
                     4.0,
                     11.0,
                     id='absent-bound-leaves-that-side-open',
                 ),
                 pytest.param(
-                    {'constraints.c.expression': 'x <= 12 / cap'}, 3.0, 14.0, id='absent-divisor-drops-the-row'
+                    {'constraints': {'c': {'expression': 'x <= 12 / cap'}}},
+                    3.0,
+                    14.0,
+                    id='absent-divisor-drops-the-row',
                 ),
                 pytest.param(
-                    {'constraints.c': {'dims': [], 'expression': 'sum(cap * x, over=g) <= 6'}},
+                    {'constraints': {'c': {'dims': [], 'expression': 'sum(cap * x, over=g) <= 6'}}},
                     2.0,
                     13.0,
                     id='absent-coefficient-is-one-term-fewer',
                 ),
                 pytest.param(
-                    {'constraints.c': {'dims': [], 'expression': 'sum(x, over=g) <= sum(cap, over=g)'}},
+                    {'constraints': {'c': {'dims': [], 'expression': 'sum(x, over=g) <= sum(cap, over=g)'}}},
                     4.0,
                     4.0,
                     id='absent-term-on-a-constant-side-is-not-owed',
@@ -68,28 +75,32 @@ class TestContract:
             """Declared absent, b's missing row is absence whatever position reads it, so b runs to whatever is left."""
             from tests.differential import differential
 
-            spec = override(CAPPED, **{'parameters.cap.missing': 'absent', **patch})
+            spec = override(CAPPED, [{'parameters': {'cap': {'missing': 'absent'}}}, patch])
             with differential(spec, capped_sources(cap)) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'b takes what is left'
 
         @pytest.mark.parametrize(
             ('patch', 'objective'),
             [
-                pytest.param({'parameters.cap.missing': 2.5}, 6.5, id='a-value-on-a-constant-side'),
+                pytest.param({'parameters': {'cap': {'missing': 2.5}}}, 6.5, id='a-value-on-a-constant-side'),
                 pytest.param(
                     {
-                        'parameters.cap.missing': float('inf'),
-                        'variables.x.bounds': {'lower': 0, 'upper': 'cap'},
-                        'constraints.c.expression': 'x <= 7',
+                        'parameters': {'cap': {'missing': float('inf')}},
+                        'variables': {'x': {'bounds': {'lower': 0, 'upper': 'cap'}}},
+                        'constraints': {'c': {'expression': 'x <= 7'}},
                     },
                     11.0,
                     id='an-infinite-bound-is-open',
                 ),
                 pytest.param(
-                    {'parameters.cap.missing': 5.0, 'variables.x.where': 'cap > 3'}, 9.0, id='a-comparison-reads-it'
+                    {'parameters': {'cap': {'missing': 5.0}}, 'variables': {'x': {'where': 'cap > 3'}}},
+                    9.0,
+                    id='a-comparison-reads-it',
                 ),
                 pytest.param(
-                    {'parameters.cap.missing': 5.0, 'variables.x.where': 'cap'}, 4.0, id='a-bare-name-asks-for-a-row'
+                    {'parameters': {'cap': {'missing': 5.0}}, 'variables': {'x': {'where': 'cap'}}},
+                    4.0,
+                    id='a-bare-name-asks-for-a-row',
                 ),
             ],
         )
@@ -99,7 +110,7 @@ class TestContract:
             """A declared value stands in for b's row, but a bare name in a where still asks whether the data has one."""
             from tests.differential import differential
 
-            with differential(override(CAPPED, **patch), capped_sources()) as run:
+            with differential(override(CAPPED, [patch]), capped_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'b reads the declared value'
                 )
@@ -110,12 +121,14 @@ class TestContract:
 
             spec = override(
                 CAPPED,
-                **{
-                    'dimensions.bus': {'dtype': 'str'},
-                    'relations.on_bus': {'key': 'g', 'values': 'bus'},
-                    'parameters': {'load': {'dims': ['bus']}},
-                    'constraints.c': {'dims': ['bus'], 'expression': 'sum(x, over=g, by=on_bus[bus]) <= load'},
-                },
+                [
+                    {
+                        'dimensions': {'bus': {'dtype': 'str'}},
+                        'relations': {'on_bus': {'key': 'g', 'values': 'bus'}},
+                        'parameters': {'cap': None, 'load': {'dims': ['bus']}},
+                        'constraints': {'c': {'dims': ['bus'], 'expression': 'sum(x, over=g, by=on_bus[bus]) <= load'}},
+                    }
+                ],
             )
             sources = {
                 'g': ['a', 'b'],
@@ -131,18 +144,22 @@ class TestContract:
 
             spec = override(
                 CAPPED,
-                **{
-                    'parameters.cap': {'dims': ['g'], 'dtype': 'bool', 'missing': True},
-                    'variables.x.where': 'cap',
-                    'constraints.c.expression': 'x <= 7',
-                },
+                [
+                    {
+                        'parameters': {'cap': {'dims': ['g'], 'dtype': 'bool', 'missing': True}},
+                        'variables': {'x': {'where': 'cap'}},
+                        'constraints': {'c': {'expression': 'x <= 7'}},
+                    }
+                ],
             )
             with differential(spec, capped_sources(False)) as run:
                 assert run.result.objective == pytest.approx(7.0, rel=1e-9, abs=1e-9), 'b alone, at 7'
 
         def test_a_missing_zero_that_leaves_a_row_no_variable_still_binds_its_constant_side(self) -> None:
             """At b the term x * cap reads 0 * x, so the row is 0 == 3 and the model is infeasible rather than a row short (#2314)."""
-            spec = override(CAPPED, **{'parameters.cap.missing': 0, 'constraints.c.expression': 'x * cap == 3'})
+            spec = override(
+                CAPPED, [{'parameters': {'cap': {'missing': 0}}, 'constraints': {'c': {'expression': 'x * cap == 3'}}}]
+            )
             with sps.solve(spec, capped_sources(1.0)) as result:
                 assert result.metrics.rows == 2, 'a row at a and a row at b'
                 assert result.termination_condition == 'infeasible'

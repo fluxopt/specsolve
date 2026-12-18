@@ -38,7 +38,14 @@ class TestContract:
         ) -> None:
             """The refusal names the dimension, the type given and the type declared, str where the spec declares none."""
             sentence = both_lanes_refuse(
-                named_spec('over_g', **{'dimensions.g': declared}),
+                named_spec(
+                    'scalar',
+                    {
+                        'dimensions': {'g': declared},
+                        'variables': {'x': {'dims': ['g']}},
+                        'objective': {'expression': 'sum(x)'},
+                    },
+                ),
                 {'g': pl.DataFrame({'g': labels})},
                 match=f"^the labels of dimension 'g' are {given}",
             )

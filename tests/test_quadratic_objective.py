@@ -4,21 +4,22 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from tests.helpers import in_coordinate_order, named_spec, override
+from tests.helpers import in_coordinate_order, named_spec
 from tests.models import QUADRATIC_COST, quadratic_objective_spec
 
 #: A product through a shift: each x times its neighbour along a wrapped `t`, beside its square.
 SHAPED = named_spec(
     'over_g_t',
-    **{
-        'parameters.need': {'dims': []},
-        'constraints.meet': {'dims': [], 'expression': 'sum(sum(x, over=g), over=t) >= need'},
-        'objective.expression': (
-            "sum(sum(x * shift(x, along=t, offset=1, edge='wrap'), over=g), over=t) + sum(sum(x * x, over=g), over=t)"
-        ),
+    {
+        'parameters': {'need': {'dims': []}},
+        'constraints': {'meet': {'dims': [], 'expression': 'sum(sum(x, over=g), over=t) >= need'}},
+        'objective': {
+            'expression': "sum(sum(x * shift(x, along=t, offset=1, edge='wrap'), over=g), over=t) + sum(sum(x * x, over=g), over=t)"
+        },
     },
 )
 
@@ -60,7 +61,7 @@ class TestContract:
 
         def test_a_quadratic_objective_beside_integrality_is_refused_before_the_load(self):
             """Both halves are read off the built model, so this is a refusal before the load rather than a surprise at the run."""
-            integral = override(QUADRATIC_COST.spec, **{'variables.p.domain': 'integer'})
+            integral = override(QUADRATIC_COST.spec, [{'variables': {'p': {'domain': 'integer'}}}])
             with pytest.raises(SpecsolveError, match='separately and refuses them together'):
                 sps.solve(integral, QUADRATIC_COST.sources).close()
 
