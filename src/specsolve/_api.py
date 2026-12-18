@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal, TypedDict, cast
 import numpy as np
 import polars as pl
 from mathspec import advice
+from mathspec.program import MissingBy
 
 from specsolve import _parquet as parquet
 from specsolve import _sinks as sinks
@@ -43,7 +44,7 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
 
-    from mathspec.program import Program
+    from mathspec.program import Parameter, Program
 
     from specsolve._answer import Output, SolveStatus
     from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem, Result
@@ -146,11 +147,22 @@ def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
     """The parameters of *program* that a replacement of the sources named *changed* leaves as they were checked.
 
     A parameter's checks read its own source and the labels of each of its
-    dimensions, an alias's being those of the dimension it aliases, so it is
+    dimensions, an alias's being those of the dimension it aliases, and a
+    ``missing: {by: ...}`` the table it reads a label from, so it is
     unchanged only where none of them is in *changed*.
     """
-    read = {name: {name, *(program.dimensions[d].alias or d for d in p.dims)} for name, p in program.parameters.items()}
+    read = {
+        name: {name, *(program.dimensions[d].alias or d for d in p.dims), *_read_by(p)}
+        for name, p in program.parameters.items()
+    }
     return frozenset(name for name, names in read.items() if not names & set(changed))
+
+
+def _read_by(p: Parameter) -> set[str]:
+    """The sources a ``missing: {by: ...}`` reads a label from: the dimension table's own, and its mapping's."""
+    if not isinstance(p.missing, MissingBy):
+        return set()
+    return {p.missing.by, f'{p.missing.by}.{p.missing.column}'}
 
 
 def _relabelled(

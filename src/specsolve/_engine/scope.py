@@ -60,9 +60,15 @@ class Scope:
     """Kept by [`admitted`][specsolve._engine.conditions.admitted]."""
 
     def absent(self, parameter: str) -> bool:
-        """Whether *parameter* is ``missing: absent`` and short of a row, so a read of it carries a presence."""
+        """Whether a missing row of *parameter* may read ``absent`` and the data is short of a row, so a read of it carries a presence.
+
+        Under ``missing: {by: ...}`` attaching has written every row a value
+        stands in for, so a row still missing is one that reads ``absent``.
+        """
         entry = self.program.parameters[parameter]
-        if entry.missing != 'absent':
+        if entry.missing != 'absent' and not (
+            isinstance(entry.missing, MissingBy) and 'absent' in entry.missing.readings
+        ):
             return False
         return not self.attached.is_dense(parameter)
 

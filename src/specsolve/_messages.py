@@ -54,6 +54,21 @@ def missing_row_message(kind: str, name: str, coordinate: str, missing: int) -> 
     )
 
 
+def refused_by_message(name: str, by: str, column: str, coordinate: str, label: str | None, count: int) -> str:
+    """The message for a missing row of parameter *name* whose label *label* in column *column* of *by* reads ``refused``."""
+    more = f', and {count - 1} more with the same label' if count > 1 else ''
+    if label is None:
+        where = f"{by} gives no {column} there, so it reads otherwise:, which is 'refused'"
+        ways = '  Give the key a label, or set otherwise: to a value or absent.'
+    else:
+        where = f"its {column} is {label!r}, which missing: reads as 'refused'"
+        ways = f'  Give fill: a value or absent for {label!r}.'
+    return (
+        f"parameter '{name}' has no row at {coordinate}{more}, and {where}.\n"
+        f'  Supply the missing rows, if the data lost them.\n{ways}'
+    )
+
+
 def uncovered_constant_message(names: str, missing: int, subject: str) -> str:
     """The message for a constant covering fewer coordinates than its rows."""
     return (

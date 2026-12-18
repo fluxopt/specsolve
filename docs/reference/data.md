@@ -150,6 +150,7 @@ A reported quotient by zero is absent
 | a dimension nothing can supply labels for | names both ways to fix it |
 | a column that is not the declared `dtype` | names both, and the entry the data would satisfy |
 | a parameter, a mapping or a dimension with members with no row at a coordinate, under the default `missing: refused` | names the first such coordinate and how many more have no row ([a missing row](https://mathspec.readthedocs.io/en/latest/reference/language/absence/#missing-on-a-parameter)) |
+| a parameter with no row at a coordinate whose label reads `refused` under `missing: {by: ...}` | names the first such coordinate, its label, and how many more share it |
 | a `missing: 0` divisor parameter with no row where the spec divides by it | names the parameter and how many rows ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)) |
 | a constant term with no value where its comparison's row is built, from parameters none of which declares a `missing:` value | names the constraint and the parameters |
 
@@ -161,7 +162,7 @@ A reported quotient by zero is absent
 | a table with no rows whose column over a dimension is of another type | read in the declared type |
 | a datetime label in nanoseconds or milliseconds | stored in microseconds |
 | a pandas `datetime64[s]` column, which `pd.to_datetime` gives a date | stored in microseconds |
-| a coordinate with no row, of a parameter declared `missing: absent` or a value | read as its `missing:` says ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)); `diagnostics().sparse_parameters` names the short parameters ([`Diagnostics`](api.md#specsolve.types.Diagnostics)) |
+| a coordinate with no row, of a parameter declared `missing: absent`, a value, or `missing: {by: ...}` | read as its `missing:` says ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)); `diagnostics().sparse_parameters` names the short parameters ([`Diagnostics`](api.md#specsolve.types.Diagnostics)) |
 | a value that is readable and wrong | bound as given |
 
 ## The tables a solve reads
