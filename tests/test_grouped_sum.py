@@ -254,6 +254,15 @@ class TestContract:
             with pytest.raises(DataError, match="parameter 'p_max' has more than one row"):
                 _relationally(data)
 
+        def test_a_coordinate_bearing_dim_needs_a_labels_source(self, transport_data):
+            """Labels are inferred neither from the parameters over a dimension nor from a map over it."""
+            gens, lines, load = transport_data
+            data = _inputs(gens, lines, load)
+            del data['generator']
+
+            with pytest.raises(DataError, match=re.escape("has its maps (sources['gen_bus'])")):
+                _relationally(data)
+
     class TestASumNamingNoDimension:
         """``sum()`` naming no dimension reduces every dimension its operand carries, in a scalar constraint (#1046)."""
 
