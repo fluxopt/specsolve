@@ -59,13 +59,11 @@ class TestEdgeCases:
     class TestWhatOnlyGurobiDoes:
         def test_a_pushed_quadratic_objective_replaces_rather_than_accumulates(self) -> None:
             """``setMObjective`` replaces the whole objective, so an update passes the linear cost again too."""
-            scaled = QP.spec | {
-                'parameters': {'need': {'dims': []}, 'toll': {'dims': ['g']}, 'wear': {'dims': []}},
-                'objective': {
-                    'sense': 'minimize',
-                    'expression': 'sum(p * p * wear + p * q + q * q + q * toll, over=g)',
-                },
-            }
+            scaled = override(
+                QP.spec,
+                parameters={'need': {'dims': []}, 'toll': {'dims': ['g']}, 'wear': {'dims': []}},
+                objective={'sense': 'minimize', 'expression': 'sum(p * p * wear + p * q + q * q + q * toll, over=g)'},
+            )
             stiff = QP.sources | {'wear': pl.DataFrame({'value': [4.0]})}
             with sps.build(scaled, QP.sources | {'wear': pl.DataFrame({'value': [1.0]})}) as model:
                 first = model.solve(solver_name='gurobi').objective

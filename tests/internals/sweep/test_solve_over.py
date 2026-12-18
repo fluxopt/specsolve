@@ -18,7 +18,6 @@ from unittest import mock
 
 import polars as pl
 import pytest
-from mathspec import to_spec
 
 import specsolve as sps
 from specsolve._inputs import as_program
@@ -205,8 +204,8 @@ def _window_with(constraint, **parameters):
     """`WINDOW` with one more constraint over `snapshot`, and any parameter it reads."""
     return override(
         WINDOW,
-        parameters={**WINDOW['parameters'], **parameters},
-        constraints={**WINDOW['constraints'], 'extra': constraint},
+        **{f'parameters.{name}': entry for name, entry in parameters.items()},
+        **{'constraints.extra': constraint},
     )
 
 
@@ -1016,7 +1015,9 @@ class TestContract:
             monkeypatch.setattr(validation, 'to_spec', spy)
             monkeypatch.setattr(inputs, 'to_spec', spy)
             with entered(make_executor()) as executor:
-                sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), executor=executor)
+                sps.solve_over(
+                    SOLVE_OVER_DISPATCH.to_yaml(), scenario_sources(), sps.EachLabel('scenario'), executor=executor
+                )
             assert len(parsed) == 1, f'the model was parsed {len(parsed)} times for three slices'
 
         @pytest.mark.parametrize('make_executor', [pytest.param(None, id='serial'), *EXECUTORS[:2], EXECUTORS[2]])
@@ -1429,7 +1430,7 @@ class TestEdgeCases:
 
         def test_the_model_and_its_plan_both_cross_a_process(self):
             """A worker is handed the `Spec` and the compiled program, so a slice reads no file."""
-            spec = to_spec(SOLVE_OVER_DISPATCH)
+            spec = SOLVE_OVER_DISPATCH
             serial = sps.solve_over(spec, scenario_sources(), sps.EachLabel('scenario'))
             with ProcessPoolExecutor(2, mp_context=multiprocessing.get_context('spawn')) as pool:
                 pooled = sps.solve_over(spec, scenario_sources(), sps.EachLabel('scenario'), executor=pool)

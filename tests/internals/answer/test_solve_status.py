@@ -24,11 +24,13 @@ from specsolve._sinks.solver import Loaded, SolutionVectors, SolveAnswer, Solver
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
 from specsolve.types import Metrics, Record
-from tests.helpers import named_spec
+from tests.helpers import named_spec, override
 from tests.models import HARD_KNAPSACK, INFEASIBLE, INFEASIBLE_MIP, INTEGER_NO_ROWS, KNAPSACK, LP, MIP
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from mathspec import Spec
 
     from specsolve._sinks.tables import SinkTables
     from tests.models import Model
@@ -36,7 +38,7 @@ if TYPE_CHECKING:
 LIBRARY = {'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}
 
 
-def _market_split() -> tuple[dict[str, Any], dict[str, Any]]:
+def _market_split() -> tuple[Spec, dict[str, Any]]:
     """Three equalities over thirty binaries: a solution is rare, so a solve stopped at its root has none yet."""
     random.seed(1)
     m, n = 3, 30
@@ -131,7 +133,7 @@ _SOLUTION = {'solution', 'primal', 'activity'}
 _NO_PRIMAL = {'has_primal': False}
 
 
-def _toll_market() -> tuple[dict[str, Any], dict[str, Any]]:
+def _toll_market() -> tuple[Spec, dict[str, Any]]:
     """Forty labels, each a nonconvex quadratic where `toll < 0.25`, and one linear row: no column is an integer."""
     import random
 
@@ -142,14 +144,14 @@ def _toll_market() -> tuple[dict[str, Any], dict[str, Any]]:
     return spec, {'g': labels, 'toll': toll}
 
 
-def _knapsack_with_a_constant(knapsack, sense: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _knapsack_with_a_constant(knapsack, sense: str) -> tuple[Spec, dict[str, Any]]:
     """The knapsack with `+ 1e9` in its objective, which one sink adds outside the solver and two inside.
 
     Larger than the objective itself, so a bound that left the constant out misses by more than any tolerance.
     """
     spec, sources = knapsack
     objective = {'sense': sense, 'expression': f'{"" if sense == "maximize" else "-"}sum(x * w, over=i) + 1000000000'}
-    return {**spec, 'objective': objective}, sources
+    return override(spec, objective=objective), sources
 
 
 def knapsack():
@@ -254,7 +256,7 @@ class TestContract:
             """The bound is the solver's own, on the objective the record holds, its `+ 1e9` constant included."""
             sign = '' if sense == 'maximize' else '-'
             objective = {'sense': sense, 'expression': f'{sign}sum(take * worth) + 1000000000'}
-            with sps.solve({**KNAPSACK.spec, 'objective': objective}, HARD_KNAPSACK) as result:
+            with sps.solve(override(KNAPSACK.spec, objective=objective), HARD_KNAPSACK) as result:
                 record = result.record
             assert record.termination_condition == 'optimal'
             assert record.objective is not None

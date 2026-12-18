@@ -8,13 +8,18 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
+from mathspec import to_spec
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.helpers import EXAMPLES_DIR, RTOL, named_spec, override, primal_by_coordinate, relation, spec_mapping
+from tests.helpers import EXAMPLES_DIR, RTOL, named_spec, override, primal_by_coordinate, relation
+
+if TYPE_CHECKING:
+    from mathspec.spec import Spec
 
 SEEDED = named_spec('position_of_dim_seeded')
 
@@ -22,14 +27,14 @@ SEASONS = EXAMPLES_DIR / 'seasons.yaml'
 SEASONS_PAGE = Path('docs/examples/seasons.md')
 
 
-def _partitioned(edge: str) -> dict:
-    """The seasons example with *edge* in its balance, a snapshot in no season allowed, and release capped at 100.
+def _partitioned(edge: str, **patch: Any) -> Spec:
+    """The seasons example with *edge* in its balance, a snapshot in no season allowed, release capped at 100, and *patch*.
 
     The cap is there because a dropped row leaves that snapshot's release in no constraint at all, and an unbounded
     lane has no optimum to agree on.
     """
     return override(
-        spec_mapping(SEASONS),
+        to_spec(SEASONS),
         **{
             'relations.season_of.missing': 'absent',
             'variables.release.bounds.upper': 100,
@@ -37,6 +42,7 @@ def _partitioned(edge: str) -> dict:
                 f'soc == shift(soc, along=snapshot, offset=1, {edge}) + inflow - release'
             ),
         },
+        **patch,
     )
 
 
@@ -50,7 +56,7 @@ def _seeded_sources(*snapshots: int) -> dict:
     }
 
 
-def _pinned(where: str, **patch) -> dict:
+def _pinned(where: str, **patch: Any) -> Spec:
     """`position_of_dim_pinned` with `pin` placed where *where* holds."""
     return named_spec('position_of_dim_pinned', **{'constraints.pin.where': where}, **patch)
 
@@ -318,18 +324,15 @@ class TestRefusals:
     class TestABoundaryAlongTheAxis:
         def test_a_position_along_a_dimension_the_entry_lacks_is_refused(self):
             """`position(dim)` yields an integer, so the dimension rule every where-comparison meets is the one that speaks."""
-            spec = override(
-                SEEDED,
-                **{
-                    'dimensions.other': {'dtype': 'int', 'ordered': True},
-                    'constraints.soc_start.where': 'position(other) == 0',
-                },
-            )
+            elsewhere = {
+                'dimensions.other': {'dtype': 'int', 'ordered': True},
+                'constraints.soc_start.where': 'position(other) == 0',
+            }
             with pytest.raises(
                 sps.errors.SpecsolveError,
                 match=re.escape("where-dimension 'other' reads dims ['other'] outside the declared dims ['snapshot']"),
             ):
-                sps.check(spec)
+                sps.check(override(SEEDED, **elsewhere))
 
     class TestTheBoundaryOfEachGroup:
         def test_a_group_shorter_than_the_position_is_refused_on_both_lanes(self):
@@ -348,27 +351,21 @@ class TestRefusals:
 
         def test_a_relation_over_another_dimension_carries_no_position(self):
             """A relation over another dimension names groups no row of this one is in, so there is no position within one."""
-            spec = _pinned(
-                'position(snapshot, within=plant_period[period]) == 0',
-                **{
-                    'dimensions.plant': {'dtype': 'str'},
-                    'relations.plant_period': {'key': 'plant', 'values': 'period'},
-                },
-            )
+            plants = {
+                'dimensions.plant': {'dtype': 'str'},
+                'relations.plant_period': {'key': 'plant', 'values': 'period'},
+            }
             with pytest.raises(sps.errors.LanguageError, match="'plant_period' has no key column over 'snapshot'"):
-                sps.check(spec)
+                sps.check(_pinned('position(snapshot, within=plant_period[period]) == 0', **plants))
 
         def test_a_relation_over_another_dimension_cannot_partition_a_translation(self):
             """within= groups the axis being stepped along, or no coordinate has a neighbour in a group."""
-            spec = override(
-                _partitioned("edge='wrap', within=plant_season[season]"),
-                **{
-                    'dimensions.plant': {'dtype': 'str'},
-                    'relations.plant_season': {'key': 'plant', 'values': 'season'},
-                },
-            )
+            plants = {
+                'dimensions.plant': {'dtype': 'str'},
+                'relations.plant_season': {'key': 'plant', 'values': 'season'},
+            }
             with pytest.raises(sps.errors.SpecsolveError, match="'plant_season' has no key column over 'snapshot'"):
-                sps.check(spec)
+                sps.check(_partitioned("edge='wrap', within=plant_season[season]", **plants))
 
 
 class TestEdgeCases:

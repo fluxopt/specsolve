@@ -8,24 +8,14 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 import pytest
-import yaml as pyyaml
+from mathspec import to_spec
 
 import specsolve as sps
 from specsolve.errors import DataError, SpecsolveError
-from tests.helpers import (
-    EXAMPLES_DIR,
-    RTOL,
-    by_coordinate,
-    expanded,
-    named_spec,
-    override,
-    primal_by_coordinate,
-    schema_of,
-    spec_mapping,
-)
+from tests.helpers import EXAMPLES_DIR, RTOL, by_coordinate, expanded, named_spec, override, primal_by_coordinate
 from tests.models import CHP_YAML, GATED_YAML, NONCONVEX_YAML, SOS2_SPEC, curve_table
 
-CONVEX = override(spec_mapping(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'convex'})
+CONVEX = override(to_spec(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'convex'})
 
 SHORT_CURVE = named_spec('piecewise_short_curve')
 
@@ -296,15 +286,12 @@ class TestContract:
 
         def test_both_lanes_check_the_entries_a_formulation_emits(self):
             """A values parameter over a dimension its link's row is not is refused by name of the link, not of a generated row."""
-            spec = override(
-                spec_mapping(NONCONVEX_YAML),
-                **{'dimensions.zone': {'dtype': 'str'}, 'parameters.bp_y': {'dims': ['zone', 'bp']}},
-            )
+            zoned = {'dimensions.zone': {'dtype': 'str'}, 'parameters.bp_y': {'dims': ['zone', 'bp']}}
             with pytest.raises(
                 sps.errors.DimensionError,
                 match=r"link 'op_cost' values parameter 'bp_y' is over \['zone'\], and its row \['snapshot'\] is not",
             ):
-                sps.check(spec)
+                sps.check(override(to_spec(NONCONVEX_YAML), **zoned))
 
     class TestWhatTheBreakpointsOfACurveMustBe:
         """Increasing, bent one way under `method: convex`, and ordered by the labels of `bp` rather than by row."""
@@ -358,12 +345,12 @@ class TestContract:
             )
 
             convex = tmp_path / 'convex.yaml'
-            convex.write_text(pyyaml.safe_dump(CONVEX))
+            convex.write_text(CONVEX.to_yaml())
             backwards = nonconvex_inputs() | {'bp': pd.Index([2, 1, 0], name='bp')}
             with pytest.raises(DataError, match='strictly increasing'):
                 specsolve_linopy.build(expanded(convex), backwards)
             with pytest.raises(DataError, match='strictly increasing'):
-                sps.tidy(schema_of(CONVEX).expand('piecewise'), backwards)
+                sps.tidy(CONVEX.expand('piecewise'), backwards)
 
             short = {
                 'snapshot': [0],
@@ -408,9 +395,18 @@ class TestContract:
             padded = {k: v for k, v in short_curve_inputs().items() if k != 'bp_present'}
             padded['bp_x'] = curve_table({**A_AND_SHORT_B['x'], ('B', 2): 20.0})
             padded['bp_y'] = curve_table({**A_AND_SHORT_B['y'], ('B', 2): 130.0})
-            unmasked = named_spec('piecewise_short_curve')
-            del unmasked['piecewise']['cost_curve']['where']
-            del unmasked['parameters']['bp_present']
+            unmasked = named_spec(
+                'piecewise_short_curve',
+                **{
+                    'parameters': {
+                        'p_max': {'dims': ['generator']},
+                        'load': {'dims': []},
+                        'bp_x': {'dims': ['generator', 'bp'], 'missing': 'absent'},
+                        'bp_y': {'dims': ['generator', 'bp'], 'missing': 'absent'},
+                    },
+                    'piecewise.cost_curve.where': None,
+                },
+            )
 
             with sps.build(expanded(SHORT_CURVE), short_curve_inputs()) as masked_model:
                 masked = masked_model.metrics()
@@ -513,7 +509,7 @@ class TestContract:
                 {'missing': 0} if missing_zero else {}
             )
             raw = override(
-                spec_mapping(NONCONVEX_YAML),
+                to_spec(NONCONVEX_YAML),
                 **{
                     'parameters.on_flag': {'dims': ['snapshot']},
                     'parameters.gate_rows': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False},
@@ -542,10 +538,14 @@ class TestContract:
             """Where the gate does not exist the weights sum to 1, as in a block with no `activity:` at all (#1158)."""
             from tests.oracle import pd
 
-            raw = spec_mapping(GATED_YAML)
-            raw['piecewise']['cost_curve']['method'] = method
-            raw['parameters']['gate_rows'] = {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}
-            raw['variables']['u'] = {'dims': ['snapshot'], 'domain': 'binary', 'where': 'gate_rows'}
+            raw = override(
+                to_spec(GATED_YAML),
+                **{
+                    'piecewise.cost_curve.method': method,
+                    'parameters.gate_rows': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False},
+                    'variables.u': {'dims': ['snapshot'], 'domain': 'binary', 'where': 'gate_rows'},
+                },
+            )
 
             gated = [True, False] * 6
             data = {
@@ -569,14 +569,13 @@ class TestContract:
             """`missing: 0` on the gate builds the convexity row everywhere, ``sum(lam) == 0`` where the gate is absent."""
             from tests.oracle import pd
 
-            raw = spec_mapping(GATED_YAML)
-            raw['parameters']['gate_rows'] = {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}
-            raw['variables']['u'] = {
-                'dims': ['snapshot'],
-                'domain': 'binary',
-                'where': 'gate_rows',
-                'missing': 0,
-            }
+            raw = override(
+                to_spec(GATED_YAML),
+                **{
+                    'parameters.gate_rows': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False},
+                    'variables.u': {'dims': ['snapshot'], 'domain': 'binary', 'where': 'gate_rows', 'missing': 0},
+                },
+            )
 
             rows = dict(expanded(raw, 'piecewise').program.constraints)
             assert 'cost_curve_convexity_ungated' not in rows, (
@@ -741,7 +740,7 @@ class TestEdgeCases:
             from tests.oracle import pd
 
             data = nonconvex_inputs()
-            gated = override(spec_mapping(GATED_YAML), **{'piecewise.cost_curve.method': 'sos2'})
+            gated = override(to_spec(GATED_YAML), **{'piecewise.cost_curve.method': 'sos2'})
             on_flag = pd.Series([1.0, 0.0] * 6, index=pd.RangeIndex(12, name='snapshot'))
 
             with differential(gated, {**data, 'on_flag': on_flag}) as run:

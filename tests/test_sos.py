@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 import warnings
-from typing import Any
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
@@ -25,12 +25,15 @@ from tests.models import (
     sos_spec,
 )
 
+if TYPE_CHECKING:
+    from mathspec.spec import Spec
+
 SOS_YAML = EXAMPLES_DIR / 'sos.yaml'
 
 
 #: A row that does not bind, beside the set, so the answer has rows to price.
 ROW = {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
-WITH_A_ROW = sos_spec(2) | ROW
+WITH_A_ROW = override(sos_spec(2), **ROW)
 
 SET_SOLVERS = ['gurobi', 'xpress']
 
@@ -68,17 +71,21 @@ def _interpolated(generator: str, dispatched: float) -> float:
     raise AssertionError(f'{generator} dispatched {dispatched}, which is off its curve')
 
 
-def _without_the_set() -> dict[str, Any]:
+def _without_the_set() -> Spec:
     """``examples/sos.yaml`` written out as its weights, convexity and link rows, minus the set: the λ hull."""
-    raw = to_spec(SOS_YAML).to_dict()
-    raw.pop('piecewise')
-    raw['variables']['lam'] = {'dims': ['snapshot', 'generator', 'bp'], 'bounds': {'lower': 0, 'upper': 1}}
-    raw['constraints'] |= {
-        'convexity': {'dims': ['snapshot', 'generator'], 'expression': 'sum(lam, over=bp) == 1'},
-        'dispatch': {'dims': ['snapshot', 'generator'], 'expression': 'p == sum(lam * bp_x, over=bp)'},
-        'cost': {'dims': ['snapshot', 'generator'], 'expression': 'op_cost == sum(lam * bp_y, over=bp)'},
-    }
-    return raw
+    return override(
+        to_spec(SOS_YAML),
+        piecewise={},
+        **{
+            'variables.lam': {'dims': ['snapshot', 'generator', 'bp'], 'bounds': {'lower': 0, 'upper': 1}},
+            'constraints.convexity': {'dims': ['snapshot', 'generator'], 'expression': 'sum(lam, over=bp) == 1'},
+            'constraints.dispatch': {'dims': ['snapshot', 'generator'], 'expression': 'p == sum(lam * bp_x, over=bp)'},
+            'constraints.cost': {
+                'dims': ['snapshot', 'generator'],
+                'expression': 'op_cost == sum(lam * bp_y, over=bp)',
+            },
+        },
+    )
 
 
 class TestContract:

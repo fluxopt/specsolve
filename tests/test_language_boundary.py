@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import pytest
+from mathspec import to_spec
 
 import specsolve as sps
-from tests.helpers import override, spec_mapping
+from tests.helpers import override
 from tests.models import DISPATCH_YAML
 
-#: ``examples/dispatch.yaml`` as a mapping to vary.
-DISPATCH = spec_mapping(DISPATCH_YAML)
+#: ``examples/dispatch.yaml``, loaded, to vary.
+DISPATCH = to_spec(DISPATCH_YAML)
 
 
 class TestContract:
@@ -56,11 +57,12 @@ class TestContract:
 
         def test_an_unknown_operator_names_its_context_and_teaches_the_rewrite(self) -> None:
             """An error that pointed at another lane would tell the user to leave the language rather than restate it."""
-            spec = override(
-                DISPATCH, **{'constraints.power_balance.expression': 'my_helper(p, over=generator) == load'}
-            )
             with pytest.raises(sps.errors.LanguageError) as refused:
-                sps.check(spec)
+                sps.check(
+                    override(
+                        DISPATCH, **{'constraints.power_balance.expression': 'my_helper(p, over=generator) == load'}
+                    )
+                )
             message = str(refused.value)
             for words in ('my_helper', 'power_balance', 'macro'):
                 assert words in message, f'the refusal names the operator, its context and the rewrite: {message}'

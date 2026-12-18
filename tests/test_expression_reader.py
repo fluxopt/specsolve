@@ -215,20 +215,17 @@ class TestContract:
         )
         def test_a_reported_divisor_that_a_missing_row_makes_zero_is_refused_at_load(self, expression: str) -> None:
             """A missing row of a parameter whose missing value is 0 makes the divisor 0, so the entry is refused at load."""
-            spec = override(
-                SIZED,
-                **{
-                    'expressions.q': expression,
-                    'parameters.fixed.missing': 0,
-                    'parameters.spare': {'dims': ['g'], 'missing': 0},
-                },
-            )
+            patch = {
+                'expressions.q': expression,
+                'parameters.fixed.missing': 0,
+                'parameters.spare': {'dims': ['g'], 'missing': 0},
+            }
             sources = sized_sources({'a': 4.0}) | {'spare': pl.DataFrame({'g': ['a'], 'value': [1.0]})}
             with pytest.raises(
                 sps.errors.SchemaError,
                 match="Named expression 'q': the divisor contains 'fixed', which is declared missing: 0",
             ):
-                sps.solve(spec, sources)
+                sps.solve(override(SIZED, **patch), sources)
 
 
 class TestEdgeCases:

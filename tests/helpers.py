@@ -1,8 +1,8 @@
 """What tests share that is not a model: building a schema, the examples and ports, reading an answer, sweeping.
 
-`override`, `schema_of`, `expanded` and `spec_mapping` copy four names `mathspec`
-owns; a test package is not shipped, so this is a copy. If they drift, a test
-passes here and fails there over a model that reads the same.
+`override` and `expanded` copy two names `mathspec` owns; a test package is not
+shipped, so this is a copy. If they drift, a test passes here and fails there
+over a model that reads the same.
 
 Everything here is linopy-free and pandas-free at import, so it loads on a bare
 install. A helper that drives the build below ``specsolve.build`` imports what
@@ -31,13 +31,14 @@ import polars as pl
 import pytest
 import yaml as pyyaml
 from mathspec import to_spec
-from mathspec.spec import Spec
 
 import specsolve as sps
 from tools import constructs
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from mathspec.spec import Spec
 
     from specsolve._engine.assembly import BuiltModel
     from specsolve.types import Sweep
@@ -48,60 +49,55 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 
-def override(base: dict[str, Any], **patch: Any) -> dict[str, Any]:
-    """A deep copy of ``base`` with dotted paths replaced.
+def override(base: Spec, **patch: Any) -> Spec:
+    """``base`` with dotted paths replaced, loaded again: a variant of a model.
 
     ``override(DISPATCH_SPEC, **{'variables.p.where': 'p_max > 0'})``. Missing
-    intermediate keys are created.
+    intermediate keys are created. A patch that makes the model one ``to_spec``
+    refuses raises here, so a test of that refusal patches inside its ``raises``.
     """
-    raw = copy.deepcopy(base)
+    return to_spec(_patched(base.to_dict(), patch))
+
+
+def _patched(raw: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
+    """*raw* with each dotted path in *patch* replaced, creating missing parents; *raw* is changed in place."""
     for dotted, value in patch.items():
         node = raw
         *parents, leaf = dotted.split('.')
         for key in parents:
             node = node.setdefault(key, {})
-        node[leaf] = value
+        node[leaf] = copy.deepcopy(value)
     return raw
 
 
-def schema_of(source: str | Path | dict[str, Any], **patch: Any) -> Spec:
-    """A ``Spec`` from a YAML path, YAML text, or a raw dict.
-
-    ``Path`` means a file, ``str`` means the YAML itself. ``**patch`` applies
-    :func:`override` first.
-    """
-    raw = spec_mapping(source)
-    return to_spec(override(raw, **patch) if patch else raw)
-
-
-def expanded(source: str | Path | dict[str, Any] | Spec, *kinds: Any, **patch: Any) -> Spec:
-    """:func:`schema_of` with its formulations written out — the shape every lane is handed.
+def expanded(source: Path | Spec, *kinds: Any) -> Spec:
+    """*source* loaded, with its formulations written out — the shape every lane is handed.
 
     Every ``piecewise:`` block, and every ``sos:`` block too unless *kinds*
-    names ``'piecewise'`` alone. A ``Spec`` passes straight through to ``expand``.
+    names ``'piecewise'`` alone.
     """
-    schema = source if isinstance(source, Spec) else schema_of(source, **patch)
-    return schema.expand(*kinds)
+    return to_spec(source).expand(*kinds)
 
 
 #: Every spec a test reads, one model to a file: ``<topic>_<name>.yaml``, or a bare name for a skeleton many topics vary.
 SPECS = Path(__file__).parent / 'specs'
 
 
-def named_spec(name: str, **patch: Any) -> dict[str, Any]:
-    """``tests/specs/<name>.yaml`` as a mapping, with dotted paths replaced as `override` replaces them."""
-    return override(spec_mapping(SPECS / f'{name}.yaml'), **patch)
+def named_spec(name: str, **patch: Any) -> Spec:
+    """``tests/specs/<name>.yaml`` loaded, with dotted paths replaced as `override` replaces them."""
+    spec = to_spec(SPECS / f'{name}.yaml')
+    return override(spec, **patch) if patch else spec
 
 
-def spec_mapping(source: str | Path | dict[str, Any]) -> dict[str, Any]:
-    """A spec as a mapping, from YAML text, a YAML file or a mapping, unvalidated.
+def patched_file(directory: Path, name: str, **patch: Any) -> Path:
+    """``tests/specs/<name>.yaml`` with *patch* laid over it, written to *directory* and not loaded here.
 
-    ``to_spec`` reads a ``str`` as a path, and callers patch the mapping into
-    shapes no loaded ``Spec`` could hold.
+    For a verb that has to be handed a path, and for a refusal the verb under test has to make itself: its words,
+    the file it names, or which of two verbs makes it. Every other test loads its model with `named_spec`.
     """
-    if isinstance(source, dict):
-        return source
-    return pyyaml.safe_load(source.read_text() if isinstance(source, Path) else source)
+    path = directory / f'{name}.yaml'
+    path.write_text(pyyaml.safe_dump(_patched(pyyaml.safe_load((SPECS / f'{name}.yaml').read_text()), patch)))
+    return path
 
 
 # ---------------------------------------------------------------------------
@@ -374,7 +370,7 @@ EXECUTORS = [
 ]
 
 
-def rolling_archive(tmp_path: Path, spec: Mapping[str, Any] | None = None, **archive: object) -> Sweep:
+def rolling_archive(tmp_path: Path, spec: Spec | None = None, **archive: object) -> Sweep:
     """The carried rolling horizon of *spec*, ``WINDOW`` by default, archived to ``roll.zip`` with *archive*'s keywords."""
     from tests.models import CARRIED_AXIS, WINDOW, span_sources
 

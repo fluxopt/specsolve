@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, override, spec_mapping
+from tests.helpers import by_coordinate, named_spec, override
 
-PLACEMENT = Path(__file__).parent / 'specs' / 'group_onto_a_pair_placement.yaml'
+PLACEMENT = named_spec('group_onto_a_pair_placement')
 
 #: The placement model with a headroom at each (bus, technology) the objective rewards.
 HEADROOM = override(
-    spec_mapping(PLACEMENT),
+    PLACEMENT,
     **{'variables.headroom': {'dims': ['bus', 'technology'], 'bounds': {'lower': 0, 'upper': 100}}},
 )
 
@@ -66,7 +64,7 @@ class TestContract:
             from tests.differential import differential
 
             spec = override(
-                spec_mapping(PLACEMENT),
+                PLACEMENT,
                 **{
                     'constraints.technology_at_bus': {
                         'dims': ['generator'],
@@ -82,17 +80,12 @@ class TestContract:
 
         def test_a_call_walks_one_table_and_says_so(self) -> None:
             """A pair of dimensions comes from one relation's two columns, not from two relations."""
-            spec = override(
-                spec_mapping(PLACEMENT),
-                **{
-                    'relations.gen_bus': {'key': 'generator', 'values': 'bus'},
-                    'constraints.technology_at_bus.expression': (
-                        'sum(p, over=generator, by=[gen_placement, gen_bus]) <= limit'
-                    ),
-                },
-            )
+            two_tables = {
+                'relations.gen_bus': {'key': 'generator', 'values': 'bus'},
+                'constraints.technology_at_bus.expression': 'sum(p, over=generator, by=[gen_placement, gen_bus]) <= limit',
+            }
             with pytest.raises(sps.errors.SchemaError, match='takes columns of one relation'):
-                sps.check(spec)
+                sps.check(override(PLACEMENT, **two_tables))
 
 
 class TestEdgeCases:

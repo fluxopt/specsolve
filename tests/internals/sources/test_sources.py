@@ -9,13 +9,14 @@ from dataclasses import replace
 
 import polars as pl
 import pytest
+from mathspec import to_spec
 
 import specsolve as sps
 from specsolve import _collect as collect
 from specsolve import _parquet as parquet
 from specsolve._names import InternalColumn
 from specsolve._sources import tidy_sources
-from tests.helpers import expanded, override, spec_mapping
+from tests.helpers import expanded, override
 from tests.models import (
     BASIS_ONLY,
     DATA_PARITY_MAP,
@@ -142,7 +143,7 @@ _ONE_DIM_CURVE = {
 def _nominated_condition_spec():
     """`NONCONVEX_YAML` narrowed by `where: bp_x`, so the weights exist where `bp_x` has a row."""
     return override(
-        spec_mapping(NONCONVEX_YAML),
+        to_spec(NONCONVEX_YAML),
         **{
             'piecewise.cost_curve.where': 'bp_x',
             'parameters.bp_x.missing': 'absent',
@@ -368,16 +369,15 @@ class TestEdgeCases:
                 return real(source, dim, dtype)
 
             monkeypatch.setattr(reading, '_labels_table', counted)
-            spec = {
-                **DENSE_SOURCES_SPEC,
-                'dimensions': {**DENSE_SOURCES_SPEC['dimensions'], 'site': {}},
-                'relations': {'sited': {'key': 'g', 'values': 'site'}},
-                'parameters': {
-                    **DENSE_SOURCES_SPEC['parameters'],
-                    'cost': {'dims': ['g']},
-                    'floor': {'dims': ['g', 't']},
+            spec = override(
+                DENSE_SOURCES_SPEC,
+                **{
+                    'dimensions.site': {},
+                    'relations': {'sited': {'key': 'g', 'values': 'site'}},
+                    'parameters.cost': {'dims': ['g']},
+                    'parameters.floor': {'dims': ['g', 't']},
                 },
-            }
+            )
             sources = dense_sources_sources(dense_sources_dense()) | {
                 'site': ['north', 'south'],
                 'sited': pl.DataFrame(
@@ -401,10 +401,9 @@ class TestEdgeCases:
                 return real(self, dtype, *args, **kwargs)
 
             monkeypatch.setattr(pl.Expr, 'cast', counted)
-            spec = {
-                **DENSE_SOURCES_SPEC,
-                'parameters': {**DENSE_SOURCES_SPEC['parameters'], 'cost': {'dims': ['g']}, 'floor': {'dims': ['g']}},
-            }
+            spec = override(
+                DENSE_SOURCES_SPEC, **{'parameters.cost': {'dims': ['g']}, 'parameters.floor': {'dims': ['g']}}
+            )
             sources = dense_sources_sources(dense_sources_dense()) | {
                 'cost': pl.DataFrame({'g': DENSE_SOURCES_GENERATORS, 'value': 1.0}),
                 'floor': pl.DataFrame({'g': DENSE_SOURCES_GENERATORS, 'value': 0.0}),

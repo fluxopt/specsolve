@@ -120,10 +120,8 @@ PER_ENTITY_AND_PER_GROUP = named_spec(
 #: ``take`` capped by ``level`` a number of ``steps`` back that has no row for ``b``.
 ABSENT_OFFSET = named_spec('shift_per_entity', **{'parameters.steps.missing': 'absent'})
 
-#: A per-entity offset that says nothing of the positions it vacates.
-NAMED_OFFSET_WITH_NO_EDGE = named_spec(
-    'shift_per_entity', **{'constraints.link.expression': 'take <= shift(level, along=t, offset=steps)'}
-)
+#: The patch to ``shift_per_entity`` that gives a per-entity offset saying nothing of the positions it vacates.
+NAMED_OFFSET_WITH_NO_EDGE = {'constraints.link.expression': 'take <= shift(level, along=t, offset=steps)'}
 
 #: ``x`` under a row over the parameter ``dt`` that a test writes.
 REINDEXED = named_spec('over_t', **{'parameters.dt': {'dims': ['t']}, 'objective.sense': 'maximize'})
@@ -133,8 +131,8 @@ A_DIMENSION_CALLED_WRAP = named_spec(
     'over_t', **{'dimensions.wrap': {'dtype': 'str'}, 'variables.x.dims': ['t', 'wrap']}
 )
 
-#: ``x`` capped by a bare shift of the parameter ``dt``.
-OVER_DATA = override(REINDEXED, **{'constraints.c': {'dims': ['t'], 'expression': 'x <= shift(dt, along=t, offset=1)'}})
+#: The patch to :data:`REINDEXED` that caps ``x`` by a bare shift of the parameter ``dt``.
+OVER_DATA = {'constraints.c': {'dims': ['t'], 'expression': 'x <= shift(dt, along=t, offset=1)'}}
 
 #: The refusal of a bare shift over data, whole.
 BARE_SHIFT_REFUSAL = (
@@ -341,7 +339,10 @@ class TestContract:
         def test_edge_zero_alone_binds_the_vacated_row(self, where: dict, objective: float, x: list[float]) -> None:
             """edge=0 alone solves, and the answer is wrong in the direction that looks like a tight model; a where frees the row."""
             spec = override(
-                OVER_DATA, **{'constraints.c.expression': 'x <= shift(dt, along=t, offset=1, edge=0)'}, **where
+                REINDEXED,
+                **OVER_DATA,
+                **{'constraints.c.expression': 'x <= shift(dt, along=t, offset=1, edge=0)'},
+                **where,
             )
             sources = {'t': [0, 1, 2], 'dt': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 1.0, 1.0]})}
             with sps.solve(spec, sources) as result:
@@ -354,7 +355,7 @@ class TestContract:
         def test_the_bare_shift_refusal_names_the_pair_that_omits_the_row(self, patch: dict) -> None:
             """edge=0 alone builds, solves and is wrong, so the refusal names where and the trap, and a where does not lift it."""
             with pytest.raises(sps.errors.LanguageError) as refused:
-                sps.check(override(OVER_DATA, **patch))
+                sps.check(override(REINDEXED, **OVER_DATA, **patch))
             assert str(refused.value) == BARE_SHIFT_REFUSAL, 'the refusal is this sentence, to the letter'
 
     class TestAnOffsetThatDiffersPerEntityOrPerGroup:
@@ -432,7 +433,7 @@ class TestContract:
         def test_a_named_offset_must_say_what_the_vacated_positions_contribute(self) -> None:
             """A per-entity offset vacates a different coordinate per entity, which a presence table keyed by the dimension cannot carry."""
             with pytest.raises(sps.errors.LanguageError, match='vacated positions absent'):
-                sps.check(NAMED_OFFSET_WITH_NO_EDGE)
+                sps.check(named_spec('shift_per_entity', **NAMED_OFFSET_WITH_NO_EDGE))
 
         def test_a_per_group_offset_translates_each_group_by_its_own_lag(self) -> None:
             """Two periods lead by one and by two, which no single offset reproduces (#1161)."""
@@ -512,11 +513,9 @@ class TestContract:
 
         def test_a_bare_shift_over_data_is_refused_rather_than_filled(self) -> None:
             """A parameter has no absence to propagate, so the coordinate with no value is refused at load (#289)."""
-            spec = override(
-                REINDEXED, **{'constraints.r': {'dims': ['t'], 'expression': 'x <= shift(dt, along=t, offset=1)'}}
-            )
+            bare = {'constraints.r': {'dims': ['t'], 'expression': 'x <= shift(dt, along=t, offset=1)'}}
             with pytest.raises(sps.errors.LanguageError) as refused:
-                sps.check(spec)
+                sps.check(override(REINDEXED, **bare))
             for words in ('edge=0', "edge='wrap'"):
                 assert words in str(refused.value), f'the refusal names {words}: {refused.value}'
 

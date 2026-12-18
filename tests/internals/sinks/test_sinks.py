@@ -244,13 +244,9 @@ class TestContract:
                     id='a-square-the-data-prices-at-zero-beside-integrality',
                 ),
                 pytest.param(
-                    SINK_REFUSAL_PLAIN
-                    | {
-                        'constraints': {
-                            **SINK_REFUSAL_PLAIN['constraints'],
-                            'ball': {'dims': ['g'], 'expression': 'p * p * cost <= 9'},
-                        }
-                    },
+                    override(
+                        SINK_REFUSAL_PLAIN, **{'constraints.ball': {'dims': ['g'], 'expression': 'p * p * cost <= 9'}}
+                    ),
                     [0.0, 0.0],
                     id='a-quadratic-row-whose-squares-are-all-zero',
                 ),
@@ -425,7 +421,10 @@ class TestRefusals:
 
             monkeypatch.setitem(SOLVERS, 'stub', Stub)
             message = sinks.refusal(
-                _sink_refusal_tables(SINK_REFUSAL_INTEGRAL | {'sos': SINK_REFUSAL_WITH_A_SET['sos']}), 'stub'
+                _sink_refusal_tables(
+                    override(SINK_REFUSAL_INTEGRAL, **{'sos.pick': {'variable': 'p', 'along': 'g', 'type': 1}})
+                ),
+                'stub',
             )
             assert message is not None
             assert 'separately and refuses them together' in message

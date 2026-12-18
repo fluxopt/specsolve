@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
@@ -31,7 +32,6 @@ from mathspec.program import (
     VariableReference,
 )
 from mathspec.program import Dimension as DeclaredDimension
-from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._attached import AttachedSources, Dimension, Positions
@@ -57,6 +57,9 @@ from tests.models import (
     transport_data,
 )
 from tests.oracle import linopy, pd, transport_linopy_objective, xr
+
+if TYPE_CHECKING:
+    from mathspec.spec import Spec
 
 AT_A_FLOOR = named_spec('over_t', **{'parameters.lb': {'dims': ['t']}, 'variables.x.bounds.lower': 'lb'})
 
@@ -287,7 +290,7 @@ def _conditions_read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Mask, tuple[
     return read
 
 
-def _under_a_condition(where: str | None, reads: tuple[str, ...]) -> tuple[dict, dict]:
+def _under_a_condition(where: str | None, reads: tuple[str, ...]) -> tuple[Spec, dict]:
     """`x` and the constraint `c` over ``(a, b, c)`` under *where*, which reads `level` over *reads*.
 
     `level` is 1 or 2, by the parity of the coordinate's sum, so ``level > 1`` keeps half the coordinates.
@@ -414,7 +417,9 @@ def _aligned_for(spec, data, monkeypatch):
     # the decision is recorded while the plan is built, before it runs
     with contextlib.suppress(SpecsolveError):
         sps.build(spec, data).close()
-    bounds = {b for v in spec['variables'].values() for b in v.get('bounds', {}).values() if isinstance(b, str)}
+    bounds = {
+        b for v in spec.variables.values() if v.bounds for b in (v.bounds.lower, v.bounds.upper) if isinstance(b, str)
+    }
     return {name: name in read for name in bounds}
 
 
@@ -440,9 +445,8 @@ def _tidy_cap(names):
     import pandas as pd
 
     wide = pd.DataFrame([(a, b, v) for (a, b), v in CAPS.items()], columns=[*names, 'value'])
-    schema = Spec(**BUS_PAIRS)
     buses = {'from_bus': ['n1', 'n2'], 'to_bus': ['n1', 'n2']}
-    table = tidy_sources(schema.program, {'cap': wide, **buses})['cap']
+    table = tidy_sources(BUS_PAIRS.program, {'cap': wide, **buses})['cap']
     columns = table.to_dict(as_series=False)
     return dict(zip(zip(columns['from_bus'], columns['to_bus'], strict=True), columns['value'], strict=True))
 
@@ -473,7 +477,7 @@ class TestContract:
             for key, path in paths.items():
                 pl.DataFrame(given[key]).write_parquet(path)
             with pytest.raises(DataError, match="without a 'g' column"):
-                tidy_sources(Spec(**named_spec('over_g')).program, paths)
+                tidy_sources(named_spec('over_g').program, paths)
 
         @pytest.mark.parametrize(
             'dtype', [pytest.param(pl.Categorical, id='categorical'), pytest.param(pl.Enum(['c', 'b', 'a']), id='enum')]
@@ -679,7 +683,7 @@ class TestContract:
                 paths[key] = str(path)
 
             with pytest.raises(DataError, match=match):
-                tidy_sources(Spec(**TIMINGS_GROUPED).program, paths)
+                tidy_sources(TIMINGS_GROUPED.program, paths)
 
 
 class TestRefusals:
@@ -973,11 +977,15 @@ class TestEdgeCases:
         ):
             """A row whose terms are all absent is not built, and an absent `x` reads only `b`: the rows are the survivors over the dimensions read, once per coordinate of the rest, and the full product is never narrowed."""
             spec, sources = _under_a_condition('level > 1', ('b',))
-            spec['parameters']['share'] = {'dims': ['a']}
-            sources['share'] = pl.DataFrame({'a': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})
-            spec['constraints']['c'] = {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1'} | (
-                {'where': where} if where else {}
+            spec = override(
+                spec,
+                **{
+                    'parameters.share': {'dims': ['a']},
+                    'constraints.c': {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1'}
+                    | ({'where': where} if where else {}),
+                },
             )
+            sources['share'] = pl.DataFrame({'a': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})
             narrowed: list[set[str]] = []
             real = conditions.where_present
 
@@ -1002,7 +1010,7 @@ class TestEdgeCases:
         def test_a_constraint_its_terms_narrow_is_present_at_its_own_rows(self):
             """A row every term of which is absent is not built, which no condition says, so the presence is the rows themselves."""
             spec, sources = _under_a_condition('level > 1', ('b',))
-            spec['constraints']['c'] = {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1'}
+            spec = override(spec, **{'constraints.c': {'dims': ['a', 'b', 'c'], 'expression': 'x <= 1'}})
             with sps.build(spec, sources) as model:
                 held = model._built.constraints['c']
                 assert held.present is not None, 'the rows where `x` is absent are not built'
@@ -1284,7 +1292,7 @@ class TestEdgeCases:
             """`by=to` and `by=from` reach one cell only on a line to itself, where `+f - f` lands twice and collapses."""
             spec = named_spec('relational_lines')
             with sps.build(spec, _network(ends)) as model:
-                program = Spec(**spec).program
+                program = spec.program
                 built = model._built
                 builder = QueryBuilder(Scope(built.attached.program, built.attached, built.variables))
                 terms = builder.expression(next(iter(program.constraints.values())).lhs, 'test').linear
@@ -1309,9 +1317,7 @@ class TestEdgeCases:
                 'cost': pl.DataFrame({'t': [0, 1], 'value': [2.0, 3.0]}),
                 'lb': pl.DataFrame({'t': [0, 1], 'value': [1.0, 1.0]}),
             }
-            assert _objective_table(Spec(**spec).program, sources) == (expected, 2), (
-                'the objective table and its row count'
-            )
+            assert _objective_table(spec.program, sources) == (expected, 2), 'the objective table and its row count'
 
         def test_the_objective_aggregate_survives_a_reduction_that_hides_extra_rows(self):
             """`sum(x * price)` with `x` over `t` alone has a row a `g` on one column, and `obj` sums them."""
@@ -1330,7 +1336,7 @@ class TestEdgeCases:
                     {'t': [0, 0, 0, 1, 1, 1], 'g': ['g0', 'g1', 'g2'] * 2, 'value': [1.0, 2.0, 3.0] * 2}
                 ),
             }
-            assert _objective_table(Spec(**spec).program, sources) == ({0: 6.0, 1: 6.0}, 2), (
+            assert _objective_table(spec.program, sources) == ({0: 6.0, 1: 6.0}, 2), (
                 'one row per column, each carrying the summed price — not three rows of one'
             )
 
@@ -1354,8 +1360,11 @@ class TestEdgeCases:
         def test_a_zero_objective_coefficient_is_not_handed_to_the_solver(self):
             """A cost of zero and no cost at all are the same instruction."""
             a = _spelled_zeros([[1.0, 1.0]])
-            spec = override(SPELLED_ZEROS_SPEC, objective={'sense': 'minimize', 'expression': 'sum(x * cost)'})
-            spec['parameters'] = {**spec['parameters'], 'cost': {'dims': ['t'], 'missing': 0}}
+            spec = override(
+                SPELLED_ZEROS_SPEC,
+                objective={'sense': 'minimize', 'expression': 'sum(x * cost)'},
+                **{'parameters.cost': {'dims': ['t'], 'missing': 0}},
+            )
             cost = pl.DataFrame({'t': [0, 1], 'value': [0.0, 5.0]})
             with sps.build(spec, {'i': [0], 't': [0, 1], 'a': a, 'cost': cost}) as model:
                 tables = model._built.tables

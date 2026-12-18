@@ -13,14 +13,13 @@ from unittest import mock
 import numpy as np
 import polars as pl
 import pytest
-import yaml
 from mathspec import to_spec
 from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve._sinks import SOLVERS
-from tests.helpers import named_spec, override, spec_mapping
+from tests.helpers import named_spec, override, patched_file
 from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -55,7 +54,7 @@ _PLAIN = {
 TWO_DIMS = named_spec('over_g_t', **{'parameters.cap': {'dims': ['g', 't']}, 'variables.x.bounds.upper': 'cap'})
 
 #: A model whose variables `p` and `P` differ only by case.
-CASE_PAIR = {**LP.spec, 'variables': {**LP.spec['variables'], 'P': LP.spec['variables']['p']}}
+CASE_PAIR = override(LP.spec, **{'variables.P': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}})
 
 #: Every kind of name a model declares, each once, for a name that collides with one.
 NAMED = named_spec(
@@ -91,24 +90,23 @@ BOUNDED = {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}
 SCALAR_SOURCES = {'f': ['a', 'b', 'c'], 'cost': {'a': 1.0, 'b': 2.0, 'c': 3.0}, 'budget': 120.0}
 
 #: [`SCALAR_ROW`][] with an expression that reads the dual of its one row.
-PRICED_SCALAR_SPEC = {**SCALAR_ROW, 'expressions': {'price': {'dims': [], 'expression': 'dual(budget_row)'}}}
+PRICED_SCALAR_SPEC = override(SCALAR_ROW, **{'expressions.price': {'dims': [], 'expression': 'dual(budget_row)'}})
 
 
-def _renamed(spec: dict, name: str) -> dict:
+def _renamed(spec: Spec, name: str) -> Spec:
     """*spec* with its dimension ``g`` called *name*."""
-    return spec_mapping(re.sub(r'\bg\b', name, yaml.safe_dump(spec, sort_keys=False)))
+    return to_spec(re.sub(r'\bg\b', name, spec.to_yaml()))
 
 
-def _over(name: str) -> dict:
+def _over(name: str) -> Spec:
     """A model whose one dimension is called *name*."""
     met = {'parameters.need': {'dims': ['g']}, 'constraints.meet': {'dims': ['g'], 'expression': 'x >= need'}}
     return _renamed(named_spec('over_g', **met), name)
 
 
-def _left_absent(missing: str) -> dict:
+def _left_absent(missing: str) -> Spec:
     """[`SCALAR_ROW`][] with ``slack`` left absent under *missing*."""
-    slack = {**SCALAR_ROW['variables']['slack'], 'where': 'budget > 999', 'missing': missing}
-    return {**SCALAR_ROW, 'variables': {**SCALAR_ROW['variables'], 'slack': slack}}
+    return override(SCALAR_ROW, **{'variables.slack.where': 'budget > 999', 'variables.slack.missing': missing})
 
 
 def _archived(spec, sources, tmp_path):
@@ -132,7 +130,7 @@ def _evaluated(expression):
     return read
 
 
-def _walked(relations: dict, expression: str) -> dict:
+def _walked(relations: dict, expression: str) -> Spec:
     """A model whose one constraint joins through *relations*, with both ends named."""
     return named_spec(
         'over_g_t',
@@ -393,10 +391,10 @@ class TestContract:
             ],
         )
         def test_check_reports_language_errors_before_any_data_is_bound(
-            self, verb: str, objective: str, says: str
+            self, verb: str, objective: str, says: str, tmp_path: Path
         ) -> None:
             """check enforces the ceiling with no data attached, and build reports the same refusal with the data attached."""
-            spec = override(DISPATCH_SPEC, objective={'sense': 'minimize', 'expression': objective})
+            spec = patched_file(tmp_path, 'dispatch', objective={'sense': 'minimize', 'expression': objective})
             call = {
                 'check': lambda: sps.check(spec),
                 'build': lambda: sps.build(spec, dispatch_table_inputs()).close(),
@@ -547,7 +545,7 @@ class TestContract:
             ],
         )
         def test_an_entry_with_no_dimensions_reads_back_at_its_one_coordinate(
-            self, spec: dict, read: Callable[..., pl.DataFrame], expected: list[dict], tmp_path: Path
+            self, spec: Spec, read: Callable[..., pl.DataFrame], expected: list[dict], tmp_path: Path
         ) -> None:
             """A product over no dimensions has one coordinate, so each reader returns one row; polars 2.0 gave none (#1858)."""
             assert read(spec, SCALAR_SOURCES, tmp_path).to_dicts() == expected, (
@@ -595,7 +593,7 @@ class TestContract:
             self, spec, read, expected, tmp_path
         ):
             """A scalar variable reads through an expression as a dimensioned one does at one coordinate (#1858)."""
-            spec = {**spec, 'expressions': {'twice': {'dims': [], 'expression': '2 * slack'}}}
+            spec = override(spec, expressions={'twice': {'dims': [], 'expression': '2 * slack'}})
             assert read(spec, SCALAR_SOURCES, tmp_path).to_dicts() == expected, (
                 'the solved value, zero where the variable is neutral, and no row where it is absent'
             )
@@ -635,8 +633,11 @@ class TestContract:
         def test_a_dataset_holds_every_variable_or_expression_by_default_each_over_its_own_dims(self) -> None:
             pytest.importorskip('xarray')
             shed = {'dims': ['snapshot'], 'bounds': {'lower': 0}}
-            spec = DISPATCH_SPEC | {'variables': DISPATCH_SPEC['variables'] | {'shed': shed}}
-            spec['expressions'] = {'shed_twice': '2 * shed', 'total': 'sum(p, over=generator)'}
+            spec = override(
+                DISPATCH_SPEC,
+                **{'variables.shed': shed},
+                expressions={'shed_twice': '2 * shed', 'total': 'sum(p, over=generator)'},
+            )
             with sps.solve(spec, dispatch_table_inputs()) as result:
                 variables, subset = result.to_dataset(), result.to_dataset('shed')
                 expressions, named = result.to_dataset(kind='expression'), result.to_dataset('total', kind='expression')

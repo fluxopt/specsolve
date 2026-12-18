@@ -13,12 +13,12 @@ from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
-import yaml as pyyaml
+from mathspec import to_spec
 
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve.errors import DataError
-from tests.helpers import named_spec, override, spec_mapping
+from tests.helpers import named_spec, override
 from tests.models import (
     CAPPED_COST,
     DATA_PARITY_MAP,
@@ -36,6 +36,8 @@ from tests.models import (
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+
+    from mathspec.spec import Spec
 
 
 ACCEPTED = 'accepted'
@@ -136,7 +138,7 @@ CASES = _cases()
 def spec_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The linopy lane only takes a path, so the model has to hit disk once."""
     path = tmp_path_factory.mktemp('data-parity') / 'm.yaml'
-    path.write_text(pyyaml.safe_dump(CAPPED_COST))
+    path.write_text(CAPPED_COST.to_yaml())
     return path
 
 
@@ -204,8 +206,8 @@ EVEN = _instants('ns')
 UTC = _instants('us', 'UTC')
 
 
-def _spec(dtype: str | None) -> dict[str, Any]:
-    return named_spec('data_parity_capped', **({} if dtype is None else {'dimensions.d.dtype': dtype}))
+def _spec(dtype: str | None, **patch: Any) -> Spec:
+    return named_spec('data_parity_capped', **({} if dtype is None else {'dimensions.d.dtype': dtype}), **patch)
 
 
 def _sources(labels: pl.Series) -> dict[str, object]:
@@ -216,7 +218,7 @@ MICROSECONDS = pl.Datetime('us')
 ENUM = pl.Enum(['a', 'b'])
 DAYS = [dt.date(2030, 1, 1), dt.date(2030, 1, 2)]
 
-PORTS = spec_mapping(PORTS_YAML)
+PORTS = to_spec(PORTS_YAML)
 
 
 #: A scalar rate on each of a dimension's variables.
@@ -603,7 +605,7 @@ class TestContract:
 
         def test_an_empty_labels_table_takes_the_declared_dtype(self):
             """No label is given, so an empty table, even one polars typed `Null`, reads as the declared type."""
-            spec = _spec('int') | {'parameters': {'cap': {'dims': ['d'], 'missing': 'absent'}}}
+            spec = _spec('int', parameters={'cap': {'dims': ['d'], 'missing': 'absent'}})
             sources = {'d': pl.DataFrame({'d': []}), 'cap': pl.DataFrame(schema={'d': pl.Int64, 'value': pl.Float64})}
             assert sps.tidy(spec, sources)['d'].schema['d'] == pl.Int64, 'the empty labels are read as the declared int'
 
@@ -705,7 +707,7 @@ class TestContract:
         )
         def test_a_value_column_the_declared_dtype_names_builds(self, dtype, values):
             """Any width the dtype names builds."""
-            spec = _spec('str') | {'parameters': {'cap': {'dims': ['d'], 'dtype': dtype}}}
+            spec = _spec('str', parameters={'cap': {'dims': ['d'], 'dtype': dtype}})
             with sps.build(spec, {'d': ['a', 'b'], 'cap': pl.DataFrame({'d': ['a', 'b'], 'value': values})}) as model:
                 assert model.metrics().columns == 2, 'one column per label'
 
@@ -719,7 +721,7 @@ class TestContract:
         )
         def test_a_value_column_the_declared_dtype_does_not_name_is_refused(self, dtype, values):
             """A 128-bit integer or a datetime is no parameter dtype, so the refusal suggests none."""
-            spec = _spec('str') | {'parameters': {'cap': {'dims': ['d'], 'dtype': dtype}}}
+            spec = _spec('str', parameters={'cap': {'dims': ['d'], 'dtype': dtype}})
             sources = {'d': ['a', 'b'], 'cap': pl.DataFrame({'d': ['a', 'b'], 'value': values})}
             with pytest.raises(DataError, match=f"is declared '{dtype}'") as refused:
                 sps.build(spec, sources)
@@ -780,10 +782,11 @@ class TestContract:
         def test_every_table_a_result_and_an_archive_return_names_a_str_label_as_a_string(self, tmp_path, encoding):
             """The labels are the strings, in row order, never in the encoding a source arrived in or a build holds (#2255)."""
             labels = pl.Series('d', ['b', 'a'], dtype=encoding)
-            spec = _spec(None) | {
-                'constraints': {'c': {'dims': ['d'], 'expression': 'x <= cap'}},
-                'expressions': {'doubled': {'dims': ['d'], 'expression': '2 * x'}},
-            }
+            spec = _spec(
+                None,
+                constraints={'c': {'dims': ['d'], 'expression': 'x <= cap'}},
+                expressions={'doubled': {'dims': ['d'], 'expression': '2 * x'}},
+            )
             sources = {'d': labels, 'cap': pl.DataFrame({'d': ['a', 'b'], 'value': [1.0, 2.0]})}
             with sps.solve(spec, sources, outputs=OUTPUTS) as result:
                 assert result.primal('x').rows() == [('b', 2.0), ('a', 1.0)], (
@@ -809,10 +812,11 @@ class TestContract:
                 'the archived labels'
             )
 
-            narrowed = _spec('str') | {
-                'parameters': {'cap': {'dims': ['d']}, 'on': {'dims': ['d'], 'dtype': 'bool'}},
-                'variables': {'x': {'dims': ['d'], 'where': 'on', 'bounds': {'lower': 0, 'upper': 'cap'}}},
-            }
+            narrowed = _spec(
+                'str',
+                parameters={'cap': {'dims': ['d']}, 'on': {'dims': ['d'], 'dtype': 'bool'}},
+                variables={'x': {'dims': ['d'], 'where': 'on', 'bounds': {'lower': 0, 'upper': 'cap'}}},
+            )
             objectives = [
                 sps.solve(
                     narrowed, {**sources, 'd': held, 'on': pl.DataFrame({'d': held, 'value': [False, True]})}

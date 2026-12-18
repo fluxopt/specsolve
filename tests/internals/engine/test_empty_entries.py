@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import polars as pl
 import pytest
 
@@ -13,13 +15,16 @@ from specsolve._engine.assembly import Assembly
 from specsolve._names import InternalColumn
 from tests.helpers import named_spec, override
 from tests.models import (
-    EMPTY_ENTRIES_EVERYWHERE_PARAMETERS,
+    EMPTY_ENTRIES_EVERYWHERE,
     EMPTY_ENTRIES_EVERYWHERE_SOURCES,
     EMPTY_ENTRIES_SOURCES,
     EMPTY_ENTRIES_SPEC,
     EMPTY_ENTRIES_TABLED_SOURCES,
     EMPTY_ENTRIES_TABLED_SPEC,
 )
+
+if TYPE_CHECKING:
+    from mathspec.spec import Spec
 
 
 def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
@@ -92,7 +97,7 @@ COUNTED_SOURCES = {
 }
 
 
-def _indexed_wheres(monkeypatch: pytest.MonkeyPatch, spec: dict) -> tuple[int, int, list]:
+def _indexed_wheres(monkeypatch: pytest.MonkeyPatch, spec: Spec) -> tuple[int, int, list]:
     """The model's columns and rows, and every `where` the build indexed over its entry's product."""
     table, indexed = conditions.table, []
 
@@ -128,21 +133,21 @@ class TestContract:
         )
         def test_a_where_that_admits_nothing_is_decided_without_its_product(self, monkeypatch, where, rows):
             """The flag's own table, or the empty dimension a curve counts along, says an entry holds no row."""
-            spec = {
-                **EMPTY_ENTRIES_TABLED_SPEC,
-                'constraints': {'probe': {'dims': ['g', 't'], 'where': where, 'expression': 'x >= 0'}},
-            }
+            spec = override(
+                EMPTY_ENTRIES_TABLED_SPEC,
+                constraints={'probe': {'dims': ['g', 't'], 'where': where, 'expression': 'x >= 0'}},
+            )
             _, built, indexed = _indexed_wheres(monkeypatch, spec)
             assert built == rows, f'`{where}` admits {rows} of the 6 rows of `probe`'
             if not rows:
                 assert not indexed, f'`{where}` admits no row, yet `probe` was indexed over its product'
 
         def test_a_variable_whose_where_one_parameter_empties_is_not_indexed(self, monkeypatch):
-            variables = {
-                **EMPTY_ENTRIES_TABLED_SPEC['variables'],
-                'gated': {'dims': ['g', 't'], 'where': 'flag', 'bounds': {'lower': 0}},
-            }
-            columns, _, indexed = _indexed_wheres(monkeypatch, {**EMPTY_ENTRIES_TABLED_SPEC, 'variables': variables})
+            spec = override(
+                EMPTY_ENTRIES_TABLED_SPEC,
+                **{'variables.gated': {'dims': ['g', 't'], 'where': 'flag', 'bounds': {'lower': 0}}},
+            )
+            columns, _, indexed = _indexed_wheres(monkeypatch, spec)
             assert columns == 6, '`gated` holds no column, so the model has the 6 of `x` alone'
             assert not indexed, '`flag` has no row, yet `gated` was indexed over its product'
 
@@ -159,11 +164,11 @@ class TestContract:
             self, monkeypatch, where, active, rows, read
         ):
             """PyPSA gates nearly every entry on `active`, which holds everywhere without investment periods."""
-            spec = {
-                **EMPTY_ENTRIES_TABLED_SPEC,
-                'parameters': EMPTY_ENTRIES_EVERYWHERE_PARAMETERS,
-                'constraints': {'probe': {'dims': ['g', 't'], 'where': where, 'expression': 'x >= 0'}},
-            }
+            spec = override(
+                EMPTY_ENTRIES_TABLED_SPEC,
+                **EMPTY_ENTRIES_EVERYWHERE,
+                constraints={'probe': {'dims': ['g', 't'], 'where': where, 'expression': 'x >= 0'}},
+            )
             sources = EMPTY_ENTRIES_EVERYWHERE_SOURCES | {
                 'active': EMPTY_ENTRIES_EVERYWHERE_SOURCES['active'].with_columns(value=pl.Series(active))
             }
@@ -189,7 +194,7 @@ class TestContract:
         )
         def test_an_assumption_is_read_only_where_its_where_admits_a_coordinate(self, monkeypatch, where, refused):
             """`cap > 10` fails at every unit, so the data is refused exactly where the `where` admits one."""
-            spec = {**EMPTY_ENTRIES_TABLED_SPEC, 'assumptions': {'large': {'holds': 'cap > 10', 'where': where}}}
+            spec = override(EMPTY_ENTRIES_TABLED_SPEC, assumptions={'large': {'holds': 'cap > 10', 'where': where}})
             real, read = attaching.narrowed, []
 
             def spied(scope, dims, where):
@@ -300,12 +305,12 @@ class TestEdgeCases:
                 return table
 
             monkeypatch.setattr(Assembly, '_empty_table', counted)
-            variables = {**EMPTY_ENTRIES_TABLED_SPEC['variables'], 'y': {'dims': ['g', 'e'], 'bounds': {'lower': 0}}}
-            constraints = {f'unlabelled_{i}': {'dims': ['g', 'e'], 'expression': 'y >= 0'} for i in range(3)}
-            sps.build(
-                {**EMPTY_ENTRIES_TABLED_SPEC, 'variables': variables, 'constraints': constraints},
-                EMPTY_ENTRIES_TABLED_SOURCES,
-            ).close()
+            spec = override(
+                EMPTY_ENTRIES_TABLED_SPEC,
+                **{'variables.y': {'dims': ['g', 'e'], 'bounds': {'lower': 0}}},
+                constraints={f'unlabelled_{i}': {'dims': ['g', 'e'], 'expression': 'y >= 0'} for i in range(3)},
+            )
+            sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES).close()
             built = sorted(tables.values())
             assert built == [(('e', 'g'), InternalColumn.COL), (('e', 'g'), InternalColumn.ROW)], (
                 f'empty tables were built for {built}, where one per dimensions and index column is enough'
@@ -347,11 +352,12 @@ class TestEdgeCases:
                 return real(queries)
 
             monkeypatch.setattr(conditions, 'collected_all', planned)
-            spec = {
-                **EMPTY_ENTRIES_TABLED_SPEC,
-                'parameters': {**EMPTY_ENTRIES_EVERYWHERE_PARAMETERS, 'filled': {'dims': ['g', 't'], 'missing': 3.0}},
-                'constraints': {'probe': {'dims': ['g', 't'], 'where': where, 'expression': 'x >= 0'}},
-            }
+            spec = override(
+                EMPTY_ENTRIES_TABLED_SPEC,
+                **EMPTY_ENTRIES_EVERYWHERE,
+                **{'parameters.filled': {'dims': ['g', 't'], 'missing': 3.0}},
+                constraints={'probe': {'dims': ['g', 't'], 'where': where, 'expression': 'x >= 0'}},
+            )
             sps.build(
                 spec, EMPTY_ENTRIES_EVERYWHERE_SOURCES | {'filled': EMPTY_ENTRIES_EVERYWHERE_SOURCES['level']}
             ).close()
@@ -360,7 +366,7 @@ class TestEdgeCases:
     class TestAssumptions:
         def test_a_build_with_assumptions_reports_the_time_its_attach_took(self):
             """The assumptions attach the sources before the engine runs, and that attach is the one the build times."""
-            spec = {**EMPTY_ENTRIES_TABLED_SPEC, 'assumptions': {'capped': {'holds': 'cap > 0'}}}
+            spec = override(EMPTY_ENTRIES_TABLED_SPEC, assumptions={'capped': {'holds': 'cap > 0'}})
             with sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES) as model:
                 attach = model.metrics().attach_seconds
             assert attach > 0, 'the one attach of a build with assumptions is timed, whoever asked for it'
@@ -377,7 +383,7 @@ class TestEdgeCases:
                 return real(*args)
 
             monkeypatch.setattr(_api, 'attach', counted)
-            spec = {**EMPTY_ENTRIES_TABLED_SPEC, 'assumptions': {'capped': {'holds': 'cap > 0'}}}
+            spec = override(EMPTY_ENTRIES_TABLED_SPEC, assumptions={'capped': {'holds': 'cap > 0'}})
             sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES).close()
             assert len(calls) == 1, f'the sources were attached {len(calls)} times in one build'
 
@@ -391,10 +397,10 @@ class TestEdgeCases:
                 return real(queries)
 
             monkeypatch.setattr(conditions, 'collected_all', counted)
-            spec = {
-                **EMPTY_ENTRIES_TABLED_SPEC,
-                'constraints': {'probe': {'dims': ['g', 't'], 'where': 'cap > 2', 'expression': 'x >= 0'}},
-                'assumptions': {'positive': {'holds': 'cap > 0', 'where': 'cap > 2'}},
-            }
+            spec = override(
+                EMPTY_ENTRIES_TABLED_SPEC,
+                constraints={'probe': {'dims': ['g', 't'], 'where': 'cap > 2', 'expression': 'x >= 0'}},
+                assumptions={'positive': {'holds': 'cap > 0', 'where': 'cap > 2'}},
+            )
             sps.build(spec, EMPTY_ENTRIES_TABLED_SOURCES).close()
             assert len(reads) == 1, f'`cap > 2` was read {len(reads)} times for one build'

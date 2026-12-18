@@ -313,8 +313,8 @@ class TestTheSuiteLayout:
         monkeypatch.setattr(sys.modules[__name__], 'TESTS', tmp_path / 'tests')
         (tmp_path / 'tests').mkdir()
         (tmp_path / 'tests' / 'test_a.py').write_text(
-            'from tests.helpers import named_spec, spec_mapping\n'
-            'SPEC = spec_mapping("""\n'
+            'from mathspec import to_spec\nfrom tests.helpers import named_spec\n'
+            'SPEC = to_spec("""\n'
             'variables:\n'
             '  x: {dims: []}\n'
             'objective: {sense: minimize, expression: x}\n'
@@ -322,6 +322,6 @@ class TestTheSuiteLayout:
             "AS_A_DICT = {'variables': {'y': {}}, 'objective': {'sense': 'minimize', 'expression': 'y'}}\n"
             "PATCHED = named_spec('over_t', **{'constraints.c': {'dims': ['t'], 'expression': 'x >= 1'}})\n"
         )
-        assert _inline_specs() == ['tests/test_a.py:2', 'tests/test_a.py:7'], (
+        assert _inline_specs() == ['tests/test_a.py:3', 'tests/test_a.py:8'], (
             'the YAML text and the dictionary are found, the patch is not'
         )

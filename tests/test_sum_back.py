@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
 
 import specsolve as sps
 from tests.helpers import in_coordinate_order, named_spec, override
+
+if TYPE_CHECKING:
+    from mathspec.spec import Spec
 
 UP_TIME = named_spec('sum_back_up_time')
 
@@ -88,7 +92,7 @@ PER_ENTITY_ABSENT = named_spec(
 )
 
 
-def _up_time(window: str) -> dict:
+def _up_time(window: str) -> Spec:
     """[`UP_TIME`][] with *window* in place of its own window, read as ``window <= on``."""
     return override(UP_TIME, **{'constraints.stays_up.expression': f'{window} <= on'})
 
@@ -121,12 +125,12 @@ def _day_sources(must_start: list[int]) -> dict:
     }
 
 
-def _within_its_day(window: str) -> dict:
-    """[`DAY_WINDOW`][] with *window* in place of its own window, read as ``window <= on``."""
-    return override(DAY_WINDOW, **{'constraints.stays_up.expression': f'{window} <= on'})
+def _within_its_day(window: str, **patch: Any) -> Spec:
+    """[`DAY_WINDOW`][] with *patch*, and *window* in place of its own window, read as ``window <= on``."""
+    return override(DAY_WINDOW, **patch, **{'constraints.stays_up.expression': f'{window} <= on'})
 
 
-def _narrowed(window: str) -> dict:
+def _narrowed(window: str) -> Spec:
     """`shift_narrowed_operand` with `take` capped by *window*."""
     return named_spec(
         'shift_narrowed_operand', **{'constraints.capped': {'dims': ['t'], 'expression': f'take <= {window}'}}
@@ -364,8 +368,8 @@ class TestEdgeCases:
             """The width is read under the group's column, so the early day holds for one hour and the late day for three."""
             from tests.differential import differential
 
-            spec = override(
-                _within_its_day('sum_back(started, along=t, window=up, within=day_of[day])'),
+            spec = _within_its_day(
+                'sum_back(started, along=t, window=up, within=day_of[day])',
                 **{'parameters.up': {'dims': ['day'], 'dtype': 'int'}},
             )
             sources = _day_sources([0, 1, 0, 1, 0, 0]) | {

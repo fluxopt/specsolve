@@ -26,11 +26,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 import polars as pl
 import pytest
-import yaml as pyyaml
+from mathspec import to_spec
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from tests.helpers import EXAMPLES_DIR, SPECS, expanded, named_spec, override, schema_of
+from tests.helpers import EXAMPLES_DIR, SPECS, expanded, named_spec, override, patched_file
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -65,7 +65,7 @@ class Model:
     """
 
     name: str
-    spec: Mapping[str, Any]
+    spec: Spec
     sources: Mapping[str, Any]
     options: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     termination: Collection[str] = ('optimal',)
@@ -79,7 +79,7 @@ class Model:
         return self.name
 
     @property
-    def inputs(self) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    def inputs(self) -> tuple[Spec, dict[str, Any]]:
         """The spec and a copy of the data, as ``sps.solve`` and ``sps.build`` take them first."""
         return self.spec, dict(self.sources)
 
@@ -121,7 +121,7 @@ SIMPLEX_ITERATIONS = {
 
 DISPATCH_YAML = EXAMPLES_DIR / 'dispatch.yaml'
 
-DISPATCH_SPEC: dict[str, Any] = named_spec('dispatch')
+DISPATCH_SPEC = named_spec('dispatch')
 
 #: Generators of ``examples/dispatch.yaml``, and the snapshot count. Distinct
 #: costs, so the optimal vertex is unique and primals are comparable across
@@ -189,13 +189,11 @@ def dispatch_spec_inputs():
 
 
 def dispatch_spec_path(directory: Path, **patch: Any) -> Path:
-    """``DISPATCH_SPEC``, varied and written to disk — the linopy lane only takes a path."""
-    path = directory / 'spec.yaml'
-    path.write_text(pyyaml.safe_dump(named_spec('dispatch', **patch)))
-    return path
+    """``DISPATCH_SPEC``, varied and written to disk unloaded — the linopy lane only takes a path."""
+    return patched_file(directory, 'dispatch', **patch)
 
 
-def scaled_dispatch(n_generators: int, n_snapshots: int) -> tuple[dict, dict]:
+def scaled_dispatch(n_generators: int, n_snapshots: int) -> tuple[Spec, dict]:
     """``DISPATCH_SPEC`` widened to the given size, with data to match."""
     generators = [f'g{i}' for i in range(n_generators)]
     data = {
@@ -290,9 +288,9 @@ QUADRATIC_COST = Model(
 )
 
 
-def quadratic_objective_spec(expression: str, **patch) -> dict:
+def quadratic_objective_spec(expression: str, **patch) -> Spec:
     """``QUADRATIC_COST.spec`` with another objective."""
-    return {**named_spec('quadratic_cost', **{'objective.expression': expression}), **patch}
+    return named_spec('quadratic_cost', **{'objective.expression': expression}, **patch)
 
 
 #: ``p·q >= floor`` per generator, with a linear cap over the pair. Four
@@ -490,10 +488,10 @@ SOS_DATA = {
     'cap': by_site_and_size(SOS_CAP),
 }
 
-SOS_BASE: dict[str, Any] = named_spec('sos_base')
+SOS_BASE = named_spec('sos_base')
 
 
-def sos_spec(sos_type: int) -> dict[str, Any]:
+def sos_spec(sos_type: int) -> Spec:
     """The base model with one set over ``take``'s ``size`` dimension."""
     return named_spec('sos_base', **{'sos.pick': {'variable': 'take', 'along': 'size', 'type': sos_type}})
 
@@ -795,10 +793,10 @@ def data_parity_tidy(**cols: list[Any]) -> pl.DataFrame:
     return pl.DataFrame(cols)
 
 
-def data_parity_written(tmp_path: Path, spec: dict) -> Path:
+def data_parity_written(tmp_path: Path, spec: Spec) -> Path:
     """*spec* on disk, because the linopy lane only takes a path."""
     path = tmp_path / 'spec.yaml'
-    path.write_text(pyyaml.safe_dump(spec))
+    path.write_text(spec.to_yaml())
     return path
 
 
@@ -877,10 +875,10 @@ EMPTY_ENTRIES_EVERYWHERE_SOURCES = EMPTY_ENTRIES_TABLED_SOURCES | {
     'active': pl.DataFrame({'g': ['a', 'a', 'a', 'b', 'b', 'b'], 't': [1, 2, 3] * 2, 'value': [True] * 6}),
     'level': pl.DataFrame({'g': ['a'], 't': [1], 'value': [5.0]}),
 }
-EMPTY_ENTRIES_EVERYWHERE_PARAMETERS = {
-    **EMPTY_ENTRIES_TABLED_SPEC['parameters'],
-    'active': {'dims': ['g', 't'], 'dtype': 'bool'},
-    'level': {'dims': ['g', 't'], 'missing': 0.0},
+#: The patch that declares `active` and `level` on :data:`EMPTY_ENTRIES_TABLED_SPEC`, for those sources.
+EMPTY_ENTRIES_EVERYWHERE = {
+    'parameters.active': {'dims': ['g', 't'], 'dtype': 'bool'},
+    'parameters.level': {'dims': ['g', 't'], 'missing': 0.0},
 }
 
 
@@ -921,7 +919,7 @@ MPS_TEXT_DISPATCH_DATA = {
 }
 
 #: The MILP fixture as a loaded model — a ``str`` reaching the API is a path.
-MPS_TEXT_COMMITMENT = schema_of(COMMITMENT_YAML)
+MPS_TEXT_COMMITMENT = to_spec(COMMITMENT_YAML)
 
 MPS_TEXT_COMMITMENT_DATA = MPS_TEXT_DISPATCH_DATA | {
     'fix_cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [10.0, 300.0]})
@@ -937,7 +935,7 @@ MPS_TEXT_QUADRATIC_ROW_SPEC = named_spec(
     },
 )
 
-MPS_TEXT_FREE_SPEC: dict[str, Any] = named_spec('mps_text_free')
+MPS_TEXT_FREE_SPEC = named_spec('mps_text_free')
 
 MPS_TEXT_FREE_DATA = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [30.0, 70.0]})}
 
@@ -984,7 +982,7 @@ REDUCED_COST_CASES = [
 
 def reduced_cost_spec(
     sense: str, balance: str, objective: str = 'sum(price * p, over=g)', domain: str = 'continuous'
-) -> dict:
+) -> Spec:
     """The three generators, with the balance and the objective written as given."""
     return named_spec(
         'reduced_cost',
@@ -1027,7 +1025,7 @@ RESOLUTION_PARITY_ACCEPTED = [
 # row_reader: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
-ROW_READER_COMMITMENT: dict[str, Any] = named_spec('row_reader_commitment')
+ROW_READER_COMMITMENT = named_spec('row_reader_commitment')
 
 ROW_READER_COMMITMENT_DATA = {
     't': [0, 1],
@@ -1067,7 +1065,7 @@ def sink_refusal_of(spec, sink: str, sources=SINK_REFUSAL_SOURCES) -> str | None
 # ---------------------------------------------------------------------------
 
 
-def slack_spec(rows: dict[str, str], domain: str = 'continuous') -> dict:
+def slack_spec(rows: dict[str, str], domain: str = 'continuous') -> Spec:
     return named_spec(
         'slack',
         constraints={name: {'dims': [], 'expression': written} for name, written in rows.items()},
@@ -1366,7 +1364,7 @@ def transport_data():
 # ---------------------------------------------------------------------------
 
 #: The two dimensions every expression in the law and sweep tests is written over.
-LAW_DIMS = named_spec('laws_partly_absent')['dimensions']
+LAW_DIMS = named_spec('laws_partly_absent').dimensions
 
 
 def law_data() -> dict[str, Any]:
@@ -1385,7 +1383,7 @@ def law_spec(
     dims: list[str],
     objective: str = 'sum(x)',
     also: dict | None = None,
-) -> dict:
+) -> Spec:
     """A model whose only variable content is *expression*, in a binding row.
 
     Args:

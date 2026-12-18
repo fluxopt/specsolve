@@ -60,6 +60,9 @@ if TYPE_CHECKING:
 
 SCENARIO = sps.EachLabel('scenario')
 
+#: An assumption the data is checked against at the first slice.
+LOAD_IS_NON_NEGATIVE = {'assumptions': {'load_is_non_negative': 'load >= 0'}}
+
 
 def _archiving(directory, **kwargs):
     """The priced rolling horizon, each window carrying its state on, archived to *directory*."""
@@ -724,8 +727,13 @@ class TestContract:
             self, price: object, horizon: int | tuple[int, ...], tmp_path: Path
         ) -> None:
             """A source over the windowed dimension is cut per window whatever shape it arrived in, and archived whole."""
-            spec = {**WINDOW, 'parameters': {**WINDOW['parameters'], 'price': {'dims': ['snapshot'], 'missing': 0}}}
-            spec['objective'] = {'sense': 'minimize', 'expression': 'sum(p * cost) + sum(price * charge)'}
+            spec = override(
+                WINDOW,
+                **{
+                    'parameters.price': {'dims': ['snapshot'], 'missing': 0},
+                    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost) + sum(price * charge)'},
+                },
+            )
             axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=0, carry={'soc_initial': 'soc'})
             sources = {**span_sources(10), 'price': price, 'soc_initial': 0.0}
             runs = sps.solve_over(spec, sources, axis, archive=tmp_path / 'roll.zip')
@@ -1020,7 +1028,7 @@ class TestRefusals:
     class TestArchivingAsTheFoldGoes:
         def test_a_sweep_its_assumptions_refuse_leaves_no_archive_behind(self, tmp_path):
             """The inputs were written before the first slice refused the data, so the corrected call was refused too."""
-            assumed = {**DISPATCH_SPEC, 'assumptions': {'load_is_non_negative': 'load >= 0'}}
+            assumed = override(DISPATCH_SPEC, **LOAD_IS_NON_NEGATIVE)
             good = scenario_sources()
             negative_at_the_start = (
                 pl.when(pl.col('snapshot') == 0).then(-1.0).otherwise(pl.col('value')).alias('value')
@@ -1045,7 +1053,7 @@ class TestRefusals:
             self, spec, sources, axis, tmp_path
         ) -> None:
             """The inputs were written before the first slice refused the data, so the corrected call was refused too."""
-            assumed = {**spec, 'assumptions': {'load_is_non_negative': 'load >= 0'}}
+            assumed = override(spec, **LOAD_IS_NON_NEGATIVE)
             good = sources()
             negative_at_the_start = (
                 pl.when(pl.col('snapshot') == 0).then(-1.0).otherwise(pl.col('value')).alias('value')

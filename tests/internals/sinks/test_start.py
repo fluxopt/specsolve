@@ -99,7 +99,7 @@ def _basis_from(kind: str, solver_name: str, tmp_path: Path) -> Any:
     readers = {'tables': ['variable_basis', 'constraint_basis'], 'half': ['variable_basis']}.get(kind)
     if readers is None:
         return before
-    names = {'variable_basis': BUSY_DISPATCH.spec['variables'], 'constraint_basis': BUSY_DISPATCH.spec['constraints']}
+    names = {'variable_basis': BUSY_DISPATCH.spec.variables, 'constraint_basis': BUSY_DISPATCH.spec.constraints}
     return {
         reader: {
             name: getattr(before, reader)(name).with_columns(pl.col('value').cast(pl.String)) for name in names[reader]
@@ -116,7 +116,7 @@ CAPPED = (
 
 def _as_tables(answer: Result, reader: str) -> dict[str, pl.DataFrame]:
     """Every table *reader* returns off *answer*, a status as plain text: a start as one written elsewhere would be."""
-    names = BUSY_DISPATCH.spec['constraints'] if reader == 'constraint_basis' else BUSY_DISPATCH.spec['variables']
+    names = BUSY_DISPATCH.spec.constraints if reader == 'constraint_basis' else BUSY_DISPATCH.spec.variables
     return {name: getattr(answer, reader)(name).with_columns(pl.col('value').cast(pl.String)) for name in names}
 
 
@@ -655,7 +655,7 @@ class TestContract:
             monkeypatch: pytest.MonkeyPatch,
         ) -> None:
             earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS)
-            tables = {name: earlier.primal(name) for name in WINDOW['variables']}
+            tables = {name: earlier.primal(name) for name in WINDOW.variables}
             given = _warmed(monkeypatch)
             again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start={'primal': tables})
             assert len(given) == len(earlier.keys), 'every window is started'

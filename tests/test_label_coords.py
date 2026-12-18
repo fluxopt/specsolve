@@ -129,18 +129,15 @@ class TestContract:
 
         def test_a_by_typo_is_offered_the_relations_it_could_have_meant(self) -> None:
             """A misspelt by= names the relations on offer rather than only refusing."""
-            spec = override(
-                PERIODS,
-                **{
-                    'dimensions.bus': {'dtype': 'str'},
-                    'relations.bus_of': {'key': 't', 'values': 'bus'},
-                    'constraints.c': {'dims': ['bus'], 'expression': 'sum(x, over=t, by=bus_ov[bus]) >= load'},
-                },
-            )
+            misspelt = {
+                'dimensions.bus': {'dtype': 'str'},
+                'relations.bus_of': {'key': 't', 'values': 'bus'},
+                'constraints.c': {'dims': ['bus'], 'expression': 'sum(x, over=t, by=bus_ov[bus]) >= load'},
+            }
             with pytest.raises(
                 sps.errors.SpecsolveError, match=re.escape('by=bus_ov[...]) does not name a relation')
             ) as refused:
-                sps.check(spec)
+                sps.check(override(PERIODS, **misspelt))
             assert "'bus_of'" in str(refused.value), f'the refusal offers the relation on offer: {refused.value}'
 
     class TestTheAdviceCheckGivesOnADimension:
@@ -391,16 +388,13 @@ class TestContract:
 
         def test_two_relations_over_different_dims_cannot_be_compared(self) -> None:
             """No row carries both relations, so the comparison has nothing to test."""
-            spec = override(
-                NETWORK,
-                **{
-                    'dimensions.zone': {'dtype': 'str'},
-                    'relations.zone_of': {'key': 'bus', 'values': 'zone'},
-                    'variables.f.where': 'send != zone_of',
-                },
-            )
+            compared = {
+                'dimensions.zone': {'dtype': 'str'},
+                'relations.zone_of': {'key': 'bus', 'values': 'zone'},
+                'variables.f.where': 'send != zone_of',
+            }
             with pytest.raises(sps.errors.SpecsolveError, match='over different dimensions'):
-                sps.check(spec)
+                sps.check(override(NETWORK, **compared))
 
         def test_a_relation_comparison_is_checked_against_its_dtype(self) -> None:
             """voltage is an int, so a quoted label on the right is refused rather than matching nothing (#460)."""

@@ -411,9 +411,13 @@ class TestEdgeCases:
             self, tmp_path: Path
         ) -> None:
             """A quadratic row is built after every linear one, so the names follow the build, not the file."""
-            coupled = {'coupled': MPS_TEXT_QUADRATIC_ROW_SPEC['constraints']['coupled']}
-            linear = QUADRATIC_COST.spec['constraints']
-            spec = {**MPS_TEXT_QUADRATIC_ROW_SPEC, 'constraints': {**coupled, **linear}}
+            spec = override(
+                MPS_TEXT_QUADRATIC_ROW_SPEC,
+                constraints={
+                    'coupled': {'dims': ['g'], 'expression': 'p * p <= 9'},
+                    'meet': {'dims': [], 'expression': 'sum(p, over=g) + sum(q, over=g) >= need'},
+                },
+            )
             numbered = sps.write(spec, QUADRATIC_COST.sources, tmp_path / 'numbered.lp')
             named = sps.write(spec, QUADRATIC_COST.sources, tmp_path / 'named.lp', names=True)
             assert _gurobi_objective(named) == pytest.approx(_gurobi_objective(numbered)), 'naming changed the model'
@@ -507,10 +511,9 @@ class TestEdgeCases:
         ) -> None:
             """LP opens with a direction even over nothing; MPS minimises unless ``OBJSENSE`` says otherwise."""
             schema, data = scaled_dispatch(n_generators=2, n_snapshots=3)
-            if sense is None:
-                schema = {k: v for k, v in schema.items() if k != 'objective'}
-            else:
-                schema = override(schema, **{'objective.sense': sense})
+            schema = (
+                override(schema, objective=None) if sense is None else override(schema, **{'objective.sense': sense})
+            )
             text = sps.write(schema, data, tmp_path / f'model{suffix}').read_text()
             assert text.startswith(opening), 'the opening keyword is the direction the file asked for'
 
@@ -533,7 +536,7 @@ class TestEdgeCases:
 
         def test_an_objective_constant_is_written_negated_in_mps(self, tmp_path: Path) -> None:
             """MPS carries the constant as the objective row's ``RHS`` entry, sign flipped."""
-            spec = DISPATCH_SPEC | {'objective': DISPATCH_SPEC['objective'] | {'expression': 'sum(p * cost) + 12.5'}}
+            spec = override(DISPATCH_SPEC, **{'objective.expression': 'sum(p * cost) + 12.5'})
             with sps.build(spec, MPS_TEXT_DISPATCH_DATA) as model:
                 direct = model.solve().objective
                 model.write(tmp_path / 'model.mps')

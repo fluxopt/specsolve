@@ -7,13 +7,17 @@ over addition is in the expression sweep's rewrites.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import RTOL, in_coordinate_order, named_spec, override, schema_of
+from tests.helpers import RTOL, in_coordinate_order, named_spec, override
 from tests.models import DIVISOR, law_data, law_spec
+
+if TYPE_CHECKING:
+    from mathspec.spec import Spec
 
 #: `x` total, `y` absent at f=b, `w` a dense coefficient.
 DATA = law_data()
@@ -24,7 +28,7 @@ def _objective_of(expression: str) -> float:
         return float(result.objective)
 
 
-def _spec(expression: str, objective: str = 'sum(x)') -> dict:
+def _spec(expression: str, objective: str = 'sum(x)') -> Spec:
     """The shared model, with *expression* its one row over ``t``."""
     return law_spec(expression, dims=['t'], objective=objective)
 
@@ -142,8 +146,7 @@ class TestContract:
             total = 'sum(y, over=f) <= 40'
             undefined = _objective_on_both_lanes(total, objective='sum(y)')
 
-            spec = _spec(total, objective='sum(y)')
-            spec['variables']['y']['missing'] = 0
+            spec = override(_spec(total, objective='sum(y)'), **{'variables.y.missing': 0})
             with differential(spec, DATA, lp=True) as run:
                 zero = float(run.result.objective)
 
@@ -228,7 +231,7 @@ class TestContract:
                 assert result.objective == pytest.approx(105.0, rel=RTOL), (
                     'the infinite row never binds on the relational lane'
                 )
-            linopy_model = specsolve_linopy.build(schema_of(spec).expand(), data)
+            linopy_model = specsolve_linopy.build(spec.expand(), data)
             linopy_model.solve(solver_name='highs', output_flag=False)
             assert float(linopy_model.objective.value) == pytest.approx(105.0, rel=RTOL), 'nor on the linopy lane'
 
@@ -267,9 +270,8 @@ class TestContract:
         )
         def test_a_divisor_that_a_missing_row_makes_zero_is_refused_at_load(self, patch):
             """mathspec refuses the divisor before any data arrives, and a mask that reads another name guards nothing it can see (#312)."""
-            spec = override(DIVISOR, **{'parameters.d.missing': 0, **patch})
             with pytest.raises(sps.errors.SchemaError, match="the divisor contains 'd', which is declared missing: 0"):
-                sps.check(spec)
+                sps.check(override(DIVISOR, **{'parameters.d.missing': 0, **patch}))
 
         def test_a_missing_row_under_a_divisor_reads_as_its_zero(self):
             """1 + d is 1 where d has no row, so the quotient divides by 1 there; x <= 10 * 3 at a and 10 * 1 at b."""
@@ -465,15 +467,12 @@ class TestRefusals:
 
         def test_a_sparse_divisor_under_a_summed_divisor_is_refused_at_load(self):
             """w / d under a sum is a divisor's divisor, and its missing 0 is refused at load like any other."""
-            spec = override(
-                WHOLE_SUM,
-                **{
-                    'parameters.d': {'dims': ['g'], 'missing': 0},
-                    'constraints.c': {'dims': ['t'], 'expression': 'x / sum(w / d, over=g) >= 1'},
-                },
-            )
+            patch = {
+                'parameters.d': {'dims': ['g'], 'missing': 0},
+                'constraints.c': {'dims': ['t'], 'expression': 'x / sum(w / d, over=g) >= 1'},
+            }
             with pytest.raises(sps.errors.SchemaError, match="the divisor contains 'd', which is declared missing: 0"):
-                sps.check(spec)
+                sps.check(override(WHOLE_SUM, **patch))
 
 
 class TestEdgeCases:
@@ -541,7 +540,12 @@ class TestEdgeCases:
             """A grouped sum is a reduction, so the non-law applies to it unchanged (#314)."""
             from tests.differential import differential
 
-            spec = override(law_spec(expression, dims=['g', 't']), **UNDER_GATE2, **GROUPED)
+            spec = named_spec(
+                'laws_partly_absent',
+                **UNDER_GATE2,
+                **GROUPED,
+                constraints={'c': {'dims': ['g', 't'], 'expression': expression}},
+            )
             sources = _wide_sources() | {
                 'grp': pl.DataFrame({'f': ['a', 'b', 'c', 'd'], 'g': ['g0', 'g0', 'g1', 'g1']}),
                 'g': ['g0', 'g1'],
@@ -562,7 +566,9 @@ class TestEdgeCases:
             """Three operands under two conditions; the term needs all of them, so it exists only at a and c."""
             from tests.differential import differential
 
-            spec = override(law_spec(expression, dims=['t']), **UNDER_GATE2)
+            spec = named_spec(
+                'laws_partly_absent', **UNDER_GATE2, constraints={'c': {'dims': ['t'], 'expression': expression}}
+            )
             with differential(spec, _wide_sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the term exists at a and c alone together, and the cap binds the total apart'
@@ -579,7 +585,9 @@ class TestEdgeCases:
             """A coefficient is not absence, so the separation comes from y alone."""
             from tests.differential import differential
 
-            spec = override(law_spec(expression, dims=['t']), **UNDER_GATE2)
+            spec = named_spec(
+                'laws_partly_absent', **UNDER_GATE2, constraints={'c': {'dims': ['t'], 'expression': expression}}
+            )
             with differential(spec, _wide_sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the separation comes from y alone'

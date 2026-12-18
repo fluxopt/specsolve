@@ -10,24 +10,14 @@ from typing import TYPE_CHECKING
 import numpy as np
 import polars as pl
 import pytest
-import yaml as pyyaml
-from mathspec import program
+from mathspec import program, to_spec
 
 import specsolve as sps
 from specsolve._api import attach_sources
 from specsolve._sources import tidy_sources
 from specsolve.errors import DataError, LanguageError, NoSolutionError, SpecsolveError
 from tests.differential import ACTIVITY_ONLY, ACTIVITY_RTOL, differential
-from tests.helpers import (
-    EXAMPLES_DIR,
-    SPECS,
-    expanded,
-    named_spec,
-    override,
-    schema_of,
-    sources_annotations,
-    spec_mapping,
-)
+from tests.helpers import EXAMPLES_DIR, SPECS, expanded, named_spec, override, patched_file, sources_annotations
 from tests.models import (
     COMMITMENT_YAML,
     DIAGNOSTICS_SCALING,
@@ -112,7 +102,7 @@ ZERO_ABSENCE = override(
 
 #: A curve whose `where:` reads `bp_x`, ragged on purpose: hydro states two breakpoints where the axis has four.
 NARROWED_CURVE = override(
-    spec_mapping(EXAMPLES_DIR / 'piecewise.yaml'),
+    to_spec(EXAMPLES_DIR / 'piecewise.yaml'),
     **{
         'parameters.bp_x.missing': 'absent',
         'parameters.bp_y.missing': 'absent',
@@ -159,7 +149,7 @@ class TestBothLanesReadTheSameModel:
             assert agreed.oracle == pytest.approx(objective), f'both lanes reach {objective}'
 
     def test_a_dense_array_is_no_source(self):
-        spec = {**TERMS_ON_THE_RIGHT, 'constraints': {}}
+        spec = override(TERMS_ON_THE_RIGHT, constraints={})
         with pytest.raises(DataError, match=r'an xarray\.DataArray is not a source'):
             sps.build(spec, {'g': ['a'], 'cap': xr.DataArray([1.0], dims=['g'], coords={'g': ['a']})})
 
@@ -197,7 +187,7 @@ class TestBothLanesReadTheSameModel:
     def test_both_lanes_read_one_value_of_a_named_expression(self, yaml_file, model, data, name, each):
         """`result.evaluate(name)` and the lane's `evaluate` read one value (#562); `0.5 ** p` reads 1 at a zero."""
         path = yaml_file(model, 'expressions.yaml')
-        spec = expanded(path) if 'piecewise' in model else path
+        spec = expanded(path) if model.piecewise else path
         with differential(path, data) as run:
             got = _by_snapshot(run.result.evaluate(name))
             theirs = specsolve_linopy.evaluate(run.model, spec, name, dict(data)).to_series()
@@ -374,9 +364,9 @@ class TestTheLinopyGrouper:
 def yaml_file(tmp_path):
     """Write a model to a YAML file, which the lane names in a failure's note."""
 
-    def write(model: dict, name: str = 'm.yaml'):
+    def write(model: Spec, name: str = 'm.yaml'):
         path = tmp_path / name
-        path.write_text(pyyaml.safe_dump(model))
+        path.write_text(model.to_yaml())
         return path
 
     return write
@@ -420,12 +410,7 @@ class TestTheLaneIsAPureProducer:
 
 
 def _schema(dims=None, params=None) -> Spec:
-    raw = {}
-    if dims:
-        raw['dimensions'] = dims
-    if params:
-        raw['parameters'] = params
-    return schema_of(raw)
+    return to_spec({'dimensions': dims or {}, 'parameters': params or {}})
 
 
 def _program(schema: Spec):
@@ -597,10 +582,7 @@ def _compiled(text):
 
     Through a whole model, because the resolver is the language's.
     """
-    from mathspec import to_spec
-
-    spec = named_spec('over_g_t', **{'parameters.p_max': {'dims': ['g']}, 'variables.x.where': text})
-    program = to_spec(spec).program
+    program = named_spec('over_g_t', **{'parameters.p_max': {'dims': ['g']}, 'variables.x.where': text}).program
     return program, program.variables['x'].where
 
 
@@ -696,8 +678,8 @@ class TestAFailureNamesTheEntryAndTheFile:
             ),
         ],
     )
-    def test_a_failure_names_the_entry_and_the_file(self, yaml_file, patch, data, error, match, context):
-        bad = yaml_file(named_spec('over_g', **patch), 'bad.yaml')
+    def test_a_failure_names_the_entry_and_the_file(self, tmp_path, patch, data, error, match, context):
+        bad = patched_file(tmp_path, 'over_g', **patch)
 
         with pytest.raises(error, match=match) as ei:
             specsolve_linopy.build(bad, {'g': ['a'], **data})
@@ -716,7 +698,7 @@ class TestTheConventionThisLaneSpeaks:
     def test_the_two_lanes_agree_about_a_narrowed_variable_without_the_harness(self, tmp_path):
         """Both lanes, driven from a subprocess with nothing but the package imported."""
         spec = tmp_path / 'masked.yaml'
-        spec.write_text(pyyaml.safe_dump(law_spec('x - w * y <= 0', dims=['f', 't'])))
+        spec.write_text(law_spec('x - w * y <= 0', dims=['f', 't']).to_yaml())
         probe = textwrap.dedent(f"""
         import warnings; warnings.simplefilter('ignore')
         import pandas as pd, polars as pl
@@ -772,8 +754,6 @@ class TestWhatTheLaneEvaluatesAndRefuses:
 
     def test_the_lane_refuses_an_expression_against_a_compiled_program(self, yaml_file):
         """A Program is what a model compiles to, and compiling does not run backwards."""
-        from mathspec import to_spec
-
         path = yaml_file(EXPRESSIONS, 'expressions.yaml')
         m = specsolve_linopy.build(path, dict(EXPRESSION_DATA))
         m.solve(solver_name='highs')
@@ -783,13 +763,10 @@ class TestWhatTheLaneEvaluatesAndRefuses:
 
 #: A shift over a variable-free expression: the vacated positions have no
 #: value, and inventing one silently pins a bound to zero.
-_BARE_SHIFT = named_spec(
-    'over_t',
-    **{
-        'parameters.eff': {'dims': ['t']},
-        'constraints.c': {'dims': ['t'], 'expression': 'x <= shift(eff, along=t, offset=1)'},
-    },
-)
+_BARE_SHIFT = {
+    'parameters.eff': {'dims': ['t']},
+    'constraints.c': {'dims': ['t'], 'expression': 'x <= shift(eff, along=t, offset=1)'},
+}
 
 
 #: The one construct this lane accepts and cannot build: a bare parameter term
@@ -815,28 +792,30 @@ class TestWhatTheLaneTakesAndRefuses:
     @pytest.mark.parametrize(
         'as_spec',
         [
-            pytest.param(lambda raw, path: path, id='a-path'),
-            pytest.param(lambda raw, path: raw, id='a-mapping'),
-            pytest.param(lambda raw, path: schema_of(raw), id='a-loaded-model'),
+            pytest.param(lambda spec, path: path, id='a-path'),
+            pytest.param(lambda spec, path: spec.to_dict(), id='a-mapping'),
+            pytest.param(lambda spec, path: spec, id='a-loaded-model'),
         ],
     )
     def test_the_lane_takes_a_model_the_same_three_ways_the_runner_does(self, tmp_path, as_spec):
         """`sps.build` and this take the same first argument, so neither decides the lane (#845)."""
-        raw = CAPPED
         path = tmp_path / 'm.yaml'
-        path.write_text(pyyaml.safe_dump(raw))
+        path.write_text(CAPPED.to_yaml())
 
-        built = specsolve_linopy.build(as_spec(raw, path), {'g': ['wind', 'gas'], 'cap': {'wind': 40.0, 'gas': 100.0}})
+        built = specsolve_linopy.build(
+            as_spec(CAPPED, path), {'g': ['wind', 'gas'], 'cap': {'wind': 40.0, 'gas': 100.0}}
+        )
         assert 'x' in built.variables, 'the same file, whichever way it was handed over'
 
-    def test_a_construct_the_streaming_lane_refuses_is_refused_here_too(self):
+    def test_a_construct_the_streaming_lane_refuses_is_refused_here_too(self, tmp_path):
         """One `as_program`, both lanes: the compile step's refusals fire on this lane too."""
         import specsolve as sps
 
+        path = patched_file(tmp_path, 'over_t', **_BARE_SHIFT)
         with pytest.raises(LanguageError, match='vacated positions') as native:
-            sps.check(_BARE_SHIFT)
+            sps.check(path)
         with pytest.raises(LanguageError, match='vacated positions') as linopy_lane:
-            specsolve_linopy.build(_BARE_SHIFT, {'eff': {0: 1.0, 1: 2.0, 2: 3.0}})
+            specsolve_linopy.build(path, {'eff': {0: 1.0, 1: 2.0, 2: 3.0}})
 
         assert str(native.value) == str(linopy_lane.value), 'one refusal, one wording, whichever lane was asked'
 
@@ -881,10 +860,7 @@ class TestWhatTheLaneTakesAndRefuses:
 
     def test_from_yaml_fails_before_data_validation(self, tmp_path):
         """A typo in an expression errors even when data= is absent."""
-        f = tmp_path / 'm.yaml'
-        f.write_text(
-            pyyaml.safe_dump(named_spec('over_g', **{'constraints.cap': {'dims': ['g'], 'expression': 'xx <= 100'}}))
-        )
+        f = patched_file(tmp_path, 'over_g', **{'constraints.cap': {'dims': ['g'], 'expression': 'xx <= 100'}})
         with pytest.raises(ValueError, match="'xx' not found"):
             specsolve_linopy.build(f, {})
 

@@ -179,7 +179,7 @@ class TestContract:
             assert held.objective_range == (0.5, 2.0), 'the objective is read off `obj`, never off the matrix'
             assert model.diagnostics().coefficient_range.equals(held.coefficient_range), 'a released model still says'
 
-            feasibility = {k: v for k, v in SCALING.items() if k != 'objective'}
+            feasibility = override(SCALING, objective=None)
             with sps.build(feasibility, SCALING_SOURCES) as model:
                 assert model.diagnostics().objective_range is None, 'no objective is not an empty span'
 
@@ -219,7 +219,7 @@ class TestContract:
 
         def test_a_model_with_no_objective_has_no_objective_range(self):
             """A feasibility model has no costs to be badly scaled, and says so rather than lying with zeros."""
-            feasibility = {k: v for k, v in DIAGNOSTICS_SCALING.items() if k != 'objective'}
+            feasibility = override(DIAGNOSTICS_SCALING, objective=None)
             with sps.build(feasibility, DIAGNOSTICS_SCALING_SOURCES) as model:
                 seen = model.diagnostics()
 

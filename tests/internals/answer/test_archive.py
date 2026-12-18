@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
-import yaml as pyyaml
 from mathspec import to_spec
 from mathspec.spec import Spec
 
@@ -21,16 +20,7 @@ from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
 from specsolve._inputs import as_program
 from specsolve._names import InternalColumn
 from specsolve._sources import tidy_sources
-from tests.helpers import (
-    PORT_REFERENCES,
-    expanded,
-    named_spec,
-    override,
-    port_sources,
-    port_spec,
-    rolling_archive,
-    spec_mapping,
-)
+from tests.helpers import PORT_REFERENCES, expanded, named_spec, override, port_sources, port_spec, rolling_archive
 from tests.models import (
     ARCHIVE_CATALOGED,
     ARCHIVE_IN_ANOTHER_LAYOUT,
@@ -66,6 +56,9 @@ def archive_question(archive: sps.types.Result | sps.types.Sweep) -> tuple[Spec,
 
 
 INTEGER_SOURCES = {'t': range(2), 'load': [1.5, 2.5]}
+
+#: ``ARCHIVE_CATALOGED`` with an integer dispatch.
+INTEGER_DISPATCH = {'variables.p.domain': 'integer'}
 
 
 @pytest.fixture
@@ -295,7 +288,7 @@ class TestContract:
                 'and nothing a piecewise block derives'
             )
             before = tidy_sources(program, sources)
-            after = tidy_sources(to_spec(spec).program, unpacked)
+            after = tidy_sources(spec.program, unpacked)
             differing = [key for key in before if not before[key].equals(after[key])]
             assert not differing, (
                 f'tables that came back changed: {differing} — the archive carries the labels, values and dtypes'
@@ -328,7 +321,7 @@ class TestContract:
                 assert set(members.values()) == {zipfile.ZIP_STORED}, (
                     'members are stored — parquet is already compressed'
                 )
-                assert to_spec(pyyaml.safe_load(zipped.read('spec.yaml'))) == to_spec(DISPATCH_YAML), (
+                assert to_spec(zipped.read('spec.yaml').decode()) == to_spec(DISPATCH_YAML), (
                     'spec.yaml is the spec the source file declares'
                 )
 
@@ -594,7 +587,7 @@ class TestContract:
         def test_the_catalog_says_what_each_file_holds_and_which_column_holds_each_dimension(self, tmp_path):
             """``name`` was the only key, so a constraint named as a parameter was a second ``load``, no path or run."""
             archive_written(
-                to_spec(ARCHIVE_CATALOGED), archive_cataloged_sources(50.0), tmp_path / 'base', frozenset({'activity'})
+                ARCHIVE_CATALOGED, archive_cataloged_sources(50.0), tmp_path / 'base', frozenset({'activity'})
             )
             assert pl.read_parquet(tmp_path / 'base' / 'catalog.parquet').rows() == [
                 ('base', 'answer/activity/load.parquet', 'load', 'constraint', None, None, 'bus', 'bus'),
@@ -617,22 +610,19 @@ class TestContract:
         @pytest.mark.parametrize('sweep', [pytest.param(False, id='solve'), pytest.param(True, id='sweep')])
         def test_every_parquet_file_an_archive_holds_carries_the_run(self, sweep: bool, tmp_path: Path) -> None:
             """Every writer adds the run itself, so ``reasons.parquet`` and an activity, off the catalog, are checked."""
-            integer = {
-                **ARCHIVE_CATALOGED,
-                'variables': {'p': {**ARCHIVE_CATALOGED['variables']['p'], 'domain': 'integer'}},
-            }
+            integer = override(ARCHIVE_CATALOGED, **INTEGER_DISPATCH)
             out, sources = tmp_path / 'case', archive_cataloged_sources(50.0)
             if sweep:
                 load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
                 sps.solve_over(
-                    to_spec(integer),
+                    integer,
                     {**sources, 'load': load},
                     sps.EachLabel('scenario'),
                     archive=out,
                     outputs={'activity'},
                 )
             else:
-                archive_written(to_spec(integer), sources, out, frozenset({'activity'}))
+                archive_written(integer, sources, out, frozenset({'activity'}))
             held = {path.relative_to(out).as_posix() for path in out.rglob('*.parquet')}
 
             activity = 'activity/load/000000.parquet' if sweep else 'activity/load.parquet'
@@ -661,7 +651,7 @@ class TestContract:
 
         def test_archived_cases_say_whether_they_are_comparable(self, tmp_path) -> None:
             """An archived answer carries the spec it answered, so two cases are like with like only where it matches."""
-            other = override(spec_mapping(DISPATCH_YAML), **{'variables.p.bounds.upper': 1000.0})
+            other = override(to_spec(DISPATCH_YAML), **{'variables.p.bounds.upper': 1000.0})
             for name, spec in (('base', DISPATCH_YAML), ('capped', other)):
                 sps.solve(spec, dispatch_table_inputs(), archive=tmp_path / name)
 
@@ -1021,17 +1011,12 @@ class TestEdgeCases:
             """The catalog listed what the spec declares, so an infeasible solve's named tables it has no file for."""
             out, sources = tmp_path / 'case', archive_cataloged_sources(north)
             if sweep:
-                spec = {
-                    **ARCHIVE_CATALOGED,
-                    'variables': {'p': {**ARCHIVE_CATALOGED['variables']['p'], 'domain': 'integer'}},
-                }
+                spec = override(ARCHIVE_CATALOGED, **INTEGER_DISPATCH)
                 load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
                 axis = sps.EachLabel('scenario')
-                sps.solve_over(
-                    to_spec(spec), {**sources, 'load': load}, axis, archive=out, outputs=frozenset({'activity'})
-                )
+                sps.solve_over(spec, {**sources, 'load': load}, axis, archive=out, outputs=frozenset({'activity'}))
             else:
-                archive_written(to_spec(ARCHIVE_CATALOGED), sources, out)
+                archive_written(ARCHIVE_CATALOGED, sources, out)
                 with pytest.raises(sps.errors.NoSolutionError, match='infeasible'):
                     sps.read_archive(out).primal('p')
             catalog = pl.read_parquet(out / 'catalog.parquet')
@@ -1070,11 +1055,8 @@ class TestEdgeCases:
             self, tmp_path: Path
         ) -> None:
             """A parameter passed as a path in another column order is archived as its tidy table, in the spec's order."""
-            spec = to_spec(
-                named_spec(
-                    'over_g_t',
-                    **{'parameters.p_max': {'dims': ['g', 't']}, 'variables.x.bounds.upper': 'p_max'},
-                )
+            spec = named_spec(
+                'over_g_t', **{'parameters.p_max': {'dims': ['g', 't']}, 'variables.x.bounds.upper': 'p_max'}
             )
             path = tmp_path / 'p_max.parquet'
             pl.DataFrame(
@@ -1107,11 +1089,9 @@ class TestEdgeCases:
             out, sources = tmp_path / 'case', archive_cataloged_sources(north)
             if sweep:
                 load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
-                sps.solve_over(
-                    to_spec(ARCHIVE_CATALOGED), {**sources, 'load': load}, sps.EachLabel('scenario'), archive=out
-                )
+                sps.solve_over(ARCHIVE_CATALOGED, {**sources, 'load': load}, sps.EachLabel('scenario'), archive=out)
             else:
-                archive_written(to_spec(ARCHIVE_CATALOGED), sources, out)
+                archive_written(ARCHIVE_CATALOGED, sources, out)
             catalog = pl.read_parquet(out / 'catalog.parquet')
             held = _held_files(out)
 

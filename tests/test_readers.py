@@ -54,6 +54,16 @@ INFEASIBLE_AS_THE_SOLVER_SAYS_IT = {'highs': 'Infeasible', 'gurobi': 'INFEASIBLE
 BASIS_COLUMNS = {'x': 'basic', 'y': 'basic', 'z': 'fixed', 'w': 'basic', 'u': 'at_upper'}
 BASIS_ROWS = {'cap': 'at_upper', 'floor': 'at_lower', 'fixed': 'fixed', 'x': 'basic'}
 
+#: ``VERTEX``'s rows with ``loose`` renamed ``x``, the name of a variable.
+LOOSE_NAMED_X = {
+    'constraints': {
+        'cap': {'dims': [], 'expression': 'x + y <= 4'},
+        'floor': {'dims': [], 'expression': 'x - y >= 1'},
+        'fixed': {'dims': [], 'expression': 'w + z == 5'},
+        'x': {'dims': [], 'expression': 'x <= 100'},
+    }
+}
+
 RAMP_BLOCK = named_spec(
     'over_t',
     **{
@@ -92,13 +102,9 @@ SHAPES = sweep_shapes('in-memory', 'archiving', 'archived')
 
 
 #: The module's model with a flag on the snapshot that peaks, which no entry reads.
-PEAKED = {
-    **EXPRESSION_READER_SPEC,
-    'parameters': {
-        **EXPRESSION_READER_SPEC['parameters'],
-        'peak': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False},
-    },
-}
+PEAKED = override(
+    EXPRESSION_READER_SPEC, **{'parameters.peak': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}}
+)
 
 
 @pytest.fixture(scope='module')
@@ -308,8 +314,7 @@ class TestContract:
             self, solver_name: str, tmp_path: Path
         ) -> None:
             """A constraint may share a variable's name, so the two halves of a basis lie in directories of their own."""
-            constraints = {('x' if name == 'loose' else name): row for name, row in VERTEX.spec['constraints'].items()}
-            spec = {**VERTEX.spec, 'constraints': constraints}
+            spec = override(VERTEX.spec, **LOOSE_NAMED_X)
             with sps.solve(spec, {}, solver_name=solver_name, outputs=BASIS_ONLY, archive=tmp_path / 'case') as answer:
                 assert {name: answer.variable_basis(name)['value'].item() for name in BASIS_COLUMNS} == BASIS_COLUMNS
                 assert {name: answer.constraint_basis(name)['value'].item() for name in BASIS_ROWS} == BASIS_ROWS
@@ -341,7 +346,9 @@ class TestContract:
         def test_a_set_kept_as_a_set_has_no_duals_and_the_message_names_it(self, set_solver: str, rows: dict) -> None:
             """A solver that branches on the set prices nothing, though Gurobi hands back a dual vector."""
             with (
-                sps.solve(sos_spec(2) | rows, SOS_DATA, solver_name=set_solver, outputs={'reduced_cost'}) as result,
+                sps.solve(
+                    override(sos_spec(2), **rows), SOS_DATA, solver_name=set_solver, outputs={'reduced_cost'}
+                ) as result,
                 pytest.raises(SpecsolveError, match="mixed-integer model: 'pick' is a special-ordered set"),
             ):
                 result.reduced_cost('take')
@@ -349,7 +356,9 @@ class TestContract:
         def test_a_model_kept_as_sets_ends_on_no_basis(self, set_solver: str) -> None:
             """Xpress counted only integer columns as mixed-integer and read its trivial basis off a set as the answer's."""
             with (
-                sps.solve(sos_spec(2) | SOS_ROW, SOS_DATA, solver_name=set_solver, outputs={'basis'}) as result,
+                sps.solve(
+                    override(sos_spec(2), **SOS_ROW), SOS_DATA, solver_name=set_solver, outputs={'basis'}
+                ) as result,
                 pytest.raises(SpecsolveError, match='ended on no basis'),
             ):
                 result.variable_basis('take')
@@ -425,12 +434,12 @@ class TestContract:
         @pytest.mark.parametrize('model', [MIP, KNAPSACK, INTEGER_NO_ROWS], ids=str)
         def test_a_mixed_integer_model_prices_nothing(self, model: Model, solver_name: str) -> None:
             """A solver refuses the read or hands back a vector, and neither is a price."""
-            (variable,) = model.spec['variables']
+            (variable,) = model.spec.variables
             with sps.solve(*model.inputs, solver_name=solver_name, outputs={'reduced_cost'}) as result:
                 assert result.has_primal, 'the values are there, only the prices are not'
                 with pytest.raises(SpecsolveError, match='mixed-integer model'):
                     result.reduced_cost(variable)
-                for row in model.spec.get('constraints', {}):
+                for row in model.spec.constraints:
                     with pytest.raises(SpecsolveError, match='mixed-integer model'):
                         result.dual(row)
 
@@ -480,7 +489,7 @@ class TestContract:
             ), '`cases:` holds only where peak does, which no single string can say, and otherwise supplies the rest'
 
             written = {p.stem for p in (archive / 'answer' / 'expression').glob('*.parquet')}
-            assert written == set(EXPRESSION_READER_SPEC['expressions']), 'an archive holds only the declared names'
+            assert written == set(EXPRESSION_READER_SPEC.expressions), 'an archive holds only the declared names'
 
         def test_a_name_the_model_does_not_declare_is_refused_rather_than_read_as_a_gap(
             self, result: sps.types.Result
@@ -761,8 +770,7 @@ class TestEdgeCases:
 
         def test_a_constraint_named_as_a_variable_keeps_its_own_basis(self, tmp_path: Path) -> None:
             """A constraint may share a variable's name, so the two halves of a basis lie in directories of their own."""
-            constraints = {('x' if name == 'loose' else name): row for name, row in VERTEX.spec['constraints'].items()}
-            spec = {**VERTEX.spec, 'constraints': constraints}
+            spec = override(VERTEX.spec, **LOOSE_NAMED_X)
             sps.solve(spec, {}, outputs=BASIS_ONLY, archive=tmp_path / 'case')
             loaded = sps.scan_archive(tmp_path / 'case')
             archived = sps.read_archive(tmp_path / 'case')

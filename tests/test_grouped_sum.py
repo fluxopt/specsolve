@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import to_spec
 from mathspec.program import (
     Add,
     ExpressionReference,
@@ -24,7 +25,7 @@ from mathspec.program import (
 import specsolve as sps
 from specsolve.errors import DataError
 from tests.differential import RTOL, differential
-from tests.helpers import EXAMPLES_DIR, named_spec, override, schema_of
+from tests.helpers import EXAMPLES_DIR, named_spec, override
 from tests.models import BROADCAST_OBJECTIVE, TIMINGS_GROUPED, transport_data
 from tests.oracle import pd, transport_linopy_objective
 
@@ -63,7 +64,7 @@ def _flatten(expr):
 
 
 def _relationally(data):
-    sps.build(schema_of(TRANSPORT_YAML), data).close()
+    sps.build(to_spec(TRANSPORT_YAML), data).close()
 
 
 def monthly():
@@ -322,7 +323,7 @@ class TestContract:
 class TestEdgeCases:
     class TestTheTransportModel:
         def test_sum_lowers_to_one_node_per_injection_term(self):
-            program = schema_of(TRANSPORT_YAML).program
+            program = to_spec(TRANSPORT_YAML).program
 
             (c,) = program.constraints.values()
             assert c.dims == ('bus', 'snapshot'), 'the dimensions sorted by name'
@@ -398,7 +399,7 @@ class TestEdgeCases:
     class TestAGroupingOntoAPairIsOneProgramNode:
         def test_two_columns_lower_to_one_node_and_not_to_a_composition(self):
             """One grouping is one program node, where a composition would consume `generator` twice."""
-            limit = schema_of(PLACEMENT).program.constraints['technology_at_bus']
+            limit = to_spec(PLACEMENT).program.constraints['technology_at_bus']
             assert isinstance(limit.lhs, Sum)
             assert isinstance(limit.lhs.operand, Join)
             assert limit.lhs.operand.operand == VariableReference('p', dims=('generator',))

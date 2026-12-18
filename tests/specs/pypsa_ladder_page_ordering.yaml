@@ -1,6 +1,6 @@
 # Named expressions that read one another, so the projection has to follow them: `eta` reads `zeta`, so one pass is not enough.
 dimensions: {t: {dtype: int, ordered: true}, g: {}}
-parameters: {alpha: {dims: [g]}, beta: {dims: [g]}, gamma: {dims: [g]}, delta: {dims: [g]}, epsilon: {dims: [g]}}
+parameters: {alpha: {dims: [t, g]}, beta: {dims: [t, g]}, gamma: {dims: [t, g]}, delta: {dims: [t, g]}, epsilon: {dims: [t, g]}}
 variables: {x: {dims: [t, g], bounds: {lower: 0}}}
 expressions:
   zeta: {dims: [t, g], cases: {a: {when: alpha, expression: beta}}, otherwise: 1}

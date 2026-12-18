@@ -11,7 +11,7 @@ import pytest
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveError
-from tests.helpers import in_coordinate_order
+from tests.helpers import in_coordinate_order, override
 from tests.models import QUADRATIC_ROW
 
 #: Gurobi is the one sink that takes a quadratic row, so every test but the ones that ask who refuses it skips without.
@@ -22,10 +22,6 @@ GUROBI = pytest.mark.skipif(
 #: A spatial branch-and-bound stops on ``MIPGap`` (1e-4 relative by default), so two searches may end on different
 #: vertices of one optimal face. Wide enough for that, and two orders inside the ~30% that separates the models here.
 SEARCHED = 1e-2
-
-
-def _spec(**patch) -> dict:
-    return {**QUADRATIC_ROW.spec, **patch}
 
 
 def _read_back(path) -> float:
@@ -78,13 +74,17 @@ class TestRefusals:
     class TestWhereTheRowsLandAndWhatThatBuys:
         def test_asking_for_prices_on_a_nonconvex_row_says_which_option_did_it(self):
             """Convexity is data, so the refusal comes at the solve, and it names the option the caller set rather than a solver error."""
-            spec = _spec(constraints={'coupled': {'dims': ['g'], 'expression': 'p * p + q * q >= floor'}})
+            spec = override(
+                QUADRATIC_ROW.spec, constraints={'coupled': {'dims': ['g'], 'expression': 'p * p + q * q >= floor'}}
+            )
             with pytest.raises(SpecsolveError, match=r'not convex.*QCPDual'):
                 sps.solve(spec, QUADRATIC_ROW.sources, solver_name='gurobi', solver_options={'QCPDual': 1}).close()
 
         def test_an_infeasible_model_of_quadratic_rows_alone_reads_back_with_no_dual_ray(self):
             """Gurobi computes no Farkas dual beside a quadratic row, so reading the ray raises rather than giving none."""
-            alone = _spec(constraints={'coupled': QUADRATIC_ROW.spec['constraints']['coupled']})
+            alone = override(
+                QUADRATIC_ROW.spec, constraints={'coupled': {'dims': ['g'], 'expression': 'p * q >= floor'}}
+            )
             with sps.solve(
                 alone, {**QUADRATIC_ROW.sources, 'floor': pl.DataFrame({'value': [200.0]})}, solver_name='gurobi'
             ) as result:
@@ -113,7 +113,8 @@ class TestRefusals:
         )
         def test_quadratic_prices_on_a_row_that_is_not_convex_are_refused_by_name(self, expression):
             """Gurobi words the refusal two ways, and each reaches the caller as the advice to drop QCPDual (#2425)."""
-            spec = _spec(
+            spec = override(
+                QUADRATIC_ROW.spec,
                 constraints={'coupled': {'dims': ['g'], 'expression': expression}},
                 objective={'sense': 'maximize', 'expression': 'sum(p + q, over=g)'},
             )
@@ -125,7 +126,9 @@ class TestRefusals:
             """A quadratic equality is refused under another code, which the advice to drop QCPDual does not answer (#2425)."""
             import gurobipy
 
-            spec = _spec(constraints={'coupled': {'dims': ['g'], 'expression': 'p * q == floor'}})
+            spec = override(
+                QUADRATIC_ROW.spec, constraints={'coupled': {'dims': ['g'], 'expression': 'p * q == floor'}}
+            )
             options = {'QCPDual': 1, 'NonConvex': 0}
             with pytest.raises(gurobipy.GurobiError, match='equality'):
                 sps.solve(spec, QUADRATIC_ROW.sources, solver_name='gurobi', solver_options=options).close()
@@ -143,7 +146,8 @@ class TestEdgeCases:
         )
         def test_a_quadratic_row_whose_pairs_all_cancel_reaches_gurobi(self, expression, termination):
             """A row whose every pair is zero is still a row the sink loads, by its linear term, or with nothing beside it as 0 >= floor, which is infeasible rather than a row short."""
-            spec = _spec(
+            spec = override(
+                QUADRATIC_ROW.spec,
                 parameters={'floor': {'dims': []}, 'weight': {'dims': ['g']}},
                 constraints={'coupled': {'dims': ['g'], 'expression': expression}},
             )
@@ -165,9 +169,7 @@ class TestEdgeCases:
         )
         def test_the_two_encodings_reach_one_optimum(self, expression, tmp_path):
             """``addMQConstr`` and the written text read back share only the tables, so an encoding error is two numbers."""
-            varied = _spec(
-                constraints={**QUADRATIC_ROW.spec['constraints'], 'coupled': {'dims': ['g'], 'expression': expression}}
-            )
+            varied = override(QUADRATIC_ROW.spec, **{'constraints.coupled.expression': expression})
             with sps.solve(varied, QUADRATIC_ROW.sources, solver_name='gurobi') as direct:
                 assert direct.is_ok
                 path = tmp_path / 'model.lp'
@@ -182,13 +184,14 @@ class TestEdgeCases:
         @pytest.mark.parametrize('expression', [pytest.param('p * p + q * q >= floor', id='it-solves-by-default')])
         def test_asking_for_prices_on_a_nonconvex_row_says_which_option_did_it(self, expression):
             """A nonconvex region solves by default, since spatial branch-and-bound needs no parameter."""
-            spec = _spec(constraints={'coupled': {'dims': ['g'], 'expression': expression}})
+            spec = override(QUADRATIC_ROW.spec, constraints={'coupled': {'dims': ['g'], 'expression': expression}})
             with sps.solve(spec, QUADRATIC_ROW.sources, solver_name='gurobi') as result:
                 assert result.objective == pytest.approx(4.0, rel=1e-6, abs=1e-9), 'p = q = 2 on one generator alone'
 
         def test_a_quadratic_row_is_structure_whole_and_a_update_reloads(self):
             """Nothing replaces part of a quadratic row, so any change to one reloads, unlike the pushed objective."""
-            weighted = _spec(
+            weighted = override(
+                QUADRATIC_ROW.spec,
                 parameters={'floor': {'dims': []}, 'weight': {'dims': ['g']}},
                 constraints={'coupled': {'dims': ['g'], 'expression': 'p * q * weight >= floor'}},
             )
@@ -213,13 +216,13 @@ class TestEdgeCases:
 
         def test_a_linear_rows_constant_beside_a_quadratic_row_is_pushed(self):
             """A linear row's constant beside a quadratic row is pushed, one value per linear row."""
-            capped = _spec(
-                parameters={'floor': {'dims': []}, 'limit': {'dims': []}},
-                constraints={
-                    **QUADRATIC_ROW.spec['constraints'],
-                    'cap': {'dims': [], 'expression': 'sum(p, over=g) <= limit'},
+            capped = override(
+                QUADRATIC_ROW.spec,
+                **{
+                    'parameters.limit': {'dims': []},
+                    'constraints.cap.expression': 'sum(p, over=g) <= limit',
+                    'objective.sense': 'maximize',
                 },
-                objective={'sense': 'maximize', 'expression': 'sum(p + q, over=g)'},
             )
             loose = {**QUADRATIC_ROW.sources, 'limit': pl.DataFrame({'value': [9.0]})}
             tight = {**QUADRATIC_ROW.sources, 'limit': pl.DataFrame({'value': [7.0]})}

@@ -9,7 +9,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._names import InternalColumn
-from tests.helpers import named_spec, recomputed_row_values
+from tests.helpers import named_spec, override, recomputed_row_values
 from tests.models import QUADRATIC_ROW
 
 gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
@@ -17,13 +17,9 @@ gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no
 QUADRATIC_CONSTRAINT_RTOL = 1e-6
 
 
-def quadratic_constraint_spec(**patch) -> dict:
-    return {**QUADRATIC_ROW.spec, **patch}
-
-
 def _coefficients(expression: str, sources=None) -> pl.DataFrame:
     """The quadratic stream of a model whose row is *expression*."""
-    varied = quadratic_constraint_spec(constraints={'coupled': {'dims': ['g'], 'expression': expression}})
+    varied = override(QUADRATIC_ROW.spec, constraints={'coupled': {'dims': ['g'], 'expression': expression}})
     with sps.build(varied, dict(sources or QUADRATIC_ROW.sources)) as model:
         return model._built.tables.qmatrix
 
@@ -49,11 +45,12 @@ class TestEdgeCases:
     class TestWhereTheRowsLandAndWhatThatBuys:
         def test_quadratic_entries_take_the_tail_of_the_label_space(self):
             """Quadratic rows are contiguous at the tail however the file orders them, so every read-back is a slice."""
-            first = quadratic_constraint_spec(
+            first = override(
+                QUADRATIC_ROW.spec,
                 constraints={
                     'coupled': {'dims': ['g'], 'expression': 'p * q >= floor'},
                     'cap': {'dims': [], 'expression': 'sum(p, over=g) <= 9'},
-                }
+                },
             )
             with sps.build(first, QUADRATIC_ROW.sources) as model:
                 tables = model._built.tables

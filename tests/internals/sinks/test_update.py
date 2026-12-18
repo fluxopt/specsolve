@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import polars as pl
 import pytest
-import yaml
 from mathspec import to_spec
 from polars.testing import assert_frame_equal
 
@@ -62,17 +61,22 @@ def _reach(north: str, south: str, a: float = 1.0) -> dict[str, pl.DataFrame]:
     return {'reach': update_reaching(*served)}
 
 
+#: The dispatch model with `gas` alone derated: `derate` is `missing: 1`, so `where: derate` caps only the labels given.
+DERATED = {
+    'parameters.derate': {'dims': ['generator'], 'missing': 1},
+    'constraints.derated': {
+        'dims': ['snapshot', 'generator'],
+        'where': 'derate',
+        'expression': 'p <= derate * p_max',
+    },
+}
+
+
 def _case(model: str, dispatch_yaml: Path) -> tuple[Any, dict[str, Any]]:
     """The rung's model and the sources that build it, labels included."""
     dispatch = update_sources() | UPDATE_COORDINATES
     if model == 'derated':
-        spec = yaml.safe_load(dispatch_yaml.read_text())
-        spec['parameters']['derate'] = {'dims': ['generator'], 'missing': 1}
-        spec['constraints']['derated'] = {
-            'dims': ['snapshot', 'generator'],
-            'where': 'derate',
-            'expression': 'p <= derate * p_max',
-        }
+        spec = override(to_spec(dispatch_yaml), **DERATED)
         return spec, dispatch | {'derate': pl.DataFrame({'generator': ['gas'], 'value': [0.5]})}
     return {
         'dispatch': (dispatch_yaml, dispatch),
@@ -768,7 +772,7 @@ class TestContract:
             spec = override(UPDATE_ROLES, **entries)
             new = {
                 name: _roles(**{name: value})[name]
-                if name in UPDATE_ROLES['parameters'] and isinstance(value, list)
+                if name in UPDATE_ROLES.parameters and isinstance(value, list)
                 else value
                 for name, value in change.items()
             }
@@ -1057,13 +1061,7 @@ class TestEdgeCases:
 
         def test_an_update_keeps_a_filled_parameter_with_the_coordinates_its_data_gave(self):
             """`derate` is `missing: 1` with a row for `gas` alone, so `where: derate` caps only `gas`, after the update too."""
-            spec = yaml.safe_load(DISPATCH_YAML.read_text())
-            spec['parameters']['derate'] = {'dims': ['generator'], 'missing': 1}
-            spec['constraints']['derated'] = {
-                'dims': ['snapshot', 'generator'],
-                'where': 'derate',
-                'expression': 'p <= derate * p_max',
-            }
+            spec = override(to_spec(DISPATCH_YAML), **DERATED)
             derate = pl.DataFrame({'generator': ['gas'], 'value': [0.5]})
             data = update_sources() | UPDATE_COORDINATES | {'derate': derate}
             load = pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})

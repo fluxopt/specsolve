@@ -248,7 +248,7 @@ class TestEdgeCases:
             import dataclasses
             from typing import get_args
 
-            from mathspec import program, to_spec
+            from mathspec import program
 
             expected = set(get_args(program.Condition))
             covered: set[type] = set()
@@ -263,7 +263,7 @@ class TestEdgeCases:
                         walk(child)
 
             for where in RESOLUTION_PARITY_ACCEPTED:
-                mask = to_spec(override(DISPATCH_SPEC, **{'variables.p.where': where})).program.variables['p'].where
+                mask = override(DISPATCH_SPEC, **{'variables.p.where': where}).program.variables['p'].where
                 walk(None if mask is None else mask.root)
             covered |= {t for t in expected if t.__name__ in COVERED_ELSEWHERE}
 

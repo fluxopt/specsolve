@@ -19,11 +19,13 @@ from tests.models import TIMINGS_GROUPED
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from mathspec.spec import Spec
+
 #: Solver precision, as the differential harness holds it.
 RTOL = 1e-9
 
 
-def _solved(spec: dict[str, Any], sources: dict[str, Any], tmp_path: Path) -> tuple[float, dict[str, Any]]:
+def _solved(spec: Spec, sources: dict[str, Any], tmp_path: Path) -> tuple[float, dict[str, Any]]:
     """The objective the relational lane reaches, checked against the LP file it writes, and the primals asked for."""
     with sps.build(spec, sources) as model:
         model.write(tmp_path / 'model.lp')
@@ -31,7 +33,7 @@ def _solved(spec: dict[str, Any], sources: dict[str, Any], tmp_path: Path) -> tu
         assert result.is_ok, f'the relational lane reached no solution: {result.status}'
         objective = result.objective
         primals = {
-            name: primal_by_coordinate(result, name, *spec['variables'][name]['dims']) for name in spec['variables']
+            name: primal_by_coordinate(result, name, *variable.dims) for name, variable in spec.variables.items()
         }
     assert solve_written_file(tmp_path / 'model.lp') == pytest.approx(objective, rel=RTOL), (
         'the written LP file re-solves to a different objective than the lane reached'
@@ -39,7 +41,7 @@ def _solved(spec: dict[str, Any], sources: dict[str, Any], tmp_path: Path) -> tu
     return objective, primals
 
 
-def _narrowed_sum_spec(expression: str) -> dict:
+def _narrowed_sum_spec(expression: str) -> Spec:
     return override(
         TIMINGS_GROUPED,
         **{
@@ -127,10 +129,9 @@ class TestContract:
 
         def test_a_walk_onto_a_dimension_the_operand_carries_is_refused_and_names_the_rewrite(self):
             """A join brings the dimension it lands on, so an operand that already carries it is refused."""
-            spec = _narrowed_sum_spec('sum(load * p, over=generator, by=gen_bus[bus]) <= cap')
             says = "sum(by=gen_bus[bus]) groups by ['bus'], which the expression already carries"
             with pytest.raises(sps.errors.DimensionError, match=re.escape(says)):
-                sps.check(spec)
+                sps.check(_narrowed_sum_spec('sum(load * p, over=generator, by=gen_bus[bus]) <= cap'))
 
     class TestABareRelation:
         """A relation with no value column, whose rows are the pairs it relates."""

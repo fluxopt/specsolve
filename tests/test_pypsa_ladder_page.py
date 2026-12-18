@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from tests.helpers import fenced, named_spec
+from tests.helpers import SPECS, fenced
 from tools import ladder
 
 STEMS = ladder.stems()
@@ -25,8 +25,9 @@ REASONS = yaml.safe_load((ladder.LADDER / 'deviations.yaml').read_text()) or {}
 
 _EMIT = """
 import json, sys
+import yaml
 from differential.pypsa import projection
-raw = json.load(open(sys.argv[1]))
+raw = yaml.safe_load(open(sys.argv[1]))
 record = {'built_columns': {'x': 4}, 'built_rows': {'c': 4}, 'attached_nonempty': sorted(raw['parameters'])}
 out = projection.project(raw, record)
 print(json.dumps([list(out['expressions']), list(out['parameters']), list(out['dimensions'])]))
@@ -128,11 +129,10 @@ class TestEdgeCases:
     class TestARungsPage:
         def test_a_projection_orders_its_names_the_same_whatever_the_hash_seed(self, tmp_path):
             """The projection is diff-gated, so nothing in it may be *ordered* by a set (#1466)."""
-            (tmp_path / 'raw.json').write_text(json.dumps(named_spec('pypsa_ladder_page_ordering')))
             (tmp_path / 'emit.py').write_text(_EMIT)
             orders = {
                 subprocess.run(
-                    [sys.executable, str(tmp_path / 'emit.py'), str(tmp_path / 'raw.json')],
+                    [sys.executable, str(tmp_path / 'emit.py'), str(SPECS / 'pypsa_ladder_page_ordering.yaml')],
                     capture_output=True,
                     text=True,
                     check=True,
