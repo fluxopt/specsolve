@@ -9,24 +9,14 @@ import polars as pl
 import pytest
 
 from tests.differential import both_lanes_refuse
-from tests.helpers import override, spec_mapping
+from tests.helpers import named_spec
 from tests.models import PORTS_YAML, ports_sources
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-#: A load over snapshots, met by one variable at each.
-SNAPSHOTS = spec_mapping("""
-dimensions:
-  snapshot: {dtype: str}
-parameters:
-  load: {dims: [snapshot]}
-variables:
-  p: {dims: [snapshot], bounds: {lower: 0}}
-constraints:
-  meet: {dims: [snapshot], expression: p >= load}
-objective: {sense: minimize, expression: sum(p)}
-""")
+#: A load over `g` that `x` meets, patched onto `over_g`.
+LOADED = {'parameters.load': {'dims': ['g']}, 'constraints.meet': {'dims': ['g'], 'expression': 'x >= load'}}
 
 STAMPS = ['2013-05-01 00:00:00', '2013-05-01 03:00:00']
 INSTANTS = [dt.datetime(2013, 5, 1, 0), dt.datetime(2013, 5, 1, 3)]
@@ -50,18 +40,15 @@ class TestContract:
                     id='an-int-dimension-given-as-strings-in-a-relation',
                 ),
                 pytest.param(
-                    SNAPSHOTS,
-                    {'snapshot': STAMPS, 'load': pl.DataFrame({'snapshot': INSTANTS, 'value': [1.0, 2.0]})},
-                    "^parameter 'load' holds 'snapshot' as Datetime",
+                    named_spec('over_g', **LOADED),
+                    {'g': STAMPS, 'load': pl.DataFrame({'g': INSTANTS, 'value': [1.0, 2.0]})},
+                    "^parameter 'load' holds 'g' as Datetime",
                     id='string-labels-given-as-datetimes',
                 ),
                 pytest.param(
-                    override(SNAPSHOTS, dimensions={'snapshot': {'dtype': 'datetime'}}),
-                    {
-                        'snapshot': pl.DataFrame({'snapshot': INSTANTS}),
-                        'load': pl.DataFrame({'snapshot': STAMPS, 'value': [1.0, 2.0]}),
-                    },
-                    "^parameter 'load' holds 'snapshot' as String",
+                    named_spec('over_g', **LOADED, **{'dimensions.g': {'dtype': 'datetime'}}),
+                    {'g': pl.DataFrame({'g': INSTANTS}), 'load': pl.DataFrame({'g': STAMPS, 'value': [1.0, 2.0]})},
+                    "^parameter 'load' holds 'g' as String",
                     id='datetime-labels-given-as-strings',
                 ),
             ],

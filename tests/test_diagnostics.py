@@ -6,6 +6,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from tests.helpers import named_spec, override
 from tests.models import (
     DIAGNOSTICS_SCALING,
     DIAGNOSTICS_SCALING_SOURCES,
@@ -14,43 +15,21 @@ from tests.models import (
     SOLVER_VECTOR_SPEC,
 )
 
-#: Three constraints that differ only in scale: `badly_scaled` spans nine orders of magnitude, `signed` carries
-#: `ordinary`'s coefficients negated, one cost is negative, `cap` is the outlier bound and `free` has no finite one.
-SCALING = {
-    'dimensions': {'unit': {'dtype': 'str'}},
-    'parameters': {n: {'dims': ['unit']} for n in ('small', 'large', 'cost', 'cap')},
-    'variables': {'p': {'dims': ['unit'], 'bounds': {'lower': 0, 'upper': 'cap'}}, 'free': {'dims': ['unit']}},
-    'constraints': {
-        'ordinary': {'dims': ['unit'], 'expression': 'p * small + free >= 1'},
-        'badly_scaled': {'dims': ['unit'], 'expression': 'p * large <= 10000000'},
-        'signed': {'dims': ['unit'], 'expression': '0 - p * small >= -100'},
+#: `DIAGNOSTICS_SCALING` with `cap` the outlier bound, and `free` a variable with no finite one.
+SCALING = override(
+    DIAGNOSTICS_SCALING,
+    **{
+        'parameters.cap': {'dims': ['unit']},
+        'variables.p.bounds.upper': 'cap',
+        'variables.free': {'dims': ['unit']},
+        'constraints.ordinary.expression': 'p * small + free >= 1',
+        'objective.expression': 'sum(p * cost + free, over=unit)',
     },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost + free, over=unit)'},
-}
+)
 
-SCALING_SOURCES = {
-    'unit': ['a', 'b'],
-    'small': pl.DataFrame({'unit': ['a', 'b'], 'value': [1.0, 4.0]}),
-    'large': pl.DataFrame({'unit': ['a', 'b'], 'value': [1e6, 1e-3]}),
-    'cost': pl.DataFrame({'unit': ['a', 'b'], 'value': [2.0, -0.5]}),
-    'cap': pl.DataFrame({'unit': ['a', 'b'], 'value': [50.0, 1e9]}),
-}
+SCALING_SOURCES = DIAGNOSTICS_SCALING_SOURCES | {'cap': pl.DataFrame({'unit': ['a', 'b'], 'value': [50.0, 1e9]})}
 
-#: One variable whose bounds are the outlier and one with no finite bound.
-#: `cap` carries a real cap and a 1e9 standing for uncapped.
-BOUNDS = {
-    'dimensions': {'unit': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['unit']}, 'cost': {'dims': ['unit']}},
-    'variables': {
-        'capped': {'dims': ['unit'], 'bounds': {'lower': 0, 'upper': 'cap'}},
-        'free': {'dims': ['unit'], 'bounds': {'lower': 0}},
-    },
-    'constraints': {
-        'small_rhs': {'dims': ['unit'], 'expression': 'capped + free >= 1'},
-        'large_rhs': {'dims': ['unit'], 'expression': 'capped <= 250000'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(capped * cost + free * cost, over=unit)'},
-}
+BOUNDS = named_spec('diagnostics_bounds')
 
 BOUNDS_SOURCES = {
     'unit': ['a', 'b'],
@@ -59,13 +38,14 @@ BOUNDS_SOURCES = {
 }
 
 #: A coefficient short of its dimensions, and a bound that is not.
-SPARSE_SOURCE = {
-    'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'p_max': {'dims': ['g']}, 'avail': {'dims': ['t', 'g'], 'missing': 0}},
-    'variables': {'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'capped': {'dims': ['t', 'g'], 'expression': 'p * avail <= 1'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
+SPARSE_SOURCE = named_spec(
+    'over_g_t',
+    **{
+        'parameters': {'p_max': {'dims': ['g']}, 'avail': {'dims': ['t', 'g'], 'missing': 0}},
+        'variables.x.bounds.upper': 'p_max',
+        'constraints.capped': {'dims': ['t', 'g'], 'expression': 'x * avail <= 1'},
+    },
+)
 
 SPARSE_SOURCES = {
     't': [0, 1],
@@ -80,27 +60,21 @@ def _ran(metrics: sps.types.Metrics) -> set[str]:
 
 
 #: ``y`` is absent at ``b``, and the absence travels out of it into the ``both`` row there.
-ABSENCE_DELETES_A_ROW = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['g']}, 'extra': {'dims': ['g'], 'missing': 'absent'}},
-    'variables': {
-        'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}},
-        'y': {'dims': ['g'], 'where': 'extra', 'bounds': {'lower': 0, 'upper': 0}},
+ABSENCE_DELETES_A_ROW = named_spec(
+    'over_g',
+    **{
+        'parameters.extra': {'dims': ['g'], 'missing': 'absent'},
+        'variables.y': {'dims': ['g'], 'where': 'extra', 'bounds': {'lower': 0, 'upper': 0}},
+        'constraints.both': {'dims': ['g'], 'expression': 'x + y >= 5'},
     },
-    'constraints': {'both': {'dims': ['g'], 'expression': 'x + y >= 5'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=g)'},
-}
+)
 
 
 class TestContract:
     class TestOmissions:
         def test_a_declared_row_that_is_not_built_is_counted(self) -> None:
             """A row an absence travelling out of a variable deleted is counted, and is not enforced (#944)."""
-            data = {
-                'g': ['a', 'b'],
-                'cap': pl.DataFrame({'g': ['a', 'b'], 'value': [10.0, 10.0]}),
-                'extra': pl.DataFrame({'g': ['a'], 'value': [1.0]}),
-            }
+            data = {'g': ['a', 'b'], 'extra': pl.DataFrame({'g': ['a'], 'value': [1.0]})}
             with sps.build(ABSENCE_DELETES_A_ROW, data) as model:
                 assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'both', 'rows_not_built': 1}], (
                     'one declared row is not built, and only that one is counted'
@@ -113,11 +87,7 @@ class TestContract:
             from tests.differential import RTOL
 
             spec = ABSENCE_DELETES_A_ROW
-            data = {
-                'g': ['a', 'b'],
-                'cap': pl.DataFrame({'g': ['a', 'b'], 'value': [10.0, 10.0]}),
-                'extra': pl.DataFrame({'g': ['a'], 'value': [1.0]}),
-            }
+            data = {'g': ['a', 'b'], 'extra': pl.DataFrame({'g': ['a'], 'value': [1.0]})}
             with sps.build(spec, data) as model:
                 assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'both', 'rows_not_built': 1}], (
                     'the row absence travelled out of y and deleted is counted'
@@ -127,20 +97,21 @@ class TestContract:
                 )
 
         def test_a_row_a_presence_removed_is_counted_and_a_row_with_no_term_is_built(self):
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'parameters': {'on': {'dims': ['g']}, 'k': {'dims': ['g'], 'missing': 0}},
-                'variables': {'p': {'dims': ['g'], 'where': 'on > 0', 'bounds': {'lower': 0, 'upper': 9}}},
-                'constraints': {'cap': {'dims': ['g'], 'expression': 'k * p <= 5'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
-            }
+            spec = named_spec(
+                'over_g',
+                **{
+                    'parameters': {'on': {'dims': ['g']}, 'k': {'dims': ['g'], 'missing': 0}},
+                    'variables.x.where': 'on > 0',
+                    'constraints.cap': {'dims': ['g'], 'expression': 'k * x <= 5'},
+                },
+            )
             data = {
                 'g': ['a', 'b', 'c'],
                 'on': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [0.0, 1.0, 1.0]}),
                 'k': pl.DataFrame({'g': ['a', 'c'], 'value': [1.0, 1.0]}),
             }
             with sps.build(spec, data) as model:
-                assert model.metrics().rows == 2, 'b is built as 0 <= 5 beside c; only a, where p is absent, is not'
+                assert model.metrics().rows == 2, 'b is built as 0 <= 5 beside c; only a, where x is absent, is not'
                 assert model.diagnostics().omissions.to_dicts() == [{'constraint': 'cap', 'rows_not_built': 1}], (
                     'only the row the presence removed is counted'
                 )
@@ -295,13 +266,8 @@ class TestEdgeCases:
     class TestTheMagnitudeRanges:
         def test_a_constraint_that_reads_no_coefficient_off_the_data_is_in_the_coefficient_range(self):
             """A constraint over one variable alone at every coordinate computes its coefficients, and still reports their range."""
-            spec = {
-                'dimensions': {'i': {'dtype': 'int'}},
-                'variables': {'x': {'dims': ['i']}},
-                'constraints': {'c': {'dims': ['i'], 'expression': 'x <= 10'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
-            with sps.build(spec, {'i': [0, 1]}) as model:
+            spec = named_spec('over_t', **{'constraints.c': {'dims': ['t'], 'expression': 'x <= 10'}})
+            with sps.build(spec, {'t': [0, 1]}) as model:
                 spread = model.diagnostics().coefficient_range
 
             assert spread.to_dicts() == [{'constraint': 'c', 'smallest': 1.0, 'largest': 1.0}], (

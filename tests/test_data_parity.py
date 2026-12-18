@@ -18,7 +18,7 @@ import yaml as pyyaml
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve.errors import DataError
-from tests.helpers import override, spec_mapping
+from tests.helpers import named_spec, override, spec_mapping
 from tests.models import (
     CAPPED_COST,
     DATA_PARITY_MAP,
@@ -159,15 +159,7 @@ def _verdict_linopy(path: Path, data: dict[str, Any]) -> type[Exception] | str:
     return ACCEPTED
 
 
-#: A relation whose target is a temporal dimension.
-TEMPORAL_RELATION_SPEC = {
-    'dimensions': {'g': {}, 'd': {'dtype': 'datetime', 'ordered': True}},
-    'relations': {'day_of': {'key': 'g', 'values': 'd'}},
-    'parameters': {'p_max': {'dims': ['g']}, 'cap': {'dims': ['d']}},
-    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'k': {'dims': ['d'], 'expression': 'sum(x, over=g, by=day_of[d]) <= cap'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x, over=g)'},
-}
+TEMPORAL_RELATION_SPEC = named_spec('data_parity_temporal_relation')
 
 
 def _spelled(spelling: str, columns: dict[str, list[Any]], path: Path) -> Any:
@@ -213,12 +205,7 @@ UTC = _instants('us', 'UTC')
 
 
 def _spec(dtype: str | None) -> dict[str, Any]:
-    return {
-        'dimensions': {'d': {} if dtype is None else {'dtype': dtype}},
-        'parameters': {'cap': {'dims': ['d']}},
-        'variables': {'x': {'dims': ['d'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-    }
+    return named_spec('data_parity_capped', **({} if dtype is None else {'dimensions.d.dtype': dtype}))
 
 
 def _sources(labels: pl.Series) -> dict[str, object]:
@@ -233,99 +220,53 @@ PORTS = spec_mapping(PORTS_YAML)
 
 
 #: A scalar rate on each of a dimension's variables.
-RATED = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  rate: {dims: []}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 1}}
-constraints:
-  k: {dims: [f], expression: x <= 1}
-objective: {sense: maximize, expression: sum(x * rate)}
-""")
+RATED = named_spec('over_g', **{'parameters.rate': {'dims': []}, 'objective.expression': 'sum(x * rate)'})
 
 #: A demand met by a variable an integer lead shifts along `t`.
-LED = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-  t: {dtype: int, ordered: true}
-parameters:
-  lead: {dims: [g], dtype: int}
-  demand: {dims: [g, t]}
-variables:
-  x: {dims: [g, t], bounds: {lower: 0}}
-constraints:
-  c: {dims: [g, t], expression: 'shift(x, along=t, offset=lead, edge=0) >= demand'}
-objective: {sense: minimize, expression: sum(x)}
-""")
+LED = named_spec(
+    'over_g_t',
+    **{
+        'parameters': {'lead': {'dims': ['g'], 'dtype': 'int'}, 'demand': {'dims': ['g', 't']}},
+        'constraints.c': {'dims': ['g', 't'], 'expression': 'shift(x, along=t, offset=lead, edge=0) >= demand'},
+    },
+)
 
 #: A cost declared float on each variable of a dimension.
-FLOAT_COST = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-parameters:
-  cost: {dims: [g], dtype: float}
-variables:
-  x: {dims: [g], bounds: {lower: 0, upper: 1}}
-constraints:
-  k: {dims: [], expression: 'sum(x, over=g) <= 9'}
-objective: {sense: minimize, expression: sum(x * cost)}
-""")
+FLOAT_COST = named_spec(
+    'over_g', **{'parameters.cost': {'dims': ['g'], 'dtype': 'float'}, 'objective.expression': 'sum(x * cost)'}
+)
 
 #: A variable that stands where a boolean flag reads true, false where it has no row.
-FLAG = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-parameters:
-  active: {dims: [g], dtype: bool, missing: false}
-variables:
-  x: {dims: [g], where: active, bounds: {lower: 0, upper: 1}}
-constraints:
-  k: {dims: [], expression: 'sum(x, over=g) <= 9'}
-objective: {sense: maximize, expression: sum(x)}
-""")
+FLAG = named_spec(
+    'over_g',
+    **{
+        'parameters.active': {'dims': ['g'], 'dtype': 'bool', 'missing': False},
+        'variables.x.where': 'active',
+        'objective.sense': 'maximize',
+    },
+)
 
 #: A variable that stands where a string parameter has a row.
-FUELLED = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-parameters:
-  fuel: {dims: [g], dtype: str, missing: absent}
-variables:
-  x: {dims: [g], where: fuel, bounds: {lower: 0, upper: 1}}
-constraints:
-  k: {dims: [], expression: 'sum(x, over=g) <= 9'}
-objective: {sense: maximize, expression: sum(x)}
-""")
-
-#: Generators capped by an entity column of their labels, grouped onto the bus each sits on.
-ENTITIES = spec_mapping("""
-dimensions:
-  g: {}
-  b: {dtype: str}
-relations:
-  gen_bus: {key: g, values: b}
-parameters:
-  cap: {dims: [g]}
-variables:
-  x: {dims: [g], bounds: {lower: 0, upper: cap}}
-constraints:
-  k: {dims: [b], expression: 'sum(x, over=g, by=gen_bus[b]) <= 100'}
-objective: {sense: maximize, expression: sum(x)}
-""")
+FUELLED = named_spec(
+    'over_g',
+    **{
+        'parameters.fuel': {'dims': ['g'], 'dtype': 'str', 'missing': 'absent'},
+        'variables.x.where': 'fuel',
+        'objective.sense': 'maximize',
+    },
+)
 
 #: The labels of `g` and `b` as tables, beside which the relation `gen_bus` is read.
 LABELLED = {'g': data_parity_tidy(g=['w', 's']), 'b': data_parity_tidy(b=['n', 'e'])}
 
 
 def entity_sources(**replaced: object) -> dict[str, object]:
-    """Two generators on two buses, the labels of `g` an entity table carrying `cap` and a note."""
+    """Two generators on two buses, the labels of `g` an entity table carrying `p_max` and a note."""
     return {
-        'g': data_parity_tidy(g=['w', 's'], cap=[10.0, 20.0], note=['a', 'b']),
+        'g': data_parity_tidy(g=['w', 's'], p_max=[4.0, 6.0], note=['a', 'b']),
         'b': data_parity_tidy(b=['n', 'e']),
         'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'e']),
-        'cap': data_parity_tidy(g=['w', 's'], value=[10.0, 20.0]),
+        'p_max': data_parity_tidy(g=['w', 's'], value=[4.0, 6.0]),
     } | replaced
 
 
@@ -384,7 +325,7 @@ class TestContract:
             """A parameter with no dimensions attaches one value, and one value that is a gap is still a gap."""
             from tests.differential import both_lanes_refuse
 
-            both_lanes_refuse(RATED, {'f': ['a', 'b'], 'rate': pl.DataFrame({'value': [None]})}, match='no value')
+            both_lanes_refuse(RATED, {'g': ['a', 'b'], 'rate': pl.DataFrame({'value': [None]})}, match='no value')
 
     class TestADenseTable:
         @pytest.mark.parametrize(
@@ -452,17 +393,16 @@ class TestContract:
             """With no `missing:` the one coordinate needs its row; under `missing: 0` `z`, which needs it, is not built."""
             from tests.differential import both_lanes_refuse, differential
 
-            spec = {
-                'dimensions': {'f': {'dtype': 'str'}},
-                'parameters': {'omega': {'dims': [], 'missing': 0}},
-                'variables': {
-                    'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 10}},
-                    'z': {'dims': [], 'where': 'omega', 'bounds': {'lower': 0, 'upper': 5}},
+            spec = named_spec(
+                'over_g',
+                **{
+                    'parameters.omega': {'dims': [], 'missing': 0},
+                    'variables.z': {'dims': [], 'where': 'omega', 'bounds': {'lower': 0, 'upper': 5}},
+                    'constraints.c': {'dims': [], 'expression': 'sum(x, over=g) <= 4'},
+                    'objective.sense': 'maximize',
                 },
-                'constraints': {'c': {'dims': [], 'expression': 'sum(x, over=f) <= 4'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
-            sources = {'f': ['a', 'b'], 'omega': pl.DataFrame({'value': []}, schema={'value': pl.Float64})}
+            )
+            sources = {'g': ['a', 'b'], 'omega': pl.DataFrame({'value': []}, schema={'value': pl.Float64})}
             refused = override(spec, **{'parameters.omega': {'dims': []}})
             both_lanes_refuse(refused, sources, match="parameter 'omega' is declared with no dimensions")
             with differential(spec, sources) as run:
@@ -500,12 +440,9 @@ class TestContract:
                     id='a-multi-indexed-series-restates-and-can-contradict-the-dimensions',
                 ),
                 pytest.param(
-                    {
-                        'dimensions': {'g': {'dtype': 'str'}, 'b': {'dtype': 'str'}},
-                        'parameters': {'p_max': {'dims': ['g', 'b']}},
-                        'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
-                        'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-                    },
+                    named_spec(
+                        'over_g', **{'dimensions.b': {'dtype': 'str'}, 'parameters.p_max': {'dims': ['g', 'b']}}
+                    ),
                     lambda pd: {'p_max': pd.Series([5.0, 5.0], index=pd.Index(['w', 's']))},
                     'runs along one dimension',
                     "['b', 'g', 'value']",
@@ -569,15 +506,10 @@ class TestContract:
             """Labels in nanoseconds, pandas' default, crashed the bound attach: the labels it met were microseconds."""
             from tests.differential import differential
 
-            spec = {
-                'dimensions': {'t': {'dtype': 'datetime', 'ordered': True}},
-                'parameters': {'cap': {'dims': ['t']}},
-                'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = named_spec('data_parity_capped', **{'dimensions.d': {'dtype': 'datetime', 'ordered': True}})
             sources = {
-                't': pl.DataFrame({'t': _instants(labels, zone)}),
-                'cap': pl.DataFrame({'t': _instants(column, zone), 'value': [3.0, 4.0]}),
+                'd': pl.DataFrame({'d': _instants(labels, zone)}),
+                'cap': pl.DataFrame({'d': _instants(column, zone), 'value': [3.0, 4.0]}),
             }
             with differential(data_parity_written(tmp_path, spec), sources) as run:
                 assert run.oracle == pytest.approx(7.0), 'each instant takes its own cap, on both lanes'
@@ -819,7 +751,7 @@ class TestContract:
             """A boolean column attaches and leaves the inactive generator absent."""
             sources = {'g': ['a', 'b'], 'active': data_parity_tidy(g=['a', 'b'], value=[True, False])}
             with sps.solve(FLAG, sources) as result:
-                assert result.objective == pytest.approx(1.0, rel=1e-9, abs=1e-9), 'a alone stands, at its bound of 1'
+                assert result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), 'a alone stands, at its bound of 10'
 
         @pytest.mark.parametrize(
             'active', [pytest.param([1, 0], id='a-1-0-int-column'), pytest.param([1.0, 0.0], id='a-1-0-float-column')]
@@ -835,7 +767,7 @@ class TestContract:
             """A string parameter is defined wherever it has a row, and only a has one."""
             sources = {'g': ['a', 'b'], 'fuel': data_parity_tidy(g=['a'], value=['gas'])}
             with sps.solve(FUELLED, sources) as result:
-                assert result.objective == pytest.approx(1.0, rel=1e-9, abs=1e-9), 'a alone stands, at its bound of 1'
+                assert result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), 'a alone stands, at its bound of 10'
 
     class TestAStrLabelLeavesAsAString:
         @pytest.mark.parametrize(
@@ -983,20 +915,22 @@ class TestContract:
     class TestAnEntityTable:
         def test_an_entity_table_is_a_dimensions_labels_columns_and_all(self):
             """An undeclared column of a labels table is ignored where an undeclared key is not."""
-            with sps.solve(ENTITIES, entity_sources()) as result:
-                assert result.objective == pytest.approx(30.0, rel=1e-9, abs=1e-9), 'both generators at their caps'
+            with sps.solve(DATA_PARITY_RELATION_SPEC, entity_sources()) as result:
+                assert result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), (
+                    'both generators at their caps of 4 and 6'
+                )
 
         def test_and_a_misspelled_required_column_is_a_missing_one(self):
             """A parameter whose dimension column is misspelled is refused for the column it lacks."""
-            sources = entity_sources(cap=data_parity_tidy(gg=['w', 's'], value=[10.0, 20.0]))
+            sources = entity_sources(p_max=data_parity_tidy(gg=['w', 's'], value=[4.0, 6.0]))
             with pytest.raises(DataError, match=re.escape("missing columns ['g']")):
-                sps.build(ENTITIES, sources).close()
+                sps.build(DATA_PARITY_RELATION_SPEC, sources).close()
 
         def test_and_a_column_named_after_a_relation_names_the_key_it_belongs_under(self):
             """A labels table carrying a column named after a relation over its dimension is refused."""
-            sources = entity_sources(g=data_parity_tidy(g=['w', 's'], cap=[10.0, 20.0], gen_bus=['n', 'e']))
+            sources = entity_sources(g=data_parity_tidy(g=['w', 's'], p_max=[4.0, 6.0], gen_bus=['n', 'e']))
             with pytest.raises(DataError, match="the labels table of dimension 'g' carries a 'gen_bus' column"):
-                sps.build(ENTITIES, sources).close()
+                sps.build(DATA_PARITY_RELATION_SPEC, sources).close()
 
 
 class TestRefusals:

@@ -1,0 +1,11 @@
+# A relation with a role, a named expression over no dimension, and a constraint sharing its name with a parameter.
+dimensions: {generator: {dtype: str}, bus: {dtype: str, description: nodes}}
+relations: {sited: {key: generator, values: {at: bus}}}
+parameters:
+  p_max: {dims: [generator], description: rating}
+  cost: {dims: [generator]}
+  load: {dims: [bus]}
+variables: {p: {dims: [generator], bounds: {lower: 0, upper: p_max}}}
+constraints: {load: {dims: [bus], expression: 'sum(p, over=generator, by=sited[at]) == load'}}
+expressions: {spend: {expression: sum(p * cost), description: what the dispatch costs}}
+objective: {sense: minimize, expression: sum(p * cost)}

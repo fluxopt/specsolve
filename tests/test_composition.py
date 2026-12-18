@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import mathspec
 import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import spec_mapping
+from tests.helpers import SPECS, named_spec
 
-SPECS = Path(__file__).parent / 'specs'
-
-FRAGMENTS = [SPECS / f'composition_{name}.yaml' for name in ('network', 'generator', 'load')]
+FRAGMENTS = [SPECS / 'composition_network.yaml', SPECS / 'composition_generator.yaml', SPECS / 'composition_load.yaml']
 
 SOURCES = {
     'snapshot': [0, 1],
@@ -29,29 +26,16 @@ SOURCES = {
 }
 
 #: A balance that reads its supply variable from a file it was not merged with.
-GIVEN_SUPPLY = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-parameters:
-  load: {dims: [snapshot]}
-given:
-  variables:
-    supply: {dims: [snapshot]}
-constraints:
-  meet: {dims: [snapshot], expression: supply >= load}
-""")
+GIVEN_SUPPLY = named_spec(
+    'over_t',
+    **{
+        'given.variables.supply': {'dims': ['t']},
+        'constraints.meet': {'dims': ['t'], 'expression': 'supply >= x'},
+    },
+)
 
 #: A variable whose condition is declared by a file it was not merged with.
-GIVEN_CONDITION = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-given:
-  conditions:
-    'on': {dims: [f]}
-variables:
-  x: {dims: [f], where: 'on', bounds: {lower: 0, upper: 1}}
-objective: {sense: maximize, expression: sum(x)}
-""")
+GIVEN_CONDITION = named_spec('over_g', **{'given.conditions.on': {'dims': ['g']}, 'variables.x.where': 'on'})
 
 
 class TestContract:

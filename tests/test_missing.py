@@ -8,25 +8,22 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import override, spec_mapping
+from tests.helpers import named_spec, override
 
 #: Two entries capped by a parameter, each at most 10.
-CAPPED = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  cap: {dims: [f]}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 10}}
-constraints:
-  c: {dims: [f], expression: x <= cap}
-objective: {sense: maximize, expression: sum(x)}
-""")
+CAPPED = named_spec(
+    'over_g',
+    **{
+        'parameters.cap': {'dims': ['g']},
+        'constraints.c': {'dims': ['g'], 'expression': 'x <= cap'},
+        'objective.sense': 'maximize',
+    },
+)
 
 
 def capped_sources(cap: float | bool = 4.0) -> dict[str, object]:
     """Entries a and b, with a row of cap for a alone."""
-    return {'f': ['a', 'b'], 'cap': pl.DataFrame({'f': ['a'], 'value': [cap]})}
+    return {'g': ['a', 'b'], 'cap': pl.DataFrame({'g': ['a'], 'value': [cap]})}
 
 
 class TestContract:
@@ -35,7 +32,7 @@ class TestContract:
             """With no missing value every coordinate needs a row, and the refusal names the declarations that accept the gap."""
             from tests.differential import both_lanes_refuse
 
-            message = both_lanes_refuse(CAPPED, capped_sources(), re.escape("parameter 'cap' has no row at f=b"))
+            message = both_lanes_refuse(CAPPED, capped_sources(), re.escape("parameter 'cap' has no row at g=b"))
             assert 'missing: absent' in message, (
                 f'the refusal names `missing: absent`, which accepts the gap: {message}'
             )
@@ -54,13 +51,13 @@ class TestContract:
                     {'constraints.c.expression': 'x <= 12 / cap'}, 3.0, 14.0, id='absent-divisor-drops-the-row'
                 ),
                 pytest.param(
-                    {'constraints.c': {'dims': [], 'expression': 'sum(cap * x, over=f) <= 6'}},
+                    {'constraints.c': {'dims': [], 'expression': 'sum(cap * x, over=g) <= 6'}},
                     2.0,
                     13.0,
                     id='absent-coefficient-is-one-term-fewer',
                 ),
                 pytest.param(
-                    {'constraints.c': {'dims': [], 'expression': 'sum(x, over=f) <= sum(cap, over=f)'}},
+                    {'constraints.c': {'dims': [], 'expression': 'sum(x, over=g) <= sum(cap, over=g)'}},
                     4.0,
                     4.0,
                     id='absent-term-on-a-constant-side-is-not-owed',
@@ -115,18 +112,18 @@ class TestContract:
                 CAPPED,
                 **{
                     'dimensions.bus': {'dtype': 'str'},
-                    'relations.on_bus': {'key': 'f', 'values': 'bus'},
+                    'relations.on_bus': {'key': 'g', 'values': 'bus'},
                     'parameters': {'load': {'dims': ['bus']}},
-                    'constraints.c': {'dims': ['bus'], 'expression': 'sum(x, over=f, by=on_bus[bus]) <= load'},
+                    'constraints.c': {'dims': ['bus'], 'expression': 'sum(x, over=g, by=on_bus[bus]) <= load'},
                 },
             )
             sources = {
-                'f': ['a', 'b'],
+                'g': ['a', 'b'],
                 'bus': ['n'],
-                'on_bus': pl.DataFrame({'f': ['a'], 'bus': ['n']}),
+                'on_bus': pl.DataFrame({'g': ['a'], 'bus': ['n']}),
                 'load': pl.DataFrame({'bus': ['n'], 'value': [4.0]}),
             }
-            both_lanes_refuse(spec, sources, re.escape("relation 'on_bus' has no row at f=b"))
+            both_lanes_refuse(spec, sources, re.escape("relation 'on_bus' has no row at g=b"))
 
         def test_a_bool_that_declares_true_admits_where_the_data_has_no_row(self) -> None:
             """A bare bool name reads its value, so a missing value of true keeps b and the data's false drops a."""
@@ -135,7 +132,7 @@ class TestContract:
             spec = override(
                 CAPPED,
                 **{
-                    'parameters.cap': {'dims': ['f'], 'dtype': 'bool', 'missing': True},
+                    'parameters.cap': {'dims': ['g'], 'dtype': 'bool', 'missing': True},
                     'variables.x.where': 'cap',
                     'constraints.c.expression': 'x <= 7',
                 },

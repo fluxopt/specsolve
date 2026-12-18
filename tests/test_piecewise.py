@@ -5,8 +5,6 @@ The `lp` method's own cases are in ``test_piecewise_lp.py``.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import polars as pl
 import pytest
@@ -19,6 +17,7 @@ from tests.helpers import (
     RTOL,
     by_coordinate,
     expanded,
+    named_spec,
     override,
     primal_by_coordinate,
     schema_of,
@@ -28,11 +27,9 @@ from tests.models import CHP_YAML, GATED_YAML, NONCONVEX_YAML, SOS2_SPEC, curve_
 
 CONVEX = override(spec_mapping(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'convex'})
 
-#: A curve per generator whose `where:` says how far it runs.
-SHORT_CURVE = Path(__file__).parent / 'specs' / 'piecewise_short_curve.yaml'
+SHORT_CURVE = named_spec('piecewise_short_curve')
 
-#: Dispatch whose cost is bounded below by the segment lines of a convex curve.
-LP_LINES = Path(__file__).parent / 'specs' / 'piecewise_lp_lines.yaml'
+LP_LINES = named_spec('piecewise_lp_lines')
 
 #: Slopes 1, 2 then 3 — convex, and strictly increasing in x.
 BREAKPOINTS_X = [0.0, 10.0, 20.0, 30.0]
@@ -103,25 +100,7 @@ def _written_out_of_order() -> dict:
     }
 
 
-#: A curve per generator along `bp`, with no `where:` to say how far each one runs.
-TWO_DIM = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  generator: {dtype: str}
-  bp: {dtype: int, ordered: true}
-parameters:
-  load: {dims: [snapshot]}
-  bp_x: {dims: [generator, bp]}
-  bp_y: {dims: [generator, bp]}
-variables:
-  p: {dims: [snapshot, generator], bounds: {lower: 0, upper: 100}}
-  op_cost: {dims: [snapshot, generator], bounds: {lower: 0}}
-piecewise:
-  cost_curve: {along: bp, dims: [snapshot, generator], links: {p: [p, bp_x], op_cost: [op_cost, bp_y]}}
-constraints:
-  balance: {dims: [snapshot], expression: 'sum(p, over=generator) == load'}
-objective: {sense: minimize, expression: 'sum(sum(op_cost, over=generator), over=snapshot)'}
-""")
+TWO_DIM = named_spec('piecewise_per_generator')
 
 #: [`A_AND_SHORT_B`][] with B carried on to (30, 200), so neither curve stops short.
 WHOLE = {
@@ -415,7 +394,7 @@ class TestContract:
 
         def test_a_load_past_the_last_breakpoint_is_outside_an_lp_curve(self):
             """The domain rows hold the output inside the curve rather than reading it off the last slope extended."""
-            lines = expanded(spec_mapping(Path(__file__).parent / 'specs' / 'piecewise_lp_lines.yaml'))
+            lines = expanded(LP_LINES)
             sources = {'snapshot': [0, 1, 2], 'bp': [0, 1, 2, 3], 'load': [5.0, 15.0, 45.0]}
             sources |= {'bp_x': [0.0, 10.0, 20.0, 30.0], 'bp_y': [0.0, 10.0, 30.0, 60.0]}
             with sps.solve(lines, sources) as result:
@@ -429,11 +408,11 @@ class TestContract:
             padded = {k: v for k, v in short_curve_inputs().items() if k != 'bp_present'}
             padded['bp_x'] = curve_table({**A_AND_SHORT_B['x'], ('B', 2): 20.0})
             padded['bp_y'] = curve_table({**A_AND_SHORT_B['y'], ('B', 2): 130.0})
-            unmasked = spec_mapping(SHORT_CURVE)
+            unmasked = named_spec('piecewise_short_curve')
             del unmasked['piecewise']['cost_curve']['where']
             del unmasked['parameters']['bp_present']
 
-            with sps.build(expanded(spec_mapping(SHORT_CURVE)), short_curve_inputs()) as masked_model:
+            with sps.build(expanded(SHORT_CURVE), short_curve_inputs()) as masked_model:
                 masked = masked_model.metrics()
                 assert masked_model.solve(solver_name='highs').objective == pytest.approx(155.0), (
                     'B runs at 20 on its own two points and A at 5'
@@ -465,7 +444,7 @@ class TestContract:
             """Every method reads the condition on both lanes; B runs at 20 on its own two points and A at 5."""
             from tests.differential import differential
 
-            with differential(override(spec_mapping(SHORT_CURVE), **patch), short_curve_inputs()) as run:
+            with differential(override(SHORT_CURVE, **patch), short_curve_inputs()) as run:
                 assert run.result.objective == pytest.approx(155.0, rel=1e-9, abs=1e-9), 'B at 20 and A at 5'
 
         @pytest.mark.parametrize(
@@ -629,7 +608,7 @@ class TestContract:
         def test_lp_and_convex_reach_one_optimum(self):
             """Under minimisation both formulations of one convex curve are exact, so their objectives are one number."""
             hull = override(
-                spec_mapping(LP_LINES),
+                LP_LINES,
                 **{
                     'piecewise.cost_curve.method': 'convex',
                     'piecewise.cost_curve.links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y']},
@@ -637,7 +616,7 @@ class TestContract:
             )
 
             with (
-                sps.solve(expanded(spec_mapping(LP_LINES)), _relational()) as lines,
+                sps.solve(expanded(LP_LINES), _relational()) as lines,
                 sps.solve(expanded(hull), _relational()) as weights,
             ):
                 assert lines.objective == pytest.approx(weights.objective, rel=RTOL), (
@@ -653,7 +632,7 @@ class TestContract:
                 ('lp', {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y', '>=']}),
             ):
                 spec = override(
-                    spec_mapping(LP_LINES),
+                    LP_LINES,
                     **{'piecewise.cost_curve.method': method, 'piecewise.cost_curve.links': links},
                 )
                 built = sps.build(expanded(spec), _relational())
@@ -681,7 +660,7 @@ class TestContract:
 
             for lane in (sps.build, specsolve_linopy.build):
                 with pytest.raises(DataError, match='exact only for a convex curve'):
-                    lane(expanded(spec_mapping(LP_LINES)), sources)
+                    lane(expanded(LP_LINES), sources)
 
 
 class TestRefusals:
@@ -710,7 +689,7 @@ class TestRefusals:
             from tests.differential import both_lanes_refuse
 
             spec = override(
-                spec_mapping(SHORT_CURVE),
+                SHORT_CURVE,
                 parameters={
                     'p_max': {'dims': ['generator']},
                     'load': {'dims': []},
@@ -733,7 +712,7 @@ class TestRefusals:
             """Twenty builds on each lane name `bp=1`; the refusal named `bp=1` on one build and `bp=2` on another (#2296)."""
             from tests.differential import both_lanes_refuse
 
-            stretched = override(spec_mapping(LP_LINES), **{'variables.p.bounds.upper': 3e6})
+            stretched = override(LP_LINES, **{'variables.p.bounds.upper': 3e6})
             sources = _relational(
                 load=[5e5, 1.5e6, 2.5e6], xs=[0.0, 1e6, 2e6, 3e6], ys=[0.0, 1e6, 2e6 - 1000.0, 3e6 - 3000.0]
             )
@@ -787,7 +766,7 @@ class TestEdgeCases:
 
         def test_an_absent_breakpoint_declares_no_segment_binary(self):
             """A binary kept where no weight reaches is slack the objective cannot see, so the columns are read."""
-            result = sps.solve(expanded(spec_mapping(SHORT_CURVE)), short_curve_inputs())
+            result = sps.solve(expanded(SHORT_CURVE), short_curve_inputs())
 
             built = {(row['generator'], row['bp']) for row in result.primal('cost_curve_seg').to_dicts()}
 

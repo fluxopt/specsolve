@@ -255,14 +255,18 @@ class TestContract:
                     id='a-quadratic-row-whose-squares-are-all-zero',
                 ),
                 pytest.param(
-                    SINK_REFUSAL_INTEGRAL
-                    | {
-                        'variables': {
-                            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-                            'n': {'dims': ['g'], 'domain': 'integer', 'where': 'cost > 100', 'bounds': {'lower': 0}},
+                    override(
+                        SINK_REFUSAL_PLAIN,
+                        **{
+                            'variables.n': {
+                                'dims': ['g'],
+                                'domain': 'integer',
+                                'where': 'cost > 100',
+                                'bounds': {'lower': 0},
+                            },
+                            'objective.expression': 'sum(p * cost, over=g) + sum(p * p, over=g)',
                         },
-                        'objective': {'sense': 'minimize', 'expression': 'sum(p * cost, over=g) + sum(p * p, over=g)'},
-                    },
+                    ),
                     [1.0, 3.0],
                     id='an-integer-variable-no-column-is-built-for-beside-a-square',
                 ),

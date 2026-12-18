@@ -1,0 +1,10 @@
+# Named expressions that read one another, so the projection has to follow them: `eta` reads `zeta`, so one pass is not enough.
+dimensions: {t: {dtype: int, ordered: true}, g: {}}
+parameters: {alpha: {dims: [g]}, beta: {dims: [g]}, gamma: {dims: [g]}, delta: {dims: [g]}, epsilon: {dims: [g]}}
+variables: {x: {dims: [t, g], bounds: {lower: 0}}}
+expressions:
+  zeta: {dims: [t, g], cases: {a: {when: alpha, expression: beta}}, otherwise: 1}
+  eta: {dims: [t, g], cases: {a: {when: gamma, expression: delta}}, otherwise: zeta}
+  theta: {dims: [t, g], expression: epsilon}
+constraints: {c: {dims: [t, g], expression: x >= zeta + eta + theta}}
+objective: {sense: minimize, expression: sum(x)}

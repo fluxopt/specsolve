@@ -21,7 +21,7 @@ from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from tests.helpers import expanded, override, port_sources
+from tests.helpers import expanded, named_spec, override, port_sources
 from tests.models import (
     DISPATCH_YAML,
     KNAPSACK,
@@ -257,27 +257,18 @@ def _priced(program: Any) -> list[str]:
     return list(program.constraints)
 
 
-FLEET = yaml.safe_load("""
-dimensions: {generator: {dtype: str}}
-parameters: {cap: {dims: [generator]}, demand: {dims: []}}
-variables: {p: {dims: [generator], bounds: {lower: 0, upper: cap}}}
-constraints: {meet: {dims: [], expression: 'sum(p, over=generator) >= demand'}}
-objective: {sense: minimize, expression: 'sum(p)'}
-""")
-
-
 def _fleet_cap() -> pl.DataFrame:
     return pl.DataFrame({'generator': ['a', 'b'], 'value': [10.0, 10.0]})
 
 
 def _labels_as_an_iterator() -> dict[str, Any]:
-    return {'generator': iter(['a', 'b']), 'cap': _fleet_cap()}
+    return UPDATE_ROLE_DATA | {'generator': iter(['a', 'b']), 'cap': _fleet_cap()}
 
 
 def _cap_as_a_record_batch_reader() -> dict[str, Any]:
     pa = pytest.importorskip('pyarrow')
     table = _fleet_cap().to_arrow()
-    return {'generator': ['a', 'b'], 'cap': pa.RecordBatchReader.from_batches(table.schema, table.to_batches())}
+    return UPDATE_ROLE_DATA | {'cap': pa.RecordBatchReader.from_batches(table.schema, table.to_batches())}
 
 
 #: The option name each sink gives a time limit; `solver_options` is forwarded
@@ -307,26 +298,18 @@ def _same_tables(got: Any, want: Any) -> None:
 #: Where a coefficient changes, the loaded solver still loads again: it takes its matrix whole.
 COEFFICIENT = 'sum(eff * p, over=generator) >= demand'
 
-#: `cap` never exceeds 100, so `idle` holds no column and `unmet` no row; `floor` and `ceiling` feed only them.
-IDLE = yaml.safe_load("""
-dimensions: {g: {}}
-parameters: {cap: {dims: [g]}, floor: {dims: [g]}, ceiling: {dims: [g]}}
-variables:
-  x: {dims: [g], bounds: {lower: 0, upper: cap}}
-  idle: {dims: [g], where: cap > 100, bounds: {lower: 0, upper: ceiling}}
-constraints: {unmet: {dims: [g], where: cap > 100, expression: x >= floor}}
-objective: {sense: maximize, expression: sum(x)}
-""")
+IDLE = named_spec('update_idle')
 
 #: `on` is false at every generator, so `used` is 0 and `unmet` is built with no variable: `0 <= floor`.
-NO_VARIABLE_LEFT = yaml.safe_load("""
-dimensions: {g: {}}
-parameters: {floor: {dims: [g]}, 'on': {dims: [g], dtype: bool}}
-variables: {x: {dims: [g], bounds: {lower: 0, upper: 10}}}
-expressions: {used: {dims: [g], cases: {running: {when: 'on', expression: x}}, otherwise: '0'}}
-constraints: {unmet: {dims: [g], expression: used <= floor}}
-objective: {sense: maximize, expression: sum(x)}
-""")
+NO_VARIABLE_LEFT = named_spec(
+    'over_g',
+    **{
+        'parameters.floor': {'dims': ['g']},
+        'parameters.on': {'dims': ['g'], 'dtype': 'bool'},
+        'expressions.used': {'dims': ['g'], 'cases': {'running': {'when': 'on', 'expression': 'x'}}, 'otherwise': '0'},
+        'constraints.unmet': {'dims': ['g'], 'expression': 'used <= floor'},
+    },
+)
 
 
 def _by_g(**values: Any) -> dict[str, Any]:
@@ -358,31 +341,30 @@ def _no_variable_data(floor: float) -> dict[str, object]:
 
 #: A variable whose coefficient a `cases:` condition picks: 2 where `flag`
 #: holds, 1 elsewhere.
-CASES_ON_A_VARIABLE = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'flag': {'dims': ['t'], 'dtype': 'bool'}},
-    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'expressions': {
-        'scaled': {'dims': ['t'], 'cases': {'flagged': {'when': 'flag', 'expression': '2 * x'}}, 'otherwise': 'x'}
+CASES_ON_A_VARIABLE = named_spec(
+    'over_t',
+    **{
+        'parameters.flag': {'dims': ['t'], 'dtype': 'bool'},
+        'expressions.scaled': {
+            'dims': ['t'],
+            'cases': {'flagged': {'when': 'flag', 'expression': '2 * x'}},
+            'otherwise': 'x',
+        },
+        'constraints.under': {'dims': ['t'], 'expression': 'scaled <= 10'},
+        'objective.sense': 'maximize',
     },
-    'constraints': {'under': {'dims': ['t'], 'expression': 'scaled <= 10'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+)
 
 #: A shift whose offset is a parameter, so `lead` picks which column each row reads.
-SHIFT_BY_A_PARAMETER = {
-    'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'lead': {'dims': ['g'], 'dtype': 'int'}},
-    'variables': {
-        'level': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
-        'take': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
+SHIFT_BY_A_PARAMETER = named_spec(
+    'over_g_t',
+    **{
+        'parameters.lead': {'dims': ['g'], 'dtype': 'int'},
+        'variables.take': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
+        'constraints.link': {'dims': ['g', 't'], 'expression': 'take <= shift(x, along=t, offset=lead, edge=0)'},
+        'objective': {'sense': 'maximize', 'expression': 'sum(take) - sum(x)'},
     },
-    'constraints': {'link': {'dims': ['g', 't'], 'expression': 'take <= shift(level, along=t, offset=lead, edge=0)'}},
-    'objective': {
-        'sense': 'maximize',
-        'expression': 'sum(sum(take, over=g), over=t) - sum(sum(level, over=g), over=t)',
-    },
-}
+)
 
 #: `on` is 1 at every generator, so the data settles every atom of it true and the build drops it.
 FLAGGED = {
@@ -663,25 +645,7 @@ class TestContract:
 
         def test_a_update_can_grow_a_dimension(self):
             """Appending rows is an update — the Benders master, in three lines."""
-            master = {
-                'dimensions': {'generator': {'dtype': 'str'}, 'cut': {'dtype': 'int'}},
-                'parameters': {
-                    'invest': {'dims': ['generator']},
-                    'cut_const': {'dims': ['cut']},
-                    'cut_slope': {'dims': ['cut', 'generator']},
-                },
-                'variables': {
-                    'cap': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 100}},
-                    'theta': {'dims': [], 'bounds': {'lower': 0}},
-                },
-                'constraints': {
-                    'optimality_cut': {
-                        'dims': ['cut'],
-                        'expression': 'theta >= cut_const + sum(cut_slope * cap, over=generator)',
-                    }
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(cap * invest) + theta'},
-            }
+            master = named_spec('update_benders_master')
             invest = pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]})
 
             def cuts(n: int) -> dict[str, pl.DataFrame]:
@@ -713,13 +677,15 @@ class TestContract:
 
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
             """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
-            spec = {
-                'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-                'parameters': {'a': {'dims': ['t'], 'missing': 0}, 'cap': {'dims': ['t']}, 'eff': {'dims': ['t']}},
-                'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0}}},
-                'constraints': {'limit': {'dims': ['t'], 'expression': 'a * x <= cap / eff'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = named_spec(
+                'over_t',
+                **{
+                    'parameters.a': {'dims': ['t'], 'missing': 0},
+                    'parameters.cap': {'dims': ['t']},
+                    'parameters.eff': {'dims': ['t']},
+                    'constraints.limit': {'dims': ['t'], 'expression': 'a * x <= cap / eff'},
+                },
+            )
             t = [0, 1, 2]
             data = {
                 't': t,
@@ -995,12 +961,14 @@ class TestEdgeCases:
 
         def test_a_coefficient_reaches_highs_as_given_down_to_its_cut_and_one_below_it_warns(self):
             """HiGHS holds a coefficient below its own default cut; only a last-bit difference stays as loaded."""
-            spec = yaml.safe_load("""
-        parameters: {a: {dims: []}}
-        variables: {x: {dims: [], bounds: {lower: 0}}}
-        constraints: {c: {dims: [], expression: 'a * x >= 0.001'}}
-        objective: {sense: minimize, expression: x}
-        """)
+            spec = named_spec(
+                'scalar',
+                **{
+                    'parameters.a': {'dims': []},
+                    'variables.x.bounds': {'lower': 0},
+                    'constraints.c': {'dims': [], 'expression': 'a * x >= 0.001'},
+                },
+            )
             with sps.build(spec, {'a': pl.DataFrame({'value': [5e-10]})}) as model:
                 model.solve().close()
                 assert list(model._solver.handle.getLp().a_matrix_.value_) == [5e-10], 'held below the default of 1e-9'
@@ -1017,9 +985,7 @@ class TestEdgeCases:
         def test_an_update_keeps_a_one_shot_source_it_does_not_replace(self):
             """An update read every source again, so a one-shot source the build had spent came back empty."""
             cap = pl.DataFrame({'generator': ['a', 'b'], 'value': [10.0, 10.0]})
-            with sps.build(
-                FLEET, {'generator': iter(['a', 'b']), 'cap': cap, 'demand': pl.DataFrame({'value': [8.0]})}
-            ) as model:
+            with sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {'generator': iter(['a', 'b']), 'cap': cap}) as model:
                 assert model.solve().objective == pytest.approx(8.0), (
                     'the demand, met from the generators the build read'
                 )
@@ -1035,7 +1001,7 @@ class TestEdgeCases:
         )
         def test_an_update_keeps_a_one_shot_iterator_or_record_batch_reader_it_does_not_replace(self, one_shot):
             """An update read every source again, so a one-shot source the build had spent came back empty."""
-            with sps.build(FLEET, one_shot() | {'demand': pl.DataFrame({'value': [8.0]})}) as model:
+            with sps.build(UPDATE_ROLES, one_shot()) as model:
                 assert model.solve().objective == pytest.approx(8.0), (
                     'the demand, met from the generators the build read'
                 )
@@ -1155,13 +1121,7 @@ class TestEdgeCases:
             ('spec', 'data', 'change'),
             [
                 pytest.param(
-                    yaml.safe_load("""
-                dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
-                parameters: {lead: {dims: [g], dtype: int}}
-                variables: {level: {dims: [g, t], bounds: {lower: 0, upper: 10}}, take: {dims: [g, t], bounds: {lower: 0, upper: 10}}}
-                constraints: {link: {dims: [g, t], expression: 'take <= shift(level, along=t, offset=lead, edge=0)'}}
-                objective: {sense: maximize, expression: 'sum(sum(take, over=g), over=t) - sum(sum(level, over=g), over=t)'}
-                """),
+                    SHIFT_BY_A_PARAMETER,
                     {'g': ['a', 'b'], 't': [0, 1, 2], 'lead': pl.DataFrame({'g': ['a', 'b'], 'value': [1, 1]})},
                     {'lead': pl.DataFrame({'g': ['a', 'b'], 'value': [0, 1]})},
                     id='a shift offset',

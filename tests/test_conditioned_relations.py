@@ -8,44 +8,11 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, override, spec_mapping
+from tests.helpers import by_coordinate, named_spec, override
 
-#: Generators capped per zone, the zone a generator sits in depending on the period.
-ZONAL = spec_mapping("""
-dimensions:
-  generator: {dtype: str}
-  period: {dtype: int, ordered: true}
-  zone: {dtype: str}
-relations:
-  zone_of: {key: [generator, period], values: zone, missing: absent}
-parameters:
-  cost: {dims: [generator]}
-  zone_cap: {dims: [period, zone]}
-  demand: {dims: [period]}
-variables:
-  p: {dims: [generator, period], bounds: {lower: 0}}
-constraints:
-  zonal: {dims: [period, zone], expression: 'sum(p, over=generator, by=zone_of[zone]) <= zone_cap'}
-  meet_demand: {dims: [period], expression: 'sum(p, over=generator) >= demand'}
-objective: {sense: minimize, expression: sum(p * cost)}
-""")
+ZONAL = named_spec('conditioned_zonal')
 
-#: A ramp from the period before, inside the season a generator is in at that period.
-SEASONAL = spec_mapping("""
-dimensions:
-  generator: {dtype: str}
-  period: {dtype: int, ordered: true}
-  season: {dtype: str}
-relations:
-  season_of: {key: [generator, period], values: season, missing: absent}
-variables:
-  p: {dims: [generator, period], bounds: {lower: 0, upper: 5}}
-constraints:
-  rule:
-    dims: [generator, period]
-    expression: p <= shift(p, along=period, offset=1, edge=0, within=season_of[season]) + 1
-objective: {sense: maximize, expression: sum(p)}
-""")
+SEASONAL = named_spec('conditioned_seasons')
 
 
 def _zone_of(generator: list[str], period: list[int], zone: list[str]) -> pl.DataFrame:

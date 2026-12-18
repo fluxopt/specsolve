@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 import sys
 import textwrap
@@ -12,13 +13,14 @@ from unittest import mock
 import numpy as np
 import polars as pl
 import pytest
+import yaml
 from mathspec import to_spec
 from mathspec.spec import Spec
 
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve._sinks import SOLVERS
-from tests.helpers import override, spec_mapping
+from tests.helpers import named_spec, override, spec_mapping
 from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -50,58 +52,37 @@ _PLAIN = {
 }
 
 #: One parameter over two dimensions — what a dict and a sequence cannot cover.
-TWO_DIMS = {
-    'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'cap': {'dims': ['g', 't']}},
-    'variables': {'x': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+TWO_DIMS = named_spec('over_g_t', **{'parameters.cap': {'dims': ['g', 't']}, 'variables.x.bounds.upper': 'cap'})
 
 #: A model whose variables `p` and `P` differ only by case.
 CASE_PAIR = {**LP.spec, 'variables': {**LP.spec['variables'], 'P': LP.spec['variables']['p']}}
 
 #: Every kind of name a model declares, each once, for a name that collides with one.
-NAMED = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  load: {dims: [t]}
-variables:
-  p: {dims: [t], bounds: {lower: 0, upper: 10}}
-constraints:
-  meet: {dims: [t], expression: p >= load}
-expressions:
-  spend: 2 * p
-objective: {sense: minimize, expression: sum(p)}
-""")
+NAMED = named_spec(
+    'over_t',
+    **{
+        'parameters.load': {'dims': ['t']},
+        'constraints.meet': {'dims': ['t'], 'expression': 'x >= load'},
+        'expressions.spend': '2 * x',
+    },
+)
 
 #: One parameter, read as a bound, whose dimension has no labels of its own.
-CAPPED = spec_mapping("""
-dimensions:
-  g: {}
-parameters:
-  cap: {dims: [g]}
-variables:
-  x: {dims: [g], bounds: {lower: 0, upper: cap}}
-objective: {sense: maximize, expression: 'sum(x, over=g)'}
-""")
+CAPPED = named_spec('over_g', **{'parameters.cap': {'dims': ['g']}, 'variables.x.bounds.upper': 'cap'})
 
-#: A window and a shift over a dimension called ``NAME``, which a test renames.
-WINDOWED = """
-dimensions:
-  NAME: {dtype: str}
-  t: {dtype: int, ordered: true}
-parameters:
-  width: {dims: [NAME], dtype: int}
-  lead: {dims: [NAME], dtype: int}
-  need: {dims: [NAME, t]}
-variables:
-  x: {dims: [NAME, t], bounds: {lower: 0}}
-constraints:
-  window: {dims: [NAME, t], expression: 'sum_back(x, along=t, window=width) >= need'}
-  moved: {dims: [NAME, t], expression: 'shift(x, along=t, offset=lead, edge=0) <= 10'}
-objective: {sense: minimize, expression: sum(x)}
-"""
+#: A window and a shift over ``g``, which a test renames.
+WINDOWED = named_spec(
+    'over_g_t',
+    **{
+        'parameters': {
+            'width': {'dims': ['g'], 'dtype': 'int'},
+            'lead': {'dims': ['g'], 'dtype': 'int'},
+            'need': {'dims': ['g', 't']},
+        },
+        'constraints.window': {'dims': ['g', 't'], 'expression': 'sum_back(x, along=t, window=width) >= need'},
+        'constraints.moved': {'dims': ['g', 't'], 'expression': 'shift(x, along=t, offset=lead, edge=0) <= 10'},
+    },
+)
 
 #: A variable that stays inside the reserved-name tests' bounds.
 BOUNDED = {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}
@@ -113,15 +94,15 @@ SCALAR_SOURCES = {'f': ['a', 'b', 'c'], 'cost': {'a': 1.0, 'b': 2.0, 'c': 3.0}, 
 PRICED_SCALAR_SPEC = {**SCALAR_ROW, 'expressions': {'price': {'dims': [], 'expression': 'dual(budget_row)'}}}
 
 
+def _renamed(spec: dict, name: str) -> dict:
+    """*spec* with its dimension ``g`` called *name*."""
+    return spec_mapping(re.sub(r'\bg\b', name, yaml.safe_dump(spec, sort_keys=False)))
+
+
 def _over(name: str) -> dict:
     """A model whose one dimension is called *name*."""
-    return {
-        'dimensions': {name: {'dtype': 'str'}},
-        'parameters': {'need': {'dims': [name]}},
-        'variables': {'p': {'dims': [name], 'bounds': {'lower': 0, 'upper': 10}}},
-        'constraints': {'meet': {'dims': [name], 'expression': 'p >= need'}},
-        'objective': {'sense': 'minimize', 'expression': f'sum(p, over={name})'},
-    }
+    met = {'parameters.need': {'dims': ['g']}, 'constraints.meet': {'dims': ['g'], 'expression': 'x >= need'}}
+    return _renamed(named_spec('over_g', **met), name)
 
 
 def _left_absent(missing: str) -> dict:
@@ -153,18 +134,15 @@ def _evaluated(expression):
 
 def _walked(relations: dict, expression: str) -> dict:
     """A model whose one constraint joins through *relations*, with both ends named."""
-    return {
-        'dimensions': {
-            'generator': {'dtype': 'str'},
-            'bus': {'dtype': 'str'},
-            'period': {'dtype': 'int', 'ordered': True},
+    return named_spec(
+        'over_g_t',
+        **{
+            'dimensions.bus': {'dtype': 'str'},
+            'relations': relations,
+            'parameters.load': {'dims': ['bus']},
+            'constraints.bal': {'dims': ['bus', 't'], 'expression': expression},
         },
-        'relations': relations,
-        'parameters': {'load': {'dims': ['bus']}},
-        'variables': {'p': {'dims': ['generator', 'period'], 'bounds': {'lower': 0, 'upper': 10}}},
-        'constraints': {'bal': {'dims': ['bus', 'period'], 'expression': expression}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-    }
+    )
 
 
 def _read(reader: str, name: object):
@@ -459,25 +437,25 @@ class TestContract:
         @pytest.mark.parametrize(
             'patch',
             [
-                pytest.param({'variables.P': BOUNDED}, id='two-variables'),
-                pytest.param({'parameters.P': {'dims': ['t']}}, id='a-parameter-beside-a-variable'),
+                pytest.param({'variables.X': BOUNDED}, id='two-variables'),
+                pytest.param({'parameters.X': {'dims': ['t']}}, id='a-parameter-beside-a-variable'),
                 pytest.param({'dimensions.T': {'dtype': 'int'}}, id='two-dimensions'),
-                pytest.param({'expressions.SPEND': '3 * p'}, id='two-named-expressions'),
-                pytest.param({'expressions.P': '3 * p'}, id='a-named-expression-beside-a-variable'),
-                pytest.param({'constraints.MEET': {'dims': ['t'], 'expression': 'p >= load'}}, id='two-constraints'),
+                pytest.param({'expressions.SPEND': '3 * x'}, id='two-named-expressions'),
+                pytest.param({'expressions.X': '3 * x'}, id='a-named-expression-beside-a-variable'),
+                pytest.param({'constraints.MEET': {'dims': ['t'], 'expression': 'x >= load'}}, id='two-constraints'),
             ],
         )
         def test_two_names_in_one_namespace_differing_only_by_case_are_refused(self, patch: dict) -> None:
-            """p beside P is refused, since on a case-insensitive filesystem their files fold into one."""
+            """x beside X is refused, since on a case-insensitive filesystem their files fold into one."""
             with pytest.raises(sps.errors.SpecsolveError, match='differ only by case'):
                 sps.check(override(NAMED, **patch))
 
         def test_a_case_pair_across_two_namespaces_is_allowed(self) -> None:
             """The rule is per namespace, so a constraint named as a variable is built beside meet, two rows each."""
-            spec = override(NAMED, **{'constraints.P': {'dims': ['t'], 'expression': 'p >= load'}})
+            spec = override(NAMED, **{'constraints.X': {'dims': ['t'], 'expression': 'x >= load'}})
             with sps.build(spec, {'t': [0, 1], 'load': [1.0, 2.0]}) as model:
                 metrics = model.metrics()
-            assert (metrics.rows, metrics.columns) == (4, 2), 'two rows each of meet and P, over the two values of p'
+            assert (metrics.rows, metrics.columns) == (4, 2), 'two rows each of meet and X, over the two values of x'
 
         @pytest.mark.parametrize(
             ('patch', 'refused'),
@@ -491,14 +469,14 @@ class TestContract:
                 pytest.param(
                     {'parameters.specsolve_load': {'dims': ['t']}}, "parameter 'specsolve_load'", id='a-parameter'
                 ),
-                pytest.param({'variables.specsolve_p': BOUNDED}, "variable 'specsolve_p'", id='a-variable'),
+                pytest.param({'variables.specsolve_x': BOUNDED}, "variable 'specsolve_x'", id='a-variable'),
                 pytest.param(
-                    {'constraints.specsolve_meet': {'dims': ['t'], 'expression': 'p >= load'}},
+                    {'constraints.specsolve_meet': {'dims': ['t'], 'expression': 'x >= load'}},
                     "constraint 'specsolve_meet'",
                     id='a-constraint',
                 ),
                 pytest.param(
-                    {'expressions.specsolve_spend': '3 * p'},
+                    {'expressions.specsolve_spend': '3 * x'},
                     "named expression 'specsolve_spend'",
                     id='a-named-expression',
                 ),
@@ -521,7 +499,7 @@ class TestContract:
                     id='a-column-of-a-relation',
                 ),
                 pytest.param(
-                    {'sos': {'specsolve_pick': {'variable': 'p', 'along': 't', 'type': 1}}},
+                    {'sos': {'specsolve_pick': {'variable': 'x', 'along': 't', 'type': 1}}},
                     "sos set 'specsolve_pick'",
                     id='an-sos-set',
                 ),
@@ -862,18 +840,18 @@ class TestEdgeCases:
             ('relations', 'expression'),
             [
                 pytest.param(
-                    {'gen_bus': {'key': 'generator', 'values': 'bus'}},
-                    'sum(p, over=generator, by=gen_bus[bus]) >= load',
+                    {'gen_bus': {'key': 'g', 'values': 'bus'}},
+                    'sum(x, over=g, by=gen_bus[bus]) >= load',
                     id='a-map-keyed-by-one-column',
                 ),
                 pytest.param(
-                    {'gen_bus': {'key': ['generator', 'bus'], 'missing': 'absent'}},
-                    'sum(p, over=generator, by=gen_bus[bus]) >= load',
+                    {'gen_bus': {'key': ['g', 'bus'], 'missing': 'absent'}},
+                    'sum(x, over=g, by=gen_bus[bus]) >= load',
                     id='a-bare-relation',
                 ),
                 pytest.param(
-                    {'zone_of': {'key': ['generator', 'period'], 'values': 'bus'}},
-                    'sum(p, over=generator, by=zone_of[bus]) >= load',
+                    {'zone_of': {'key': ['g', 't'], 'values': 'bus'}},
+                    'sum(x, over=g, by=zone_of[bus]) >= load',
                     id='a-map-keyed-by-two-columns',
                 ),
             ],
@@ -908,7 +886,7 @@ class TestEdgeCases:
                 'lead': pl.DataFrame({name: ['a', 'b'], 'value': [1, 1]}),
                 'need': pl.DataFrame({name: ['a'] * 3 + ['b'] * 3, 't': [0, 1, 2] * 2, 'value': [1.0] * 6}),
             }
-            with sps.solve(spec_mapping(WINDOWED.replace('NAME', name)), sources) as result:
+            with sps.solve(_renamed(WINDOWED, name), sources) as result:
                 assert result.objective == pytest.approx(5.0, rel=1e-9), (
                     'a covers each of its three periods with its own unit, b every second one with two'
                 )

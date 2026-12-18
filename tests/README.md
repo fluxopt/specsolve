@@ -8,7 +8,7 @@ using the harness that serves it — not a hand-rolled copy.
 | **corpus sweeps** | every model in the repo loads, round-trips, stays inside the language, and its gallery page is current | `helpers.SPEC_PATHS` (= `tools.constructs.models()`) — one list, so a model added anywhere is covered the day it lands |
 | **differential** | the same YAML means the same thing on the linopy lane and the relational one — the same objective, and the same shape in columns and rows — and in the written LP file, with `lp=True` | `tests.differential.differential()`; importing it *is* the `[linopy]` guard. `at_a_point()` for a read: no solver, every coordinate compared |
 | **probes** | one mechanism each, pinned on the smallest model whose data can reach it | `models.DISPATCH_SPEC` + `helpers.override`, or a purpose-built module constant |
-| **cases** | a model, its data and one call give what the case states: an objective, a row count, a table of values, or a refusal and its words | a test in the module of its construct: the spec as YAML text, its data, the call and plain asserts; cases that differ in one input are one test, a `pytest.param` each |
+| **cases** | a model, its data and one call give what the case states: an objective, a row count, a table of values, or a refusal and its words | a test in the module of its construct: its spec a file under `tests/specs/`, its data, the call and plain asserts; cases that differ in one input are one test, a `pytest.param` each |
 | **goldens** | an example prints what the docs show | `helpers.run_example` + `assert_golden`; regenerate with `--update-golden` |
 | **fuzz** | a random model and its data, drawn from a seed, passes every oracle: both lanes build, read at a point, solve and write the LP alike, and a shuffle of the table rows moves nothing | `python -m tests.fuzz --seeds 0:2000` runs a campaign and `--reduce` shrinks a seed's findings; `test_fuzz.py` keeps each reduced finding as a strict `xfail`. CI (`fuzz.yml`) runs `pixi run fuzz` on every pull request, which compares a thousand seeds with `tests/fuzz/baseline.json` both ways, and `pixi run fuzz-fresh` every night, which fails only on a kind `tests/fuzz/kinds.json` does not name |
 
@@ -65,39 +65,34 @@ linopy-free `test_ports` cannot reach.
 ## A case
 
 A test that is one model, its data, one call and what came back is a case.
-Its spec is YAML, as a constant of its module or a file under `tests/specs/`;
-the rest is Python:
+Its spec is a file under `tests/specs/`, never text in the module; the rest is
+Python:
 
 ```python
-#: Every kind of name a model declares, each once, for a name that collides with one.
-NAMED = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  load: {dims: [t]}
-variables:
-  p: {dims: [t], bounds: {lower: 0, upper: 10}}
-objective: {sense: minimize, expression: sum(p)}
-""")
-
-
 @pytest.mark.parametrize(
     'patch',
     [
-        pytest.param({'variables.P': {'dims': ['t']}}, id='two-variables'),
+        pytest.param({'variables.X': {'dims': ['t']}}, id='two-variables'),
         pytest.param({'dimensions.T': {'dtype': 'int'}}, id='two-dimensions'),
     ],
 )
 def test_two_names_in_one_namespace_differing_only_by_case_are_refused(patch: dict) -> None:
-    """p beside P is refused, since on a case-insensitive filesystem their files fold into one."""
+    """x beside X is refused, since on a case-insensitive filesystem their files fold into one."""
     with pytest.raises(sps.errors.SpecsolveError, match='differ only by case'):
-        sps.check(override(NAMED, **patch))
+        sps.check(named_spec('over_t', **patch))
 ```
 
 - **Cases that differ in one input are one test**, a `pytest.param` each,
   its `id` the label `-k` selects, and the docstring says once what they share.
-- **A change to the spec is `helpers.override`** with dotted paths, so the
-  spec a case starts from is written once.
+- **A spec is a file, and a variant is a patch.** `helpers.named_spec(name,
+  **patch)` reads `tests/specs/<name>.yaml` and replaces dotted paths, so a
+  case names only the row, bound or parameter it is about. Look for a file
+  that already holds the model before writing one: the skeletons `over_t`,
+  `over_g`, `over_g_t` and `scalar` hold one bounded `x` for a case to add to,
+  and `examples/` holds the models the docs show. A new file is
+  `<topic>_<name>.yaml`, its first line a comment saying what the model is.
+  `test_suite_layout.py` refuses a spec written in a module, two files that
+  hold one model, and a file no module names.
 - **A table of values is read with `helpers.by_coordinate`**, keyed by labels
   with the dimensions in name order, or `helpers.in_coordinate_order`.
 - **Both lanes are `tests.differential.differential()`**, imported in the
@@ -105,14 +100,14 @@ def test_two_names_in_one_namespace_differing_only_by_case_are_refused(patch: di
 
 ## Rules
 
-- **A probe model is purpose-built.** A shared model cannot be assumed to
+- **A probe model reaches its guard.** A shared model cannot be assumed to
   express a failure: no data change moves a coefficient of
-  `examples/dispatch.yaml`, because they are all 1 (#658). Build the smallest
-  model whose data reaches the guard, with data small enough to read in a
-  failure.
-- **A probe moves to `tests/models.py` on its second importer.** Not before.
+  `examples/dispatch.yaml`, because they are all 1 (#658). Start from the
+  smallest file whose data can reach the guard, patched with the row under
+  test, with data small enough to read in a failure.
 - **A model two modules solve lives in `tests/models.py`**, as a `Model` with
-  its sources, or as a spec beside the function that makes its data. A `Model`
+  its spec file and its sources, or as a spec file beside the function that
+  makes its data. A `Model`
   declared there is in `MODELS`, so `test_solver_conformance.py` runs it on
   every installed solver that takes it. No test module imports from another;
   `test_suite_layout.py` checks it.

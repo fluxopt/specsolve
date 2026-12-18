@@ -11,6 +11,7 @@ from specsolve._collect import collected, collected_groups
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope
 from specsolve._names import InternalColumn
+from tests.helpers import named_spec
 from tests.models import DISPATCH_YAML, dispatch_table_inputs
 
 
@@ -58,17 +59,19 @@ def _build_wide() -> None:
     """A constraint over dimensions no variable spans: four labels on each of two reach 8 columns and 16 rows."""
     labels = ['p', 'q', 'r', 's']
     sps.build(
+        named_spec(
+            'over_g',
+            **{
+                'dimensions.b': {'dtype': 'str'},
+                'parameters.c': {'dims': ['g', 'b']},
+                'variables.y': {'dims': ['b']},
+                'constraints.cap': {'dims': ['g', 'b'], 'expression': 'x + y <= c'},
+            },
+        ),
         {
-            'dimensions': {'a': {'dtype': 'str'}, 'b': {'dtype': 'str'}},
-            'parameters': {'c': {'dims': ['a', 'b']}},
-            'variables': {'x': {'dims': ['a']}, 'y': {'dims': ['b']}},
-            'constraints': {'cap': {'dims': ['a', 'b'], 'expression': 'x + y <= c'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x) + sum(y)'},
-        },
-        {
-            'a': labels,
+            'g': labels,
             'b': labels,
-            'c': pl.DataFrame({'a': [a for a in labels for _ in labels], 'b': labels * 4, 'value': 1.0}),
+            'c': pl.DataFrame({'g': [g for g in labels for _ in labels], 'b': labels * 4, 'value': 1.0}),
         },
     )
 
@@ -135,18 +138,13 @@ class TestEdgeCases:
 
         def test_a_coordinate_product_arrives_in_index_order(self):
             """The streaming engine picks which side of a cross join it buffers, yet a solver index is row-major."""
-            spec = {
-                'dimensions': {'a': {'dtype': 'int'}, 'b': {'dtype': 'int'}},
-                'variables': {'x': {'dims': ['a', 'b']}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-            }
-            with sps.build(spec, {'a': list(range(2)), 'b': list(range(50))}) as model:
+            with sps.build(named_spec('over_g_t'), {'g': ['a', 'b'], 't': list(range(50))}) as model:
                 built = model._built
                 product = (
-                    Scope(built.attached.program, built.attached, built.variables).product(('a', 'b')).pipe(collected)
+                    Scope(built.attached.program, built.attached, built.variables).product(('g', 't')).pipe(collected)
                 )
-            positions = product.select(InternalColumn.POSITION.of('a'), InternalColumn.POSITION.of('b')).rows()
-            assert positions == sorted(positions), 'row-major: `a` varies slowest'
+            positions = product.select(InternalColumn.POSITION.of('g'), InternalColumn.POSITION.of('t')).rows()
+            assert positions == sorted(positions), 'row-major: `g` varies slowest'
 
         def test_tables_asked_for_in_groups_come_back_in_those_groups(self, monkeypatch):
             """One pass answers every group, and each answer goes back to the group and the place it was asked in."""

@@ -7,27 +7,20 @@ import pytest
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from tests.helpers import in_coordinate_order, spec_mapping
+from tests.helpers import in_coordinate_order, named_spec
 from tests.models import QUADRATIC_COST, quadratic_objective_spec
 
-#: A product through a shift: each p times its neighbour along a wrapped `t`, beside its square.
-SHAPED = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-  t: {dtype: int, ordered: true}
-parameters:
-  need: {dims: []}
-variables:
-  p: {dims: [g, t], bounds: {lower: 0, upper: 10}}
-  q: {dims: [g, t], bounds: {lower: 0, upper: 10}}
-constraints:
-  meet: {dims: [], expression: 'sum(sum(p, over=g), over=t) >= need'}
-objective:
-  sense: minimize
-  expression: >-
-    sum(sum(p * shift(p, along=t, offset=1, edge='wrap'), over=g), over=t)
-    + sum(sum(p * p, over=g), over=t)
-""")
+#: A product through a shift: each x times its neighbour along a wrapped `t`, beside its square.
+SHAPED = named_spec(
+    'over_g_t',
+    **{
+        'parameters.need': {'dims': []},
+        'constraints.meet': {'dims': [], 'expression': 'sum(sum(x, over=g), over=t) >= need'},
+        'objective.expression': (
+            "sum(sum(x * shift(x, along=t, offset=1, edge='wrap'), over=g), over=t) + sum(sum(x * x, over=g), over=t)"
+        ),
+    },
+)
 
 
 class TestContract:

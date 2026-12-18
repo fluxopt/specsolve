@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import RTOL, in_coordinate_order, override, schema_of, spec_mapping
+from tests.helpers import RTOL, in_coordinate_order, named_spec, override, schema_of
 from tests.models import DIVISOR, law_data, law_spec
 
 #: `x` total, `y` absent at f=b, `w` a dense coefficient.
@@ -84,63 +84,31 @@ LAWS = [
 ]
 
 
-#: Four ``f``, of which ``y`` exists at a, b and c and ``v`` at a and c, each beside a dense ``x``.
-WIDE = spec_mapping("""
-dimensions:
-  f: {}
-  t: {dtype: int, ordered: true}
-parameters:
-  gate: {dims: [f], dtype: bool, missing: false}
-  gate2: {dims: [f], dtype: bool, missing: false}
-  w: {dims: [f]}
-variables:
-  x: {dims: [f, t], bounds: {lower: 0, upper: 100}}
-  y: {dims: [f, t], where: gate, bounds: {lower: 0, upper: 50}}
-  v: {dims: [f, t], where: gate2, bounds: {lower: 0, upper: 50}}
-objective: {sense: maximize, expression: sum(x)}
-""")
+#: A second condition ``gate2`` and a third variable ``v`` under it, beside the shared model's ``x`` and ``y``.
+UNDER_GATE2 = {
+    'parameters.gate2': {'dims': ['f'], 'dtype': 'bool', 'missing': False},
+    'variables.v': {'dims': ['f', 't'], 'where': 'gate2', 'bounds': {'lower': 0, 'upper': 50}},
+}
 
-#: ``WIDE`` with its ``f`` placed in two groups ``g``.
-WIDE_GROUPED = override(WIDE, **{'dimensions.g': {}, 'relations': {'grp': {'key': 'f', 'values': 'g'}}})
-
-#: Two dimensions and an objective, which each case fills with its own variables and row.
-OVER_TWO = spec_mapping("""
-dimensions:
-  f: {}
-  t: {dtype: int, ordered: true}
-objective: {sense: maximize, expression: sum(x)}
-""")
+#: ``f`` placed in two groups ``g``.
+GROUPED = {'dimensions.g': {}, 'relations': {'grp': {'key': 'f', 'values': 'g'}}}
 
 
 #: ``d`` where it is 1 or more, and the literal 0 below.
 WORTH_ZERO_BELOW_ONE = {'dims': ['f'], 'cases': {'small': {'when': 'd < 1', 'expression': '0'}}, 'otherwise': 'd'}
 
 #: A weight per ``g``, which each case sums under a divisor of ``x``.
-WHOLE_SUM = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-  t: {dtype: int, ordered: true}
-parameters:
-  w: {dims: [g]}
-variables:
-  x: {dims: [t], bounds: {lower: 0, upper: 100}}
-objective: {sense: minimize, expression: 'sum(x, over=t)'}
-""")
+WHOLE_SUM = named_spec('over_t', **{'dimensions.g': {'dtype': 'str'}, 'parameters.w': {'dims': ['g']}})
 
 #: ``x`` under a coefficient that folds a quotient over a ``missing: 0`` parameter into a sum.
-FOLDED_COEFFICIENT = spec_mapping("""
-dimensions:
-  i: {dtype: int, ordered: true}
-parameters:
-  a: {dims: [i]}
-  b: {dims: [i]}
-  e: {dims: [i], missing: 0}
-variables:
-  x: {dims: [i], bounds: {lower: 0, upper: 10}}
-constraints:
-  row: {dims: [i], expression: x * (a + b / (1 + e)) <= 10}
-objective: {sense: maximize, expression: sum(x)}
-""")
+FOLDED_COEFFICIENT = named_spec(
+    'over_t',
+    **{
+        'parameters': {'a': {'dims': ['t']}, 'b': {'dims': ['t']}, 'e': {'dims': ['t'], 'missing': 0}},
+        'constraints.row': {'dims': ['t'], 'expression': 'x * (a + b / (1 + e)) <= 10'},
+        'objective.sense': 'maximize',
+    },
+)
 
 
 def _over_f(*values: float) -> pl.DataFrame:
@@ -249,13 +217,7 @@ class TestContract:
             """`x <= inf` holds for every `x`, and each lane is solved alone because only the linopy lane drops the row."""
             from tests.oracle import pd, specsolve_linopy
 
-            spec = {
-                'dimensions': {'f': {'dtype': 'str'}},
-                'parameters': {'d': {'dims': ['f']}, 'h': {'dims': ['f']}},
-                'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 100}}},
-                'constraints': {'c': {'dims': ['f'], 'expression': 'x <= h'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = override(DIVISOR, **{'parameters.h': {'dims': ['f']}, 'constraints.c.expression': 'x <= h'})
             over_f = pd.Index(['a', 'b'], name='f')
             data = {
                 'f': ['a', 'b'],
@@ -272,18 +234,8 @@ class TestContract:
 
         def test_an_infinite_value_in_a_table_is_a_limit_that_never_binds(self):
             """x <= inf holds for every x, so x at b runs to its bound of 100 beside a at its 5."""
-            spec = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  h: {dims: [f]}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 100}}
-constraints:
-  c: {dims: [f], expression: x <= h}
-objective: {sense: maximize, expression: sum(x)}
-""")
-            sources = {'f': ['a', 'b'], 'h': pl.DataFrame({'f': ['a', 'b'], 'value': [5.0, float('inf')]})}
+            spec = override(DIVISOR, **{'parameters.h': {'dims': ['f']}, 'constraints.c.expression': 'x <= h'})
+            sources = _divisor_sources(2.0, 5.0, h=_over_f(5.0, float('inf')))
             with sps.solve(spec, sources) as result:
                 assert result.objective == pytest.approx(105.0, rel=1e-9, abs=1e-9), 'the infinite row never binds'
 
@@ -589,7 +541,7 @@ class TestEdgeCases:
             """A grouped sum is a reduction, so the non-law applies to it unchanged (#314)."""
             from tests.differential import differential
 
-            spec = override(WIDE_GROUPED, **{'constraints.c': {'dims': ['g', 't'], 'expression': expression}})
+            spec = override(law_spec(expression, dims=['g', 't']), **UNDER_GATE2, **GROUPED)
             sources = _wide_sources() | {
                 'grp': pl.DataFrame({'f': ['a', 'b', 'c', 'd'], 'g': ['g0', 'g0', 'g1', 'g1']}),
                 'g': ['g0', 'g1'],
@@ -610,7 +562,7 @@ class TestEdgeCases:
             """Three operands under two conditions; the term needs all of them, so it exists only at a and c."""
             from tests.differential import differential
 
-            spec = override(WIDE, **{'constraints.c': {'dims': ['t'], 'expression': expression}})
+            spec = override(law_spec(expression, dims=['t']), **UNDER_GATE2)
             with differential(spec, _wide_sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the term exists at a and c alone together, and the cap binds the total apart'
@@ -627,7 +579,7 @@ class TestEdgeCases:
             """A coefficient is not absence, so the separation comes from y alone."""
             from tests.differential import differential
 
-            spec = override(WIDE, **{'constraints.c': {'dims': ['t'], 'expression': expression}})
+            spec = override(law_spec(expression, dims=['t']), **UNDER_GATE2)
             with differential(spec, _wide_sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the separation comes from y alone'
@@ -638,37 +590,25 @@ class TestEdgeCases:
             from tests.differential import differential
 
             spec = override(
-                OVER_TWO,
+                law_spec('sum(x + y, over=f) <= 120', dims=['t']),
                 **{
-                    'parameters': {'tgate': {'dims': ['t'], 'dtype': 'bool', 'missing': False}},
-                    'variables.x': {'dims': ['f', 't'], 'bounds': {'lower': 0, 'upper': 100}},
-                    'variables.y': {'dims': ['f', 't'], 'where': 'tgate', 'bounds': {'lower': 0, 'upper': 50}},
-                    'constraints.c': {'dims': ['t'], 'expression': 'sum(x + y, over=f) <= 120'},
+                    'parameters.tgate': {'dims': ['t'], 'dtype': 'bool', 'missing': False},
+                    'variables.y.where': 'tgate',
                 },
             )
-            sources = {'tgate': pl.DataFrame({'t': [0], 'value': [True]}), 'f': ['a', 'b'], 't': [0, 1]}
+            sources = law_data() | {'tgate': pl.DataFrame({'t': [0], 'value': [True]})}
             with differential(spec, sources, lp=True) as run:
                 assert run.result.objective == pytest.approx(320.0, rel=1e-9, abs=1e-9), (
                     'the row binds at t=0, and both x are free at t=1'
                 )
 
         def test_shift_created_absence_reaches_a_reduction_like_any_other(self):
-            """v is read only under the bare shift, so at t=0 the term vacates and both x stay at 100; at t=1 the row binds (#289, #291)."""
+            """y, present everywhere, is read only under the bare shift, so at t=0 the term vacates and both x stay at 100; at t=1 the row binds (#289, #291)."""
             from tests.differential import differential
 
-            spec = override(
-                OVER_TWO,
-                **{
-                    'parameters': {},
-                    'variables.x': {'dims': ['f', 't'], 'bounds': {'lower': 0, 'upper': 100}},
-                    'variables.v': {'dims': ['f', 't'], 'bounds': {'lower': 0, 'upper': 100}},
-                    'constraints.c': {
-                        'dims': ['t'],
-                        'expression': 'sum(x + shift(v, along=t, offset=1), over=f) <= 120',
-                    },
-                },
-            )
-            with differential(spec, {'f': ['a', 'b'], 't': [0, 1]}, lp=True) as run:
+            spec = law_spec('sum(x + shift(y, along=t, offset=1), over=f) <= 120', dims=['t'])
+            everywhere = law_data() | {'gate': pl.DataFrame({'f': ['a', 'b'], 'value': [True, True]})}
+            with differential(spec, everywhere, lp=True) as run:
                 assert run.result.objective == pytest.approx(320.0, rel=1e-9, abs=1e-9), (
                     'both x stay at 100 at t=0, and the row binds at t=1'
                 )
@@ -723,10 +663,10 @@ class TestEdgeCases:
         def test_a_divisor_over_a_missing_row_under_a_folded_coefficient_reads_the_declared_zero(self):
             """`e` is `missing: 0` with no row at 1, so `b / (1 + e)` is 4 / 1 there and the row is `x * (4 + 4) <= 10`."""
             sources = {
-                'i': [0, 1, 2],
-                'a': pl.DataFrame({'i': [0, 1, 2], 'value': [3.0, 4.0, 5.0]}),
-                'b': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 4.0, 2.0]}),
-                'e': pl.DataFrame({'i': [0, 2], 'value': [2.0, 4.0]}),
+                't': [0, 1, 2],
+                'a': pl.DataFrame({'t': [0, 1, 2], 'value': [3.0, 4.0, 5.0]}),
+                'b': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 4.0, 2.0]}),
+                'e': pl.DataFrame({'t': [0, 2], 'value': [2.0, 4.0]}),
             }
             with sps.solve(FOLDED_COEFFICIENT, sources) as result:
                 assert in_coordinate_order(result.primal('x')) == pytest.approx(

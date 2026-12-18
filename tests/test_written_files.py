@@ -12,7 +12,15 @@ import pytest
 import specsolve as sps
 from specsolve._sinks import WRITERS
 from specsolve.errors import SpecsolveError
-from tests.helpers import PORT_REFERENCES, expanded, override, port_sources, port_spec, solve_written_file
+from tests.helpers import (
+    PORT_REFERENCES,
+    expanded,
+    named_spec,
+    override,
+    port_sources,
+    port_spec,
+    solve_written_file,
+)
 from tests.models import (
     DISPATCH_SPEC,
     MPS_TEXT_COMMITMENT,
@@ -22,6 +30,7 @@ from tests.models import (
     MPS_TEXT_FREE_SPEC,
     MPS_TEXT_QUADRATIC_ROW_SPEC,
     QUADRATIC_COST,
+    QUADRATIC_ROW,
     SOS_DATA,
     lp_text_bits,
     scaled_dispatch,
@@ -34,22 +43,7 @@ if TYPE_CHECKING:
 
 SUFFIXES = ['.lp', '.mps']
 
-#: A variable absent where ``cap`` is 0, a scalar beside it, and a constraint
-#: whose middle row a ``where`` leaves out, so the rows after it renumber.
-MASKED_SPEC: dict[str, Any] = {
-    'dimensions': {'i': {'dtype': 'int'}, 'j': {'dtype': 'int'}},
-    'parameters': {'a': {'dims': ['i', 'j'], 'missing': 'absent'}, 'cap': {'dims': ['j']}},
-    'variables': {
-        'x': {'dims': ['j'], 'where': 'cap > 0', 'bounds': {'lower': 0, 'upper': 10}},
-        'total': {'dims': [], 'bounds': {'lower': 0}},
-    },
-    'constraints': {
-        'c': {'dims': ['i'], 'where': 'i != 1', 'expression': 'sum(a * x, over=j) >= 4'},
-        'counted': {'dims': [], 'expression': 'total == sum(x, over=j)'},
-        'capped': {'dims': ['j'], 'expression': 'x <= cap'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'total'},
-}
+MASKED_SPEC = named_spec('written_files_masked')
 
 MASKED_DATA = {
     'i': [0, 1, 2],
@@ -60,13 +54,16 @@ MASKED_DATA = {
 
 #: Two labels that clean to one name, on a variable and on a constraint alone.
 SHARED = [
+    pytest.param(named_spec('over_g', **{'parameters.lo': {'dims': ['g']}}), "variable 'x'", id='a-variable'),
     pytest.param(
-        {'p': {'dims': ['g'], 'bounds': {'lower': 1, 'upper': 5}}}, {}, 'sum(p)', "variable 'p'", id='a-variable'
-    ),
-    pytest.param(
-        {'q': {'dims': [], 'bounds': {'lower': 0}}},
-        {'floor': {'dims': ['g'], 'expression': 'q >= lo'}},
-        'q',
+        named_spec(
+            'scalar',
+            **{
+                'dimensions.g': {'dtype': 'str'},
+                'parameters.lo': {'dims': ['g']},
+                'constraints.floor': {'dims': ['g'], 'expression': 'x >= lo'},
+            },
+        ),
         "constraint 'floor'",
         id='a-constraint',
     ),
@@ -114,13 +111,15 @@ def _gurobi_objective(path: Path) -> float:
 #: One row over three columns whose every number a naive formatter rounds:
 #: repeating binary fractions, a sum that is not its own literal, a negative
 #: coefficient, and magnitudes far from one that HiGHS still keeps as written.
-ROUND_TRIP_SPEC = {
-    'dimensions': {'g': {}},
-    'parameters': {'eff': {'dims': ['g']}, 'cap': {'dims': ['g']}, 'cost': {'dims': ['g']}, 'need': {'dims': []}},
-    'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'meet': {'dims': [], 'expression': 'sum(p * eff, over=g) >= need'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost, over=g)'},
-}
+ROUND_TRIP_SPEC = named_spec(
+    'objective_feasibility',
+    **{
+        'parameters.eff': {'dims': ['g']},
+        'parameters.cost': {'dims': ['g']},
+        'constraints.meet.expression': 'sum(x * eff, over=g) >= need',
+        'objective': {'sense': 'minimize', 'expression': 'sum(x * cost, over=g)'},
+    },
+)
 
 
 ROUND_TRIP_NUMBERS = {
@@ -142,26 +141,16 @@ CASES = [
 SHARED_DATA = {'g': ['a b', 'a_b'], 'lo': {'a b': 1.0, 'a_b': 2.0}}
 
 
-def _sharing(variables: dict[str, Any], constraints: dict[str, Any], objective: str) -> dict[str, Any]:
-    return {
-        'dimensions': {'g': {'dtype': 'str'}},
-        'parameters': {'lo': {'dims': ['g']}},
-        'variables': variables,
-        'constraints': constraints,
-        'objective': {'sense': 'minimize', 'expression': objective},
-    }
-
-
 LINEAR = [*CASES, pytest.param(MASKED_SPEC, MASKED_DATA, id='masked-and-dropped-rows')]
 
 
 CLEANED = [
-    pytest.param('north sea', 'p(north_sea)', id='a-space'),
-    pytest.param('H2+CH4', 'p(H2_CH4)', id='an-operator'),
-    pytest.param('a,b', 'p(a_b)', id='the-separator'),
-    pytest.param('f(x)', 'p(f_x_)', id='the-brackets'),
-    pytest.param('Zürich', 'p(Zürich)', id='a-letter-outside-ascii'),
-    pytest.param('#1@x.y', 'p(#1@x.y)', id='punctuation-the-readers-take'),
+    pytest.param('north sea', 'x(north_sea)', id='a-space'),
+    pytest.param('H2+CH4', 'x(H2_CH4)', id='an-operator'),
+    pytest.param('a,b', 'x(a_b)', id='the-separator'),
+    pytest.param('f(x)', 'x(f_x_)', id='the-brackets'),
+    pytest.param('Zürich', 'x(Zürich)', id='a-letter-outside-ascii'),
+    pytest.param('#1@x.y', 'x(#1@x.y)', id='punctuation-the-readers-take'),
 ]
 
 
@@ -350,16 +339,16 @@ class TestContract:
         @pytest.mark.parametrize(
             ('label', 'dtype', 'written'),
             [
-                pytest.param('north sea', 'str', 'p(north_sea)', id='a-space'),
-                pytest.param('H2+CH4', 'str', 'p(H2_CH4)', id='an-operator'),
-                pytest.param('a,b', 'str', 'p(a_b)', id='the-separator'),
-                pytest.param('f(x)', 'str', 'p(f_x_)', id='the-brackets'),
-                pytest.param('Zürich', 'str', 'p(Zürich)', id='a-letter-outside-ascii'),
-                pytest.param('#1@x.y', 'str', 'p(#1@x.y)', id='punctuation-the-readers-take'),
+                pytest.param('north sea', 'str', 'x(north_sea)', id='a-space'),
+                pytest.param('H2+CH4', 'str', 'x(H2_CH4)', id='an-operator'),
+                pytest.param('a,b', 'str', 'x(a_b)', id='the-separator'),
+                pytest.param('f(x)', 'str', 'x(f_x_)', id='the-brackets'),
+                pytest.param('Zürich', 'str', 'x(Zürich)', id='a-letter-outside-ascii'),
+                pytest.param('#1@x.y', 'str', 'x(#1@x.y)', id='punctuation-the-readers-take'),
                 pytest.param(
                     datetime.datetime(2030, 1, 1, 6),
                     'datetime',
-                    'p(2030_01_01_06_00_00.000000)',
+                    'x(2030_01_01_06_00_00.000000)',
                     id='a-datetime-in-iso',
                 ),
             ],
@@ -368,11 +357,7 @@ class TestContract:
             self, label: object, dtype: str, written: str, tmp_path: Path
         ) -> None:
             """One spelling of the names for both formats, read back from the one whose fields split on a space."""
-            spec = {
-                'dimensions': {'g': {'dtype': dtype}},
-                'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 1, 'upper': 5}}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(p, over=g)'},
-            }
+            spec = named_spec('over_g', **{'dimensions.g.dtype': dtype})
             path = sps.write(spec, {'g': [label]}, tmp_path / 'model.mps', names=True)
             assert _highs(path).getLp().col_names_ == [written], f'{label!r} did not come back as {written!r}'
 
@@ -381,28 +366,16 @@ class TestContract:
         def test_a_label_the_format_cannot_hold_is_written_with_an_underscore_in_either_format(
             self, label: str, written: str, suffix: str, tmp_path: Path
         ) -> None:
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 1, 'upper': 5}}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(p, over=g)'},
-            }
-            path = sps.write(spec, {'g': [label, 'other']}, tmp_path / f'model{suffix}', names=True)
+            path = sps.write(named_spec('over_g'), {'g': [label, 'other']}, tmp_path / f'model{suffix}', names=True)
             h = _highs(path)
-            assert h.getLp().col_names_ == [written, 'p(other)'], f'{label!r} did not come back as {written!r}'
+            assert h.getLp().col_names_ == [written, 'x(other)'], f'{label!r} did not come back as {written!r}'
 
-        @pytest.mark.parametrize(('variables', 'constraints', 'objective', 'named'), SHARED)
+        @pytest.mark.parametrize(('spec', 'named'), SHARED)
         def test_two_labels_that_write_as_one_name_are_refused_by_check_and_by_write(
-            self, variables: dict, constraints: dict, objective: str, named: str, tmp_path: Path
+            self, spec: dict[str, Any], named: str, tmp_path: Path
         ) -> None:
             """A reader takes one name twice as one column, or refuses the file; a numbered file has no label to share."""
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'parameters': {'lo': {'dims': ['g']}},
-                'variables': variables,
-                'constraints': constraints,
-                'objective': {'sense': 'minimize', 'expression': objective},
-            }
-            with sps.build(spec, {'g': ['a b', 'a_b'], 'lo': {'a b': 1.0, 'a_b': 2.0}}) as model:
+            with sps.build(spec, SHARED_DATA) as model:
                 model.check_sink('.lp')
                 with pytest.raises(SpecsolveError, match=named) as checked:
                     model.check_sink('.lp', names=True)
@@ -418,18 +391,12 @@ class TestContract:
             assert not (tmp_path / 'model.lp').exists(), 'a refused write leaves no file behind'
 
         @pytest.mark.parametrize('suffix', ['.lp', '.mps'])
-        @pytest.mark.parametrize(('variables', 'constraints', 'objective', 'named'), SHARED)
+        @pytest.mark.parametrize(('spec', 'named'), SHARED)
         def test_check_with_names_refuses_what_a_named_write_refuses(
-            self,
-            variables: dict[str, Any],
-            constraints: dict[str, Any],
-            objective: str,
-            named: str,
-            suffix: str,
-            tmp_path: Path,
+            self, spec: dict[str, Any], named: str, suffix: str, tmp_path: Path
         ) -> None:
             """Without *names* the same model checks clean: a numbered file has no label to share."""
-            with sps.build(_sharing(variables, constraints, objective), SHARED_DATA) as model:
+            with sps.build(spec, SHARED_DATA) as model:
                 model.check_sink(suffix)
                 with pytest.raises(SpecsolveError, match=named) as checked:
                     model.check_sink(suffix, names=True)
@@ -549,20 +516,14 @@ class TestEdgeCases:
 
         def test_quadratic_rows_keep_their_order_and_their_parts_in_place(self, tmp_path: Path) -> None:
             """The quadratic rows are one sorted stream, so its key decides every line's place: a term, a pair, a row."""
-            schema = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'parameters': {'floor': {'dims': []}},
-                'variables': {
-                    'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-                    'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-                },
-                'constraints': {
+            schema = override(
+                QUADRATIC_ROW.spec,
+                constraints={
                     'coupled': {'dims': ['g'], 'expression': 'p * q + q + p >= floor'},
                     'squares': {'dims': [], 'expression': 'sum(p * p, over=g) <= 40'},
                 },
-                'objective': {'sense': 'minimize', 'expression': 'sum(p + q, over=g)'},
-            }
-            lp = sps.write(schema, {'g': ['a', 'b'], 'floor': pl.DataFrame({'value': [4.0]})}, tmp_path / 'model.lp')
+            )
+            lp = sps.write(schema, QUADRATIC_ROW.sources, tmp_path / 'model.lp')
             constraints = lp.read_text().split('s.t.\n\n')[1].split('\n\nbounds')[0]
             assert constraints.splitlines() == [
                 'c0:', '+1.0 x0', '+1.0 x2', '+ [', '+1.0 x0 * x2', '] >= 4.0',
@@ -622,24 +583,15 @@ class TestEdgeCases:
 
             The parentheses an entry with no dimensions carries are what keep them names.
             """
-            spec = {
-                'variables': {'end': {'dims': [], 'bounds': {'lower': 0}}},
-                'constraints': {'st': {'dims': [], 'expression': 'end >= 3'}},
-                'objective': {'sense': 'minimize', 'expression': 'end'},
-            }
-            path = sps.write(spec, {}, tmp_path / f'model{suffix}', names=True)
+            path = sps.write(named_spec('written_files_keywords'), {}, tmp_path / f'model{suffix}', names=True)
             assert solve_written_file(path) == pytest.approx(3.0), 'the reader took a keyword for the end of a section'
             assert _rows_by_name(path) == {'st()': {'end()': 1.0}}, (
                 'the scalar names are spelled with their parentheses'
             )
 
         def test_a_datetime_label_is_written_in_its_iso_spelling(self, tmp_path: Path) -> None:
-            spec = {
-                'dimensions': {'hour': {'dtype': 'datetime'}},
-                'variables': {'p': {'dims': ['hour'], 'bounds': {'lower': 1, 'upper': 5}}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(p, over=hour)'},
-            }
-            path = sps.write(spec, {'hour': [datetime.datetime(2030, 1, 1, 6)]}, tmp_path / 'model.lp', names=True)
-            assert _highs(path).getLp().col_names_ == ['p(2030_01_01_06_00_00.000000)'], (
+            spec = named_spec('over_g', **{'dimensions.g.dtype': 'datetime'})
+            path = sps.write(spec, {'g': [datetime.datetime(2030, 1, 1, 6)]}, tmp_path / 'model.lp', names=True)
+            assert _highs(path).getLp().col_names_ == ['x(2030_01_01_06_00_00.000000)'], (
                 'the dashes, colons and space a reader refuses become underscores'
             )

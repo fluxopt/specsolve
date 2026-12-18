@@ -13,7 +13,8 @@ import specsolve as sps
 from specsolve._names import InternalColumn
 from specsolve._sinks import gurobi as gurobi_sink
 from specsolve._sinks.gurobi import Gurobi
-from tests.models import LP, MAX, MIP, QP, SOS_DATA, sos_spec
+from tests.helpers import override
+from tests.models import LP, MAX, MIP, QP, QUADRATIC_ROW, SOS_DATA, sos_spec
 
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
 
@@ -142,19 +143,8 @@ class TestEdgeCases:
 
         def test_an_infeasible_model_with_a_quadratic_row_has_no_dual_ray(self) -> None:
             """Gurobi refuses ``FarkasDual`` on a model with a quadratic row, asked or not, and the sink says ``None``."""
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'variables': {
-                    'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}},
-                    'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}},
-                },
-                'constraints': {
-                    'cap': {'dims': [], 'expression': 'sum(p, over=g) >= 5'},
-                    'coupled': {'dims': ['g'], 'expression': 'p * q <= 1'},
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(p + q, over=g)'},
-            }
-            with sps.build(spec, {'g': ['a', 'b']}) as model:
+            spec = override(QUADRATIC_ROW.spec, **{'constraints.cap.expression': 'sum(p, over=g) >= 25'})
+            with sps.build(spec, QUADRATIC_ROW.sources) as model:
                 tables = model._built.tables
                 with Gurobi(tables, solver_options={'InfUnbdInfo': 1}) as sink:
                     assert sink.run(tables).status.termination_condition == 'infeasible'

@@ -2,48 +2,16 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import override, spec_mapping
+from tests.helpers import SPECS, named_spec, override
 
-#: Two variables fixed at 1 over dimensions they do not share, and a third dimension only a parameter spans.
-DISJOINT = spec_mapping("""
-dimensions:
-  i: {dtype: int}
-  j: {dtype: int}
-  k: {dtype: int}
-parameters:
-  a: {dims: [i]}
-  b: {dims: [j]}
-  c: {dims: [k]}
-variables:
-  x: {dims: [i], bounds: {lower: 1, upper: 1}}
-  y: {dims: [j], bounds: {lower: 1, upper: 1}}
-constraints:
-  floor: {dims: [i], expression: x >= 0}
-objective: {sense: minimize, expression: sum(x * a) + sum(y * b)}
-""")
+DISJOINT = named_spec('objective_disjoint')
 
-#: Two variables fixed at 1 over dimensions they do not share, with a cost over one of them and no objective yet.
-BRACKETED = spec_mapping("""
-dimensions:
-  i: {dtype: int}
-  j: {dtype: int}
-parameters:
-  c: {dims: [i]}
-variables:
-  x: {dims: [i], bounds: {lower: 1, upper: 1}}
-  y: {dims: [j], bounds: {lower: 1, upper: 1}}
-constraints:
-  floor: {dims: [i], expression: x >= 0}
-""")
 
-#: A model with no objective, whose one constraint asks whether the caps meet a need.
-FEASIBILITY = Path(__file__).parent / 'specs' / 'objective_feasibility.yaml'
+FEASIBILITY = SPECS / 'objective_feasibility.yaml'
 
 
 def disjoint_sources() -> dict[str, object]:
@@ -98,8 +66,8 @@ class TestContract:
             """c * (x + y) carrying dimensions is refused, so both readings are written down: bracketed, a unit of x[0] costs 30 here, and distributed by hand, where the sum closes around each term, 10 (#1046)."""
             from tests.differential import differential
 
-            spec = override(BRACKETED, objective={'sense': 'minimize', 'expression': expression})
-            sources = {'i': [0, 1], 'j': [0, 1, 2], 'c': pl.DataFrame({'i': [0, 1], 'value': [10.0, 100.0]})}
+            spec = named_spec('objective_disjoint', **{'parameters.c.dims': ['i'], 'objective.expression': expression})
+            sources = disjoint_sources() | {'c': pl.DataFrame({'i': [0, 1], 'value': [10.0, 100.0]})}
             with differential(spec, sources, lp=True) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'both lanes and the LP file reach the reading the expression prints'

@@ -11,6 +11,7 @@ from specsolve._engine import attaching, conditions
 from specsolve._engine import queries as queries_module
 from specsolve._engine.assembly import Assembly
 from specsolve._names import InternalColumn
+from tests.helpers import named_spec, override
 from tests.models import (
     EMPTY_ENTRIES_EVERYWHERE_PARAMETERS,
     EMPTY_ENTRIES_EVERYWHERE_SOURCES,
@@ -56,30 +57,33 @@ def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
     return seen
 
 
-#: `limit` has a row at one of the four coordinates of `g` and `h`, so `capped` holds
-#: one row and has no `where` to admit it early.
-SPARSE_SPEC = {
-    'dimensions': {'g': {}, 'h': {}},
-    'parameters': {'limit': {'dims': ['g', 'h'], 'missing': 'absent'}},
-    'variables': {'z': {'dims': ['g', 'h'], 'bounds': {'lower': 0}}},
-    'constraints': {'capped': {'dims': ['g', 'h'], 'expression': 'z <= limit'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(z)'},
-}
+#: `limit` has a row at one of the four coordinates of `g` and `t`, so `capped` holds one row and has no `where`
+#: to admit it early.
+SPARSE_SPEC = named_spec(
+    'over_g_t',
+    **{
+        'parameters.limit': {'dims': ['g', 't'], 'missing': 'absent'},
+        'constraints.capped': {'dims': ['g', 't'], 'expression': 'x <= limit'},
+        'objective.sense': 'maximize',
+    },
+)
 
 SPARSE_SOURCES = {
     'g': ['a', 'b'],
-    'h': ['p', 'q'],
-    'limit': pl.DataFrame({'g': ['a'], 'h': ['p'], 'value': [4.0]}),
+    't': [0, 1],
+    'limit': pl.DataFrame({'g': ['a'], 't': [0], 'value': [4.0]}),
 }
 
 
 #: `e` has no label, so `count(on, over=e)` is 0 at every `g`.
-COUNTED_SPEC = {
-    'dimensions': {'g': {}, 'e': {}},
-    'parameters': {'on': {'dims': ['g', 'e'], 'dtype': 'bool'}},
-    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+COUNTED_SPEC = named_spec(
+    'over_g',
+    **{
+        'dimensions.e': {},
+        'parameters.on': {'dims': ['g', 'e'], 'dtype': 'bool'},
+        'objective.sense': 'maximize',
+    },
+)
 
 COUNTED_SOURCES = {
     'g': ['a', 'b', 'c'],
@@ -244,11 +248,9 @@ class TestEdgeCases:
 
         def test_a_constraint_with_a_where_and_presences_reads_its_where_once(self, monkeypatch):
             """The `where` indexes the rows, and the presences only narrow them: reading it again to narrow them cost the whole read twice."""
-            spec = {
-                **SPARSE_SPEC,
-                'parameters': {**SPARSE_SPEC['parameters'], 'on': {'dims': ['g'], 'dtype': 'bool'}},
-                'constraints': {'capped': {**SPARSE_SPEC['constraints']['capped'], 'where': 'on'}},
-            }
+            spec = override(
+                SPARSE_SPEC, **{'parameters.on': {'dims': ['g'], 'dtype': 'bool'}, 'constraints.capped.where': 'on'}
+            )
             sources = SPARSE_SOURCES | {'on': pl.DataFrame({'g': ['a', 'b'], 'value': [True, False]})}
             narrowed, read = conditions.narrowed, []
 
@@ -281,7 +283,7 @@ class TestEdgeCases:
                 return real(self, label, build, on)
 
             monkeypatch.setattr(conditions._ConditionQuery, '_join_reduction', spied)
-            spec = {**COUNTED_SPEC, 'variables': {'x': {**COUNTED_SPEC['variables']['x'], 'where': where}}}
+            spec = override(COUNTED_SPEC, **{'variables.x.where': where})
             with sps.build(spec, COUNTED_SOURCES) as model:
                 assert model.metrics().columns == columns, (
                     f'a count over nothing is 0, so `{where}` holds at {columns} of 3'

@@ -11,42 +11,11 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from tests.helpers import named_spec
 
 PAGE = Path(__file__).resolve().parent.parent / 'docs' / 'howto' / 'warehouse.md'
 
-#: One relation of each kind: keyed by one dimension (``sited``), by a pair (``zone_of``), bare (``connection``),
-#: and two roles over one dimension (``ends``). ``reach`` sums through the bare one, so a generator connected to
-#: two buses counts at both.
-SPEC = {
-    'dimensions': {
-        't': {'dtype': 'int', 'ordered': True},
-        'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}, 'line': {'dtype': 'str'}, 'zone': {'dtype': 'str'},
-    },
-    'relations': {
-        'sited': {'key': 'generator', 'values': 'bus'},
-        'zone_of': {'key': ['generator', 't'], 'values': 'zone'},
-        'connection': {'key': ['generator', 'bus'], 'missing': 'absent'},
-        'ends': {'key': 'line', 'values': {'bus0': 'bus', 'bus1': 'bus'}},
-    },
-    'parameters': {
-        'p_max': {'dims': ['generator']}, 'cost': {'dims': ['generator']},
-        'load': {'dims': ['t', 'bus']}, 'zone_cap': {'dims': ['zone']},
-    },
-    'variables': {
-        'p': {'dims': ['t', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
-        'f': {'dims': ['t', 'line'], 'bounds': {'lower': -50, 'upper': 50}},
-    },
-    'constraints': {
-        'balance': {
-            'dims': ['t', 'bus'],
-            'expression': 'sum(p, over=generator, by=sited[bus])'
-            ' + sum(f, over=line, by=ends[bus1]) - sum(f, over=line, by=ends[bus0]) == load',
-        },
-        'zonal': {'dims': ['t', 'zone'], 'expression': 'sum(p, over=generator, by=zone_of[zone]) <= zone_cap'},
-    },
-    'expressions': {'reach': {'dims': ['t', 'bus'], 'expression': 'sum(p, over=generator, by=connection[bus])'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-}  # fmt: skip
+SPEC = named_spec('warehouse_every_relation')
 
 GENERATORS = ['wind', 'gas', 'coal']
 BUSES = ['north', 'south']
@@ -292,13 +261,16 @@ class TestContract:
             self, labels, weight, written, tmp_path
         ):
             """Each of these reached ``sources/`` and ``answer/`` as it arrived."""
-            spec = {
-                'dimensions': {'t': {'dtype': 'datetime' if labels.dtype.is_temporal() else 'int', 'ordered': True}},
-                'parameters': {'load': {'dims': ['t']}, 'weight': {'dims': ['t'], 'dtype': 'int'}},
-                'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}}},
-                'constraints': {'covered': {'dims': ['t'], 'expression': 'p >= load'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(p * weight)'},
-            }
+            spec = named_spec(
+                'over_t',
+                **{
+                    'dimensions.t.dtype': 'datetime' if labels.dtype.is_temporal() else 'int',
+                    'parameters.load': {'dims': ['t']},
+                    'parameters.weight': {'dims': ['t'], 'dtype': 'int'},
+                    'constraints.covered': {'dims': ['t'], 'expression': 'x >= load'},
+                    'objective.expression': 'sum(x * weight)',
+                },
+            )
             steps = labels.alias('t')
             sources = {
                 't': steps.to_frame(),
@@ -306,8 +278,8 @@ class TestContract:
                 'weight': pl.DataFrame({'t': steps, 'value': pl.Series([1, 2, 3], dtype=weight)}),
             }
             with sps.solve(spec, sources, archive=tmp_path / 'run') as result:
-                live = result.primal('p')
+                live = result.primal('x')
             assert not _disagreements(tmp_path / 'run'), 'a column of a type readers disagree on'
-            archived = pl.read_parquet(tmp_path / 'run' / 'answer' / 'primal' / 'p.parquet')
+            archived = pl.read_parquet(tmp_path / 'run' / 'answer' / 'primal' / 'x.parquet')
             assert archived['t'].dtype == written
             assert archived['t'].to_list() == live['t'].cast(written).to_list(), 'the same labels, as the same instants'

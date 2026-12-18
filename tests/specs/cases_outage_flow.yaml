@@ -1,0 +1,13 @@
+# A line's flow, monitored where it is active, plus its share of the flow an outage moves onto it.
+dimensions: {line: {dtype: str}, outage: {dtype: str}}
+relations: {outage_line: {key: outage, values: line}}
+parameters:
+  active: {dims: [line], dtype: bool, missing: false}
+  share: {dims: [line, outage], missing: 0}
+  cap: {dims: [line]}
+variables: {s: {dims: [line], bounds: {lower: 0, upper: 100}}}
+expressions:
+  monitored: {dims: [line], cases: {standing: {when: active, expression: s}}, otherwise: 0}
+  outage_s: {dims: [outage], expression: 'at(monitored, by=outage_line[line])'}
+constraints: {after: {dims: [line, outage], expression: monitored + share * outage_s <= cap}}
+objective: {sense: maximize, expression: sum(s)}

@@ -6,22 +6,15 @@ import numpy as np
 import pytest
 
 from tests.differential import differential
-from tests.helpers import override, spec_mapping
+from tests.helpers import named_spec
 from tests.models import COMMITMENT_YAML, commitment_inputs
 
-#: An integer variable over one label, bounded by two scalar parameters, under a fractional cap.
-ONE_INTEGER = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-parameters:
-  lo: {dims: []}
-  hi: {dims: []}
-variables:
-  v: {dims: [g], bounds: {lower: lo, upper: hi}, domain: integer}
-constraints:
-  c: {dims: [g], expression: v <= 1.5}
-objective: {sense: minimize, expression: sum(v)}
-""")
+#: An integer `x` bounded by two scalar parameters under a fractional cap, patched onto `over_g`.
+ONE_INTEGER = {
+    'parameters': {'lo': {'dims': []}, 'hi': {'dims': []}},
+    'variables.x': {'dims': ['g'], 'bounds': {'lower': 'lo', 'upper': 'hi'}, 'domain': 'integer'},
+    'constraints.c': {'dims': ['g'], 'expression': 'x <= 1.5'},
+}
 
 
 class TestContract:
@@ -65,8 +58,8 @@ class TestEdgeCases:
             self, sense: str, lo: float, hi: float, objective: float
         ) -> None:
             """HiGHS answered a lower bound of -0.5 as optimal with no feasible values, and the linopy lane as -0.5 (#2048)."""
-            spec = override(ONE_INTEGER, **{'objective.sense': sense})
+            spec = named_spec('over_g', **ONE_INTEGER, **{'objective.sense': sense})
             with differential(spec, {'g': ['g3'], 'lo': lo, 'hi': hi}, lp=True) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
-                    'the bounds of v are the whole numbers inside them'
+                    'the bounds of x are the whole numbers inside them'
                 )

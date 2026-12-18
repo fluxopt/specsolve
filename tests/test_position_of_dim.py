@@ -11,74 +11,33 @@ from pathlib import Path
 
 import polars as pl
 import pytest
-import yaml as pyyaml
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.helpers import EXAMPLES_DIR, RTOL, override, primal_by_coordinate, relation, spec_mapping
+from tests.helpers import EXAMPLES_DIR, RTOL, named_spec, override, primal_by_coordinate, relation, spec_mapping
 
-#: One balance row whose edge the case under test swaps in. `release` carries an
-#: upper bound because a dropped row leaves that snapshot's release in no
-#: constraint at all, and an unbounded lane has no optimum to agree on.
-PARTITIONED = """
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  season: {dtype: str}
-
-relations:
-  season_of: {key: snapshot, values: season, missing: absent}
-
-parameters:
-  inflow: {dims: [snapshot]}
-  price: {dims: [snapshot]}
-
-variables:
-  soc: {dims: [snapshot], bounds: {lower: 0, upper: 60}}
-  release: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
-
-constraints:
-  season_balance:
-    dims: [snapshot]
-    expression: soc == shift(soc, along=snapshot, offset=1, EDGE) + inflow - release
-
-objective:
-  sense: maximize
-  expression: sum(release * price, over=snapshot)
-"""
-
-
-#: A store seeded at its first snapshot and carried along the rest, selling at a price that rises.
-SEEDED = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-parameters:
-  soc_initial: {dims: []}
-  inflow: {dims: [snapshot]}
-  price: {dims: [snapshot]}
-variables:
-  soc: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
-  out: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
-constraints:
-  soc_start:
-    dims: [snapshot]
-    where: position(snapshot) == 0
-    expression: soc == soc_initial + inflow - out
-  soc_carry:
-    dims: [snapshot]
-    where: position(snapshot) != 0
-    expression: soc == shift(soc, along=snapshot, offset=1) + inflow - out
-objective: {sense: maximize, expression: 'sum(out * price, over=snapshot)'}
-""")
-
-#: `soc` pinned to 5 where the condition a test writes in place of ``WHERE`` holds, and kept at 0 elsewhere.
-PINNED = Path(__file__).parent / 'specs' / 'position_of_dim_pinned.yaml'
+SEEDED = named_spec('position_of_dim_seeded')
 
 SEASONS = EXAMPLES_DIR / 'seasons.yaml'
 SEASONS_PAGE = Path('docs/examples/seasons.md')
 
 
-def _partitioned(edge: str) -> str:
-    return PARTITIONED.replace('EDGE', edge)
+def _partitioned(edge: str) -> dict:
+    """The seasons example with *edge* in its balance, a snapshot in no season allowed, and release capped at 100.
+
+    The cap is there because a dropped row leaves that snapshot's release in no constraint at all, and an unbounded
+    lane has no optimum to agree on.
+    """
+    return override(
+        spec_mapping(SEASONS),
+        **{
+            'relations.season_of.missing': 'absent',
+            'variables.release.bounds.upper': 100,
+            'constraints.season_balance.expression': (
+                f'soc == shift(soc, along=snapshot, offset=1, {edge}) + inflow - release'
+            ),
+        },
+    )
 
 
 def _seeded_sources(*snapshots: int) -> dict:
@@ -92,8 +51,8 @@ def _seeded_sources(*snapshots: int) -> dict:
 
 
 def _pinned(where: str, **patch) -> dict:
-    """[`PINNED`][] with `pin` placed where *where* holds."""
-    return override(spec_mapping(PINNED), **{'constraints.pin.where': where}, **patch)
+    """`position_of_dim_pinned` with `pin` placed where *where* holds."""
+    return named_spec('position_of_dim_pinned', **{'constraints.pin.where': where}, **patch)
 
 
 def _pinned_sources() -> dict[str, pl.DataFrame]:
@@ -208,7 +167,7 @@ class TestContract:
             spec = _partitioned('within=season_of[season]')
             with differential(spec, _seasons_sources()) as run:
                 assert run.result.is_ok, 'both lanes reach the same answer with two rows missing from it'
-            with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
+            with sps.build(spec, _seasons_sources()) as built:
                 omitted = {r['constraint']: r['rows_not_built'] for r in built.diagnostics().omissions.to_dicts()}
             assert omitted['season_balance'] == 2, 'one row per season, not one for the whole axis'
 
@@ -219,7 +178,7 @@ class TestContract:
             spec = _partitioned('edge=0, within=season_of[season]')
             with differential(spec, _seasons_sources()) as run:
                 held = primal_by_coordinate(run.result, 'soc', 'snapshot')
-            with sps.build(pyyaml.safe_load(spec), _seasons_sources()) as built:
+            with sps.build(spec, _seasons_sources()) as built:
                 assert built.diagnostics().omissions.is_empty(), 'a filled edge builds every row'
             assert held[5] == pytest.approx(0.0), (
                 "summer's first snapshot starts from the 0 its own edge was filled with"
@@ -261,7 +220,7 @@ class TestContract:
             for name in ('inflow', 'price'):
                 sources[name] = pl.concat([sources[name], pl.DataFrame({'snapshot': [98, 99], 'value': [1.0, 1.0]})])
 
-            spec = PARTITIONED.replace('EDGE', edge)
+            spec = _partitioned(edge)
             with differential(spec, sources) as run:
                 held = primal_by_coordinate(run.result, 'soc', 'snapshot')
             with sps.build(spec, sources) as built:
@@ -402,7 +361,7 @@ class TestRefusals:
         def test_a_relation_over_another_dimension_cannot_partition_a_translation(self):
             """within= groups the axis being stepped along, or no coordinate has a neighbour in a group."""
             spec = override(
-                spec_mapping(_partitioned("edge='wrap', within=plant_season[season]")),
+                _partitioned("edge='wrap', within=plant_season[season]"),
                 **{
                     'dimensions.plant': {'dtype': 'str'},
                     'relations.plant_season': {'key': 'plant', 'values': 'season'},

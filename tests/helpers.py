@@ -84,6 +84,15 @@ def expanded(source: str | Path | dict[str, Any] | Spec, *kinds: Any, **patch: A
     return schema.expand(*kinds)
 
 
+#: Every spec a test reads, one model to a file: ``<topic>_<name>.yaml``, or a bare name for a skeleton many topics vary.
+SPECS = Path(__file__).parent / 'specs'
+
+
+def named_spec(name: str, **patch: Any) -> dict[str, Any]:
+    """``tests/specs/<name>.yaml`` as a mapping, with dotted paths replaced as `override` replaces them."""
+    return override(spec_mapping(SPECS / f'{name}.yaml'), **patch)
+
+
 def spec_mapping(source: str | Path | dict[str, Any]) -> dict[str, Any]:
     """A spec as a mapping, from YAML text, a YAML file or a mapping, unvalidated.
 

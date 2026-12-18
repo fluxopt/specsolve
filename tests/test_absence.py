@@ -8,86 +8,37 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
+from tests.helpers import by_coordinate, in_coordinate_order, named_spec, override
 from tests.models import GROUPED_CONSTANT
 
 #: ``x`` capped by a sparse ``c`` through a sparse coefficient ``w``, both of which read a missing row as 0.
-SPARSE_COEFFICIENT = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  c: {dims: [t], missing: 0}
-  w: {dims: [t], missing: 0}
-variables:
-  x: {dims: [t], bounds: {lower: 0, upper: 10}}
-constraints:
-  cap: {dims: [t], expression: w * x <= c}
-objective: {sense: maximize, expression: 'sum(x, over=t)'}
-""")
-
+SPARSE_COEFFICIENT = named_spec(
+    'over_t',
+    **{
+        'parameters.c': {'dims': ['t'], 'missing': 0},
+        'parameters.w': {'dims': ['t'], 'missing': 0},
+        'constraints.cap': {'dims': ['t'], 'expression': 'w * x <= c'},
+        'objective.sense': 'maximize',
+    },
+)
 
 #: ``x`` kept under a share of ``size``, which exists only where ``gate`` holds.
-ABSENT_VARIABLE = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  gate: {dims: [f], dtype: bool, missing: false}
-  relmax: {dims: [f]}
-  cost: {dims: [f]}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 100}}
-  size: {dims: [f], where: gate, bounds: {lower: 0, upper: 50}}
-constraints:
-  envelope: {dims: [f], expression: x - relmax * size <= 0}
-objective: {sense: maximize, expression: 'sum(x * cost, over=f)'}
-""")
+ABSENT_VARIABLE = named_spec(
+    'relational_envelope',
+    **{'parameters.gate': {'dims': ['f'], 'dtype': 'bool', 'missing': False}, 'variables.size.where': 'gate'},
+)
 
-#: A budget row read with a scalar ``slack`` that exists only past a budget of 1000.
-ABSENT_SCALAR = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  cost: {dims: [f]}
-  budget: {dims: []}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 100}}
-  slack: {dims: [], where: budget > 1000, bounds: {lower: 0, upper: 10}}
-constraints:
-  cap: {dims: [], expression: 'sum(x, over=f) - slack <= budget'}
-objective: {sense: maximize, expression: sum(x * cost)}
-""")
+ABSENT_SCALAR = named_spec('absence_scalar_slack')
 
-#: A balance per node and carrier of what each installed technology produces.
-BROADCAST_INTO_A_REDUCTION = spec_mapping("""
-dimensions:
-  node: {dtype: str}
-  tech: {dtype: str}
-  carrier: {dtype: str}
-parameters:
-  produces: {dims: [tech, carrier], missing: 0}
-  demand: {dims: [node, carrier]}
-  cost: {dims: [tech]}
-  installed: {dims: [node, tech]}
-variables:
-  p: {dims: [node, tech], where: installed > 0, bounds: {lower: 0, upper: installed}}
-constraints:
-  balance: {dims: [node, carrier], expression: 'sum(p * produces, over=tech) == demand'}
-objective: {sense: minimize, expression: sum(p * cost)}
-""")
-
-#: A row per ``f`` that sums ``size`` over ``t``, ``size`` existing where ``gate`` holds.
-GATED_SUM = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-  t: {dtype: int}
-parameters:
-  gate: {dims: [f, t], dtype: bool, missing: false}
-variables:
-  size: {dims: [f, t], where: gate, bounds: {lower: 0, upper: 5}}
-constraints:
-  each: {dims: [f], expression: 'sum(size, over=t) >= 1'}
-objective: {sense: minimize, expression: sum(size)}
-""")
+#: A row per ``g`` that sums ``x`` over ``t``, ``x`` existing where ``gate`` holds.
+GATED_SUM = named_spec(
+    'over_g_t',
+    **{
+        'parameters.gate': {'dims': ['g', 't'], 'dtype': 'bool', 'missing': False},
+        'variables.x.where': 'gate',
+        'constraints.each': {'dims': ['g'], 'expression': 'sum(x, over=t) >= 1'},
+    },
+)
 
 
 def _sparse_sources(**replaced) -> dict:
@@ -115,7 +66,6 @@ def _gated_sources() -> dict:
         'f': ['a', 'b'],
         'gate': pl.DataFrame({'f': ['a'], 'value': [True]}),
         'relmax': pl.DataFrame({'f': ['a', 'b'], 'value': [0.5, 0.5]}),
-        'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 1.0]}),
     }
 
 
@@ -218,18 +168,8 @@ class TestContract:
             """What is missing at b is the parameter and not the variable, so nothing propagates and the row x <= 0 is built."""
             from tests.differential import differential
 
-            spec = override(
-                ABSENT_VARIABLE,
-                **{
-                    'parameters': {'relmax': {'dims': ['f'], 'missing': 0}, 'cost': {'dims': ['f']}},
-                    'variables.size': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 50}},
-                },
-            )
-            sources = {
-                'f': ['a', 'b'],
-                'relmax': pl.DataFrame({'f': ['a'], 'value': [0.5]}),
-                'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 1.0]}),
-            }
+            spec = named_spec('relational_envelope', **{'parameters.relmax.missing': 0})
+            sources = {'f': ['a', 'b'], 'relmax': pl.DataFrame({'f': ['a'], 'value': [0.5]})}
             with differential(spec, sources, lp=True) as run:
                 assert by_coordinate(run.result.primal('x')) == pytest.approx(
                     {('a',): 25.0, ('b',): 0.0}, rel=1e-9, abs=1e-9
@@ -416,17 +356,17 @@ class TestEdgeCases:
                     {'node': ['n1', 'n1', 'n2', 'n2'], 'tech': ['t1', 't2', 't1', 't2'], 'value': [100.0] * 4}
                 ),
             }
-            with differential(BROADCAST_INTO_A_REDUCTION, sources) as run:
+            with differential(named_spec('absence_broadcast_into_a_reduction'), sources) as run:
                 assert run.result.objective == pytest.approx(100.0, rel=1e-9, abs=1e-9), (
                     't1 meets the electricity and t2 the heat at both nodes'
                 )
 
         def test_a_sum_whose_every_term_is_absent_keeps_its_row(self):
-            """size is absent at every t of b, so the sum leaves every term out and the row at b is 0 >= 1, which makes the model infeasible rather than a row short (#2314)."""
+            """x is absent at every t of b, so the sum leaves every term out and the row at b is 0 >= 1, which makes the model infeasible rather than a row short (#2314)."""
             sources = {
-                'f': ['a', 'b'],
+                'g': ['a', 'b'],
                 't': [0, 1],
-                'gate': pl.DataFrame({'f': ['a', 'a'], 't': [0, 1], 'value': [True, True]}),
+                'gate': pl.DataFrame({'g': ['a', 'a'], 't': [0, 1], 'value': [True, True]}),
             }
             with sps.solve(GATED_SUM, sources) as result:
                 assert result.metrics.rows == 2, 'a row of each at a and at b'

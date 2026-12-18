@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, override, spec_mapping
+from tests.helpers import by_coordinate, named_spec, override
 from tests.models import DISPATCH, DISPATCH_SPEC, MULTI_STORE, WINDOW, scenario_sources, span_sources
 
 #: A sweep over the scenarios of [`scenario_sources`][tests.models.scenario_sources], as plain data.
@@ -18,22 +18,7 @@ SCENARIOS = {'each': 'label', 'dim': 'scenario'}
 #: Contiguous windows of four snapshots, as plain data.
 WINDOWS = {'each': 'window', 'dim': 'snapshot', 'horizon': 4, 'lookahead': 0}
 
-#: Generators that build capacity on top of what the period before left them, to meet a demand per period.
-MYOPIC = spec_mapping("""
-dimensions:
-  generator: {dtype: str}
-parameters:
-  existing: {dims: [generator]}
-  cost: {dims: [generator]}
-  demand: {dims: []}
-variables:
-  build: {dims: [generator], bounds: {lower: 0, upper: 50}}
-  total: {dims: [generator], bounds: {lower: 0, upper: 200}}
-constraints:
-  accumulate: {dims: [generator], expression: total == existing + build}
-  meet: {dims: [], expression: 'sum(total, over=generator) >= demand'}
-objective: {sense: minimize, expression: 'sum(build * cost, over=generator)'}
-""")
+MYOPIC = named_spec('solve_over_myopic')
 
 
 #: [`WINDOW`][tests.models.WINDOW] with a row that reads the load two snapshots ahead.

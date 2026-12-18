@@ -24,7 +24,16 @@ from specsolve._names import InternalColumn
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep.axes import CarryRule, Slice, as_built
 from specsolve.types import Metrics, Record
-from tests.helpers import EXECUTORS, CrashError, answer_of, entered, objective_alone, override, rolling_archive
+from tests.helpers import (
+    EXECUTORS,
+    CrashError,
+    answer_of,
+    entered,
+    named_spec,
+    objective_alone,
+    override,
+    rolling_archive,
+)
 from tests.models import (
     CARRIED_AXIS,
     DISPATCH_SPEC,
@@ -78,29 +87,9 @@ def _a_generator_added() -> dict[str, object]:
     }
 
 
-#: A knapsack of whole items with a price on its budget, which a mixed-integer solve cannot give.
-PRICED_KNAPSACK = {
-    'dimensions': {'f': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['f']}, 'budget': {'dims': []}},
-    'variables': {'x': {'dims': ['f'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'budget_row': {'dims': [], 'expression': 'sum(x, over=f) <= budget'}},
-    'expressions': {'price': {'dims': [], 'expression': 'dual(budget_row)'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-}
+INTEGER = named_spec('archive_integer')
 
-
-#: Two draws chained by a carry that switches a variable off: `p` exists only while `seed` is positive.
-SWITCHED_OFF = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'seed': {'dims': []}, 'demand': {'dims': []}},
-    'variables': {
-        'state': {'dims': [], 'bounds': {'lower': 0, 'upper': 0}},
-        'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}, 'where': 'seed > 0'},
-        'q': {'dims': [], 'bounds': {'lower': 0, 'upper': 100}},
-    },
-    'constraints': {'meet': {'dims': [], 'expression': 'q >= demand'}},
-    'objective': {'sense': 'minimize', 'expression': 'q + state + sum(p)'},
-}
+SWITCHED_OFF = named_spec('solve_over_archive_switched_off')
 
 
 def _stopped_at_the_second_window(archived) -> tuple[sps.EachWindow, dict[str, object]]:
@@ -1142,11 +1131,7 @@ class TestEdgeCases:
 
         def test_a_resumed_sweep_keeps_the_reasons_of_the_slices_it_reads_back(self, monkeypatch, tmp_path):
             """A slice's reasons land before the record that marks it done, so a resume that solves nothing has them."""
-            sources = {
-                'f': ['a', 'b'],
-                'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 2.0]}),
-                'budget': pl.DataFrame({'draw': [1, 2], 'value': [5.0, 7.0]}),
-            }
+            sources = {'t': [0], 'load': pl.DataFrame({'draw': [1, 2], 't': [0, 0], 'value': [5.5, 7.5]})}
             out = tmp_path / 'case'
             write = archive_layout.write_whole
 
@@ -1158,9 +1143,9 @@ class TestEdgeCases:
             with monkeypatch.context() as patched:
                 patched.setattr(archive_layout, 'write_whole', stops_after_the_last_record)
                 with pytest.raises(CrashError):
-                    sps.solve_over(PRICED_KNAPSACK, sources, sps.EachLabel('draw'), archive=out)
+                    sps.solve_over(INTEGER, sources, sps.EachLabel('draw'), archive=out)
 
-            resumed = sps.solve_over(PRICED_KNAPSACK, sources, sps.EachLabel('draw'), archive=out)
+            resumed = sps.solve_over(INTEGER, sources, sps.EachLabel('draw'), archive=out)
             for read in (resumed, sps.scan_archive(out)):
                 with pytest.raises(sps.errors.SpecsolveError, match='duals are undefined for a mixed-integer model'):
                     read.evaluate('price')

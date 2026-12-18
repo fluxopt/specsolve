@@ -6,25 +6,10 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
+from tests.helpers import by_coordinate, in_coordinate_order, named_spec, override
 from tests.models import EXPRESSION_READER_SPEC
 
-#: A size that is a given number where `fixed` has a row and a chosen one where the label is sizable.
-SIZED = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-parameters:
-  fixed: {dims: [g], missing: absent}
-  sizable: {dims: [g], dtype: bool, missing: false}
-  out: {dims: [g]}
-variables:
-  chosen: {dims: [g], where: sizable, bounds: {lower: 0, upper: 10}}
-expressions:
-  size: {dims: [g], cases: {given: {when: fixed, expression: fixed}}, otherwise: chosen}
-constraints:
-  enough: {dims: [g], where: sizable, expression: chosen >= out}
-objective: {sense: minimize, expression: 'sum(chosen, over=g)'}
-""")
+SIZED = named_spec('expression_reader_sized')
 
 #: The cheaper g1 serves the load up to its 100, and g2 the 20 over it.
 PRIMAL = {
