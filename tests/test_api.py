@@ -18,6 +18,7 @@ from mathspec.spec import Spec
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve._sinks import SOLVERS
+from tests.helpers import override, raw_of
 from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -57,6 +58,52 @@ TWO_DIMS = {
 
 #: A model whose variables `p` and `P` differ only by case.
 CASE_PAIR = {**LP.spec, 'variables': {**LP.spec['variables'], 'P': LP.spec['variables']['p']}}
+
+#: Every kind of name a model declares, each once, for a name that collides with one.
+NAMED = raw_of("""
+dimensions:
+  t: {dtype: int, ordered: true}
+parameters:
+  load: {dims: [t]}
+variables:
+  p: {dims: [t], bounds: {lower: 0, upper: 10}}
+constraints:
+  meet: {dims: [t], expression: p >= load}
+expressions:
+  spend: 2 * p
+objective: {sense: minimize, expression: sum(p)}
+""")
+
+#: One parameter, read as a bound, whose dimension has no labels of its own.
+CAPPED = raw_of("""
+dimensions:
+  g: {}
+parameters:
+  cap: {dims: [g]}
+variables:
+  x: {dims: [g], bounds: {lower: 0, upper: cap}}
+objective: {sense: maximize, expression: 'sum(x, over=g)'}
+""")
+
+#: A window and a shift over a dimension called ``DIM``, which a test renames.
+WINDOWED = """
+dimensions:
+  DIM: {dtype: str}
+  t: {dtype: int, ordered: true}
+parameters:
+  width: {dims: [DIM], dtype: int}
+  lead: {dims: [DIM], dtype: int}
+  need: {dims: [DIM, t]}
+variables:
+  x: {dims: [DIM, t], bounds: {lower: 0}}
+constraints:
+  window: {dims: [DIM, t], expression: 'sum_back(x, along=t, window=width) >= need'}
+  moved: {dims: [DIM, t], expression: 'shift(x, along=t, offset=lead, edge=0) <= 10'}
+objective: {sense: minimize, expression: sum(x)}
+"""
+
+#: A variable that stays inside the reserved-name tests' bounds.
+BOUNDED = {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}
 
 SCALAR_SPEC = {
     'dimensions': {'f': {'dtype': 'str'}},
@@ -284,6 +331,25 @@ class TestContract:
             with pytest.raises(sps.errors.DataError, match=match):
                 sps.build(TWO_DIMS, {'cap': source}).close()
 
+        @pytest.mark.parametrize(
+            ('sources', 'match'),
+            [
+                pytest.param({'p_max': [100.0, 60.0]}, 'one value per label', id='a-sequence-of-the-wrong-length'),
+                pytest.param({'snapshot': 3.0}, 'cannot read labels out of float', id='labels-that-are-one-number'),
+            ],
+        )
+        def test_a_plain_python_source_that_does_not_match_its_labels_is_refused(
+            self, sources: dict, match: str
+        ) -> None:
+            """A sequence is positional against the dimension's labels, and one number is no list of labels."""
+            with pytest.raises(sps.errors.DataError, match=match):
+                sps.build(DISPATCH_SPEC, dispatch_table_inputs() | sources).close()
+
+        def test_a_positional_source_needs_the_labels_it_is_written_against(self) -> None:
+            """A sequence says what the values are and not what they are labelled, and no lane reads labels off the parameters."""
+            with pytest.raises(sps.errors.DataError, match='nothing else supplies the labels'):
+                sps.build(CAPPED, {'cap': [1.0, 2.0]}).close()
+
         def test_parquet_path_sources(self, tmp_path):
             sources = dispatch_table_inputs()
             paths = {}
@@ -337,6 +403,44 @@ class TestContract:
                 assert program.variables['p'].dims == ('generator', 'snapshot'), 'the dimensions sorted by name'
                 assert program.parameters['load'].dims == ('snapshot',), 'and a parameter keeps its one dimension'
 
+        @pytest.mark.parametrize(
+            ('verb', 'objective', 'says'),
+            [
+                pytest.param(
+                    'check', 'sum(p ** 2)', 'has a variable in its base or exponent', id='a-power-over-a-variable'
+                ),
+                pytest.param(
+                    'build',
+                    'sum(p ** 2)',
+                    'has a variable in its base or exponent',
+                    id='a-power-over-a-variable-through-build',
+                ),
+                pytest.param(
+                    'build',
+                    'sum(p) * sum(p)',
+                    'sums of more than one term',
+                    id='two-reductions-multiplied-through-build',
+                ),
+            ],
+        )
+        def test_check_reports_language_errors_before_any_data_is_bound(
+            self, verb: str, objective: str, says: str
+        ) -> None:
+            """check enforces the ceiling with no data attached, and build reports the same refusal with the data attached."""
+            spec = override(DISPATCH_SPEC, objective={'sense': 'minimize', 'expression': objective})
+            call = {
+                'check': lambda: sps.check(spec),
+                'build': lambda: sps.build(spec, dispatch_table_inputs()).close(),
+            }[verb]
+            with pytest.raises(sps.errors.LanguageError, match=says):
+                call()
+
+        def test_check_catches_a_dimension_error_with_no_sources_bound(self) -> None:
+            """check reaches a dimension rule without a byte of data."""
+            stray = {'dims': ['snapshot'], 'expression': 'p <= p_max'}
+            with pytest.raises(sps.errors.DimensionError):
+                sps.check(override(DISPATCH_SPEC, **{'constraints.stray': stray}))
+
     class TestTheNamesAModelMayNotTake:
         """A name that differs from another only by case, or that the build reserves, is refused at load."""
 
@@ -360,6 +464,97 @@ class TestContract:
             with pytest.raises(sps.errors.SpecsolveError, match='differ only by case'):
                 call()
             assert not (tmp_path / 'case.zip').exists(), 'and a refused archive leaves no file behind'
+
+        @pytest.mark.parametrize(
+            'patch',
+            [
+                pytest.param({'variables.P': BOUNDED}, id='two-variables'),
+                pytest.param({'parameters.P': {'dims': ['t']}}, id='a-parameter-beside-a-variable'),
+                pytest.param({'dimensions.T': {'dtype': 'int'}}, id='two-dimensions'),
+                pytest.param({'expressions.SPEND': '3 * p'}, id='two-named-expressions'),
+                pytest.param({'expressions.P': '3 * p'}, id='a-named-expression-beside-a-variable'),
+                pytest.param({'constraints.MEET': {'dims': ['t'], 'expression': 'p >= load'}}, id='two-constraints'),
+            ],
+        )
+        def test_two_names_in_one_namespace_differing_only_by_case_are_refused(self, patch: dict) -> None:
+            """p beside P is refused, since on a case-insensitive filesystem their files fold into one."""
+            with pytest.raises(sps.errors.SpecsolveError, match='differ only by case'):
+                sps.check(override(NAMED, **patch))
+
+        def test_a_case_pair_across_two_namespaces_is_allowed(self) -> None:
+            """The rule is per namespace, so a constraint named as a variable is built beside meet, two rows each."""
+            spec = override(NAMED, **{'constraints.P': {'dims': ['t'], 'expression': 'p >= load'}})
+            with sps.build(spec, {'t': [0, 1], 'load': [1.0, 2.0]}) as model:
+                metrics = model.metrics()
+            assert (metrics.rows, metrics.columns) == (4, 2), 'two rows each of meet and P, over the two values of p'
+
+        @pytest.mark.parametrize(
+            ('patch', 'refused'),
+            [
+                pytest.param({'dimensions.specsolve_t': {'dtype': 'int'}}, "dimension 'specsolve_t'", id='a-dimension'),
+                pytest.param(
+                    {'dimensions.specsolve_position': {'dtype': 'int'}},
+                    "dimension 'specsolve_position'",
+                    id='a-dimension-named-as-the-column-that-numbers-its-labels',
+                ),
+                pytest.param(
+                    {'parameters.specsolve_load': {'dims': ['t']}}, "parameter 'specsolve_load'", id='a-parameter'
+                ),
+                pytest.param({'variables.specsolve_p': BOUNDED}, "variable 'specsolve_p'", id='a-variable'),
+                pytest.param(
+                    {'constraints.specsolve_meet': {'dims': ['t'], 'expression': 'p >= load'}},
+                    "constraint 'specsolve_meet'",
+                    id='a-constraint',
+                ),
+                pytest.param(
+                    {'expressions.specsolve_spend': '3 * p'},
+                    "named expression 'specsolve_spend'",
+                    id='a-named-expression',
+                ),
+                pytest.param(
+                    {
+                        'relations': {
+                            'specsolve_next': {'key': {'here': 't'}, 'values': {'there': 't'}, 'missing': 'absent'}
+                        }
+                    },
+                    "relation 'specsolve_next'",
+                    id='a-relation',
+                ),
+                pytest.param(
+                    {
+                        'relations': {
+                            'next': {'key': {'specsolve_here': 't'}, 'values': {'there': 't'}, 'missing': 'absent'}
+                        }
+                    },
+                    "column 'specsolve_here' of relation 'next'",
+                    id='a-column-of-a-relation',
+                ),
+                pytest.param(
+                    {'sos': {'specsolve_pick': {'variable': 'p', 'along': 't', 'type': 1}}},
+                    "sos set 'specsolve_pick'",
+                    id='an-sos-set',
+                ),
+                pytest.param(
+                    {'assumptions': {'specsolve_positive': 'load >= 0'}},
+                    "assumption 'specsolve_positive'",
+                    id='an-assumption',
+                ),
+            ],
+        )
+        def test_a_name_that_starts_with_the_reserved_prefix_is_refused(self, patch: dict, refused: str) -> None:
+            """Every column specsolve adds starts with specsolve_, so a declared name that does could collide with one."""
+            with pytest.raises(
+                sps.errors.SpecsolveError, match=rf"^{refused} starts with 'specsolve_', which is reserved"
+            ):
+                sps.check(override(NAMED, **patch))
+
+        @pytest.mark.parametrize('name', ['Specsolve_run', 'SPECSOLVE_RUN', 'specSolve_p'], ids=str)
+        def test_the_reserved_prefix_is_refused_in_any_letter_case(self, name: str) -> None:
+            """SQL, DuckDB and Power BI read column names without case, so a capital does not pass the reserved prefix."""
+            with pytest.raises(
+                sps.errors.SpecsolveError, match=rf"^variable '{name}' starts with 'specsolve_', which is reserved"
+            ):
+                sps.check(override(NAMED, **{f'variables.{name}': BOUNDED}))
 
     class TestAnEntryWithNoDimensions:
         @pytest.mark.parametrize(
@@ -711,3 +906,18 @@ class TestEdgeCases:
                     'each label meets its need, whatever the dimension is called'
                 )
                 assert result.dual('meet').height == 2, 'and the row reads back once per label'
+
+        @pytest.mark.parametrize('name', ['__lag', '__offset', '__width'], ids=str)
+        def test_a_dimension_named_like_a_column_a_window_or_a_shift_adds_builds(self, name: str) -> None:
+            """A column a window or a shift adds carries the specsolve_ prefix, so a dimension called __lag is none of them (#2374)."""
+            sources = {
+                name: ['a', 'b'],
+                't': [0, 1, 2],
+                'width': pl.DataFrame({name: ['a', 'b'], 'value': [1, 2]}),
+                'lead': pl.DataFrame({name: ['a', 'b'], 'value': [1, 1]}),
+                'need': pl.DataFrame({name: ['a'] * 3 + ['b'] * 3, 't': [0, 1, 2] * 2, 'value': [1.0] * 6}),
+            }
+            with sps.solve(raw_of(WINDOWED.replace('DIM', name)), sources) as result:
+                assert result.objective == pytest.approx(5.0, rel=1e-9), (
+                    'a covers each of its three periods with its own unit, b every second one with two'
+                )
