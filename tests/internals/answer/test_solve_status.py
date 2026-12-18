@@ -559,3 +559,10 @@ class TestEdgeCases:
             assert (record.termination_condition, record.dual_bound) == ('infeasible', None), (
                 'no bound on what has no optimum'
             )
+
+    class TestSolverOptionsAndTheIncumbentQuestion:
+        def test_highs_takes_a_thread_count_after_a_solve_that_used_another(self):
+            """A solve given a thread count runs at it, whatever count an earlier solve in the process used (#2424)."""
+            for threads in (1, 2, 1):
+                with sps.solve(*LP.inputs, solver_options={'threads': threads}) as result:
+                    assert result.termination_condition == 'optimal', f'threads={threads}: {result.solver_wording}'
