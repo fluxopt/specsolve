@@ -108,20 +108,23 @@ def _written(tmp_path: Path, name: str, spec: dict, sources: dict) -> str:
 
 #: `delayed` claims a unit only where its `delay` is positive, as PyPSA's links
 #: read a port's flow an earlier snapshot only where the port has a delay.
-DELAYED = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {}},
-    'parameters': {'delay': {'dims': ['g'], 'dtype': 'int'}},
-    'variables': {'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 1}}},
-    'expressions': {
-        'arrival': {
-            'dims': ['t', 'g'],
-            'cases': {'delayed': {'when': 'delay > 0', 'expression': 'shift(p, along=t, offset=1, edge=0)'}},
-            'otherwise': 'p',
-        }
-    },
-    'constraints': {'capped': {'dims': ['t', 'g'], 'expression': 'arrival <= 0.5'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
-}
+DELAYED = spec_mapping("""
+dimensions:
+  t: {dtype: int, ordered: true}
+  g: {}
+parameters: {delay: {dims: [g], dtype: int}}
+variables: {p: {dims: [t, g], bounds: {lower: 0, upper: 1}}}
+expressions:
+  arrival:
+    dims: [t, g]
+    cases:
+      delayed:
+        when: delay > 0
+        expression: shift(p, along=t, offset=1, edge=0)
+    otherwise: p
+constraints: {capped: {dims: [t, g], expression: arrival <= 0.5}}
+objective: {sense: maximize, expression: sum(p)}
+""")
 
 
 def _delayed_sources(delay: list[int]) -> dict[str, Any]:
@@ -129,26 +132,23 @@ def _delayed_sources(delay: list[int]) -> dict[str, Any]:
 
 
 #: `a` is zero at `i = 1` and `z` everywhere; `za` is zero where it has a row, `d` a zero divisor, `big` an infinity.
-ZERO_TERMS_SPEC = {
-    'dimensions': {'i': {'dtype': 'int', 'ordered': True}},
-    'parameters': {
-        'a': {'dims': ['i']},
-        'z': {'dims': ['i']},
-        'za': {'dims': ['i'], 'missing': 'absent'},
-        'd': {'dims': ['i']},
-        'big': {'dims': ['i']},
-    },
-    'variables': {
-        'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
-        'v': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
-        'w': {'dims': ['i'], 'where': 'a > 0', 'missing': 0, 'bounds': {'lower': 0, 'upper': 10}},
-    },
-    'expressions': {
-        'av': {'dims': ['i'], 'expression': 'a * v'},
-        'k': {'dims': ['i'], 'cases': {'positive': {'when': 'a > 0', 'expression': 'v'}}, 'otherwise': '(v / d) * z'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(v)'},
-}
+ZERO_TERMS_SPEC = spec_mapping("""
+dimensions: {i: {dtype: int, ordered: true}}
+parameters:
+  a: {dims: [i]}
+  z: {dims: [i]}
+  za: {dims: [i], missing: absent}
+  d: {dims: [i]}
+  big: {dims: [i]}
+variables:
+  x: {dims: [i], bounds: {lower: 0, upper: 10}}
+  v: {dims: [i], bounds: {lower: 0, upper: 10}}
+  w: {dims: [i], where: a > 0, missing: 0, bounds: {lower: 0, upper: 10}}
+expressions:
+  av: {dims: [i], expression: a * v}
+  k: {dims: [i], cases: {positive: {when: a > 0, expression: v}}, otherwise: (v / d) * z}
+objective: {sense: minimize, expression: sum(x) + sum(v)}
+""")
 ZERO_TERMS_SOURCES = {
     'i': [0, 1, 2],
     'a': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 0.0, 2.0]}),
@@ -329,23 +329,22 @@ def _built(spec: Any, given: dict[str, Any]) -> tuple[bytes, ...]:
 
 # --- grouped sum ---
 
-BROADCAST_GROUP_SUM = {
-    'dimensions': {
-        'snapshot': {'dtype': 'int', 'ordered': True},
-        'generator': {'dtype': 'str'},
-        'bus': {'dtype': 'str'},
-    },
-    'relations': {'gen_bus': {'key': 'generator', 'values': 'bus'}},
-    'parameters': {'w': {'dims': ['generator']}, 'limit': {'dims': ['snapshot', 'bus']}},
-    'variables': {'x': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {
-        'cap': {
-            'dims': ['snapshot', 'bus'],
-            'expression': 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit',
-        }
-    },
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+BROADCAST_GROUP_SUM = spec_mapping("""
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  generator: {dtype: str}
+  bus: {dtype: str}
+relations: {gen_bus: {key: generator, values: bus}}
+parameters:
+  w: {dims: [generator]}
+  limit: {dims: [snapshot, bus]}
+variables: {x: {dims: [snapshot], bounds: {lower: 0, upper: 10}}}
+constraints:
+  cap:
+    dims: [snapshot, bus]
+    expression: sum(x * w, over=generator, by=gen_bus[bus]) <= limit
+objective: {sense: maximize, expression: sum(x)}
+""")
 
 #: g1 and g2 share a bus, so grouping merges two rows carrying the *same*
 #: variable — which is the case a broadcast `over` creates and a `dims:` one
@@ -472,13 +471,20 @@ class TestContract:
 
         @pytest.mark.parametrize('solver_name', sorted(SOLVERS))
         def test_a_row_with_no_terms_reaches_every_solver(self, solver_name):
-            spec = {
-                'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
-                'parameters': {'load': {'dims': ['t']}},
-                'variables': {'p': {'dims': ['t', 'g'], 'where': 't > 0', 'bounds': {'lower': 0, 'upper': 100}}},
-                'constraints': {'balance': {'dims': ['t'], 'expression': 'sum(p, over=g) == load'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(sum(p, over=g), over=t)'},
-            }
+            spec = spec_mapping("""
+            dimensions:
+              t: {dtype: int, ordered: true}
+              g: {dtype: str}
+            parameters: {load: {dims: [t]}}
+            variables: {p: {dims: [t, g], where: t > 0, bounds: {lower: 0, upper: 100}}}
+            constraints:
+              balance:
+                dims: [t]
+                expression: sum(p, over=g) == load
+            objective:
+              sense: minimize
+              expression: sum(sum(p, over=g), over=t)
+            """)
             data = {'t': [0, 1, 2], 'g': ['a', 'b'], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [0.0, 4.0, 6.0]})}
             with sps.build(spec, data) as model:
                 tables = model._built.tables
@@ -828,13 +834,15 @@ class TestEdgeCases:
             """The rows that fill a missing value come back from two joins in no fixed order, and the build still holds."""
             rng = np.random.default_rng(0)
             items, periods = 200, 50
-            spec = {
-                'dimensions': {'i': {'dtype': 'int'}, 't': {'dtype': 'int'}},
-                'parameters': {'cost': {'dims': ['i', 't'], 'missing': 1}},
-                'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}}},
-                'constraints': {'budget': {'dims': [], 'expression': 'sum(x) <= 10'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(cost * x)'},
-            }
+            spec = spec_mapping("""
+            dimensions:
+              i: {dtype: int}
+              t: {dtype: int}
+            parameters: {cost: {dims: [i, t], missing: 1}}
+            variables: {x: {dims: [i], bounds: {lower: 0, upper: 1}}}
+            constraints: {budget: {dims: [], expression: sum(x) <= 10}}
+            objective: {sense: minimize, expression: sum(cost * x)}
+            """)
             rows = rng.random(items * periods) < 0.5
             cost = pl.DataFrame(
                 {
@@ -851,13 +859,15 @@ class TestEdgeCases:
             """A coefficient summed over rows in another order differs in its last bit, which is no reason to load again."""
             rng = np.random.default_rng(0)
             items, periods = 2_000, 50
-            spec = {
-                'dimensions': {'i': {'dtype': 'int'}, 't': {'dtype': 'int', 'ordered': True}},
-                'parameters': {'cost': {'dims': ['i', 't']}},
-                'variables': {'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 1}}},
-                'constraints': {'budget': {'dims': [], 'expression': 'sum(cost * x) <= 1e6'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = spec_mapping("""
+            dimensions:
+              i: {dtype: int}
+              t: {dtype: int, ordered: true}
+            parameters: {cost: {dims: [i, t]}}
+            variables: {x: {dims: [i], bounds: {lower: 0, upper: 1}}}
+            constraints: {budget: {dims: [], expression: sum(cost * x) <= 1e6}}
+            objective: {sense: maximize, expression: sum(x)}
+            """)
             cost = pl.DataFrame(
                 {
                     'i': np.repeat(np.arange(items), periods),
@@ -1013,16 +1023,19 @@ class TestEdgeCases:
 
         def test_regrouping_the_members_is_a_different_model_to_a_loaded_solver(self):
             """Two builds that differ only in which sets their columns fall into have different structure digests."""
-            raw = {
-                'dimensions': {'site': {'dtype': 'str'}, 'size': {'dtype': 'int', 'ordered': True}},
-                'parameters': {
-                    'worth': {'dims': ['site', 'size']},
-                    'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False},
-                },
-                'variables': {'take': {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 1}, 'where': 'live'}},
-                'sos': {'pick': {'variable': 'take', 'along': 'size', 'type': 1}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(sum(take * worth, over=site), over=size)'},
-            }
+            raw = spec_mapping("""
+            dimensions:
+              site: {dtype: str}
+              size: {dtype: int, ordered: true}
+            parameters:
+              worth: {dims: [site, size]}
+              live: {dims: [site, size], dtype: bool, missing: false}
+            variables: {take: {dims: [site, size], bounds: {lower: 0, upper: 1}, where: live}}
+            sos: {pick: {variable: take, along: size, type: 1}}
+            objective:
+              sense: maximize
+              expression: sum(sum(take * worth, over=site), over=size)
+            """)
             worth = by_site_and_size({('north', 0): 3.0, ('north', 1): 5.0, ('south', 0): 5.0, ('south', 1): 0.0})
             together = {'north': [True, True], 'south': [False, False]}
             apart = {'north': [True, False], 'south': [True, False]}

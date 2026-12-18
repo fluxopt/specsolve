@@ -50,12 +50,14 @@ _PLAIN = {
 }
 
 #: One parameter over two dimensions — what a dict and a sequence cannot cover.
-TWO_DIMS = {
-    'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'cap': {'dims': ['g', 't']}},
-    'variables': {'x': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+TWO_DIMS = spec_mapping("""
+dimensions:
+  g: {dtype: str}
+  t: {dtype: int, ordered: true}
+parameters: {cap: {dims: [g, t]}}
+variables: {x: {dims: [g, t], bounds: {lower: 0, upper: cap}}}
+objective: {sense: maximize, expression: sum(x)}
+""")
 
 #: A model whose variables `p` and `P` differ only by case.
 CASE_PAIR = {**LP.spec, 'variables': {**LP.spec['variables'], 'P': LP.spec['variables']['p']}}

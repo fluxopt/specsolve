@@ -110,10 +110,27 @@ def _blanked(text: str, pattern: re.Pattern[str]) -> str:
     return pattern.sub(lambda m: re.sub(r'[^\n]', ' ', m.group()), text)
 
 
+def _spec_text_at(source: str) -> set[tuple[int, int]]:
+    """Where each spec written as YAML text starts: the names in it are a model's, so they are code, not prose."""
+    return {
+        (node.args[0].lineno, node.args[0].col_offset)
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == 'spec_mapping'
+        and node.args
+        and isinstance(node.args[0], ast.Constant)
+    }
+
+
 def _python_prose(path: Path) -> list[tuple[int, str]]:
-    """``(line, text)`` for every string and comment of *path*: the parts a reader reads as prose."""
+    """``(line, text)`` for every string and comment of *path* but a spec's YAML: the parts a reader reads as prose."""
     found = []
-    for token in tokenize.generate_tokens(io.StringIO(path.read_text()).readline):
+    source = path.read_text()
+    specs = _spec_text_at(source)
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.start in specs:
+            continue
         if token.type in {tokenize.STRING, tokenize.COMMENT, getattr(tokenize, 'FSTRING_MIDDLE', -1)}:
             text = _blanked(token.string, _CODE)
             found += [(token.start[0] + i, line) for i, line in enumerate(text.splitlines())]

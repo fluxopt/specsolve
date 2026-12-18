@@ -18,7 +18,7 @@ from specsolve._api import attach_sources
 from specsolve._sources import tidy_sources
 from specsolve.errors import DataError, LanguageError, NoSolutionError, SpecsolveError
 from tests.differential import ACTIVITY_ONLY, ACTIVITY_RTOL, differential
-from tests.helpers import EXAMPLES_DIR, expanded, schema_of, sources_annotations
+from tests.helpers import EXAMPLES_DIR, expanded, schema_of, sources_annotations, spec_mapping
 from tests.models import (
     COMMITMENT_YAML,
     DIAGNOSTICS_SCALING,
@@ -36,23 +36,24 @@ if TYPE_CHECKING:
 
 FEASIBILITY = Path('tests/specs/objective_feasibility.yaml')
 
-SCALAR_GATE = {
-    'dimensions': {'i': {'dtype': 'int'}},
-    'parameters': {'on': {'dims': [], 'dtype': 'bool'}},
-    'variables': {
-        'x': {'dims': ['i'], 'bounds': {'lower': 1, 'upper': 5}, 'where': 'on'},
-        'y': {'dims': ['i'], 'bounds': {'lower': 2, 'upper': 5}},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(y)'},
-}
+SCALAR_GATE = spec_mapping("""
+dimensions: {i: {dtype: int}}
+parameters: {'on': {dims: [], dtype: bool}}
+variables:
+  x: {dims: [i], bounds: {lower: 1, upper: 5}, where: 'on'}
+  y: {dims: [i], bounds: {lower: 2, upper: 5}}
+objective: {sense: minimize, expression: sum(x) + sum(y)}
+""")
 
-TERMS_ON_THE_RIGHT = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['g']}},
-    'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'limit': {'dims': ['g'], 'expression': 'cap >= p'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
-}
+TERMS_ON_THE_RIGHT = spec_mapping("""
+dimensions: {g: {dtype: str}}
+parameters: {cap: {dims: [g]}}
+variables: {p: {dims: [g], bounds: {lower: 0, upper: 100}}}
+constraints: {limit: {dims: [g], expression: cap >= p}}
+objective:
+  sense: maximize
+  expression: sum(p, over=g)
+""")
 
 EXPRESSION_YAML = """
 dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}}
@@ -814,36 +815,43 @@ class TestWhatTheLaneEvaluatesAndRefuses:
 
 #: A shift over a variable-free expression: the vacated positions have no
 #: value, and inventing one silently pins a bound to zero.
-_BARE_SHIFT = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'eff': {'dims': ['t']}},
-    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 5}}},
-    'constraints': {'c': {'dims': ['t'], 'expression': 'x <= shift(eff, along=t, offset=1)'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+_BARE_SHIFT = spec_mapping("""
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {eff: {dims: [t]}}
+variables: {x: {dims: [t], bounds: {lower: 0, upper: 5}}}
+constraints:
+  c:
+    dims: [t]
+    expression: x <= shift(eff, along=t, offset=1)
+objective: {sense: maximize, expression: sum(x)}
+""")
 
 
 #: The one construct this lane accepts and cannot build: a bare parameter term
 #: in the objective, which linopy does not hold. `osemosys_utopia` owes one
 #: as the fixed cost of capacity that already stood in 1990.
-OBJECTIVE_CONSTANT = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'standing': {'dims': []}},
-    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 1}}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x) + standing'},
-}
+OBJECTIVE_CONSTANT = spec_mapping("""
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {standing: {dims: []}}
+variables: {x: {dims: [t], bounds: {lower: 0, upper: 1}}}
+objective: {sense: minimize, expression: sum(x) + standing}
+""")
 
 
 #: The terms on the right of the comparison. The language puts them on neither
 #: side — `ConstraintDeclaration` says which side a tool gathers them onto
 #: is its own arrangement — and linopy takes them only on the left.
-TERM_ON_THE_RIGHT = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['g']}, 'cost': {'dims': ['g']}},
-    'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'limit': {'dims': ['g'], 'expression': 'cap >= p'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(cost * p, over=g)'},
-}
+TERM_ON_THE_RIGHT = spec_mapping("""
+dimensions: {g: {dtype: str}}
+parameters:
+  cap: {dims: [g]}
+  cost: {dims: [g]}
+variables: {p: {dims: [g], bounds: {lower: 0, upper: 100}}}
+constraints: {limit: {dims: [g], expression: cap >= p}}
+objective:
+  sense: maximize
+  expression: sum(cost * p, over=g)
+""")
 
 TERM_ON_THE_RIGHT_DATA = {'g': ['a', 'b'], 'cap': {'a': 10.0, 'b': 20.0}, 'cost': {'a': 1.0, 'b': 1.0}}
 
@@ -872,12 +880,12 @@ class TestWhatTheLaneTakesAndRefuses:
         """`sps.build` and this take the same first argument, so neither decides the lane (#845)."""
         import yaml as pyyaml
 
-        raw = {
-            'dimensions': {'g': {'dtype': 'str'}},
-            'parameters': {'cap': {'dims': ['g']}},
-            'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-        }
+        raw = spec_mapping("""
+        dimensions: {g: {dtype: str}}
+        parameters: {cap: {dims: [g]}}
+        variables: {x: {dims: [g], bounds: {lower: 0, upper: cap}}}
+        objective: {sense: maximize, expression: sum(x)}
+        """)
         path = tmp_path / 'm.yaml'
         path.write_text(pyyaml.safe_dump(raw))
 
@@ -922,12 +930,14 @@ class TestWhatTheLaneTakesAndRefuses:
         import specsolve as sps
         from specsolve.errors import DataError
 
-        spec = {
-            'dimensions': {'g': {}},
-            'parameters': {'cap': {'dims': ['g']}, 'cost': {'dims': ['g']}},
-            'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-        }
+        spec = spec_mapping("""
+        dimensions: {g: {}}
+        parameters:
+          cap: {dims: [g]}
+          cost: {dims: [g]}
+        variables: {x: {dims: [g], bounds: {lower: 0, upper: cap}}}
+        objective: {sense: maximize, expression: sum(x * cost)}
+        """)
         sources = {
             'cap': pd.Series({'wind': 40.0, 'gas': 100.0}).rename_axis('g'),
             'cost': pd.Series({'wind': 3.0, 'gas': 1.0}).rename_axis('g'),

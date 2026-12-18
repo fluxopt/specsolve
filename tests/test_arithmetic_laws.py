@@ -249,13 +249,15 @@ class TestContract:
             """`x <= inf` holds for every `x`, and each lane is solved alone because only the linopy lane drops the row."""
             from tests.oracle import pd, specsolve_linopy
 
-            spec = {
-                'dimensions': {'f': {'dtype': 'str'}},
-                'parameters': {'d': {'dims': ['f']}, 'h': {'dims': ['f']}},
-                'variables': {'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 100}}},
-                'constraints': {'c': {'dims': ['f'], 'expression': 'x <= h'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = spec_mapping("""
+            dimensions: {f: {dtype: str}}
+            parameters:
+              d: {dims: [f]}
+              h: {dims: [f]}
+            variables: {x: {dims: [f], bounds: {lower: 0, upper: 100}}}
+            constraints: {c: {dims: [f], expression: x <= h}}
+            objective: {sense: maximize, expression: sum(x)}
+            """)
             over_f = pd.Index(['a', 'b'], name='f')
             data = {
                 'f': ['a', 'b'],

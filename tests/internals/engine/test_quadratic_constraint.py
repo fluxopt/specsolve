@@ -9,7 +9,7 @@ import pytest
 
 import specsolve as sps
 from specsolve._names import InternalColumn
-from tests.helpers import recomputed_row_values
+from tests.helpers import recomputed_row_values, spec_mapping
 from tests.models import QUADRATIC_ROW
 
 gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
@@ -65,13 +65,15 @@ class TestEdgeCases:
 
         def test_a_quadratic_row_keeps_its_own_pair_beside_a_row_with_no_term(self):
             """A row the data leaves with no term is built, and every quadratic coefficient stays on its own row."""
-            sparse = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'parameters': {'k': {'dims': ['g'], 'missing': 0}},
-                'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}}},
-                'constraints': {'quad': {'dims': ['g'], 'expression': 'k * p * p <= 10'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
-            }
+            sparse = spec_mapping("""
+            dimensions: {g: {dtype: str}}
+            parameters: {k: {dims: [g], missing: 0}}
+            variables: {p: {dims: [g], bounds: {lower: 0, upper: 10}}}
+            constraints: {quad: {dims: [g], expression: k * p * p <= 10}}
+            objective:
+              sense: maximize
+              expression: sum(p, over=g)
+            """)
             sources = {'g': ['a', 'b', 'c'], 'k': pl.DataFrame({'g': ['b', 'c'], 'value': [1.0, 4.0]})}
             with sps.build(sparse, sources) as model:
                 assert model._built.tables.qmatrix.rows() == [(1, 1, 1, 1.0), (2, 2, 2, 4.0)], (

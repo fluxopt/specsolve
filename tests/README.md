@@ -124,6 +124,13 @@ def test_two_names_in_one_namespace_differing_only_by_case_are_refused(patch: di
   solves once for a whole module, or skips. Data alone is a function or a
   constant, called where the test reads it, so a reader follows an import
   rather than a name. `test_suite_layout.py` checks both.
+- **A spec is YAML text, written out once.** Wherever a test writes a spec
+  out, it is `spec_mapping("""…""")` or a file under `tests/specs/`, so it
+  reads the way a model file does; a dictionary is only for a spec a test
+  builds from its own values. A spec two modules read stands in
+  `tests/models.py`, and a variant of it is `helpers.override`.
+  `test_suite_layout.py` refuses a spec written as a dictionary, and one
+  written twice.
 - **A test of the inside stands under `tests/internals/`.** A test that
   patches a function or reads a private name of specsolve goes in the folder
   of the component it reaches into: `engine`, `sinks`, `answer`, `sweep` or

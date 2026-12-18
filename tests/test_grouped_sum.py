@@ -96,13 +96,18 @@ def monthly():
 
 #: `tap` has no labels, so the angle each bus reads is a sum over nothing that
 #: still keeps the bus it is read at.
-SUM_OVER_NOTHING = {
-    'dimensions': {'bus': {'dtype': 'str'}, 'tap': {'dtype': 'str'}},
-    'parameters': {'angle': {'dims': ['bus', 'tap']}},
-    'variables': {'g': {'dims': ['bus'], 'bounds': {'lower': 0}}},
-    'constraints': {'floor': {'dims': ['bus'], 'expression': 'g >= sum(angle, over=tap) + 1'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(g)'},
-}
+SUM_OVER_NOTHING = spec_mapping("""
+dimensions:
+  bus: {dtype: str}
+  tap: {dtype: str}
+parameters: {angle: {dims: [bus, tap]}}
+variables: {g: {dims: [bus], bounds: {lower: 0}}}
+constraints:
+  floor:
+    dims: [bus]
+    expression: g >= sum(angle, over=tap) + 1
+objective: {sense: minimize, expression: sum(g)}
+""")
 
 
 #: A load counts toward its bus only where it is active, and stands at zero where not.

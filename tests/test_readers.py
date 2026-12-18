@@ -12,7 +12,7 @@ import pytest
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import LanguageError, NoSolutionError, SpecsolveError
-from tests.helpers import expanded, override, sweep_shapes
+from tests.helpers import expanded, override, spec_mapping, sweep_shapes
 from tests.models import (
     BASIS_ONLY,
     DISPATCH_SPEC,
@@ -54,16 +54,21 @@ INFEASIBLE_AS_THE_SOLVER_SAYS_IT = {'highs': 'Infeasible', 'gurobi': 'INFEASIBLE
 BASIS_COLUMNS = {'x': 'basic', 'y': 'basic', 'z': 'fixed', 'w': 'basic', 'u': 'at_upper'}
 BASIS_ROWS = {'cap': 'at_upper', 'floor': 'at_lower', 'fixed': 'fixed', 'x': 'basic'}
 
-RAMP_BLOCK = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'lim': {'dims': ['t']}},
-    'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {
-        'ramp_up': {'dims': ['t'], 'expression': "p - shift(p, along=t, offset=1, edge='wrap') <= lim"},
-        'ramp_down': {'dims': ['t'], 'expression': "shift(p, along=t, offset=1, edge='wrap') - p <= lim"},
-    },
-    'objective': {'sense': 'maximize', 'expression': 'sum(p, over=t)'},
-}
+RAMP_BLOCK = spec_mapping("""
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {lim: {dims: [t]}}
+variables: {p: {dims: [t], bounds: {lower: 0, upper: 100}}}
+constraints:
+  ramp_up:
+    dims: [t]
+    expression: p - shift(p, along=t, offset=1, edge='wrap') <= lim
+  ramp_down:
+    dims: [t]
+    expression: shift(p, along=t, offset=1, edge='wrap') - p <= lim
+objective:
+  sense: maximize
+  expression: sum(p, over=t)
+""")
 
 INTEGER_RC = reduced_cost_spec('minimize', 'sum(p, over=g) >= total', domain='integer')
 
@@ -132,13 +137,20 @@ ROW_DATA = {
 _HOUR = datetime.datetime(2026, 1, 1, 1)
 
 #: A coefficient and a constant that ``%g``'s six significant digits cannot tell apart from their neighbours.
-PRECISE: dict[str, Any] = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['g']}, 'load': {'dims': ['t']}},
-    'variables': {'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0}}},
-    'constraints': {'balance': {'dims': ['t'], 'expression': 'sum(p * cost, over=g) >= load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
+PRECISE: dict[str, Any] = spec_mapping("""
+dimensions:
+  t: {dtype: int, ordered: true}
+  g: {dtype: str}
+parameters:
+  cost: {dims: [g]}
+  load: {dims: [t]}
+variables: {p: {dims: [t, g], bounds: {lower: 0}}}
+constraints:
+  balance:
+    dims: [t]
+    expression: sum(p * cost, over=g) >= load
+objective: {sense: minimize, expression: sum(p)}
+""")
 
 PRECISE_DATA = {
     't': [0],
@@ -156,25 +168,25 @@ def _terms(row: ConstraintRow) -> list[tuple[str, str, float]]:
 
 
 #: ``2 * sum(u) == 3`` has a real solution and no integer one.
-ODD = {
-    'dimensions': {'tech': {'dtype': 'str'}},
-    'variables': {'u': {'dims': ['tech'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {
-        'odd': {'dims': [], 'expression': 'sum(2 * u, over=tech) == 3'},
-        'spare': {'dims': ['tech'], 'expression': 'u <= 9'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(u)'},
-}
+ODD = spec_mapping("""
+dimensions: {tech: {dtype: str}}
+variables: {u: {dims: [tech], domain: integer, bounds: {lower: 0, upper: 10}}}
+constraints:
+  odd:
+    dims: []
+    expression: sum(2 * u, over=tech) == 3
+  spare: {dims: [tech], expression: u <= 9}
+objective: {sense: minimize, expression: sum(u)}
+""")
 
 #: ``p``, at 5 or more, kept under ``q``, at 1 or less: a row and a bound on each side.
-BOTH_SIDES = {
-    'variables': {
-        'p': {'dims': [], 'bounds': {'lower': 5, 'upper': 10}},
-        'q': {'dims': [], 'bounds': {'lower': 0, 'upper': 1}},
-    },
-    'constraints': {'under': {'dims': [], 'expression': 'p - q <= 0'}},
-    'objective': {'sense': 'minimize', 'expression': 'p + q'},
-}
+BOTH_SIDES = spec_mapping("""
+variables:
+  p: {dims: [], bounds: {lower: 5, upper: 10}}
+  q: {dims: [], bounds: {lower: 0, upper: 1}}
+constraints: {under: {dims: [], expression: p - q <= 0}}
+objective: {sense: minimize, expression: p + q}
+""")
 
 
 class TestContract:
@@ -822,18 +834,22 @@ class TestEdgeCases:
         def test_a_row_too_wide_to_spell_out_summarises_instead_of_truncating(self) -> None:
             """Twelve terms of three hundred are arbitrary, so a wide row prints each entry's count and span, or its one magnitude."""
             generators = [f'g{i}' for i in range(300)]
-            spec = {
-                'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
-                'parameters': {'cost': {'dims': ['g']}, 'load': {'dims': ['t']}},
-                'variables': {
-                    'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 100}},
-                    'slack': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 9}},
-                },
-                'constraints': {
-                    'balance': {'dims': ['t'], 'expression': 'sum(p * cost, over=g) + slack * 1000 >= load'}
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-            }
+            spec = spec_mapping("""
+            dimensions:
+              t: {dtype: int, ordered: true}
+              g: {dtype: str}
+            parameters:
+              cost: {dims: [g]}
+              load: {dims: [t]}
+            variables:
+              p: {dims: [t, g], bounds: {lower: 0, upper: 100}}
+              slack: {dims: [t], bounds: {lower: 0, upper: 9}}
+            constraints:
+              balance:
+                dims: [t]
+                expression: sum(p * cost, over=g) + slack * 1000 >= load
+            objective: {sense: minimize, expression: sum(p)}
+            """)
             data = {
                 't': [0],
                 'g': generators,
@@ -868,15 +884,17 @@ class TestEdgeCases:
             with sps.build(PRECISE, zeroed) as model:
                 assert _terms(model.row('balance', t=0)) == [('p', 'g=b, t=0', 2.0)], 'a zero coefficient is not a term'
 
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'variables': {
-                    'p': {'dims': ['g'], 'bounds': {'lower': 0}},
-                    'z': {'dims': [], 'bounds': {'lower': 0}},
-                },
-                'constraints': {'total': {'dims': [], 'expression': 'sum(p, over=g) + z <= 10'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(p) + z'},
-            }
+            spec = spec_mapping("""
+            dimensions: {g: {dtype: str}}
+            variables:
+              p: {dims: [g], bounds: {lower: 0}}
+              z: {dims: [], bounds: {lower: 0}}
+            constraints:
+              total:
+                dims: []
+                expression: sum(p, over=g) + z <= 10
+            objective: {sense: minimize, expression: sum(p) + z}
+            """)
             with sps.build(spec, {'g': ['wind', 'gas']}) as model:
                 assert str(model.row('total')) == 'total: +1 p[g=wind] +1 p[g=gas] +1 z <= 10'
 

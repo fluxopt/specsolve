@@ -24,7 +24,7 @@ from specsolve._sinks.tables import ranges
 from specsolve._sinks.writers import NUMBERED, _term, number
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 from tests.differential import differential
-from tests.helpers import override
+from tests.helpers import override, spec_mapping
 from tests.models import (
     COMMITMENT_YAML,
     DISPATCH_YAML,
@@ -256,13 +256,14 @@ class TestContract:
                 ),
                 pytest.param(
                     SINK_REFUSAL_INTEGRAL
-                    | {
-                        'variables': {
-                            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-                            'n': {'dims': ['g'], 'domain': 'integer', 'where': 'cost > 100', 'bounds': {'lower': 0}},
-                        },
-                        'objective': {'sense': 'minimize', 'expression': 'sum(p * cost, over=g) + sum(p * p, over=g)'},
-                    },
+                    | spec_mapping("""
+                    variables:
+                      p: {dims: [g], bounds: {lower: 0, upper: 10}}
+                      n: {dims: [g], domain: integer, where: cost > 100, bounds: {lower: 0}}
+                    objective:
+                      sense: minimize
+                      expression: sum(p * cost, over=g) + sum(p * p, over=g)
+                    """),
                     [1.0, 3.0],
                     id='an-integer-variable-no-column-is-built-for-beside-a-square',
                 ),

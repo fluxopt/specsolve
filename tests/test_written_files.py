@@ -12,7 +12,7 @@ import pytest
 import specsolve as sps
 from specsolve._sinks import WRITERS
 from specsolve.errors import SpecsolveError
-from tests.helpers import PORT_REFERENCES, expanded, override, port_sources, port_spec, solve_written_file
+from tests.helpers import PORT_REFERENCES, expanded, override, port_sources, port_spec, solve_written_file, spec_mapping
 from tests.models import (
     DISPATCH_SPEC,
     MPS_TEXT_COMMITMENT,
@@ -36,20 +36,27 @@ SUFFIXES = ['.lp', '.mps']
 
 #: A variable absent where ``cap`` is 0, a scalar beside it, and a constraint
 #: whose middle row a ``where`` leaves out, so the rows after it renumber.
-MASKED_SPEC: dict[str, Any] = {
-    'dimensions': {'i': {'dtype': 'int'}, 'j': {'dtype': 'int'}},
-    'parameters': {'a': {'dims': ['i', 'j'], 'missing': 'absent'}, 'cap': {'dims': ['j']}},
-    'variables': {
-        'x': {'dims': ['j'], 'where': 'cap > 0', 'bounds': {'lower': 0, 'upper': 10}},
-        'total': {'dims': [], 'bounds': {'lower': 0}},
-    },
-    'constraints': {
-        'c': {'dims': ['i'], 'where': 'i != 1', 'expression': 'sum(a * x, over=j) >= 4'},
-        'counted': {'dims': [], 'expression': 'total == sum(x, over=j)'},
-        'capped': {'dims': ['j'], 'expression': 'x <= cap'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'total'},
-}
+MASKED_SPEC: dict[str, Any] = spec_mapping("""
+dimensions:
+  i: {dtype: int}
+  j: {dtype: int}
+parameters:
+  a: {dims: [i, j], missing: absent}
+  cap: {dims: [j]}
+variables:
+  x: {dims: [j], where: cap > 0, bounds: {lower: 0, upper: 10}}
+  total: {dims: [], bounds: {lower: 0}}
+constraints:
+  c:
+    dims: [i]
+    where: i != 1
+    expression: sum(a * x, over=j) >= 4
+  counted:
+    dims: []
+    expression: total == sum(x, over=j)
+  capped: {dims: [j], expression: x <= cap}
+objective: {sense: minimize, expression: total}
+""")
 
 MASKED_DATA = {
     'i': [0, 1, 2],
@@ -114,13 +121,22 @@ def _gurobi_objective(path: Path) -> float:
 #: One row over three columns whose every number a naive formatter rounds:
 #: repeating binary fractions, a sum that is not its own literal, a negative
 #: coefficient, and magnitudes far from one that HiGHS still keeps as written.
-ROUND_TRIP_SPEC = {
-    'dimensions': {'g': {}},
-    'parameters': {'eff': {'dims': ['g']}, 'cap': {'dims': ['g']}, 'cost': {'dims': ['g']}, 'need': {'dims': []}},
-    'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'meet': {'dims': [], 'expression': 'sum(p * eff, over=g) >= need'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost, over=g)'},
-}
+ROUND_TRIP_SPEC = spec_mapping("""
+dimensions: {g: {}}
+parameters:
+  eff: {dims: [g]}
+  cap: {dims: [g]}
+  cost: {dims: [g]}
+  need: {dims: []}
+variables: {p: {dims: [g], bounds: {lower: 0, upper: cap}}}
+constraints:
+  meet:
+    dims: []
+    expression: sum(p * eff, over=g) >= need
+objective:
+  sense: minimize
+  expression: sum(p * cost, over=g)
+""")
 
 
 ROUND_TRIP_NUMBERS = {
@@ -381,11 +397,13 @@ class TestContract:
         def test_a_label_the_format_cannot_hold_is_written_with_an_underscore_in_either_format(
             self, label: str, written: str, suffix: str, tmp_path: Path
         ) -> None:
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 1, 'upper': 5}}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(p, over=g)'},
-            }
+            spec = spec_mapping("""
+            dimensions: {g: {dtype: str}}
+            variables: {p: {dims: [g], bounds: {lower: 1, upper: 5}}}
+            objective:
+              sense: minimize
+              expression: sum(p, over=g)
+            """)
             path = sps.write(spec, {'g': [label, 'other']}, tmp_path / f'model{suffix}', names=True)
             h = _highs(path)
             assert h.getLp().col_names_ == [written, 'p(other)'], f'{label!r} did not come back as {written!r}'
@@ -549,19 +567,21 @@ class TestEdgeCases:
 
         def test_quadratic_rows_keep_their_order_and_their_parts_in_place(self, tmp_path: Path) -> None:
             """The quadratic rows are one sorted stream, so its key decides every line's place: a term, a pair, a row."""
-            schema = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'parameters': {'floor': {'dims': []}},
-                'variables': {
-                    'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-                    'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-                },
-                'constraints': {
-                    'coupled': {'dims': ['g'], 'expression': 'p * q + q + p >= floor'},
-                    'squares': {'dims': [], 'expression': 'sum(p * p, over=g) <= 40'},
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(p + q, over=g)'},
-            }
+            schema = spec_mapping("""
+            dimensions: {g: {dtype: str}}
+            parameters: {floor: {dims: []}}
+            variables:
+              p: {dims: [g], bounds: {lower: 0, upper: 10}}
+              q: {dims: [g], bounds: {lower: 0, upper: 10}}
+            constraints:
+              coupled: {dims: [g], expression: p * q + q + p >= floor}
+              squares:
+                dims: []
+                expression: sum(p * p, over=g) <= 40
+            objective:
+              sense: minimize
+              expression: sum(p + q, over=g)
+            """)
             lp = sps.write(schema, {'g': ['a', 'b'], 'floor': pl.DataFrame({'value': [4.0]})}, tmp_path / 'model.lp')
             constraints = lp.read_text().split('s.t.\n\n')[1].split('\n\nbounds')[0]
             assert constraints.splitlines() == [
@@ -622,11 +642,11 @@ class TestEdgeCases:
 
             The parentheses an entry with no dimensions carries are what keep them names.
             """
-            spec = {
-                'variables': {'end': {'dims': [], 'bounds': {'lower': 0}}},
-                'constraints': {'st': {'dims': [], 'expression': 'end >= 3'}},
-                'objective': {'sense': 'minimize', 'expression': 'end'},
-            }
+            spec = spec_mapping("""
+            variables: {end: {dims: [], bounds: {lower: 0}}}
+            constraints: {st: {dims: [], expression: end >= 3}}
+            objective: {sense: minimize, expression: end}
+            """)
             path = sps.write(spec, {}, tmp_path / f'model{suffix}', names=True)
             assert solve_written_file(path) == pytest.approx(3.0), 'the reader took a keyword for the end of a section'
             assert _rows_by_name(path) == {'st()': {'end()': 1.0}}, (
@@ -634,11 +654,13 @@ class TestEdgeCases:
             )
 
         def test_a_datetime_label_is_written_in_its_iso_spelling(self, tmp_path: Path) -> None:
-            spec = {
-                'dimensions': {'hour': {'dtype': 'datetime'}},
-                'variables': {'p': {'dims': ['hour'], 'bounds': {'lower': 1, 'upper': 5}}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(p, over=hour)'},
-            }
+            spec = spec_mapping("""
+            dimensions: {hour: {dtype: datetime}}
+            variables: {p: {dims: [hour], bounds: {lower: 1, upper: 5}}}
+            objective:
+              sense: minimize
+              expression: sum(p, over=hour)
+            """)
             path = sps.write(spec, {'hour': [datetime.datetime(2030, 1, 1, 6)]}, tmp_path / 'model.lp', names=True)
             assert _highs(path).getLp().col_names_ == ['p(2030_01_01_06_00_00.000000)'], (
                 'the dashes, colons and space a reader refuses become underscores'

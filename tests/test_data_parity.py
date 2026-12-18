@@ -160,14 +160,23 @@ def _verdict_linopy(path: Path, data: dict[str, Any]) -> type[Exception] | str:
 
 
 #: A relation whose target is a temporal dimension.
-TEMPORAL_RELATION_SPEC = {
-    'dimensions': {'g': {}, 'd': {'dtype': 'datetime', 'ordered': True}},
-    'relations': {'day_of': {'key': 'g', 'values': 'd'}},
-    'parameters': {'p_max': {'dims': ['g']}, 'cap': {'dims': ['d']}},
-    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'k': {'dims': ['d'], 'expression': 'sum(x, over=g, by=day_of[d]) <= cap'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x, over=g)'},
-}
+TEMPORAL_RELATION_SPEC = spec_mapping("""
+dimensions:
+  g: {}
+  d: {dtype: datetime, ordered: true}
+relations: {day_of: {key: g, values: d}}
+parameters:
+  p_max: {dims: [g]}
+  cap: {dims: [d]}
+variables: {x: {dims: [g], bounds: {lower: 0, upper: p_max}}}
+constraints:
+  k:
+    dims: [d]
+    expression: sum(x, over=g, by=day_of[d]) <= cap
+objective:
+  sense: maximize
+  expression: sum(x, over=g)
+""")
 
 
 def _spelled(spelling: str, columns: dict[str, list[Any]], path: Path) -> Any:
@@ -452,16 +461,18 @@ class TestContract:
             """With no `missing:` the one coordinate needs its row; under `missing: 0` `z`, which needs it, is not built."""
             from tests.differential import both_lanes_refuse, differential
 
-            spec = {
-                'dimensions': {'f': {'dtype': 'str'}},
-                'parameters': {'omega': {'dims': [], 'missing': 0}},
-                'variables': {
-                    'x': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 10}},
-                    'z': {'dims': [], 'where': 'omega', 'bounds': {'lower': 0, 'upper': 5}},
-                },
-                'constraints': {'c': {'dims': [], 'expression': 'sum(x, over=f) <= 4'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = spec_mapping("""
+            dimensions: {f: {dtype: str}}
+            parameters: {omega: {dims: [], missing: 0}}
+            variables:
+              x: {dims: [f], bounds: {lower: 0, upper: 10}}
+              z: {dims: [], where: omega, bounds: {lower: 0, upper: 5}}
+            constraints:
+              c:
+                dims: []
+                expression: sum(x, over=f) <= 4
+            objective: {sense: maximize, expression: sum(x)}
+            """)
             sources = {'f': ['a', 'b'], 'omega': pl.DataFrame({'value': []}, schema={'value': pl.Float64})}
             refused = override(spec, **{'parameters.omega': {'dims': []}})
             both_lanes_refuse(refused, sources, match="parameter 'omega' is declared with no dimensions")
@@ -500,12 +511,14 @@ class TestContract:
                     id='a-multi-indexed-series-restates-and-can-contradict-the-dimensions',
                 ),
                 pytest.param(
-                    {
-                        'dimensions': {'g': {'dtype': 'str'}, 'b': {'dtype': 'str'}},
-                        'parameters': {'p_max': {'dims': ['g', 'b']}},
-                        'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
-                        'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-                    },
+                    spec_mapping("""
+                    dimensions:
+                      g: {dtype: str}
+                      b: {dtype: str}
+                    parameters: {p_max: {dims: [g, b]}}
+                    variables: {x: {dims: [g], bounds: {lower: 0, upper: 1}}}
+                    objective: {sense: maximize, expression: sum(x)}
+                    """),
                     lambda pd: {'p_max': pd.Series([5.0, 5.0], index=pd.Index(['w', 's']))},
                     'runs along one dimension',
                     "['b', 'g', 'value']",
@@ -569,12 +582,12 @@ class TestContract:
             """Labels in nanoseconds, pandas' default, crashed the bound attach: the labels it met were microseconds."""
             from tests.differential import differential
 
-            spec = {
-                'dimensions': {'t': {'dtype': 'datetime', 'ordered': True}},
-                'parameters': {'cap': {'dims': ['t']}},
-                'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = spec_mapping("""
+            dimensions: {t: {dtype: datetime, ordered: true}}
+            parameters: {cap: {dims: [t]}}
+            variables: {x: {dims: [t], bounds: {lower: 0, upper: cap}}}
+            objective: {sense: maximize, expression: sum(x)}
+            """)
             sources = {
                 't': pl.DataFrame({'t': _instants(labels, zone)}),
                 'cap': pl.DataFrame({'t': _instants(column, zone), 'value': [3.0, 4.0]}),

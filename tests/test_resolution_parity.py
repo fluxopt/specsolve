@@ -409,17 +409,21 @@ class TestEdgeCases:
 
         def test_a_constraint_ranging_over_a_dimension_with_no_members_is_not_built_on_either_lane(self):
             """PyPSA's voltage law on a network with no cycles: the rows range over the empty dimension, so none is built."""
-            spec = {
-                'dimensions': {
-                    't': {'dtype': 'int', 'ordered': True},
-                    'cycle': {'dtype': 'str'},
-                    'line': {'dtype': 'str'},
-                },
-                'parameters': {'w': {'dims': ['cycle', 'line'], 'missing': 0}, 'cost': {'dims': ['line']}},
-                'variables': {'s': {'dims': ['t', 'line'], 'bounds': {'lower': 0, 'upper': 10}}},
-                'constraints': {'kvl': {'dims': ['t', 'cycle'], 'expression': 'sum(w * s, over=line) == 0'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(cost * s)'},
-            }
+            spec = spec_mapping("""
+            dimensions:
+              t: {dtype: int, ordered: true}
+              cycle: {dtype: str}
+              line: {dtype: str}
+            parameters:
+              w: {dims: [cycle, line], missing: 0}
+              cost: {dims: [line]}
+            variables: {s: {dims: [t, line], bounds: {lower: 0, upper: 10}}}
+            constraints:
+              kvl:
+                dims: [t, cycle]
+                expression: sum(w * s, over=line) == 0
+            objective: {sense: minimize, expression: sum(cost * s)}
+            """)
             data = {
                 't': pd.Index([0, 1], name='t', dtype='int64'),
                 'cycle': pd.Index([], name='cycle', dtype='object'),

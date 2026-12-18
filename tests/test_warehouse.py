@@ -11,42 +11,46 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from tests.helpers import spec_mapping
 
 PAGE = Path(__file__).resolve().parent.parent / 'docs' / 'howto' / 'warehouse.md'
 
 #: One relation of each kind: keyed by one dimension (``sited``), by a pair (``zone_of``), bare (``connection``),
 #: and two roles over one dimension (``ends``). ``reach`` sums through the bare one, so a generator connected to
 #: two buses counts at both.
-SPEC = {
-    'dimensions': {
-        't': {'dtype': 'int', 'ordered': True},
-        'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}, 'line': {'dtype': 'str'}, 'zone': {'dtype': 'str'},
-    },
-    'relations': {
-        'sited': {'key': 'generator', 'values': 'bus'},
-        'zone_of': {'key': ['generator', 't'], 'values': 'zone'},
-        'connection': {'key': ['generator', 'bus'], 'missing': 'absent'},
-        'ends': {'key': 'line', 'values': {'bus0': 'bus', 'bus1': 'bus'}},
-    },
-    'parameters': {
-        'p_max': {'dims': ['generator']}, 'cost': {'dims': ['generator']},
-        'load': {'dims': ['t', 'bus']}, 'zone_cap': {'dims': ['zone']},
-    },
-    'variables': {
-        'p': {'dims': ['t', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
-        'f': {'dims': ['t', 'line'], 'bounds': {'lower': -50, 'upper': 50}},
-    },
-    'constraints': {
-        'balance': {
-            'dims': ['t', 'bus'],
-            'expression': 'sum(p, over=generator, by=sited[bus])'
-            ' + sum(f, over=line, by=ends[bus1]) - sum(f, over=line, by=ends[bus0]) == load',
-        },
-        'zonal': {'dims': ['t', 'zone'], 'expression': 'sum(p, over=generator, by=zone_of[zone]) <= zone_cap'},
-    },
-    'expressions': {'reach': {'dims': ['t', 'bus'], 'expression': 'sum(p, over=generator, by=connection[bus])'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-}  # fmt: skip
+SPEC = spec_mapping("""
+dimensions:
+  t: {dtype: int, ordered: true}
+  generator: {dtype: str}
+  bus: {dtype: str}
+  line: {dtype: str}
+  zone: {dtype: str}
+relations:
+  sited: {key: generator, values: bus}
+  zone_of: {key: [generator, t], values: zone}
+  connection: {key: [generator, bus], missing: absent}
+  ends: {key: line, values: {bus0: bus, bus1: bus}}
+parameters:
+  p_max: {dims: [generator]}
+  cost: {dims: [generator]}
+  load: {dims: [t, bus]}
+  zone_cap: {dims: [zone]}
+variables:
+  p: {dims: [t, generator], bounds: {lower: 0, upper: p_max}}
+  f: {dims: [t, line], bounds: {lower: -50, upper: 50}}
+constraints:
+  balance:
+    dims: [t, bus]
+    expression: sum(p, over=generator, by=sited[bus]) + sum(f, over=line, by=ends[bus1]) - sum(f, over=line, by=ends[bus0]) == load
+  zonal:
+    dims: [t, zone]
+    expression: sum(p, over=generator, by=zone_of[zone]) <= zone_cap
+expressions:
+  reach:
+    dims: [t, bus]
+    expression: sum(p, over=generator, by=connection[bus])
+objective: {sense: minimize, expression: sum(p * cost)}
+""")  # fmt: skip
 
 GENERATORS = ['wind', 'gas', 'coal']
 BUSES = ['north', 'south']

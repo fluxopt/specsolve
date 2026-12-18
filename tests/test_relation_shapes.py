@@ -140,22 +140,26 @@ ENDS = pl.DataFrame({'line': ['l1', 'l2', 'l3'], 'bus0': ['a', 'b', 'c'], 'bus1'
 
 
 def _ends_spec() -> dict[str, Any]:
-    return {
-        'dimensions': {'line': {'dtype': 'str'}, 'bus': {'dtype': 'str'}},
-        'relations': {'ends': {'key': 'line', 'values': {'bus0': 'bus', 'bus1': 'bus'}}},
-        'parameters': {'load': {'dims': ['bus']}, 'cost': {'dims': ['bus']}},
-        'variables': {
-            'f': {'dims': ['line'], 'where': 'ends[bus0] != ends[bus1]', 'bounds': {'lower': 0, 'upper': 10}},
-            'gen': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 10}},
-        },
-        'constraints': {
-            'balance': {
-                'dims': ['bus'],
-                'expression': ('gen + sum(f, over=line, by=ends[bus1]) - sum(f, over=line, by=ends[bus0]) == load'),
-            }
-        },
-        'objective': {'sense': 'minimize', 'expression': 'sum(gen * cost)'},
-    }
+    return spec_mapping("""
+    dimensions:
+      line: {dtype: str}
+      bus: {dtype: str}
+    relations: {ends: {key: line, values: {bus0: bus, bus1: bus}}}
+    parameters:
+      load: {dims: [bus]}
+      cost: {dims: [bus]}
+    variables:
+      f:
+        dims: [line]
+        where: ends[bus0] != ends[bus1]
+        bounds: {lower: 0, upper: 10}
+      gen: {dims: [bus], bounds: {lower: 0, upper: 10}}
+    constraints:
+      balance:
+        dims: [bus]
+        expression: gen + sum(f, over=line, by=ends[bus1]) - sum(f, over=line, by=ends[bus0]) == load
+    objective: {sense: minimize, expression: sum(gen * cost)}
+    """)
 
 
 def _ends_sources() -> dict[str, Any]:

@@ -49,14 +49,14 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 #: An integer variable, which leaves the duals undefined, and an expression that reads one, which cannot be evaluated.
-INTEGER = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'load': {'dims': ['t']}},
-    'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}, 'domain': 'integer'}},
-    'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-    'expressions': {'twice': '2 * p', 'price': 'dual(meet)'},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
+INTEGER = spec_mapping("""
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {load: {dims: [t]}}
+variables: {p: {dims: [t], bounds: {lower: 0}, domain: integer}}
+constraints: {meet: {dims: [t], expression: p >= load}}
+expressions: {twice: 2 * p, price: dual(meet)}
+objective: {sense: minimize, expression: sum(p)}
+""")
 
 
 def archive_question(archive: sps.types.Result | sps.types.Sweep) -> tuple[Spec, Mapping[str, object]]:
@@ -1070,12 +1070,14 @@ class TestEdgeCases:
         ) -> None:
             """A parameter passed as a path in another column order is archived as its tidy table, in the spec's order."""
             spec = to_spec(
-                {
-                    'dimensions': {'generator': {'dtype': 'str'}, 'snapshot': {'dtype': 'int', 'ordered': True}},
-                    'parameters': {'p_max': {'dims': ['generator', 'snapshot']}},
-                    'variables': {'p': {'dims': ['generator', 'snapshot'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-                    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-                }
+                spec_mapping("""
+                dimensions:
+                  generator: {dtype: str}
+                  snapshot: {dtype: int, ordered: true}
+                parameters: {p_max: {dims: [generator, snapshot]}}
+                variables: {p: {dims: [generator, snapshot], bounds: {lower: 0, upper: p_max}}}
+                objective: {sense: minimize, expression: sum(p)}
+                """)
             )
             path = tmp_path / 'p_max.parquet'
             pl.DataFrame(

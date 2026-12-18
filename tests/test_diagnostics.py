@@ -6,6 +6,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from tests.helpers import spec_mapping
 from tests.models import (
     DIAGNOSTICS_SCALING,
     DIAGNOSTICS_SCALING_SOURCES,
@@ -38,19 +39,21 @@ SCALING_SOURCES = {
 
 #: One variable whose bounds are the outlier and one with no finite bound.
 #: `cap` carries a real cap and a 1e9 standing for uncapped.
-BOUNDS = {
-    'dimensions': {'unit': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['unit']}, 'cost': {'dims': ['unit']}},
-    'variables': {
-        'capped': {'dims': ['unit'], 'bounds': {'lower': 0, 'upper': 'cap'}},
-        'free': {'dims': ['unit'], 'bounds': {'lower': 0}},
-    },
-    'constraints': {
-        'small_rhs': {'dims': ['unit'], 'expression': 'capped + free >= 1'},
-        'large_rhs': {'dims': ['unit'], 'expression': 'capped <= 250000'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(capped * cost + free * cost, over=unit)'},
-}
+BOUNDS = spec_mapping("""
+dimensions: {unit: {dtype: str}}
+parameters:
+  cap: {dims: [unit]}
+  cost: {dims: [unit]}
+variables:
+  capped: {dims: [unit], bounds: {lower: 0, upper: cap}}
+  free: {dims: [unit], bounds: {lower: 0}}
+constraints:
+  small_rhs: {dims: [unit], expression: capped + free >= 1}
+  large_rhs: {dims: [unit], expression: capped <= 250000}
+objective:
+  sense: minimize
+  expression: sum(capped * cost + free * cost, over=unit)
+""")
 
 BOUNDS_SOURCES = {
     'unit': ['a', 'b'],
@@ -59,13 +62,17 @@ BOUNDS_SOURCES = {
 }
 
 #: A coefficient short of its dimensions, and a bound that is not.
-SPARSE_SOURCE = {
-    'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'p_max': {'dims': ['g']}, 'avail': {'dims': ['t', 'g'], 'missing': 0}},
-    'variables': {'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'capped': {'dims': ['t', 'g'], 'expression': 'p * avail <= 1'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
+SPARSE_SOURCE = spec_mapping("""
+dimensions:
+  g: {dtype: str}
+  t: {dtype: int, ordered: true}
+parameters:
+  p_max: {dims: [g]}
+  avail: {dims: [t, g], missing: 0}
+variables: {p: {dims: [t, g], bounds: {lower: 0, upper: p_max}}}
+constraints: {capped: {dims: [t, g], expression: p * avail <= 1}}
+objective: {sense: minimize, expression: sum(p)}
+""")
 
 SPARSE_SOURCES = {
     't': [0, 1],
@@ -80,16 +87,19 @@ def _ran(metrics: sps.types.Metrics) -> set[str]:
 
 
 #: ``y`` is absent at ``b``, and the absence travels out of it into the ``both`` row there.
-ABSENCE_DELETES_A_ROW = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['g']}, 'extra': {'dims': ['g'], 'missing': 'absent'}},
-    'variables': {
-        'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}},
-        'y': {'dims': ['g'], 'where': 'extra', 'bounds': {'lower': 0, 'upper': 0}},
-    },
-    'constraints': {'both': {'dims': ['g'], 'expression': 'x + y >= 5'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=g)'},
-}
+ABSENCE_DELETES_A_ROW = spec_mapping("""
+dimensions: {g: {dtype: str}}
+parameters:
+  cap: {dims: [g]}
+  extra: {dims: [g], missing: absent}
+variables:
+  x: {dims: [g], bounds: {lower: 0, upper: cap}}
+  y: {dims: [g], where: extra, bounds: {lower: 0, upper: 0}}
+constraints: {both: {dims: [g], expression: x + y >= 5}}
+objective:
+  sense: minimize
+  expression: sum(x, over=g)
+""")
 
 
 class TestContract:
@@ -127,13 +137,17 @@ class TestContract:
                 )
 
         def test_a_row_a_presence_removed_is_counted_and_a_row_with_no_term_is_built(self):
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'parameters': {'on': {'dims': ['g']}, 'k': {'dims': ['g'], 'missing': 0}},
-                'variables': {'p': {'dims': ['g'], 'where': 'on > 0', 'bounds': {'lower': 0, 'upper': 9}}},
-                'constraints': {'cap': {'dims': ['g'], 'expression': 'k * p <= 5'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
-            }
+            spec = spec_mapping("""
+            dimensions: {g: {dtype: str}}
+            parameters:
+              'on': {dims: [g]}
+              k: {dims: [g], missing: 0}
+            variables: {p: {dims: [g], where: on > 0, bounds: {lower: 0, upper: 9}}}
+            constraints: {cap: {dims: [g], expression: k * p <= 5}}
+            objective:
+              sense: maximize
+              expression: sum(p, over=g)
+            """)
             data = {
                 'g': ['a', 'b', 'c'],
                 'on': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [0.0, 1.0, 1.0]}),
@@ -295,12 +309,12 @@ class TestEdgeCases:
     class TestTheMagnitudeRanges:
         def test_a_constraint_that_reads_no_coefficient_off_the_data_is_in_the_coefficient_range(self):
             """A constraint over one variable alone at every coordinate computes its coefficients, and still reports their range."""
-            spec = {
-                'dimensions': {'i': {'dtype': 'int'}},
-                'variables': {'x': {'dims': ['i']}},
-                'constraints': {'c': {'dims': ['i'], 'expression': 'x <= 10'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = spec_mapping("""
+            dimensions: {i: {dtype: int}}
+            variables: {x: {dims: [i]}}
+            constraints: {c: {dims: [i], expression: x <= 10}}
+            objective: {sense: maximize, expression: sum(x)}
+            """)
             with sps.build(spec, {'i': [0, 1]}) as model:
                 spread = model.diagnostics().coefficient_range
 

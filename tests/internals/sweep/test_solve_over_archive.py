@@ -24,7 +24,16 @@ from specsolve._names import InternalColumn
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep.axes import CarryRule, Slice, as_built
 from specsolve.types import Metrics, Record
-from tests.helpers import EXECUTORS, CrashError, answer_of, entered, objective_alone, override, rolling_archive
+from tests.helpers import (
+    EXECUTORS,
+    CrashError,
+    answer_of,
+    entered,
+    objective_alone,
+    override,
+    rolling_archive,
+    spec_mapping,
+)
 from tests.models import (
     CARRIED_AXIS,
     DISPATCH_SPEC,
@@ -79,28 +88,34 @@ def _a_generator_added() -> dict[str, object]:
 
 
 #: A knapsack of whole items with a price on its budget, which a mixed-integer solve cannot give.
-PRICED_KNAPSACK = {
-    'dimensions': {'f': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['f']}, 'budget': {'dims': []}},
-    'variables': {'x': {'dims': ['f'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'budget_row': {'dims': [], 'expression': 'sum(x, over=f) <= budget'}},
-    'expressions': {'price': {'dims': [], 'expression': 'dual(budget_row)'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-}
+PRICED_KNAPSACK = spec_mapping("""
+dimensions: {f: {dtype: str}}
+parameters:
+  cost: {dims: [f]}
+  budget: {dims: []}
+variables: {x: {dims: [f], domain: integer, bounds: {lower: 0, upper: 100}}}
+constraints:
+  budget_row:
+    dims: []
+    expression: sum(x, over=f) <= budget
+expressions: {price: {dims: [], expression: dual(budget_row)}}
+objective: {sense: maximize, expression: sum(x * cost)}
+""")
 
 
 #: Two draws chained by a carry that switches a variable off: `p` exists only while `seed` is positive.
-SWITCHED_OFF = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'seed': {'dims': []}, 'demand': {'dims': []}},
-    'variables': {
-        'state': {'dims': [], 'bounds': {'lower': 0, 'upper': 0}},
-        'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}, 'where': 'seed > 0'},
-        'q': {'dims': [], 'bounds': {'lower': 0, 'upper': 100}},
-    },
-    'constraints': {'meet': {'dims': [], 'expression': 'q >= demand'}},
-    'objective': {'sense': 'minimize', 'expression': 'q + state + sum(p)'},
-}
+SWITCHED_OFF = spec_mapping("""
+dimensions: {g: {dtype: str}}
+parameters:
+  seed: {dims: []}
+  demand: {dims: []}
+variables:
+  state: {dims: [], bounds: {lower: 0, upper: 0}}
+  p: {dims: [g], bounds: {lower: 0, upper: 10}, where: seed > 0}
+  q: {dims: [], bounds: {lower: 0, upper: 100}}
+constraints: {meet: {dims: [], expression: q >= demand}}
+objective: {sense: minimize, expression: q + state + sum(p)}
+""")
 
 
 def _stopped_at_the_second_window(archived) -> tuple[sps.EachWindow, dict[str, object]]:

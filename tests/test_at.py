@@ -272,41 +272,35 @@ class TestEdgeCases:
             """A minimum up time read per unit from data is an incidence table `at()` reads onto a mirror axis (#60)."""
             up_time = {'slow': 3, 'fast': 1}
             hours = list(range(6))
-            spec = {
-                'dimensions': {
-                    'unit': {'dtype': 'str'},
-                    't': {'dtype': 'int', 'ordered': True},
-                    'tf': {'dtype': 'int', 'ordered': True},
-                },
-                'relations': {'same_moment': {'key': 'tf', 'values': 't'}},
-                'parameters': {
-                    'window': {'dims': ['unit', 't', 'tf'], 'missing': 0},
-                    'load': {'dims': ['t']},
-                    'cap': {'dims': ['unit']},
-                    'run_cost': {'dims': ['unit']},
-                    'idle_cost': {'dims': ['unit']},
-                },
-                'variables': {
-                    'p': {'dims': ['unit', 't'], 'bounds': {'lower': 0}},
-                    'on': {'dims': ['unit', 't'], 'domain': 'binary'},
-                    'started': {'dims': ['unit', 'tf'], 'domain': 'binary'},
-                },
-                'constraints': {
-                    'a_start_turns_it_on': {
-                        'dims': ['unit', 'tf'],
-                        'expression': (
-                            'started >= at(on, by=same_moment[t]) - shift(at(on, by=same_moment[t]), along=tf, offset=1, edge=0)'
-                        ),
-                    },
-                    'stays_up_its_own_time': {
-                        'dims': ['unit', 't'],
-                        'expression': 'sum(started * window, over=tf) <= on',
-                    },
-                    'within_capacity': {'dims': ['unit', 't'], 'expression': 'p <= on * cap'},
-                    'meet_load': {'dims': ['t'], 'expression': 'sum(p, over=unit) >= load'},
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(p * run_cost) + sum(on * idle_cost)'},
-            }
+            spec = spec_mapping("""
+            dimensions:
+              unit: {dtype: str}
+              t: {dtype: int, ordered: true}
+              tf: {dtype: int, ordered: true}
+            relations: {same_moment: {key: tf, values: t}}
+            parameters:
+              window: {dims: [unit, t, tf], missing: 0}
+              load: {dims: [t]}
+              cap: {dims: [unit]}
+              run_cost: {dims: [unit]}
+              idle_cost: {dims: [unit]}
+            variables:
+              p: {dims: [unit, t], bounds: {lower: 0}}
+              'on': {dims: [unit, t], domain: binary}
+              started: {dims: [unit, tf], domain: binary}
+            constraints:
+              a_start_turns_it_on:
+                dims: [unit, tf]
+                expression: started >= at(on, by=same_moment[t]) - shift(at(on, by=same_moment[t]), along=tf, offset=1, edge=0)
+              stays_up_its_own_time:
+                dims: [unit, t]
+                expression: sum(started * window, over=tf) <= on
+              within_capacity: {dims: [unit, t], expression: p <= on * cap}
+              meet_load:
+                dims: [t]
+                expression: sum(p, over=unit) >= load
+            objective: {sense: minimize, expression: sum(p * run_cost) + sum(on * idle_cost)}
+            """)
             rows = [(u, t, tf) for u, k in up_time.items() for t in hours for tf in hours if 0 <= t - tf < k]
             sources = {
                 'window': pl.DataFrame(
@@ -357,14 +351,19 @@ class TestEdgeCases:
             """A dimension with no labels gives the lookup nothing to read, so every row reading it is absent."""
             from tests.differential import differential
 
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}, 'k': {'dtype': 'str'}},
-                'relations': {'on': {'key': 'g', 'values': 'k', 'missing': 'absent'}},
-                'parameters': {'cap': {'dims': ['k']}},
-                'variables': {'y': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 5}}},
-                'constraints': {'c': {'dims': ['g'], 'expression': 'y <= at(cap, by=on[k])'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(y)'},
-            }
+            spec = spec_mapping("""
+            dimensions:
+              g: {dtype: str}
+              k: {dtype: str}
+            relations: {'on': {key: g, values: k, missing: absent}}
+            parameters: {cap: {dims: [k]}}
+            variables: {y: {dims: [g], bounds: {lower: 0, upper: 5}}}
+            constraints:
+              c:
+                dims: [g]
+                expression: y <= at(cap, by=on[k])
+            objective: {sense: maximize, expression: sum(y)}
+            """)
             sources = {
                 'g': ['a', 'b'],
                 'k': pl.DataFrame(schema={'k': pl.String}),

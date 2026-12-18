@@ -11,6 +11,7 @@ from specsolve._engine import attaching, conditions
 from specsolve._engine import queries as queries_module
 from specsolve._engine.assembly import Assembly
 from specsolve._names import InternalColumn
+from tests.helpers import spec_mapping
 from tests.models import (
     EMPTY_ENTRIES_EVERYWHERE_PARAMETERS,
     EMPTY_ENTRIES_EVERYWHERE_SOURCES,
@@ -58,13 +59,15 @@ def _read(monkeypatch: pytest.MonkeyPatch) -> dict[str, set[str]]:
 
 #: `limit` has a row at one of the four coordinates of `g` and `h`, so `capped` holds
 #: one row and has no `where` to admit it early.
-SPARSE_SPEC = {
-    'dimensions': {'g': {}, 'h': {}},
-    'parameters': {'limit': {'dims': ['g', 'h'], 'missing': 'absent'}},
-    'variables': {'z': {'dims': ['g', 'h'], 'bounds': {'lower': 0}}},
-    'constraints': {'capped': {'dims': ['g', 'h'], 'expression': 'z <= limit'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(z)'},
-}
+SPARSE_SPEC = spec_mapping("""
+dimensions:
+  g: {}
+  h: {}
+parameters: {limit: {dims: [g, h], missing: absent}}
+variables: {z: {dims: [g, h], bounds: {lower: 0}}}
+constraints: {capped: {dims: [g, h], expression: z <= limit}}
+objective: {sense: maximize, expression: sum(z)}
+""")
 
 SPARSE_SOURCES = {
     'g': ['a', 'b'],
@@ -74,12 +77,14 @@ SPARSE_SOURCES = {
 
 
 #: `e` has no label, so `count(on, over=e)` is 0 at every `g`.
-COUNTED_SPEC = {
-    'dimensions': {'g': {}, 'e': {}},
-    'parameters': {'on': {'dims': ['g', 'e'], 'dtype': 'bool'}},
-    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+COUNTED_SPEC = spec_mapping("""
+dimensions:
+  g: {}
+  e: {}
+parameters: {'on': {dims: [g, e], dtype: bool}}
+variables: {x: {dims: [g], bounds: {lower: 0, upper: 1}}}
+objective: {sense: maximize, expression: sum(x)}
+""")
 
 COUNTED_SOURCES = {
     'g': ['a', 'b', 'c'],

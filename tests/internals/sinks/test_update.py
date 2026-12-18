@@ -21,7 +21,7 @@ from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from tests.helpers import expanded, override, port_sources
+from tests.helpers import expanded, override, port_sources, spec_mapping
 from tests.models import (
     DISPATCH_YAML,
     KNAPSACK,
@@ -358,31 +358,32 @@ def _no_variable_data(floor: float) -> dict[str, object]:
 
 #: A variable whose coefficient a `cases:` condition picks: 2 where `flag`
 #: holds, 1 elsewhere.
-CASES_ON_A_VARIABLE = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'flag': {'dims': ['t'], 'dtype': 'bool'}},
-    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'expressions': {
-        'scaled': {'dims': ['t'], 'cases': {'flagged': {'when': 'flag', 'expression': '2 * x'}}, 'otherwise': 'x'}
-    },
-    'constraints': {'under': {'dims': ['t'], 'expression': 'scaled <= 10'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+CASES_ON_A_VARIABLE = spec_mapping("""
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {flag: {dims: [t], dtype: bool}}
+variables: {x: {dims: [t], bounds: {lower: 0, upper: 100}}}
+expressions: {scaled: {dims: [t], cases: {flagged: {when: flag, expression: 2 * x}}, otherwise: x}}
+constraints: {under: {dims: [t], expression: scaled <= 10}}
+objective: {sense: maximize, expression: sum(x)}
+""")
 
 #: A shift whose offset is a parameter, so `lead` picks which column each row reads.
-SHIFT_BY_A_PARAMETER = {
-    'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'lead': {'dims': ['g'], 'dtype': 'int'}},
-    'variables': {
-        'level': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
-        'take': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
-    },
-    'constraints': {'link': {'dims': ['g', 't'], 'expression': 'take <= shift(level, along=t, offset=lead, edge=0)'}},
-    'objective': {
-        'sense': 'maximize',
-        'expression': 'sum(sum(take, over=g), over=t) - sum(sum(level, over=g), over=t)',
-    },
-}
+SHIFT_BY_A_PARAMETER = spec_mapping("""
+dimensions:
+  g: {dtype: str}
+  t: {dtype: int, ordered: true}
+parameters: {lead: {dims: [g], dtype: int}}
+variables:
+  level: {dims: [g, t], bounds: {lower: 0, upper: 10}}
+  take: {dims: [g, t], bounds: {lower: 0, upper: 10}}
+constraints:
+  link:
+    dims: [g, t]
+    expression: take <= shift(level, along=t, offset=lead, edge=0)
+objective:
+  sense: maximize
+  expression: sum(sum(take, over=g), over=t) - sum(sum(level, over=g), over=t)
+""")
 
 #: `on` is 1 at every generator, so the data settles every atom of it true and the build drops it.
 FLAGGED = {
@@ -663,25 +664,23 @@ class TestContract:
 
         def test_a_update_can_grow_a_dimension(self):
             """Appending rows is an update — the Benders master, in three lines."""
-            master = {
-                'dimensions': {'generator': {'dtype': 'str'}, 'cut': {'dtype': 'int'}},
-                'parameters': {
-                    'invest': {'dims': ['generator']},
-                    'cut_const': {'dims': ['cut']},
-                    'cut_slope': {'dims': ['cut', 'generator']},
-                },
-                'variables': {
-                    'cap': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 100}},
-                    'theta': {'dims': [], 'bounds': {'lower': 0}},
-                },
-                'constraints': {
-                    'optimality_cut': {
-                        'dims': ['cut'],
-                        'expression': 'theta >= cut_const + sum(cut_slope * cap, over=generator)',
-                    }
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(cap * invest) + theta'},
-            }
+            master = spec_mapping("""
+            dimensions:
+              generator: {dtype: str}
+              cut: {dtype: int}
+            parameters:
+              invest: {dims: [generator]}
+              cut_const: {dims: [cut]}
+              cut_slope: {dims: [cut, generator]}
+            variables:
+              cap: {dims: [generator], bounds: {lower: 0, upper: 100}}
+              theta: {dims: [], bounds: {lower: 0}}
+            constraints:
+              optimality_cut:
+                dims: [cut]
+                expression: theta >= cut_const + sum(cut_slope * cap, over=generator)
+            objective: {sense: minimize, expression: sum(cap * invest) + theta}
+            """)
             invest = pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]})
 
             def cuts(n: int) -> dict[str, pl.DataFrame]:
@@ -713,13 +712,16 @@ class TestContract:
 
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
             """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
-            spec = {
-                'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-                'parameters': {'a': {'dims': ['t'], 'missing': 0}, 'cap': {'dims': ['t']}, 'eff': {'dims': ['t']}},
-                'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0}}},
-                'constraints': {'limit': {'dims': ['t'], 'expression': 'a * x <= cap / eff'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = spec_mapping("""
+            dimensions: {t: {dtype: int, ordered: true}}
+            parameters:
+              a: {dims: [t], missing: 0}
+              cap: {dims: [t]}
+              eff: {dims: [t]}
+            variables: {x: {dims: [t], bounds: {lower: 0}}}
+            constraints: {limit: {dims: [t], expression: a * x <= cap / eff}}
+            objective: {sense: maximize, expression: sum(x)}
+            """)
             t = [0, 1, 2]
             data = {
                 't': t,

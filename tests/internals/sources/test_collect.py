@@ -11,6 +11,7 @@ from specsolve._collect import collected, collected_groups
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope
 from specsolve._names import InternalColumn
+from tests.helpers import spec_mapping
 from tests.models import DISPATCH_YAML, dispatch_table_inputs
 
 
@@ -58,13 +59,17 @@ def _build_wide() -> None:
     """A constraint over dimensions no variable spans: four labels on each of two reach 8 columns and 16 rows."""
     labels = ['p', 'q', 'r', 's']
     sps.build(
-        {
-            'dimensions': {'a': {'dtype': 'str'}, 'b': {'dtype': 'str'}},
-            'parameters': {'c': {'dims': ['a', 'b']}},
-            'variables': {'x': {'dims': ['a']}, 'y': {'dims': ['b']}},
-            'constraints': {'cap': {'dims': ['a', 'b'], 'expression': 'x + y <= c'}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x) + sum(y)'},
-        },
+        spec_mapping("""
+        dimensions:
+          a: {dtype: str}
+          b: {dtype: str}
+        parameters: {c: {dims: [a, b]}}
+        variables:
+          x: {dims: [a]}
+          y: {dims: [b]}
+        constraints: {cap: {dims: [a, b], expression: x + y <= c}}
+        objective: {sense: maximize, expression: sum(x) + sum(y)}
+        """),
         {
             'a': labels,
             'b': labels,
@@ -135,11 +140,13 @@ class TestEdgeCases:
 
         def test_a_coordinate_product_arrives_in_index_order(self):
             """The streaming engine picks which side of a cross join it buffers, yet a solver index is row-major."""
-            spec = {
-                'dimensions': {'a': {'dtype': 'int'}, 'b': {'dtype': 'int'}},
-                'variables': {'x': {'dims': ['a', 'b']}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-            }
+            spec = spec_mapping("""
+            dimensions:
+              a: {dtype: int}
+              b: {dtype: int}
+            variables: {x: {dims: [a, b]}}
+            objective: {sense: minimize, expression: sum(x)}
+            """)
             with sps.build(spec, {'a': list(range(2)), 'b': list(range(50))}) as model:
                 built = model._built
                 product = (

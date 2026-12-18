@@ -9,7 +9,7 @@ import pytest
 import yaml as pyyaml
 from mathspec import to_spec
 
-from tests.helpers import SPEC_PATHS, expanded
+from tests.helpers import SPEC_PATHS, expanded, spec_mapping
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -44,13 +44,13 @@ class TestEdgeCases:
     class TestWhatADumpKeeps:
         def test_a_dict_built_model_gets_a_file(self):
             """A model built as a dict gets a reviewable file, and it is the same spec."""
-            built = {
-                'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-                'parameters': {'cost': {'dims': ['t']}},
-                'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}},
-                'constraints': {'cap': {'dims': ['t'], 'expression': 'x <= 4'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-            }
+            built = spec_mapping("""
+            dimensions: {t: {dtype: int, ordered: true}}
+            parameters: {cost: {dims: [t]}}
+            variables: {x: {dims: [t], bounds: {lower: 0, upper: 10}}}
+            constraints: {cap: {dims: [t], expression: x <= 4}}
+            objective: {sense: maximize, expression: sum(x * cost)}
+            """)
             text = to_spec(built).to_yaml()
 
             assert to_spec(pyyaml.safe_load(text)).model_dump() == to_spec(built).model_dump()
@@ -67,11 +67,11 @@ class TestEdgeCases:
         def test_absence_is_dropped_and_values_are_kept(self):
             """Absence is dropped, a value the file wrote is kept, and a default it left out is not written."""
             text = to_spec(
-                {
-                    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-                    'variables': {'x': {'dims': ['t']}},
-                    'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-                }
+                spec_mapping("""
+                dimensions: {t: {dtype: int, ordered: true}}
+                variables: {x: {dims: [t]}}
+                objective: {sense: minimize, expression: sum(x)}
+                """)
             ).to_yaml()
 
             for absent in ('where: null', 'coords: {}', 'macros:', 'piecewise:'):
@@ -83,11 +83,13 @@ class TestEdgeCases:
         def test_json_carries_a_model_too(self):
             """`model_dump_json` round-trips, because an open bound is `null` and not an infinity."""
             spec = to_spec(
-                {
-                    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-                    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0}}, 'y': {'dims': ['t']}},
-                    'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(y)'},
-                }
+                spec_mapping("""
+                dimensions: {t: {dtype: int, ordered: true}}
+                variables:
+                  x: {dims: [t], bounds: {lower: 0}}
+                  y: {dims: [t]}
+                objective: {sense: minimize, expression: sum(x) + sum(y)}
+                """)
             )
             assert json.loads(spec.model_dump_json()) == spec.to_dict()
             assert to_spec(json.loads(spec.model_dump_json())).to_dict() == spec.to_dict()

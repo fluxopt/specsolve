@@ -1,8 +1,8 @@
 """Where each test stands in the suite, checked rather than reviewed.
 
 What two test modules share lives in ``tests/models.py``, a model and its data, or ``tests/helpers.py``, anything
-else; never in a test module another imports. A spec is written out once, in ``tests/models.py`` if two modules
-read it. A fixture lives in ``tests/conftest.py`` or its module and is taken by
+else; never in a test module another imports. A spec is YAML text, written out once, in ``tests/models.py`` if
+two modules read it. A fixture lives in ``tests/conftest.py`` or its module and is taken by
 name, never imported, and it sets something up: a fixture that only hands out data is a function. Every test stands in a class named for its claim, under the category of how much it matters. A test that patches a function or reads a private name
 of specsolve stands under ``tests/internals/<component>/``; a module outside it calls specsolve as a user does.
 """
@@ -165,14 +165,9 @@ def _private_reach(node: ast.Attribute) -> str | None:
 
 
 def _written_specs(path: Path) -> list[tuple[str, str]]:
-    """``(spec as sorted JSON, path:line)`` for each spec *path* writes out, as YAML text or as a dictionary.
-
-    Two spellings of one model, YAML in one module and a dictionary in another, compare equal, since both are read
-    to the mapping the loader takes.
-    """
+    """``(spec as sorted JSON, path:line)`` for each spec *path* writes out as YAML text."""
     found = []
     for node in ast.walk(ast.parse(path.read_text())):
-        spec = None
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
@@ -182,15 +177,28 @@ def _written_specs(path: Path) -> list[tuple[str, str]]:
             and isinstance(node.args[0].value, str)
         ):
             spec = yaml.safe_load(node.args[0].value)
-        elif isinstance(node, ast.Dict):
-            keys = {key.value for key in node.keys if isinstance(key, ast.Constant)}
-            if any(marks <= keys for marks in SPEC_KEYS):
-                try:
-                    spec = ast.literal_eval(node)
-                except ValueError:
-                    continue
-        if isinstance(spec, dict) and ('variables' in spec or 'parameters' in spec):
-            found.append((json.dumps(spec, sort_keys=True), f'{path.relative_to(TESTS.parent)}:{node.lineno}'))
+            if isinstance(spec, dict) and ('variables' in spec or 'parameters' in spec):
+                found.append((json.dumps(spec, sort_keys=True), f'{path.relative_to(TESTS.parent)}:{node.lineno}'))
+    return found
+
+
+def _specs_written_as_a_dictionary(path: Path) -> list[str]:
+    """``path:line`` for each spec *path* writes out in full as a dictionary.
+
+    A dictionary with a value the module computes, a name or a call, is code that builds a spec, and is left alone.
+    """
+    found = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if not isinstance(node, ast.Dict):
+            continue
+        keys = {key.value for key in node.keys if isinstance(key, ast.Constant)}
+        if not any(marks <= keys for marks in SPEC_KEYS):
+            continue
+        try:
+            ast.literal_eval(node)
+        except ValueError:
+            continue
+        found.append(f'{path.relative_to(TESTS.parent)}:{node.lineno}')
     return found
 
 
@@ -234,6 +242,13 @@ class TestTheSuiteLayout:
         assert not unfiled, (
             'a test stands outside TestContract, TestRefusals and TestEdgeCases — nest its class under the one '
             'that says how much it matters:\n  ' + '\n  '.join(unfiled)
+        )
+        as_dictionaries = [
+            found for path in sorted(TESTS.rglob('*.py')) for found in _specs_written_as_a_dictionary(path)
+        ]
+        assert not as_dictionaries, (
+            'a spec is written out as a dictionary — write it as YAML text, spec_mapping("""..."""), the way a model '
+            'file reads:\n  ' + '\n  '.join(as_dictionaries)
         )
         twice = _specs_written_twice()
         assert not twice, (
@@ -290,24 +305,34 @@ class TestTheSuiteLayout:
         imported = [found.rsplit(' — ', 1)[1] for found in _imports_of_test_modules(module)]
         assert imported == ['tests.conftest'], 'conftest is found, tests.models is not'
 
-    def test_one_spec_written_as_yaml_and_as_a_dictionary_is_found(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The spec check reads YAML text and a dictionary as one spec, and leaves a different spec alone."""
+    def test_one_spec_written_in_two_modules_is_found(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The spec check compares what the YAML reads to, so a spec spelled otherwise is still found twice."""
         monkeypatch.setattr(sys.modules[__name__], 'TESTS', tmp_path / 'tests')
         (tmp_path / 'tests' / 'internals').mkdir(parents=True)
         (tmp_path / 'tests' / 'test_a.py').write_text(
-            'from tests.helpers import spec_mapping\n'
-            'SPEC = spec_mapping("""\n'
-            'variables:\n'
-            '  x: {lower: 0}\n'
-            'objective: {sense: minimize, expression: x}\n'
-            '""")\n'
+            'SPEC = spec_mapping("""\nvariables:\n  x: {lower: 0}\nobjective: {sense: minimize, expression: x}\n""")\n'
         )
         (tmp_path / 'tests' / 'internals' / 'test_b.py').write_text(
-            "SPEC = {'variables': {'x': {'lower': 0}}, 'objective': {'sense': 'minimize', 'expression': 'x'}}\n"
-            "OTHER = {'variables': {'y': {}}, 'objective': {'sense': 'minimize', 'expression': 'y'}}\n"
+            'SPEC = spec_mapping("""\n'
+            'variables: {x: {lower: 0}}\n'
+            'objective:\n'
+            '  sense: minimize\n'
+            '  expression: x\n'
+            '""")\n'
+            'OTHER = spec_mapping("variables: {y: {}}")\n'
         )
-        assert _specs_written_twice() == ['tests/internals/test_b.py:1 = tests/test_a.py:2'], (
+        assert _specs_written_twice() == ['tests/internals/test_b.py:1 = tests/test_a.py:1'], (
             'only the spec written in both modules is found, its places in path order'
         )
+
+    def test_a_spec_written_out_as_a_dictionary_is_found(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A dictionary spec is found; one that computes a value, and the same spec as YAML text, are not."""
+        monkeypatch.setattr(sys.modules[__name__], 'TESTS', tmp_path / 'tests')
+        module = tmp_path / 'tests' / 'test_probe.py'
+        module.parent.mkdir()
+        module.write_text(
+            "WRITTEN = {'variables': {'x': {}}, 'objective': {'sense': 'minimize', 'expression': 'x'}}\n"
+            "BUILT = {'variables': {name: {}}, 'objective': {'sense': 'minimize', 'expression': name}}\n"
+            'AS_YAML = spec_mapping("variables: {x: {}}")\n'
+        )
+        assert _specs_written_as_a_dictionary(module) == ['tests/test_probe.py:1'], 'only the written-out dictionary'
