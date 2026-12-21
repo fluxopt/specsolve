@@ -3,8 +3,9 @@ dimensions:
   snapshot: {dtype: int, ordered: true}
   period: {dtype: int, ordered: true}
 
-relations:
-  period_of: {key: snapshot, values: period, missing: absent}
+mappings:
+  snapshot:
+    period: {dim: period, missing: absent}
 
 parameters:
   price: {dims: [snapshot]}

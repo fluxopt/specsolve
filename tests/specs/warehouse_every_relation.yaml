@@ -1,15 +1,16 @@
-# One relation of each kind: by one dimension (`sited`), by a pair (`zone_of`), bare (`connection`), and two roles over one dimension (`ends`); `reach` sums through the bare one, so a generator connected to two buses counts at both.
+# One table of each kind: a mapping of one dimension (`generator[bus]`), a mapping of a dimension with members (`gen_t[zone]`), a dimension with members (`connection`), and two mappings into one dimension (`line[bus0]`, `line[bus1]`); `reach` sums through `connection`, so a generator connected to two buses counts at both.
 dimensions:
   t: {dtype: int, ordered: true}
   generator: {dtype: str}
   bus: {dtype: str}
   line: {dtype: str}
   zone: {dtype: str}
-relations:
-  sited: {key: generator, values: bus}
-  zone_of: {key: [generator, t], values: zone}
-  connection: {key: [generator, bus], missing: absent}
-  ends: {key: line, values: {bus0: bus, bus1: bus}}
+  gen_t: {over: [generator, t], missing: absent}
+  connection: {over: [generator, bus], missing: absent}
+mappings:
+  generator: {bus: {dim: bus}}
+  gen_t: {zone: {dim: zone}}
+  line: {bus0: {dim: bus}, bus1: {dim: bus}}
 parameters:
   p_max: {dims: [generator]}
   cost: {dims: [generator]}
@@ -21,7 +22,7 @@ variables:
 constraints:
   balance:
     dims: [t, bus]
-    expression: 'sum(p, over=generator, by=sited[bus]) + sum(f, over=line, by=ends[bus1]) - sum(f, over=line, by=ends[bus0]) == load'
-  zonal: {dims: [t, zone], expression: 'sum(p, over=generator, by=zone_of[zone]) <= zone_cap'}
+    expression: 'sum(p, over=generator, by=generator[bus]) + sum(f, over=line, by=line[bus1]) - sum(f, over=line, by=line[bus0]) == load'
+  zonal: {dims: [t, zone], expression: 'sum(p, over=generator, by=gen_t[zone]) <= zone_cap'}
 expressions: {reach: {dims: [t, bus], expression: 'sum(p, over=generator, by=connection[bus])'}}
 objective: {sense: minimize, expression: sum(p * cost)}

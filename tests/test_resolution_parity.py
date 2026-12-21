@@ -1,6 +1,6 @@
 """The linopy lane refuses what the relational lane refuses, in the same words, and builds the same model.
 
-Degree 1 lives in ``mathspec.degree`` and both lanes ask it. A relation shape both lanes build is in
+Degree 1 lives in ``mathspec.degree`` and both lanes ask it. A table shape both lanes build is in
 ``test_conditioned_relations.py``.
 """
 
@@ -23,6 +23,7 @@ from tests.models import (
     DISPATCH_P_MAX,
     DISPATCH_SPEC,
     RESOLUTION_PARITY_ACCEPTED,
+    RESOLUTION_PARITY_SPEC,
     SCALAR_ROW,
     dispatch_spec_inputs,
     dispatch_spec_path,
@@ -31,13 +32,13 @@ from tests.oracle import loader, pd, specsolve_linopy
 
 #: Conditions this sweep cannot host, with the test that checks each instead. A
 #: bare variable name is a self-reference in ``p``'s own where and spans a dimension
-#: ``balance`` does not (#469); dispatch declares no relation.
+#: ``balance`` does not (#469); dispatch declares no mapping.
 COVERED_ELSEWHERE = {
     'VariableDefined': 'tests/test_absence.py::test_a_bare_variable_name_in_a_where_asks_whether_it_exists',
-    'RelationComparison': 'tests/test_label_coords.py::test_a_where_reads_a_relation',
-    'RelationPairComparison': 'tests/test_label_coords.py::test_a_relation_where_agrees_with_the_oracle',
-    'RelationDefined': 'tests/test_label_coords.py::test_a_where_reads_a_relation',
-    'JoinedCondition': 'tests/test_label_coords.py::test_a_relation_where_agrees_with_the_oracle',
+    'DimensionTableComparison': 'tests/test_label_coords.py::test_a_where_reads_a_mapping',
+    'DimensionTablePairComparison': 'tests/test_label_coords.py::test_a_mapping_where_agrees_with_the_oracle',
+    'DimensionTableDefined': 'tests/test_label_coords.py::test_a_where_reads_a_mapping',
+    'JoinedCondition': 'tests/test_label_coords.py::test_a_mapping_where_agrees_with_the_oracle',
     'ConditionReference': 'tests/internals/engine/test_engine.py::TestEdgeCases::TestBothLanesResolveAConditionAlike',
 }
 
@@ -207,26 +208,27 @@ class TestRefusals:
 
     class TestWhatTheLinopyLaneRefuses:
         @pytest.mark.parametrize(
-            ('relations', 'expression', 'dims', 'match'),
+            ('dimensions', 'mappings', 'expression', 'dims', 'match'),
             [
                 pytest.param(
-                    {'season_of': {'key': ['g', 't'], 'values': 'bus'}},
-                    'shift(x, along=t, offset=1, edge=0, within=season_of[bus]) >= load',
+                    {'g_t': {'over': ['g', 't'], 'missing': 'refused'}},
+                    {'g_t': {'bus': {'dim': 'bus'}}},
+                    'shift(x, along=t, offset=1, edge=0, within=g_t[bus]) >= load',
                     ['g', 't'],
-                    r"a partition by 'season_of' groups by a map keyed by \['g', 't'\]",
+                    r"a partition by 'g_t' groups by a map keyed by \['g', 't'\]",
                     id='a-partition-by-a-conditioned-map',
                 ),
             ],
         )
         def test_the_linopy_lane_refuses_a_shape_it_does_not_build_and_names_the_lane_that_does(
-            self, relations: dict, expression: str, dims: list[str], match: str
+            self, dimensions: dict, mappings: dict, expression: str, dims: list[str], match: str
         ) -> None:
             """An `OracleCannotBuildError` as the linopy lane starts, before any data is read, names the relational lane."""
             spec = named_spec(
                 'over_g_t',
                 {
-                    'dimensions': {'bus': {'dtype': 'str'}},
-                    'relations': relations,
+                    'dimensions': {'bus': {'dtype': 'str'}} | dimensions,
+                    'mappings': mappings,
                     'parameters': {'load': {'dims': dims}},
                     'constraints': {'bal': {'dims': dims, 'expression': expression}},
                 },
@@ -274,7 +276,11 @@ class TestEdgeCases:
                         walk(child)
 
             for where in RESOLUTION_PARITY_ACCEPTED:
-                mask = override(DISPATCH_SPEC, [{'variables': {'p': {'where': where}}}]).program.variables['p'].where
+                mask = (
+                    override(DISPATCH_SPEC, [RESOLUTION_PARITY_SPEC, {'variables': {'p': {'where': where}}}])
+                    .program.variables['p']
+                    .where
+                )
                 walk(None if mask is None else mask.root)
             covered |= {t for t in expected if t.__name__ in COVERED_ELSEWHERE}
 

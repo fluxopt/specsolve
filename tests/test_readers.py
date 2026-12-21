@@ -53,7 +53,6 @@ OVER = {
     'int': ('over_t', 't'),
     'str': ('over_g', 'g'),
     'datetime': ('over_t_datetime', 't'),
-    'float': ('over_t_float', 't'),
 }
 
 #: How each solver's own status names an infeasible stop, which the refusal quotes.
@@ -343,7 +342,7 @@ class TestContract:
         def test_a_set_written_out_is_integrality_and_the_dual_message_names_it(self) -> None:
             """Written out, a set is binaries the file never declared, and the ordinary message names them."""
             result = sps.solve(to_spec(sos_spec(1)).expand(), SOS_DATA)
-            with pytest.raises(SpecsolveError, match="mixed-integer model: 'pick_seg'"):
+            with pytest.raises(SpecsolveError, match="mixed-integer model: 'pick_segment'"):
                 result.dual('pick_pick')
 
         @pytest.mark.parametrize('rows', [pytest.param({}, id='no-rows'), pytest.param(SOS_ROW, id='one-row')])
@@ -803,7 +802,6 @@ class TestEdgeCases:
                     'demand[t=2026-01-01 01:00:00]: +1 x[t=2026-01-01 01:00:00] >= 20',
                     id='datetime',
                 ),
-                pytest.param('t', 'float', [0.5, 1e-07], 1e-07, 'demand[t=1e-7]: +1 x[t=1e-7] >= 20', id='float'),
                 pytest.param(
                     'name',
                     'str',

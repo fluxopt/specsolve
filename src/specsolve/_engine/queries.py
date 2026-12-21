@@ -6,7 +6,7 @@ Column conventions, relied on by the engine:
 table                columns
 ===================  ==========================================
 dimension table      ``InternalColumn.LABEL``, ``POSITION``
-relation table       its declared columns, each under its own name
+mapping table        its columns, each under its own name; null where a mapping gives none
 parameter table      ``dims…``, ``value``
 variable table       ``dims…``, ``InternalColumn.COL``
 ===================  ==========================================
@@ -25,8 +25,8 @@ from mathspec import program
 
 from specsolve._collect import collected, collected_all
 from specsolve._engine.conditions import admitted, narrowed, query_condition
-from specsolve._engine.relations import mapping, relation_join, shift_keys, translate_term, window_term
 from specsolve._engine.scope import Scope, join_on, missing_value
+from specsolve._engine.tables import mapping, shift_keys, table_join, translate_term, window_term
 from specsolve._engine.terms import (
     ExpressionTerms,
     Presence,
@@ -352,12 +352,12 @@ class QueryBuilder:
         """Where a lookup's variables exist, over the fine dimensions they now span.
 
         The remap's inner join swallows the operand's absence and the
-        relation's; unreported, the row would assert ``x <= 0`` where the model
+        table's; unreported, the row would assert ``x <= 0`` where the model
         said nothing.
         """
         kept = tuple(a.dim(role) for role in a.kept)
         fine = (*kept, *a.added_dims)
-        table = mapping(self.scope.attached.relations, a)
+        table = mapping(self.scope.attached.tables, a)
         reachable = table.select(*kept, *(pl.col(InternalColumn.ADDED.of(d)).alias(d) for d in a.added_dims)).unique()
         if not p.presences:
             total = self.scope.attached.product_size(fine)
@@ -369,9 +369,9 @@ class QueryBuilder:
             if not presence.keys:
                 return Presence(presence.narrow(reachable), fine)
             if all(i in presence.keys for i in a.joined_dims):
-                return Presence(*relation_join(presence.table, table, a, presence.keys))
+                return Presence(*table_join(presence.table, table, a, presence.keys))
             widened = self.scope.widen(presence.table, presence.keys, p.dims)
-            return Presence(*relation_join(widened, table, a, p.dims))
+            return Presence(*table_join(widened, table, a, p.dims))
 
         return tuple(pulled(x) for x in p.presences)
 
@@ -459,10 +459,10 @@ class _ExpressionQuery:
         return ExpressionTerms((combined(a.constant[0], b.constant[0], '**'),))
 
     def _sum(self, e: program.Sum) -> ExpressionTerms:
-        """A sum over dimensions, or through a relation, which sums exactly the axes the join under it opens."""
+        """A sum over dimensions, or through a table, which sums exactly the axes the join under it opens."""
         if isinstance(e.operand, program.Join) and e.operand.columns.axes:
             columns = e.operand.columns
-            assert e.over == columns.axes, 'a sum through a relation sums exactly the axes its join opens'
+            assert e.over == columns.axes, 'a sum through a table sums exactly the axes its join opens'
             inner = self.terms(e.operand.operand)
             return self._shaped(
                 e, lambda p: self._group_term(p, columns), columns.joined_dims, columns.dropped_dims, inner
@@ -472,7 +472,7 @@ class _ExpressionQuery:
         return self._shaped(e, lambda p: self._sum_term(p, over), over, over)
 
     def _lookup(self, e: program.Join) -> ExpressionTerms:
-        """``at(by=)``: each term read at the coordinates the relation maps it to."""
+        """``at(by=)``: each term read at the coordinates the table maps it to."""
         columns = e.columns
         assert not columns.axes, f'in {self.context}: a join that opens axes stands under the sum over them'
         return self._shaped(e, lambda p: self._at_term(p, columns), columns.joined_dims, columns.dropped_dims)
@@ -627,7 +627,7 @@ class _ExpressionQuery:
         )
 
     def _group_term(self, p: Term, columns: program.JoinColumns) -> Term:
-        """*p* through a sum through a relation: the dimensions the join drops relabelled to the ones it adds."""
+        """*p* through a sum through a table: the dimensions the join drops relabelled to the ones it adds."""
         over = columns.dropped_dims
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(by=) over {list(over)}')
         return self.builder._empty_sums(self._remap_term(p, columns))
@@ -638,9 +638,9 @@ class _ExpressionQuery:
         return replace(self._remap_term(p, columns), presences=self.builder._pulled_back(p, columns))
 
     def _remap_term(self, p: Term, columns: program.JoinColumns) -> Term:
-        """Trade the dimensions *columns* drops for the ones it adds, through its relation."""
-        relation = mapping(self.scope.attached.relations, columns)
-        table, dims = relation_join(p.table, relation, columns, p.dims, p.carried)
+        """Trade the dimensions *columns* drops for the ones it adds, through its table."""
+        mapped = mapping(self.scope.attached.tables, columns)
+        table, dims = table_join(p.table, mapped, columns, p.dims, p.carried)
         return Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
 
     def _region(self, r: program.Region) -> ExpressionTerms:

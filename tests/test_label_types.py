@@ -36,9 +36,9 @@ class TestContract:
                 ),
                 pytest.param(
                     PORTS_YAML,
-                    ports_sources(home=pl.DataFrame({'unit': ['a', 'b'], 'port': ['0', '1']})),
-                    "^relation 'home' holds 'port' as String",
-                    id='an-int-dimension-given-as-strings-in-a-relation',
+                    ports_sources(**{'unit.port': pl.DataFrame({'unit': ['a', 'b'], 'port': ['0', '1']})}),
+                    "^mapping 'unit.port' holds 'port' as String",
+                    id='an-int-dimension-given-as-strings-in-a-mapping',
                 ),
                 pytest.param(
                     named_spec('over_g', LOADED),

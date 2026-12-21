@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import polars as pl
+from mathspec.program import MissingBy
 
 from specsolve._names import InternalColumn, PublicColumn
 
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 def missing_value(program: program.Program, name: str) -> float | bool | None:
     """The value a missing row of *name* reads as; ``None`` under ``refused``, ``absent``, or for a non-parameter."""
     entry = program.parameters.get(name)
-    if entry is None or isinstance(entry.missing, str):
+    if entry is None or isinstance(entry.missing, (str, MissingBy)):
         return None
     return entry.missing
 

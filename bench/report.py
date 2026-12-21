@@ -623,14 +623,22 @@ def _span(values: list[float]) -> str:
     return short(lo) if lo == hi else f'{short(lo)}\N{EN DASH}{short(hi)}'
 
 
-#: A sum that groups its terms through a relation, as a spec writes it: what is summed over, and into what.
-_GROUPED = re.compile(r'sum\(\s*[^,]+,\s*over=(\[[^\]]*\]|\w+),\s*by=\w+\[(\w+)\]\s*\)')
+#: A sum that groups its terms through a table, as a spec writes it: what is summed over, the table, and its column.
+_GROUPED = re.compile(r'sum\(\s*[^,]+,\s*over=(\[[^\]]*\]|\w+),\s*by=(\w+)\[(\w+)\]\s*\)')
 
 
 def grouped_sums(spec: Path | None) -> str:
-    """Each distinct grouped sum in *spec*, as ``over → into``, or a dash where it has none."""
+    """Each distinct grouped sum in *spec*, as ``over → into``, or a dash where it has none.
+
+    ``into`` is the dimension the column holds: a mapping's ``dim:``, or a member, which is its own.
+    """
+    import yaml
+
+    text = spec.read_text() if spec else ''
+    mappings = (yaml.safe_load(text) if text else {}).get('mappings') or {}
     found = []
-    for over, into in _GROUPED.findall(spec.read_text() if spec else ''):
+    for over, table, column in _GROUPED.findall(text):
+        into = mappings.get(table, {}).get(column, {}).get('dim', column)
         dims = ' \N{MULTIPLICATION SIGN} '.join(d.strip() for d in over.strip('[]').split(','))
         if (pair := f'{dims} \N{RIGHTWARDS ARROW} {into}') not in found:
             found.append(pair)

@@ -1,11 +1,10 @@
-# `a` is zero at `i = 1` and `z` everywhere; `za` is zero where it has a row, `d` a zero divisor, `big` an infinity.
+# `a` is zero at `i = 1` and `z` everywhere; `za` is zero where it has a row, `d` a zero divisor.
 dimensions: {i: {dtype: int, ordered: true}}
 parameters:
   a: {dims: [i]}
   z: {dims: [i]}
   za: {dims: [i], missing: absent}
   d: {dims: [i]}
-  big: {dims: [i]}
 variables:
   x: {dims: [i], bounds: {lower: 0, upper: 10}}
   v: {dims: [i], bounds: {lower: 0, upper: 10}}

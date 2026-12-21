@@ -23,7 +23,14 @@ from mathspec.errors import did_you_mean
 from specsolve._collect import collected
 from specsolve._inputs import as_table
 from specsolve._names import PublicColumn
-from specsolve._sources import declared_dtype_of, dimension_labels, in_microseconds, least_value, parameter_table
+from specsolve._sources import (
+    declared_dtype_of,
+    dimension_labels,
+    in_microseconds,
+    least_value,
+    parameter_table,
+    table_sources,
+)
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -158,7 +165,7 @@ class EachLabel:
 
     Scenarios, draws and investment periods are such dimensions.
 
-    Each slice squeezes *dim*: the parameters and relations carrying it are
+    Each slice squeezes *dim*: the sources carrying it are
     cut to one label and the column dropped, so the model never mentions it.
     A *dim* the spec declares is refused, and so is a labels table that carries it.
     Every other source passes through untouched. Slices run in sorted label
@@ -210,7 +217,7 @@ class EachLabel:
                 f"the labels table of dimension '{labelled}' carries a '{dim}' column, and EachLabel"
                 f"('{dim}') cuts every table that carries '{dim}'. A dimension's labels are not cut: "
                 f"they are the labels every slice has. Pass the '{labelled}' labels alone, and say which of them "
-                f"each slice has in a parameter or a relation over ('{labelled}', '{dim}'), where a missing "
+                f"each slice has in a parameter over ('{labelled}', '{dim}'), where a missing "
                 f'row already reads as absent.'
             )
 
@@ -235,7 +242,7 @@ class EachWindow:
     """One slice per window of consecutive labels of *dim*, an ordered dimension the spec declares.
 
     Each window keeps *dim* and is the model over its own labels: the labels
-    of *dim* are narrowed to them, and every parameter and relation over *dim*
+    of *dim* are narrowed to them, and every parameter and mapping over *dim*
     is cut to the rows they hold. Nothing is squeezed or renamed, so the spec
     and the sources are the ones a single solve takes, and every table comes
     back over *dim*'s own labels.
@@ -361,7 +368,7 @@ class EachWindow:
         self._refuse_rows_a_window_splits(_resolved_separability(program, sources, dim))
 
     def _refuse_rows_a_window_splits(self, verdict: Separability) -> None:
-        """Refuse a *verdict* that ties rows along *dim*, reaches along it through a relation, or ahead past the lookahead.
+        """Refuse a *verdict* that ties rows along *dim*, reaches along it through a table, or ahead past the lookahead.
 
         A window that splits such rows would build each of them short of what it reads.
         """
@@ -374,12 +381,12 @@ class EachWindow:
                 f'Each names the change that would lift it.'
             )
         if verdict.undecided:
-            undecided = '\n'.join(f'  {r.label}: through the relation {r.name!r}' for r in verdict.undecided)
+            undecided = '\n'.join(f'  {r.label}: through {r.name}' for r in verdict.undecided)
             raise SpecsolveError(
                 f"EachWindow('{dim}', …) windows '{dim}', which the model reaches along through a "
-                f'relation whose groups a window may split, and this driver does not resolve a reach the '
-                f'relation decides:\n{undecided}\n'
-                f'Cut a dimension the relation does not group.'
+                f'table whose groups a window may split, and this driver does not resolve a reach the '
+                f'table decides:\n{undecided}\n'
+                f'Cut a dimension the table does not group.'
             )
         if self.lookahead < verdict.ahead:
             raise SpecsolveError(
@@ -569,13 +576,13 @@ def _tables_over(
 ) -> dict[str, _WindowedTable]:
     """Each source a window cuts, by name.
 
-    A parameter over *dim* is cut on its *dim* column, and a relation on every
-    column it declares over *dim*. One number is every window's number and is
+    A parameter over *dim* is cut on its *dim* column, and a dimension's tuples
+    or a mapping on every column over *dim*. One number is every window's number and is
     not cut. A mapping or a sequence is spread over all of *labels* first, so a
     window cuts the table a single solve attaches. A table short of a column it
     is cut on is left out.
     """
-    found = {**_parameters_over(program, sources, dim, labels), **_relations_over(program, sources, dim)}
+    found = {**_parameters_over(program, sources, dim, labels), **_table_sources_over(program, sources, dim)}
     windowed = {
         name: _WindowedTable.of(f"{kind} '{name}'", table, columns, labels)
         for name, (table, columns, kind) in found.items()
@@ -595,15 +602,16 @@ def _parameters_over(
     }
 
 
-def _relations_over(
+def _table_sources_over(
     program: Program, sources: Mapping[str, Source], dim: str
 ) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]]:
-    """Each relation *sources* gives as a table, with the columns it declares over *dim*, where it declares one."""
+    """Each dimension's tuples or mapping *sources* gives as a table, with its columns over *dim*, where it has one."""
     found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
-    for name, relation in program.relations.items():
-        columns = tuple(role for role, over in relation.columns if over == dim)
-        if columns and name in sources and (table := as_table(sources[name], relation.roles)) is not None:
-            found[name] = (table, columns, 'relation')
+    for name, declared in table_sources(program).items():
+        columns = tuple(column for column, over in declared if over == dim)
+        roles = tuple(column for column, _ in declared)
+        if columns and name in sources and (table := as_table(sources[name], roles)) is not None:
+            found[name] = (table, columns, 'mapping' if '.' in name else 'dimension')
     return found
 
 

@@ -6,21 +6,21 @@ Energy and reserve co-optimization on a two-bus grid: offers are (generator, mar
 
 ## The problem
 
-A relation either **is an axis**, a pair set reified as a dimension whose legs
-are relations, or **is data** weighting one aggregation. Both appear here. The
+A many-to-many fact either **is an axis**, a pair set reified as a dimension
+with a mapping per leg, or **is data** weighting one aggregation. Both appear here. The
 offer set is the first kind, three-legged:
 
-$$r_o \;\le\; \phi_{\mathrm{tranche\_of}(o)} \cdot \bar p_{\mathrm{gen\_of}(o)} \qquad \forall\, o$$
+$$r_o \;\le\; \phi_{\mathrm{tranche}(o)} \cdot \bar p_{\mathrm{generator}(o)} \qquad \forall\, o$$
 
 a per-offer cap assembled by pulling two other dimensions' parameters back
 through two legs of one edge set. The zones are the second kind: membership
 with a weight is a sparse parameter, and the zone requirement is the
 contraction
 
-$$\sum_{g} \sigma_{g,z} \cdot \Big( \sum_{o \,:\, \mathrm{gen\_of}(o) = g} r_o \Big) \;\ge\; \underline{R}_z \qquad \forall\, z$$
+$$\sum_{g} \sigma_{g,z} \cdot \Big( \sum_{o \,:\, \mathrm{generator}(o) = g} r_o \Big) \;\ge\; \underline{R}_z \qquad \forall\, z$$
 
 Multiply by the incidence table and sum the dimension away. A generator may
-back several zones at different weights, which no relation can say.
+back several zones at different weights, which no mapping can say.
 
 ## The model
 
@@ -34,12 +34,12 @@ Energy and reserve co-optimization on a two-bus grid: an offer is a generator, m
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$, `line_from` is `absent` where the data has no row, `line_to` is `absent` where the data has no row — network nodes |
-| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{gen\_of}: \mathcal{O} \to \mathcal{G}`$ — generating units, each sitting on one bus |
-| $`\mathcal{L}`$ | index $`l`$ — `line` with $`\mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$, `line_from` is `absent` where the data has no row, `line_to` is `absent` where the data has no row — transmission lines, which may have an open end |
-| $`\mathcal{M}`$ | index $`m`$ — `market` with $`\mathrm{market\_of}: \mathcal{O} \to \mathcal{M}`$ — reserve markets, each with a requirement to fill |
-| $`\mathcal{O}`$ | index $`o`$ — `offer` with $`\mathrm{gen\_of}: \mathcal{O} \to \mathcal{G},\ \mathrm{market\_of}: \mathcal{O} \to \mathcal{M},\ \mathrm{tranche\_of}: \mathcal{O} \to \mathcal{T}`$ — one generator's bid into one market at one tranche |
-| $`\mathcal{T}`$ | index $`t`$ — `tranche` with $`\mathrm{tranche\_of}: \mathcal{O} \to \mathcal{T}`$ — how fast a reserve has to be deliverable |
+| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$, `line[line_from]` is `absent` where the data gives no label, `line[line_to]` is `absent` where the data gives no label — network nodes |
+| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{generator}: \mathcal{O} \to \mathcal{G}`$ — generating units, each sitting on one bus |
+| $`\mathcal{L}`$ | index $`l`$ — `line` with $`\mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$, `line[line_from]` is `absent` where the data gives no label, `line[line_to]` is `absent` where the data gives no label — transmission lines, which may have an open end |
+| $`\mathcal{M}`$ | index $`m`$ — `market` with $`\mathrm{market}: \mathcal{O} \to \mathcal{M}`$ — reserve markets, each with a requirement to fill |
+| $`\mathcal{O}`$ | index $`o`$ — `offer` with $`\mathrm{generator}: \mathcal{O} \to \mathcal{G},\ \mathrm{market}: \mathcal{O} \to \mathcal{M},\ \mathrm{tranche}: \mathcal{O} \to \mathcal{T}`$ — one generator's bid into one market at one tranche |
+| $`\mathcal{T}`$ | index $`t`$ — `tranche` with $`\mathrm{tranche}: \mathcal{O} \to \mathcal{T}`$ — how fast a reserve has to be deliverable |
 | $`\mathcal{Z}`$ | index $`z`$ — `zone` — reserve zones, which overlap |
 
 #### Parameters
@@ -56,7 +56,7 @@ Energy and reserve co-optimization on a two-bus grid: an offer is a generator, m
 | $`\mathrm{req}`$ | `req` over $`\mathcal{M}`$ — reserve a market has to be filled with |
 | $`\mathrm{tranche\_frac}`$ | `tranche_frac` over $`\mathcal{T}`$ — share of capacity a generator may offer at a tranche |
 | $`\mathrm{zone\_req}`$ | `zone_req` over $`\mathcal{Z}`$ — reserve a zone has to be covered by |
-| $`\mathrm{zone\_share}`$ | `zone_share` over $`\mathcal{G} \times \mathcal{Z}`$, $`0`$ where the data has no row — how much of a generator's reserve counts towards a zone — a generator may back several zones at a per-zone weight, so this cannot be a relation over the generator, which is single-valued per label; rows are absent where a generator backs no part of a zone |
+| $`\mathrm{zone\_share}`$ | `zone_share` over $`\mathcal{G} \times \mathcal{Z}`$, $`0`$ where the data has no row — how much of a generator's reserve counts towards a zone — a generator may back several zones at a per-zone weight, so this cannot be a mapping of the generator, which is single-valued per label; rows are absent where a generator backs no part of a zone |
 
 #### Variables
 
@@ -97,7 +97,7 @@ r_{o} \ge 0 \qquad \forall\, o \in \mathcal{O}
 **`reserve_of`**
 
 ```math
-\mathit{reserve\_of}_{g} = \sum_{o \in \mathcal{O} \,:\, \mathrm{gen\_of}(o) = g} r_{o} \qquad \forall\, g \in \mathcal{G}
+\mathit{reserve\_of}_{g} = \sum_{o \in \mathcal{O} \,:\, \mathrm{generator}(o) = g} r_{o} \qquad \forall\, g \in \mathcal{G}
 ```
 
 #### Objective
@@ -111,7 +111,7 @@ r_{o} \ge 0 \qquad \forall\, o \in \mathcal{O}
 **`balance`**
 
 ```math
-\sum_{g \in \mathcal{G} \,:\, \mathrm{gen\_bus}(g) = b} p_{g} + \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_to}(l) = b} f_{l} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_from}(l) = b} f_{l} \right) = \mathrm{load}_{b} \qquad \forall\, b \in \mathcal{B}
+\sum_{g \in \mathcal{G} \,:\, \mathrm{bus}(g) = b} p_{g} + \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_to}(l) = b} f_{l} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_from}(l) = b} f_{l} \right) = \mathrm{load}_{b} \qquad \forall\, b \in \mathcal{B}
 ```
 
 **`export_cap`**
@@ -129,13 +129,13 @@ p_{g} + \mathit{reserve\_of}_{g} \le \mathrm{p}^{\mathrm{max}}_{g} \qquad \foral
 **`offer_cap`**
 
 ```math
-r_{o} \le \mathrm{tranche\_frac}_{\mathrm{tranche\_of}(o)} \cdot \mathrm{p}^{\mathrm{max}}_{\mathrm{gen\_of}(o)} \qquad \forall\, o \in \mathcal{O}
+r_{o} \le \mathrm{tranche\_frac}_{\mathrm{tranche}(o)} \cdot \mathrm{p}^{\mathrm{max}}_{\mathrm{generator}(o)} \qquad \forall\, o \in \mathcal{O}
 ```
 
 **`requirement`**
 
 ```math
-\sum_{o \in \mathcal{O} \,:\, \mathrm{market\_of}(o) = m} r_{o} \ge \mathrm{req}_{m} \qquad \forall\, m \in \mathcal{M}
+\sum_{o \in \mathcal{O} \,:\, \mathrm{market}(o) = m} r_{o} \ge \mathrm{req}_{m} \qquad \forall\, m \in \mathcal{M}
 ```
 
 **`zone_cover`**
@@ -181,13 +181,16 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: one generator's bid into one market at one tranche
         dtype: str
 
-    relations:
-      gen_bus: {key: generator, values: bus, description: "the bus a generator sits on"}
-      line_from: {key: line, values: bus, description: "the bus a line leaves, null where the end is open", missing: absent}
-      line_to: {key: line, values: bus, description: "the bus a line arrives at, null where the end is open", missing: absent}
-      gen_of: {key: offer, values: generator, description: "the generator behind an offer"}
-      market_of: {key: offer, values: market, description: "the market an offer is made into"}
-      tranche_of: {key: offer, values: tranche, description: "the tranche an offer is made at"}
+    mappings:
+      generator:
+        bus: {dim: bus, description: the bus a generator sits on}
+      line:
+        line_from: {dim: bus, missing: absent, description: "the bus a line leaves, null where the end is open"}
+        line_to: {dim: bus, missing: absent, description: "the bus a line arrives at, null where the end is open"}
+      offer:
+        generator: {dim: generator, description: the generator behind an offer}
+        market: {dim: market, description: the market an offer is made into}
+        tranche: {dim: tranche, description: the tranche an offer is made at}
 
     parameters:
       p_max:
@@ -220,7 +223,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
       zone_share:
         description: >-
           how much of a generator's reserve counts towards a zone — a generator may
-          back several zones at a per-zone weight, so this cannot be a relation over
+          back several zones at a per-zone weight, so this cannot be a mapping of
           the generator, which is single-valued per label; rows are absent where a
           generator backs no part of a zone
         dims: [generator, zone]
@@ -249,7 +252,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
 
     expressions:
       reserve_of:
-        expression: sum(r, over=offer, by=gen_of[generator])
+        expression: sum(r, over=offer, by=offer[generator])
         description: all the reserve a generator holds, across every offer it made
 
     constraints:
@@ -257,18 +260,18 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: what is generated at a bus plus what arrives over the lines meets the load there
         dims: [bus]
         expression: >-
-          sum(p, over=generator, by=gen_bus[bus])
-          + sum(f, over=line, by=line_to[bus])
-          - sum(f, over=line, by=line_from[bus])
+          sum(p, over=generator, by=generator[bus])
+          + sum(f, over=line, by=line[line_to])
+          - sum(f, over=line, by=line[line_from])
           == load
       export_cap:
         description: a line carries no more than the bus it leaves is allowed to export
         dims: [line]
-        expression: f <= at(bus_cap, by=line_from[bus])
+        expression: f <= at(bus_cap, by=line[line_from])
       requirement:
         description: the offers made into a market fill its requirement
         dims: [market]
-        expression: sum(r, over=offer, by=market_of[market]) >= req
+        expression: sum(r, over=offer, by=offer[market]) >= req
       headroom:
         description: a generator's output plus the reserve it holds stays inside its capacity
         dims: [generator]
@@ -279,7 +282,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
           two other dimensions' parameters pulled back through two legs of one edge
           set
         dims: [offer]
-        expression: r <= at(tranche_frac, by=tranche_of[tranche]) * at(p_max, by=gen_of[generator])
+        expression: r <= at(tranche_frac, by=offer[tranche]) * at(p_max, by=offer[generator])
       zone_cover:
         description: the weighted reserve of the generators backing a zone covers its requirement
         dims: [zone]
@@ -330,11 +333,13 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         offers = tables['offer'].set_index('offer')
         zones = pd.Index(series['zone_req'].index, name='zone')
 
-        gen_at = indicator(buses, tables['gen_bus'], 'generator', 'bus')
-        line_in = indicator(buses, tables['line_to'], 'line', 'bus')
-        line_out = indicator(buses, tables['line_from'], 'line', 'bus')
-        offer_gen = indicator(pd.Index(series['p_max'].index, name='generator'), tables['gen_of'], 'offer', 'generator')
-        offer_market = indicator(pd.Index(series['req'].index, name='market'), tables['market_of'], 'offer', 'market')
+        gen_at = indicator(buses, tables['generator.bus'], 'generator', 'bus')
+        line_in = indicator(buses, tables['line.line_to'], 'line', 'line_to')
+        line_out = indicator(buses, tables['line.line_from'], 'line', 'line_from')
+        offer_gen = indicator(
+            pd.Index(series['p_max'].index, name='generator'), tables['offer.generator'], 'offer', 'generator'
+        )
+        offer_market = indicator(pd.Index(series['req'].index, name='market'), tables['offer.market'], 'offer', 'market')
 
         zone_at = pd.DataFrame(0.0, index=zones, columns=series['p_max'].index)
         for gen, zone, share in zip(
@@ -343,10 +348,10 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
             zone_at.loc[zone, gen] = share
         zone_at.columns.name = 'generator'
 
-        tranche_of = tables['tranche_of'].set_index('offer')['tranche']
-        gen_of = tables['gen_of'].set_index('offer')['generator']
+        tranche_of = tables['offer.tranche'].set_index('offer')['tranche']
+        gen_of = tables['offer.generator'].set_index('offer')['generator']
         r_cap = tranche_of.map(series['tranche_frac']) * gen_of.map(series['p_max'])
-        f_cap = tables['line_from'].set_index('line')['bus'].map(series['bus_cap'])
+        f_cap = tables['line.line_from'].set_index('line')['line_from'].map(series['bus_cap'])
 
         m = linopy.Model()
         p = m.add_variables(lower=0, coords=[series['p_max'].index], name='p')

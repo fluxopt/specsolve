@@ -93,17 +93,6 @@ class TestContract:
             assert found in str(refused.value), 'the refusal names the decision it found'
 
 
-class TestRefusals:
-    class TestTheValueOfAnExpression:
-        def test_an_infinite_value_under_a_quotient_is_refused_by_name(self) -> None:
-            """An infinite cost over a weight that has a value is no number to report, so the read names the divisor and is not answered with inf."""
-            with pytest.raises(
-                sps.errors.DataError,
-                match=re.escape("1 value(s) are not finite where the model divides by 'weight'"),
-            ):
-                sps.evaluate(WEIGHTED, weighted_sources([1.0, float('inf')], [2.0, 4.0]), 'cost / weight')
-
-
 class TestEdgeCases:
     class TestTheValueOfAnExpression:
         @pytest.mark.parametrize(

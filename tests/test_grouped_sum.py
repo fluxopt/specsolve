@@ -47,9 +47,9 @@ def _inputs(gens, lines, load):
         'generator': gens[['generator']],
         'bus': pd.Index(sorted(load['bus'].unique()), name='bus'),
         'line': lines[['line']],
-        'gen_bus': gens[['generator', 'bus']],
-        'line_from': lines[['line', 'from_bus']].rename(columns={'from_bus': 'bus'}),
-        'line_to': lines[['line', 'to_bus']].rename(columns={'to_bus': 'bus'}),
+        'generator.bus': gens[['generator', 'bus']],
+        'line.line_from': lines[['line', 'from_bus']].rename(columns={'from_bus': 'line_from'}),
+        'line.line_to': lines[['line', 'to_bus']].rename(columns={'to_bus': 'line_to'}),
     }
 
 
@@ -68,7 +68,7 @@ def _relationally(data):
 
 
 def monthly():
-    """The `month_of` table and the sources: six snapshots over three calendar months, wind capped in the first."""
+    """The `snapshot.month` table and the sources: six snapshots over three calendar months, wind capped in the first."""
     hours = [dt.datetime(2030, 1, 1) + dt.timedelta(days=15 * i) for i in range(6)]
     snapshots = pl.DataFrame({'snapshot': hours})
     month_of = snapshots.with_columns(pl.col('snapshot').dt.strftime('%Y-%m').alias('month'))
@@ -78,7 +78,7 @@ def monthly():
         month_of,
         {
             'snapshot': snapshots,
-            'month_of': month_of,
+            'snapshot.month': month_of,
             'month': pl.DataFrame({'month': months}),
             'generator': pl.DataFrame({'generator': gens}),
             'p_max': pl.DataFrame({'generator': gens, 'value': [10.0, 100.0]}),
@@ -105,8 +105,8 @@ SUM_OVER_NOTHING = named_spec(
     },
 )
 
-#: Generators grouped onto a bus each, through a relation that may leave a generator out.
-GROUPED_ITEMS = override(TIMINGS_GROUPED, [{'relations': {'gen_bus': {'missing': 'absent'}}}])
+#: Generators grouped onto a bus each, through a mapping that may leave a generator out.
+GROUPED_ITEMS = override(TIMINGS_GROUPED, [{'mappings': {'generator': {'bus': {'missing': 'absent'}}}}])
 
 BUDGET = named_spec(
     'over_g_t',
@@ -162,7 +162,7 @@ class TestContract:
             gens = ['wind', 'gas']
             sources = {
                 'snapshot': pl.DataFrame({'snapshot': hours}),
-                'month_of': month_of,
+                'snapshot.month': month_of,
                 'month': pl.DataFrame({'month': months}),
                 'generator': pl.DataFrame({'generator': gens}),
                 'p_max': pl.DataFrame({'generator': gens, 'value': [10.0, 100.0]}),
@@ -203,12 +203,12 @@ class TestContract:
                 )
 
         def test_the_monthly_grouping_is_a_column_and_nothing_else(self):
-            """Quarters instead of months is one different column in `month_of`, and the model is untouched."""
+            """Quarters instead of months is one different column in `snapshot.month`, and the model is untouched."""
             month_of, sources = monthly()
             quarters = month_of.with_columns(pl.lit('2030-Q1').alias('month'))
             regrouped = {
                 **sources,
-                'month_of': quarters,
+                'snapshot.month': quarters,
                 'month': pl.DataFrame({'month': ['2030-Q1']}),
                 'monthly_cap': pl.DataFrame(
                     {'month': ['2030-Q1'] * 2, 'generator': ['wind', 'gas'], 'value': [5.0, 1e4]}
@@ -227,9 +227,9 @@ class TestContract:
                 pl.when(pl.col('month') == '2030-03').then(pl.lit('2030-3')).otherwise(pl.col('month')).alias('month')
             )
             with pytest.raises(
-                DataError, match=r"relation 'month_of' has value\(s\) in 'month' that are not 'month' labels"
+                DataError, match=r"mapping 'snapshot.month' has value\(s\) in 'month' that are not 'month' labels"
             ):
-                sps.solve(MONTHLY_YAML, {**sources, 'month_of': typo})
+                sps.solve(MONTHLY_YAML, {**sources, 'snapshot.month': typo})
 
     class TestTheTransportModel:
         def test_transport_yaml_agrees_with_an_independent_oracle(self):
@@ -257,19 +257,19 @@ class TestContract:
                 _relationally(data)
 
         def test_a_coordinate_bearing_dim_needs_a_labels_source(self):
-            """Labels are inferred neither from the parameters over a dimension nor from a map over it."""
+            """Labels are inferred neither from the parameters over a dimension nor from a mapping of it."""
             gens, lines, load = transport_data()
             data = _inputs(gens, lines, load)
             del data['generator']
 
-            with pytest.raises(DataError, match=re.escape("has its maps (sources['gen_bus'])")):
+            with pytest.raises(DataError, match="dimension 'generator' has no labels"):
                 _relationally(data)
 
         def test_a_partial_coordinate_places_its_orphans_nowhere(self):
             """`i2` is in no group, so `sum` places its terms nowhere and only `i0` and `i1` can meet the target of 3; `i2` stays 0."""
             sources = {
                 'generator': ['i0', 'i1', 'i2'],
-                'gen_bus': pl.DataFrame({'generator': ['i0', 'i1'], 'bus': ['g0', 'g0']}),
+                'generator.bus': pl.DataFrame({'generator': ['i0', 'i1'], 'bus': ['g0', 'g0']}),
                 'bus': ['g0'],
                 'p_max': pl.DataFrame({'generator': ['i0', 'i1', 'i2'], 'value': [5.0, 5.0, 5.0]}),
                 'load': pl.DataFrame({'bus': ['g0'], 'value': [3.0]}),
@@ -331,18 +331,18 @@ class TestEdgeCases:
             grouped = {
                 (
                     t.operand.operand.name,
-                    t.operand.columns.dropped_dims,
                     t.operand.columns.name,
-                    t.operand.columns.added_dims,
+                    t.operand.columns.joined,
+                    t.operand.columns.grouped,
                 )
                 for t in terms
                 if isinstance(t, Sum) and isinstance(t.operand, Join)
             }
-            assert ('p', ('generator',), 'gen_bus', ('bus',)) in grouped, (
-                'generation is grouped out of generator onto bus, through gen_bus and nothing else'
+            assert ('p', 'generator', ('generator',), ('bus',)) in grouped, (
+                'generation is grouped out of generator onto bus, through generator[bus] and nothing else'
             )
-            assert ('f', ('line',), 'line_to', ('bus',)) in grouped, (
-                'inflow is grouped out of line onto bus, through line_to and nothing else'
+            assert ('f', 'line', ('line',), ('line_to',)) in grouped, (
+                'inflow is grouped out of line onto bus, through line[line_to] and nothing else'
             )
 
     class TestAGroupWithNoMember:
@@ -361,7 +361,7 @@ class TestEdgeCases:
             sources = {
                 'bus': ['north', 'south'],
                 'load': ['a', 'b'],
-                'load_bus': pl.DataFrame({'load': ['a', 'b'], 'bus': ['north', 'south']}),
+                'load.bus': pl.DataFrame({'load': ['a', 'b'], 'bus': ['north', 'south']}),
                 'p_set': pl.DataFrame({'load': ['a', 'b'], 'value': [3.0, 4.0]}),
                 'active': pl.DataFrame({'load': ['a', 'b'], 'value': [True, True]}),
             }
@@ -385,10 +385,10 @@ class TestEdgeCases:
             ],
         )
         def test_a_grouped_sum_lands_on_the_dimension_it_declares(self, bus, load):
-            """The result spans the labels bus is given, in their order, and not the sorted ones the relation reaches."""
+            """The result spans the labels bus is given, in their order, and not the sorted ones the mapping reaches."""
             sources = {
                 'generator': ['g1', 'g2'],
-                'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
+                'generator.bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
                 'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 10.0]}),
                 'bus': pl.DataFrame({'bus': bus}),
                 'load': load,
@@ -406,6 +406,6 @@ class TestEdgeCases:
             columns = limit.lhs.operand.columns
             assert (columns.dropped_dims, columns.name, columns.added_dims) == (
                 ('generator',),
-                'gen_placement',
+                'generator',
                 ('bus', 'technology'),
             ), 'one join carrying one set of columns, each column read paired with the dimension it lands on'

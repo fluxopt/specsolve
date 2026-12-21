@@ -6,11 +6,10 @@ dimensions:
   bus: {dtype: str, description: a node of the network}
   technology: {dtype: str, description: what a generator is built from}
 
-relations:
-  gen_placement:
-    key: generator
-    values: [bus, technology]
-    description: the bus a generator sits on and the technology it is
+mappings:
+  generator:
+    bus: {dim: bus, description: the bus a generator sits on}
+    technology: {dim: technology, description: what a generator is built from}
 
 parameters:
   cost: {dims: [generator], description: marginal cost of a unit of output}
@@ -26,7 +25,7 @@ variables:
 constraints:
   technology_at_bus:
     dims: [bus, technology]
-    expression: sum(p, over=generator, by=gen_placement[bus, technology]) <= limit
+    expression: sum(p, over=generator, by=generator[bus, technology]) <= limit
     description: output of one technology at one bus stays under its limit
   meet_demand:
     dims: []

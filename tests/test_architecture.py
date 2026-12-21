@@ -500,11 +500,11 @@ class TestTheSinksAndTheSharedFunctions:
 
 
 def _gen_bus_joins(program: Any) -> tuple[Any, Any]:
-    """One map joined both ways: a sum by ``gen_bus[bus]``, and a lookup ``at(x, by=gen_bus[bus])``."""
-    gen_bus = program.Relation((('g', 'g'), ('bus', 'bus')), ('g',))
+    """One mapping joined both ways: a sum by ``g[bus]``, and a lookup ``at(x, by=g[bus])``."""
+    g = program.DimensionTable((('g', 'g'), ('bus', 'bus')), ('g',))
     return (
-        program.JoinColumns('gen_bus', gen_bus, joined=('g',), grouped=('bus',)),
-        program.JoinColumns('gen_bus', gen_bus, joined=('bus',), grouped=('g',)),
+        program.JoinColumns('g', g, joined=('g',), grouped=('bus',)),
+        program.JoinColumns('g', g, joined=('bus',), grouped=('g',)),
     )
 
 
@@ -580,7 +580,7 @@ class TestEveryPlanNode:
             label: fan_in(node)
             for label, node in (
                 ('Sum', program.Sum(x, (program.Axis('t'),), dims=('g',))),
-                ('Sum through a relation', program.Sum(grouped, grouping.axes, dims=grouped.dims)),
+                ('Sum through a mapping', program.Sum(grouped, grouping.axes, dims=grouped.dims)),
                 ('Join as a lookup', program.Join(on_bus, lookup, dims=x.dims)),
                 ('Translate', program.Translate(x, 't', 1, wrap=False, dims=x.dims)),
                 ('WindowSum', program.WindowSum(x, 't', 3, wrap=False, dims=x.dims)),
@@ -588,7 +588,7 @@ class TestEveryPlanNode:
         }
         assert declared == {
             'Sum': 'many-to-one',
-            'Sum through a relation': 'many-to-one',
+            'Sum through a mapping': 'many-to-one',
             'Join as a lookup': 'one-to-one',
             'Translate': 'one-to-one',
             'WindowSum': 'one-to-many',

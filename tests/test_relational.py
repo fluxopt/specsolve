@@ -79,7 +79,7 @@ def constant_beside_a_term_sources() -> dict[str, object]:
     """A unit coefficient and a unit constant at each of three ``t``, the last in a group of its own, against a load of ten."""
     return {
         't': pl.DataFrame({'t': [0, 1, 2]}),
-        'r_of': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']}),
+        't.r': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']}),
         'r': ['n', 's'],
         'k': [1.0, 1.0, 1.0],
         'd': [1.0, 1.0, 1.0],
@@ -221,10 +221,10 @@ class TestContract:
             ('lhs', 'objective'),
             [
                 pytest.param('sum(x * k + d, over=t)', 989.0, id='sum-over'),
-                pytest.param('sum(sum(x * k + d, over=t, by=r_of[r]), over=r)', 989.0, id='sum-by'),
+                pytest.param('sum(sum(x * k + d, over=t, by=t[r]), over=r)', 989.0, id='sum-by'),
                 pytest.param('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t)', 989.0, id='shift-forward'),
                 pytest.param("sum(shift(x * k + d, along=t, offset=1, edge='wrap'), over=t)", 989.0, id='shift-wrap'),
-                pytest.param('sum(at(sum(x * k + d, over=t, by=r_of[r]), by=r_of[r]), over=t)', 489.0, id='at'),
+                pytest.param('sum(at(sum(x * k + d, over=t, by=t[r]), by=t[r]), over=t)', 489.0, id='at'),
                 pytest.param('sum(sum_back(x * k + d, along=t, window=2), over=t)', 489.0, id='sum-back'),
             ],
         )
@@ -275,14 +275,14 @@ class TestRefusals:
                 sps.solve(CAPPED_COST, sources).close()
 
         def test_every_multi_valued_coordinate_is_named_at_once(self) -> None:
-            """The pass is over the relation's rows, so both lines it maps twice arrive in one count and one refusal (#273)."""
+            """The pass is over the mapping's rows, so both lines it maps twice arrive in one count and one refusal (#273)."""
             sources = {
                 'cap': pl.DataFrame({'line': ['l1', 'l2'], 'value': [1.0, 1.0]}),
                 'line': pl.DataFrame({'line': ['l1', 'l2']}),
                 'bus': ['b1', 'b2'],
                 'load': pl.DataFrame({'bus': ['b1', 'b2'], 'value': [0.0, 0.0]}),
-                'from': pl.DataFrame({'line': ['l1', 'l1', 'l2', 'l2'], 'bus': ['b1', 'b2', 'b1', 'b2']}),
-                'to': pl.DataFrame({'line': ['l1', 'l2'], 'bus': ['b2', 'b1']}),
+                'line.from': pl.DataFrame({'line': ['l1', 'l1', 'l2', 'l2'], 'from': ['b1', 'b2', 'b1', 'b2']}),
+                'line.to': pl.DataFrame({'line': ['l1', 'l2'], 'to': ['b2', 'b1']}),
             }
             with pytest.raises(sps.errors.DataError) as refused:
                 sps.solve(named_spec('relational_lines'), sources).close()
@@ -309,7 +309,7 @@ class TestEdgeCases:
             ('lhs', 'objective'),
             [
                 pytest.param('sum(x * k + d, over=t)', 8.0, id='sum-over'),
-                pytest.param('sum(sum(x * k + d, over=t, by=r_of[r]), over=r)', 8.0, id='sum-by'),
+                pytest.param('sum(sum(x * k + d, over=t, by=t[r]), over=r)', 8.0, id='sum-by'),
                 pytest.param('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t)', 8.0, id='shift'),
                 pytest.param('sum(sum_back(x * k + d, along=t, window=2), over=t)', 3.0, id='sum-back'),
             ],

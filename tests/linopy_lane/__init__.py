@@ -51,7 +51,7 @@ from tests.linopy_lane.loader import (
     dimension_coords,
     given_rows,
     load_parameters,
-    refuse_relations_the_lane_does_not_build,
+    refuse_tables_the_lane_does_not_build,
 )
 from tests.linopy_lane.where import EvaluationContext
 
@@ -102,12 +102,12 @@ def _context(
     program: _program.Program, sources: Mapping[str, Source], built: linopy.Model, *, solved: bool = False
 ) -> EvaluationContext:
     """*program* with *sources* attached through the package's own step, as both verbs read them."""
-    refuse_relations_the_lane_does_not_build(program)
+    refuse_tables_the_lane_does_not_build(program)
     tidy, _ = attach_sources(program, sources)
-    coords, relations = dimension_coords(program, tidy)
+    coords, tables = dimension_coords(program, tidy)
     dataset = load_parameters(program, tidy, coords)
     given = given_rows(program, tidy, coords)
-    return EvaluationContext(dataset, coords, built, relations, program, solved=solved, given=given)
+    return EvaluationContext(dataset, coords, built, tables, program, solved=solved, given=given)
 
 
 def _named(spec: SpecLike) -> str:

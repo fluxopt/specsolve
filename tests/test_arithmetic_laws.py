@@ -96,7 +96,7 @@ UNDER_GATE2 = {
 }
 
 #: ``f`` placed in two groups ``g``.
-GROUPED = {'dimensions': {'g': {}}, 'relations': {'grp': {'key': 'f', 'values': 'g'}}}
+GROUPED = {'dimensions': {'g': {}}, 'mappings': {'f': {'g': {'dim': 'g'}}}}
 
 
 #: ``d`` where it is 1 or more, and the literal 0 below.
@@ -217,36 +217,6 @@ class TestContract:
 
     class TestADivisorAnExponentAndInfinity:
         """What a zero, a missing row or an infinite value does under a division or a power."""
-
-        def test_an_infinite_value_on_a_constant_side_is_a_limit_that_never_binds(self):
-            """`x <= inf` holds for every `x`, and each lane is solved alone because only the linopy lane drops the row."""
-            from tests.oracle import pd, specsolve_linopy
-
-            spec = override(
-                DIVISOR, [{'parameters': {'h': {'dims': ['f']}}, 'constraints': {'c': {'expression': 'x <= h'}}}]
-            )
-            over_f = pd.Index(['a', 'b'], name='f')
-            data = {
-                'f': ['a', 'b'],
-                'd': pd.Series([2.0, 0.0], index=over_f),
-                'h': pd.Series([5.0, float('inf')], index=over_f),
-            }
-            with sps.solve(spec, data) as result:
-                assert result.objective == pytest.approx(105.0, rel=RTOL), (
-                    'the infinite row never binds on the relational lane'
-                )
-            linopy_model = specsolve_linopy.build(spec.expand(), data)
-            linopy_model.solve(solver_name='highs', output_flag=False)
-            assert float(linopy_model.objective.value) == pytest.approx(105.0, rel=RTOL), 'nor on the linopy lane'
-
-        def test_an_infinite_value_in_a_table_is_a_limit_that_never_binds(self):
-            """x <= inf holds for every x, so x at b runs to its bound of 100 beside a at its 5."""
-            spec = override(
-                DIVISOR, [{'parameters': {'h': {'dims': ['f']}}, 'constraints': {'c': {'expression': 'x <= h'}}}]
-            )
-            sources = _divisor_sources(2.0, 5.0, h=_over_f(5.0, float('inf')))
-            with sps.solve(spec, sources) as result:
-                assert result.objective == pytest.approx(105.0, rel=1e-9, abs=1e-9), 'the infinite row never binds'
 
         @pytest.mark.parametrize(
             'patch',
@@ -423,13 +393,15 @@ class TestContract:
                     'the condition lifts the refusal and drops the row or the variable at b'
                 )
 
-        def test_an_infinite_value_as_a_coefficient_is_refused(self):
-            """A cost of inf reached the solver as a coefficient and the solve reported optimal at 0.0; only the relational lane is asked."""
+        def test_an_infinite_value_in_the_data_is_refused_at_load(self):
+            """The language has no infinite value, so a cost of inf is refused when the data is read and names its coordinate, on both lanes."""
+            from tests.differential import both_lanes_refuse
+
             spec = override(DIVISOR, [{'objective': {'expression': 'sum(x * d, over=f)'}}])
-            with pytest.raises(
-                sps.errors.DataError, match=re.escape('objective: 1 value(s) are not finite: a divisor is zero there')
-            ):
-                sps.build(spec, _divisor_sources(2.0, float('inf'))).close()
+            refusal = both_lanes_refuse(
+                spec, _divisor_sources(2.0, float('inf')), re.escape("parameter 'd' carries 1 infinite value(s) at f=b")
+            )
+            assert 'missing: absent' in refusal, f'the refusal does not name the escape: {refusal}'
 
         def test_a_zero_divisor_in_the_objective_constant_is_refused(self):
             """sum(x) + 5 / r would report an infinite objective; the linopy lane refuses any objective constant (#894)."""
@@ -472,13 +444,6 @@ class TestRefusals:
                 match=re.escape("objective: 1 value(s) are not finite where the model divides by 'd'"),
             ):
                 sps.build(spec, _divisor_sources(2.0, 0.0)).close()
-
-        def test_an_infinite_value_as_a_coefficient_of_a_product_is_refused(self):
-            """A product of two variables is checked as a single variable is, so an infinite coefficient of x·x is refused by the constraint's name."""
-            spec = override(DIVISOR, [{'constraints': {'c': {'expression': 'x * x * d <= 10'}}}])
-            with pytest.raises(sps.errors.DataError, match=re.escape('value(s) are not finite')) as refused:
-                sps.build(spec, _divisor_sources(2.0, float('inf'))).close()
-            assert re.search(r"^constraint 'c'", str(refused.value)), 'the refusal names the constraint'
 
         def test_a_sparse_divisor_under_a_summed_divisor_is_refused_at_load(self):
             """w / d under a sum is a divisor's divisor, and its missing 0 is refused at load like any other."""
@@ -547,8 +512,8 @@ class TestEdgeCases:
         @pytest.mark.parametrize(
             ('expression', 'objective'),
             [
-                pytest.param('sum(x + y, over=f, by=grp[g]) <= 120', 640.0, id='together'),
-                pytest.param('sum(x, over=f, by=grp[g]) + sum(y, over=f, by=grp[g]) <= 120', 480.0, id='apart'),
+                pytest.param('sum(x + y, over=f, by=f[g]) <= 120', 640.0, id='together'),
+                pytest.param('sum(x, over=f, by=f[g]) + sum(y, over=f, by=f[g]) <= 120', 480.0, id='apart'),
             ],
         )
         def test_sum_does_not_distribute_over_addition_either(self, expression, objective):
@@ -562,7 +527,7 @@ class TestEdgeCases:
                 {'constraints': {'c': {'dims': ['g', 't'], 'expression': expression}}},
             )
             sources = _wide_sources() | {
-                'grp': pl.DataFrame({'f': ['a', 'b', 'c', 'd'], 'g': ['g0', 'g0', 'g1', 'g1']}),
+                'f.g': pl.DataFrame({'f': ['a', 'b', 'c', 'd'], 'g': ['g0', 'g0', 'g1', 'g1']}),
                 'g': ['g0', 'g1'],
             }
             with differential(spec, sources, lp=True) as run:

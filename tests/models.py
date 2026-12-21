@@ -703,7 +703,7 @@ def archive_cataloged_sources(north: float) -> dict[str, object]:
     return {
         'generator': generators,
         'bus': ['north', 'south'],
-        'sited': pl.DataFrame({'generator': generators, 'at': ['north', 'south']}),
+        'generator.site': pl.DataFrame({'generator': generators, 'site': ['north', 'south']}),
         'p_max': pl.DataFrame({'generator': generators, 'value': [100.0, 200.0]}),
         'cost': pl.DataFrame({'generator': generators, 'value': [1.0, 50.0]}),
         'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [north, 80.0]}),
@@ -812,7 +812,7 @@ def data_parity_written(tmp_path: Path, spec: Spec) -> Path:
 DATA_PARITY_RELATION_SPEC = named_spec('data_parity_relation')
 
 DATA_PARITY_P_MAX = {'p_max': data_parity_tidy(g=['w', 's'], value=[5.0, 5.0])}
-DATA_PARITY_MAP = {'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}
+DATA_PARITY_MAP = {'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}
 
 
 # ---------------------------------------------------------------------------
@@ -1028,6 +1028,10 @@ RESOLUTION_PARITY_ACCEPTED = [
     'p_max > 0 OR shift(load > 100, along=snapshot, offset=1)',
 ]
 
+#: What each of them is set into ``DISPATCH_SPEC`` with: a bare name and a count
+#: test that a row exists, so the names they read are declared sparse.
+RESOLUTION_PARITY_SPEC = {'parameters': {'p_max': {'missing': 'absent'}, 'load': {'missing': 'absent'}}}
+
 
 # ---------------------------------------------------------------------------
 # row_reader: what tests/test_readers.py shares with its tests of the inside
@@ -1231,7 +1235,7 @@ TIMINGS_GROUPED = named_spec('timings_grouped')
 TIMINGS_GROUPED_DATA = {
     'bus': ['north', 'south'],
     'generator': ['g1', 'g2'],
-    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
+    'generator.bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
     'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 10.0]}),
     'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [4.0, 6.0]}),
 }
@@ -1319,7 +1323,7 @@ def dispatched_sources() -> dict[str, Any]:
                 'value': [10.0, 2.0, 20.0, 3.0, 5.0, 7.0],
             }
         ),
-        'bus': pl.DataFrame({'generator': ['wind', 'gas'], 'node': ['n1', 'n2']}),
+        'generator.node': pl.DataFrame({'generator': ['wind', 'gas'], 'node': ['n1', 'n2']}),
     }
 
 
@@ -1484,10 +1488,10 @@ def curve_table(points: dict) -> pl.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# ports: an int label a relation carries as a column
+# ports: an int label a mapping carries as a column
 # ---------------------------------------------------------------------------
 
-#: A unit's ports, an int `port` carried as a column by a relation and by two parameters.
+#: A unit's ports, an int `port` carried as a column by a mapping and by two parameters.
 PORTS_YAML = SPECS / 'label_types_ports.yaml'
 
 
@@ -1496,7 +1500,7 @@ def ports_sources(**replaced: object) -> dict[str, object]:
     return {
         'unit': ['a', 'b'],
         'port': [0, 1],
-        'home': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
+        'unit.port': pl.DataFrame({'unit': ['a', 'b'], 'port': [0, 1]}),
         'eff': pl.DataFrame({'unit': ['a', 'a', 'b', 'b'], 'port': [0, 1, 0, 1], 'value': [1.0, 1.0, 1.0, 1.0]}),
         'delay': pl.DataFrame({'unit': ['a'], 'port': [1], 'value': [1.0]}),
     } | replaced

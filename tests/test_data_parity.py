@@ -161,7 +161,7 @@ def _verdict_linopy(path: Path, data: dict[str, Any]) -> type[Exception] | str:
     return ACCEPTED
 
 
-TEMPORAL_RELATION_SPEC = named_spec('data_parity_temporal_relation')
+TEMPORAL_MAPPING_SPEC = named_spec('data_parity_temporal_relation')
 
 
 def _spelled(spelling: str, columns: dict[str, list[Any]], path: Path) -> Any:
@@ -191,13 +191,13 @@ def _instants(unit: str, time_zone: str | None = None, *, nanoseconds: int = 0) 
     return instants.dt.replace_time_zone(time_zone).dt.cast_time_unit(unit)
 
 
-def _temporal_sources(*, labels: pl.Series, cap: pl.Series, day_of: pl.Series) -> dict[str, Any]:
+def _temporal_sources(*, labels: pl.Series, cap: pl.Series, d: pl.Series) -> dict[str, Any]:
     return {
         **DATA_PARITY_P_MAX,
         'cap': pl.DataFrame({'d': cap, 'value': [3.0, 7.0]}),
         'd': pl.DataFrame({'d': labels}),
         'g': ['w', 's'],
-        'day_of': pl.DataFrame({'g': ['w', 's'], 'd': day_of}),
+        'g.d': pl.DataFrame({'g': ['w', 's'], 'd': d}),
     }
 
 
@@ -211,7 +211,6 @@ CAPPED = {
     None: 'data_parity_capped',
     'str': 'data_parity_capped',
     'int': 'data_parity_capped_int',
-    'float': 'data_parity_capped_float',
     'datetime': 'data_parity_capped_datetime',
 }
 
@@ -268,7 +267,7 @@ FUELLED = named_spec(
     },
 )
 
-#: The labels of `g` and `b` as tables, beside which the relation `gen_bus` is read.
+#: The labels of `g` and `b` as tables, beside which the mapping `g.b` is read.
 LABELLED = {'g': data_parity_tidy(g=['w', 's']), 'b': data_parity_tidy(b=['n', 'e'])}
 
 
@@ -277,7 +276,7 @@ def entity_sources(**replaced: object) -> dict[str, object]:
     return {
         'g': data_parity_tidy(g=['w', 's'], p_max=[4.0, 6.0], note=['a', 'b']),
         'b': data_parity_tidy(b=['n', 'e']),
-        'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'e']),
+        'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'e']),
         'p_max': data_parity_tidy(g=['w', 's'], value=[4.0, 6.0]),
     } | replaced
 
@@ -415,7 +414,9 @@ class TestContract:
                 },
             )
             sources = {'g': ['a', 'b'], 'omega': pl.DataFrame({'value': []}, schema={'value': pl.Float64})}
-            refused = override(spec, [{'parameters': {'omega': {'missing': None}}}])
+            refused = override(
+                spec, [{'parameters': {'omega': {'missing': None}}, 'variables': {'z': {'where': 'omega > 0'}}}]
+            )
             both_lanes_refuse(refused, sources, match="parameter 'omega' is declared with no dimensions")
             with differential(spec, sources) as run:
                 assert run.oracle == pytest.approx(4.0), 'the x sum to their cap of 4'
@@ -489,7 +490,7 @@ class TestContract:
     class TestADatetimeLabel:
         @pytest.mark.parametrize('column', SPELLINGS, ids=[f'column-{s}' for s in SPELLINGS])
         @pytest.mark.parametrize('labels', SPELLINGS, ids=[f'labels-{s}' for s in SPELLINGS])
-        def test_a_relation_into_a_temporal_dimension_is_one_instant_on_both_lanes(self, tmp_path, labels, column):
+        def test_a_mapping_into_a_temporal_dimension_is_one_instant_on_both_lanes(self, tmp_path, labels, column):
             """A date and a midnight datetime are one instant, whichever spells the labels or the columns (#1630)."""
             from tests.differential import differential
 
@@ -499,9 +500,9 @@ class TestContract:
                 'd': _spelled(labels, {'d': days}, tmp_path / 'd.parquet'),
                 'g': ['w', 's'],
                 'cap': _spelled(column, {'d': days, 'value': [3.0, 7.0]}, tmp_path / 'cap.parquet'),
-                'day_of': _spelled(column, {'g': ['w', 's'], 'd': [days[0], days[0]]}, tmp_path / 'day_of.parquet'),
+                'g.d': _spelled(column, {'g': ['w', 's'], 'd': [days[0], days[0]]}, tmp_path / 'g.d.parquet'),
             }
-            with differential(data_parity_written(tmp_path, TEMPORAL_RELATION_SPEC), sources) as run:
+            with differential(data_parity_written(tmp_path, TEMPORAL_MAPPING_SPEC), sources) as run:
                 assert run.oracle == pytest.approx(3.0), 'one day, one cap, both generators under it, on both lanes'
 
         @pytest.mark.parametrize(
@@ -530,46 +531,46 @@ class TestContract:
             ('sources', 'owner', 'match'),
             [
                 pytest.param(
-                    _temporal_sources(labels=FINE, cap=FINE, day_of=FINE),
+                    _temporal_sources(labels=FINE, cap=FINE, d=FINE),
                     "the labels table of dimension 'd'",
                     'finer',
                     id='labels-finer',
                 ),
                 pytest.param(
-                    _temporal_sources(labels=EVEN, cap=FINE, day_of=EVEN),
+                    _temporal_sources(labels=EVEN, cap=FINE, d=EVEN),
                     "parameter 'cap'",
                     'finer',
                     id='parameter-finer',
                 ),
                 pytest.param(
-                    _temporal_sources(labels=EVEN, cap=EVEN, day_of=FINE),
-                    "relation 'day_of'",
+                    _temporal_sources(labels=EVEN, cap=EVEN, d=FINE),
+                    "mapping 'g.d'",
                     'finer',
-                    id='relation-finer',
+                    id='mapping-finer',
                 ),
                 pytest.param(
                     _temporal_sources(
                         labels=EVEN.cast(pl.Date),
                         cap=EVEN.cast(pl.Date),
-                        day_of=_instants('ns', nanoseconds=3_600_000_000_000),
+                        d=_instants('ns', nanoseconds=3_600_000_000_000),
                     ),
-                    "relation 'day_of'",
+                    "mapping 'g.d'",
                     "not 'd' labels",
-                    id='relation-past-midnight-of-a-date',
+                    id='mapping-past-midnight-of-a-date',
                 ),
                 pytest.param(
-                    _temporal_sources(labels=UTC, cap=EVEN, day_of=UTC),
+                    _temporal_sources(labels=UTC, cap=EVEN, d=UTC),
                     "parameter 'cap'",
                     'convert_time_zone',
                     id='parameter-zone',
                 ),
                 pytest.param(
                     _temporal_sources(
-                        labels=_instants('us', 'Europe/Berlin'), cap=_instants('us', 'Europe/Berlin'), day_of=UTC
+                        labels=_instants('us', 'Europe/Berlin'), cap=_instants('us', 'Europe/Berlin'), d=UTC
                     ),
-                    "relation 'day_of'",
+                    "mapping 'g.d'",
                     'convert_time_zone',
-                    id='relation-other-zone',
+                    id='mapping-other-zone',
                 ),
             ],
         )
@@ -579,7 +580,7 @@ class TestContract:
             """A cast that drops a nanosecond, or a compare across two clocks, is refused rather than made."""
             from tests.differential import both_lanes_refuse
 
-            sentence = both_lanes_refuse(data_parity_written(tmp_path, TEMPORAL_RELATION_SPEC), sources, match=match)
+            sentence = both_lanes_refuse(data_parity_written(tmp_path, TEMPORAL_MAPPING_SPEC), sources, match=match)
             assert sentence.startswith(owner), 'the refusal names what carried the label'
 
     class TestWhatADeclaredDtypeTakes:
@@ -666,9 +667,6 @@ class TestContract:
                 ),
                 pytest.param(None, pl.Series(['a', 'b'], dtype=ENUM), pl.String, ENUM, id='an-enum'),
                 pytest.param('int', pl.Series([1, 2], dtype=pl.Int8), pl.Int8, pl.Int8, id='a-narrower-integer'),
-                pytest.param(
-                    'float', pl.Series([0.5, 1.5], dtype=pl.Float32), pl.Float32, pl.Float32, id='a-narrower-float'
-                ),
                 pytest.param('datetime', pl.Series(DAYS), MICROSECONDS, MICROSECONDS, id='dates'),
             ],
         )
@@ -851,40 +849,40 @@ class TestContract:
             assert primal.schema['d'] == pl.String, 'what leaves is what a caller can join against'
             assert primal.rows() == [('b', 2.0), ('a', 1.0)], 'each label in the order of its row, at its own cap'
 
-    class TestARelationDefect:
+    class TestAMappingDefect:
         @pytest.mark.parametrize(
             ('sources', 'says'),
             [
-                pytest.param(DATA_PARITY_MAP, 'has its maps', id='a-map-and-no-labels'),
+                pytest.param(DATA_PARITY_MAP, 'has no labels: pass them under key', id='a-mapping-and-no-labels'),
                 pytest.param(
-                    {**DATA_PARITY_MAP, 'g': data_parity_tidy(g=['w', 's'], gen_bus=['n', 'e'])},
-                    "is a relation with a column over 'g'",
-                    id='a-map-carried-on-the-labels-it-runs-over',
+                    {**DATA_PARITY_MAP, 'g': data_parity_tidy(g=['w', 's'], b=['n', 'e'])},
+                    "the labels table of dimension 'g' carries a 'b' column",
+                    id='a-mapping-carried-on-the-labels-of-its-subject',
                 ),
                 pytest.param(
-                    {**LABELLED, 'gen_bus': data_parity_tidy(g=['w', 's'], gen_bus=['n', 'e'])},
-                    "must carry a column per column it declares, ['g', 'b']",
-                    id='a-map-named-after-itself-and-not-its-target',
+                    {**LABELLED, 'g.b': data_parity_tidy(**{'g': ['w', 's'], 'g.b': ['n', 'e']})},
+                    "mapping 'g.b' must carry the columns ['g', 'b']",
+                    id='a-value-column-named-after-the-source-and-not-the-mapping',
                 ),
                 pytest.param(
-                    {**LABELLED, 'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'zz'])},
+                    {**LABELLED, 'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'zz'])},
                     "not 'b' labels",
-                    id='a-relation-value-that-is-no-label-of-its-target',
+                    id='a-mapping-value-that-is-no-label-of-its-target',
                 ),
-                pytest.param(LABELLED, 'no data provided for relation', id='labels-and-no-map'),
+                pytest.param(LABELLED, "no data provided for mapping 'g.b'", id='labels-and-no-mapping'),
                 pytest.param(
-                    {**LABELLED, 'gen_bus': data_parity_tidy(g=['w', 'w', 's'], b=['n', 'e', 'e'])},
+                    {**LABELLED, 'g.b': data_parity_tidy(g=['w', 'w', 's'], b=['n', 'e', 'e'])},
                     'more than once',
-                    id='a-relation-with-two-values-for-one-label',
+                    id='a-mapping-with-two-values-for-one-label',
                 ),
                 pytest.param(
-                    {**LABELLED, 'gen_bus': data_parity_tidy(g=['w', 's'], b=[None, 'e'])},
+                    {**LABELLED, 'g.b': data_parity_tidy(g=['w', 's'], b=[None, 'e'])},
                     "null in 'b'",
-                    id='a-relation-mapping-a-label-to-nothing',
+                    id='a-mapping-of-a-label-to-nothing',
                 ),
             ],
         )
-        def test_a_relation_defect_reads_the_same_on_both_lanes(self, sources, says):
+        def test_a_mapping_defect_reads_the_same_on_both_lanes(self, sources, says):
             """One wording, not two, from the reader both lanes take data through."""
             from tests.differential import both_lanes_refuse
 
@@ -896,9 +894,9 @@ class TestContract:
 
             spec = override(
                 DATA_PARITY_RELATION_SPEC,
-                [{'constraints': {'k': {'expression': 'sum(x, over=g, by=gen_bus[b]) <= 3'}}}],
+                [{'constraints': {'k': {'expression': 'sum(x, over=g, by=g[b]) <= 3'}}}],
             )
-            sources = {**DATA_PARITY_P_MAX, **LABELLED, 'gen_bus': data_parity_tidy(g=['w', 's'], b=['n', 'n'])}
+            sources = {**DATA_PARITY_P_MAX, **LABELLED, 'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'n'])}
             with differential(spec, sources) as run:
                 assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'the cap of the one bus'
 
@@ -941,11 +939,14 @@ class TestContract:
             with pytest.raises(DataError, match=re.escape("missing columns ['g']")):
                 sps.build(DATA_PARITY_RELATION_SPEC, sources).close()
 
-        def test_and_a_column_named_after_a_relation_names_the_key_it_belongs_under(self):
-            """A labels table carrying a column named after a relation over its dimension is refused."""
-            sources = entity_sources(g=data_parity_tidy(g=['w', 's'], p_max=[4.0, 6.0], gen_bus=['n', 'e']))
-            with pytest.raises(DataError, match="the labels table of dimension 'g' carries a 'gen_bus' column"):
+        def test_and_a_column_named_after_a_mapping_names_the_key_it_belongs_under(self):
+            """A labels table carrying a column named after a mapping of its dimension is refused, with the key it belongs under."""
+            sources = entity_sources(g=data_parity_tidy(g=['w', 's'], p_max=[4.0, 6.0], b=['n', 'e']))
+            with pytest.raises(
+                DataError, match=re.escape("the labels table of dimension 'g' carries a 'b' column")
+            ) as refused:
                 sps.build(DATA_PARITY_RELATION_SPEC, sources).close()
+            assert "sources['g.b']" in str(refused.value), 'the refusal names the key the column belongs under'
 
 
 class TestRefusals:
@@ -975,19 +976,19 @@ class TestRefusals:
             assert 'f=b' in str(relational_error.value), 'and names the coordinate the gap sits at'
             assert str(relational_error.value) == str(linopy_error.value), 'one defect, one sentence'
 
-    class TestARelationDefect:
+    class TestAMappingDefect:
         @pytest.mark.parametrize(
             'labels',
             [pytest.param({}, id='without-the-target-labels'), pytest.param(LABELLED, id='with-the-target-labels')],
         )
-        def test_labels_without_the_label_column_are_refused_before_the_map_is_read(self, labels):
+        def test_labels_without_the_label_column_are_refused_before_the_mapping_is_read(self, labels):
             """The shared reader both lanes take data through, not the engine, refuses a labels table without its label column."""
             from tests.differential import both_lanes_refuse
 
             sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, **labels, 'g': data_parity_tidy(gg=['w', 's'])}
             both_lanes_refuse(DATA_PARITY_RELATION_SPEC, sources, match="without a 'g' column")
 
-        def test_a_stray_relation_value_reads_the_same_over_an_int_labelled_target(self):
+        def test_a_stray_mapping_value_reads_the_same_over_an_int_labelled_target(self):
             """One sentence, with the label spelled as the caller wrote it and not as numpy holds it."""
             from tests.differential import both_lanes_refuse
 
@@ -995,23 +996,23 @@ class TestRefusals:
                 **DATA_PARITY_P_MAX,
                 'g': data_parity_tidy(g=['w', 's']),
                 'b': data_parity_tidy(b=[1, 2]),
-                'gen_bus': data_parity_tidy(g=['w', 's'], b=[1, 99]),
+                'g.b': data_parity_tidy(g=['w', 's'], b=[1, 99]),
             }
             spec = named_spec('data_parity_relation_int')
             assert '99.' in both_lanes_refuse(spec, sources, match="not 'b' labels"), 'the label as the caller wrote it'
 
-        def test_a_relation_a_label_holds_twice_is_refused_before_it_can_drop_a_row(self):
+        def test_a_mapping_a_label_holds_twice_is_refused_before_it_can_drop_a_row(self):
             """A label holding a null and a value is two values on both lanes, though pandas skips a null polars counts."""
             from tests.differential import both_lanes_refuse
 
             spec = override(
                 DATA_PARITY_RELATION_SPEC,
-                [{'constraints': {'k': {'expression': 'sum(x, over=g, by=gen_bus[b]) <= 3'}}}],
+                [{'constraints': {'k': {'expression': 'sum(x, over=g, by=g[b]) <= 3'}}}],
             )
             sources = {
                 **DATA_PARITY_P_MAX,
                 **LABELLED,
-                'gen_bus': data_parity_tidy(g=['w', 'w', 's'], b=[None, 'n', 'n']),
+                'g.b': data_parity_tidy(g=['w', 'w', 's'], b=[None, 'n', 'n']),
             }
             both_lanes_refuse(spec, sources, match="null in 'b'")
 

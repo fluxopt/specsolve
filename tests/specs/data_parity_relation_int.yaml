@@ -1,7 +1,7 @@
-# A relation-carrying dimension whose target `b` is labelled by integers.
+# A dimension with a mapping whose target `b` is labelled by integers.
 dimensions: {g: {}, b: {dtype: int}}
-relations: {gen_bus: {key: g, values: b}}
+mappings: {g: {b: {dim: b}}}
 parameters: {p_max: {dims: [g]}}
 variables: {x: {dims: [g], bounds: {lower: 0, upper: p_max}}}
-constraints: {k: {dims: [b], expression: 'sum(x, over=g, by=gen_bus[b]) <= 10'}}
+constraints: {k: {dims: [b], expression: 'sum(x, over=g, by=g[b]) <= 10'}}
 objective: {sense: maximize, expression: sum(x)}

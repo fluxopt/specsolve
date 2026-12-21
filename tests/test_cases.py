@@ -385,7 +385,7 @@ class TestEdgeCases:
             sources = {
                 'line': ['a', 'b'],
                 'outage': ['out_a'],
-                'outage_line': pl.DataFrame({'outage': ['out_a'], 'line': ['a']}),
+                'outage.line': pl.DataFrame({'outage': ['out_a'], 'line': ['a']}),
                 'active': pl.DataFrame({'line': ['a', 'b'], 'value': [True, True]}),
                 'share': pl.DataFrame({'line': ['a', 'b'], 'outage': ['out_a', 'out_a'], 'value': [0.0, 0.5]}),
                 'cap': pl.DataFrame({'line': ['a', 'b'], 'value': [10.0, 10.0]}),

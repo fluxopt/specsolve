@@ -15,6 +15,7 @@ from mathspec.program import (
     Axis,
     Constant,
     Constraint,
+    DimensionTable,
     Expression,
     Join,
     JoinColumns,
@@ -27,7 +28,6 @@ from mathspec.program import (
     ParameterDefined,
     ParameterReference,
     Program,
-    Relation,
     Sum,
     Variable,
     VariableReference,
@@ -175,16 +175,15 @@ def dispatch_linopy_objective(gens: pd.DataFrame, load: pd.DataFrame) -> float:
 
 #: The transport network's wiring, as the three maps a nodal balance reads.
 WIRING = {
-    'gen_bus': Relation((('generator', 'generator'), ('bus', 'bus')), ('generator',)),
-    'from': Relation((('line', 'line'), ('bus', 'bus')), ('line',)),
-    'to': Relation((('line', 'line'), ('bus', 'bus')), ('line',)),
+    'generator': DimensionTable((('generator', 'generator'), ('bus', 'bus')), ('generator',)),
+    'line': DimensionTable((('line', 'line'), ('from', 'bus'), ('to', 'bus')), ('line',)),
 }
 
 
-def _onto_bus(operand: Expression, name: str) -> Sum:
-    """*operand* summed through relation *name* the way a nodal balance reads it: out of its key, onto the bus."""
-    relation = WIRING[name]
-    columns = JoinColumns(name, relation, joined=relation.key, grouped=relation.values)
+def _onto_bus(operand: Expression, name: str, column: str) -> Sum:
+    """*operand* summed through mapping *column* of table *name* the way a nodal balance reads it, onto the bus."""
+    table = WIRING[name]
+    columns = JoinColumns(name, table, joined=table.key, grouped=(column,))
     onto = tuple(sorted({*operand.dims} - {*columns.joined_dims} | {*columns.grouped_dims}))
     return Sum(Join(operand, columns, dims=onto), columns.axes, dims=onto)
 
@@ -192,11 +191,11 @@ def _onto_bus(operand: Expression, name: str) -> Sum:
 def transport_program() -> Program:
     injection = Add(
         Add(
-            _onto_bus(VariableReference('p', dims=('generator', 'snapshot')), 'gen_bus'),
-            _onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'to'),
+            _onto_bus(VariableReference('p', dims=('generator', 'snapshot')), 'generator', 'bus'),
+            _onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'line', 'to'),
             dims=('bus', 'snapshot'),
         ),
-        Negate(_onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'from'), dims=('bus', 'snapshot')),
+        Negate(_onto_bus(VariableReference('f', dims=('line', 'snapshot')), 'line', 'from'), dims=('bus', 'snapshot')),
         dims=('bus', 'snapshot'),
     )
     return Program(
@@ -234,12 +233,12 @@ def transport_program() -> Program:
             'generator': DeclaredDimension(),
             'line': DeclaredDimension(),
         },
-        relations=WIRING,
+        dimension_tables=WIRING,
     )
 
 
 def transport_sources(gens, lines, load) -> dict:
-    """The transport instance as `tidy_sources` hands it to the engine: a labels table a dimension, a relation a map."""
+    """The transport instance as `tidy_sources` hands it to the engine: a labels table a dimension, a mapping its own source."""
     return {
         'p_max': gens[['generator', 'p_max']].rename(columns={'p_max': 'value'}),
         'cost': gens[['generator', 'cost']].rename(columns={'cost': 'value'}),
@@ -250,9 +249,9 @@ def transport_sources(gens, lines, load) -> dict:
         'bus': load[['bus']].drop_duplicates(),
         'generator': gens[['generator']],
         'line': lines[['line']],
-        'gen_bus': gens[['generator', 'bus']],
-        'from': lines[['line', 'from_bus']].rename(columns={'from_bus': 'bus'}),
-        'to': lines[['line', 'to_bus']].rename(columns={'to_bus': 'bus'}),
+        'generator.bus': gens[['generator', 'bus']],
+        'line.from': lines[['line', 'from_bus']].rename(columns={'from_bus': 'from'}),
+        'line.to': lines[['line', 'to_bus']].rename(columns={'to_bus': 'to'}),
     }
 
 
@@ -265,7 +264,7 @@ def solve_built(built):
 EMPTY_GROUP_SOURCES = {
     'bus': ['north', 'south'],
     'generator': pl.DataFrame({'generator': ['g1', 'g2']}),
-    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'north']}),
+    'generator.bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'north']}),
     'capacity': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [3.0, 4.0]}),
 }
 
@@ -339,8 +338,8 @@ def _network(ends: tuple[str, str]) -> dict:
     return {
         'bus': ['b0', 'b1'],
         'line': pl.DataFrame({'line': ['l0', 'l1']}),
-        'from': pl.DataFrame({'line': ['l0', 'l1'], 'bus': ['b0', ends[0]]}),
-        'to': pl.DataFrame({'line': ['l0', 'l1'], 'bus': ['b1', ends[1]]}),
+        'line.from': pl.DataFrame({'line': ['l0', 'l1'], 'from': ['b0', ends[0]]}),
+        'line.to': pl.DataFrame({'line': ['l0', 'l1'], 'to': ['b1', ends[1]]}),
         'cap': pl.DataFrame({'line': ['l0', 'l1'], 'value': [10.0, 10.0]}),
         'load': pl.DataFrame({'bus': ['b0', 'b1'], 'value': [0.0, 0.0]}),
     }
@@ -669,10 +668,10 @@ class TestContract:
             [
                 pytest.param('generator', {'gg': ['w', 's']}, "without a 'generator' column", id='a-labels-table'),
                 pytest.param(
-                    'gen_bus',
+                    'generator.bus',
                     {'generator': ['w', 's'], 'node': ['n', 'e']},
-                    r"must carry a column per column it declares, \['generator', 'bus'\]",
-                    id='a-relation',
+                    r"mapping 'generator.bus' must carry the columns \['generator', 'bus'\]",
+                    id='a-mapping',
                 ),
                 pytest.param('p_max', {'gg': ['w', 's'], 'value': [5.0, 5.0]}, 'is missing columns', id='a-parameter'),
             ],
@@ -682,7 +681,7 @@ class TestContract:
             sources = {
                 'generator': pl.DataFrame({'generator': ['w', 's']}),
                 'bus': pl.DataFrame({'bus': ['n', 'e']}),
-                'gen_bus': pl.DataFrame({'generator': ['w', 's'], 'bus': ['n', 'e']}),
+                'generator.bus': pl.DataFrame({'generator': ['w', 's'], 'bus': ['n', 'e']}),
                 'p_max': pl.DataFrame({'generator': ['w', 's'], 'value': [5.0, 5.0]}),
                 'load': pl.DataFrame({'bus': ['n', 'e'], 'value': [1.0, 1.0]}),
             }
@@ -730,7 +729,7 @@ class TestRefusals:
             data = AttachedSources(
                 parameters={'a': pl.LazyFrame({'t': [0, 0, 2], 'value': [1.0, 2.0, 3.0]})},
                 dimensions={'t': Dimension.of('t', pl.Series('t', [0, 1, 2]))},
-                relations={},
+                tables={},
                 parameter_rows={'a': 3},
                 program=program,
             )
@@ -741,7 +740,7 @@ class TestRefusals:
     class TestWhereTheLanesDifferByDesign:
         @pytest.mark.parametrize('expression', [
             pytest.param('sum(x * k + d, over=t) >= load', id='sum-over'),
-            pytest.param('sum(sum(x * k + d, over=t, by=r_of[r]), over=r) >= load', id='sum-by'),
+            pytest.param('sum(sum(x * k + d, over=t, by=t[r]), over=r) >= load', id='sum-by'),
             pytest.param('sum(shift(x * k + d, along=t, offset=1, edge=0), over=t) >= load', id='shift'),
             pytest.param('sum(sum_back(x * k + d, along=t, window=2), over=t) >= load', id='sum-back'),
         ])  # fmt: skip
@@ -752,7 +751,7 @@ class TestRefusals:
                 {'parameters': {'d': {'dims': []}}, 'constraints': {'bal': {'dims': [], 'expression': expression}}},
             )
             sources = {'k': [1.0, 1.0, 1.0], 'load': 10.0, 't': [0, 1, 2], 'd': 1.0, 'r': ['n', 's']}
-            sources |= {'r_of': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']})}
+            sources |= {'t.r': pl.DataFrame({'t': [0, 1, 2], 'r': ['n', 'n', 's']})}
             sps.check(spec)
             with pytest.raises(SpecsolveError) as refusal:
                 sps.solve(spec, sources)
@@ -1313,7 +1312,7 @@ class TestEdgeCases:
             ],
         )
         def test_two_sums_of_one_variable_collide_only_where_the_coordinates_meet(self, ends):
-            """`by=to` and `by=from` reach one cell only on a line to itself, where `+f - f` lands twice and collapses."""
+            """`by=line[to]` and `by=line[from]` reach one cell only on a line to itself, where `+f - f` lands twice and collapses."""
             spec = named_spec('relational_lines')
             with sps.build(spec, _network(ends)) as model:
                 program = spec.program

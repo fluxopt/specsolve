@@ -31,6 +31,7 @@ from specsolve._collect import collected
 from specsolve._encoding import refuse_unknown_statuses
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
+from specsolve._sources import table_sources
 from specsolve._sweep.axes import Axis, CarryRule, EachWindow, Slice, Stitch, as_built, axis_from
 from specsolve._sweep.sweep import SliceFiles, Sweep, slice_tables
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
@@ -67,7 +68,7 @@ def solve_over(
         spec: As [`check`][specsolve._api.check] takes it. Parsed once, whichever
             executor runs the slices.
         sources: As [`build`][specsolve._api.build] takes them, every shape
-            included; the axis filters the parameters and relations that carry
+            included; the axis filters the parameters and mappings that carry
             it and passes the rest through.
         over: The axis: [`EachLabel`][] or [`EachWindow`][], or the plain
             data its ``to_dict`` writes. An axis's ``carry=`` chains its
@@ -343,7 +344,9 @@ def _archived_sources(
 def _uncut(program: Program, dim: str, name: str, table: pl.LazyFrame) -> pl.LazyFrame:
     """A source an [`EachLabel`][] sweep cuts, as its tidy columns with the axis column *dim* first."""
     entry = program.parameters.get(name)
-    return table.select(dim, *([*entry.dims, PublicColumn.VALUE] if entry else program.relations[name].roles))
+    return table.select(
+        dim, *([*entry.dims, PublicColumn.VALUE] if entry else [column for column, _ in table_sources(program)[name]])
+    )
 
 
 def build_slice(

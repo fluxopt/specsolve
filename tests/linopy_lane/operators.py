@@ -46,7 +46,7 @@ def operator_grouped_sum(
     joined: tuple[str, ...] = (),
     labels: Mapping[str, pd.Index],
 ) -> Any:
-    """Sum *array* through a relation, ``sum(p, over=generator, by=gen_bus[bus])``, producing dimensions *into*.
+    """Sum *array* through a table, ``sum(p, over=generator, by=generator[bus])``, producing dimensions *into*.
 
     A null key is in no group, as linopy refuses to group by NaN, and the result is reindexed onto *labels*, a group
     no key reaches summing to 0, as a groupby yields only the labels a key points at and v1 aligns on order.
@@ -87,7 +87,7 @@ def _into_nothing(
 
 
 def operator_at(array: Any, mappings: tuple[Any, ...], *, into: tuple[str, ...]) -> Any:
-    """Read *array* through a relation, ``at(on, by=component[bus])``, by vectorised selection; a null reads absent.
+    """Read *array* through a table, ``at(on, by=component[bus])``, by vectorised selection; a null reads absent.
 
     The labels read are dropped, so a term that carries the read dimension meets no coordinate of that name.
     """
@@ -226,7 +226,7 @@ def _absent_where_unread(offset: Any, gather: Callable[[Any], Any]) -> Any:
 
 
 def _per_group(offset: Any, groups: Any) -> Any:
-    """*offset* at every coordinate, where it is declared over the group's own dimension, read through the relation."""
+    """*offset* at every coordinate, where it is declared over the group's own dimension, read through the mapping."""
     target = getattr(groups, 'name', None)
     if not isinstance(offset, xr.DataArray) or target not in offset.dims:
         return offset
@@ -235,7 +235,7 @@ def _per_group(offset: Any, groups: Any) -> Any:
 
 @dataclass(frozen=True)
 class _Groups:
-    """How one relation partitions an axis, computed once per operand and shared across a window's lags."""
+    """How one mapping partitions an axis, computed once per operand and shared across a window's lags."""
 
     labels: np.ndarray
     grouped: xr.DataArray

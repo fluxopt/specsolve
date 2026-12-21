@@ -118,11 +118,12 @@ sources = {
     'generator': n.generators.index.rename('generator'),
     'p_max': n.generators['p_nom'].rename_axis('generator'),
     'cost': n.generators['marginal_cost'].rename_axis('generator'),
-    'gen_bus': n.generators['bus'].rename_axis('generator').reset_index(),
+    'generator.bus': n.generators['bus'].rename_axis('generator').reset_index(),
     'load': load,
 }
 ```
 
-`gen_bus` is a
-[relation](https://mathspec.readthedocs.io/en/latest/reference/language/relations/),
-so it arrives as a table with one column per column it declares.
+`generator.bus` is the
+[mapping](https://mathspec.readthedocs.io/en/latest/reference/language/mappings/)
+`generator[bus]`, so it arrives under `subject.mapping` as a table with a
+`generator` column and a `bus` column.

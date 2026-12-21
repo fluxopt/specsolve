@@ -1,7 +1,11 @@
 # A ramp from the period before, inside the season a generator is in at that period.
-dimensions: {generator: {dtype: str}, period: {dtype: int, ordered: true}, season: {dtype: str}}
-relations: {season_of: {key: [generator, period], values: season, missing: absent}}
+dimensions:
+  generator: {dtype: str}
+  period: {dtype: int, ordered: true}
+  season: {dtype: str}
+  gen_period: {over: [generator, period], missing: absent}
+mappings: {gen_period: {season: {dim: season, missing: absent}}}
 variables: {p: {dims: [generator, period], bounds: {lower: 0, upper: 5}}}
 constraints:
-  rule: {dims: [generator, period], expression: 'p <= shift(p, along=period, offset=1, edge=0, within=season_of[season]) + 1'}
+  rule: {dims: [generator, period], expression: 'p <= shift(p, along=period, offset=1, edge=0, within=gen_period[season]) + 1'}
 objective: {sense: maximize, expression: sum(p)}

@@ -109,6 +109,15 @@ def _present(*marked: tuple[str, int]) -> pl.DataFrame:
     return curve_table({(g, k): (g, k) in marked for g in ('A', 'B') for k in range(3)})
 
 
+def _gapped_inputs():
+    """Both curves whole, and a condition that leaves out B's middle breakpoint."""
+    return short_curve_inputs() | {
+        'bp_x': curve_table(WHOLE['x']),
+        'bp_y': curve_table(WHOLE['y']),
+        'bp_present': _present(('A', 0), ('A', 1), ('A', 2), ('B', 0), ('B', 2)),
+    }
+
+
 def _relational(load=None, xs=None, ys=None):
     xs = BREAKPOINTS_X if xs is None else xs
     ys = BREAKPOINTS_Y if ys is None else ys
@@ -390,29 +399,6 @@ class TestContract:
     class TestACurveShorterThanItsBreakpointDimension:
         """A `where:` on the block narrows the curve, alike on both lanes."""
 
-        def test_the_condition_is_smaller_than_padding_the_curve_out(self):
-            """The padded breakpoint costs a weight and a binary that the condition does not declare."""
-            padded = {k: v for k, v in short_curve_inputs().items() if k != 'bp_present'}
-            padded['bp_x'] = curve_table({**A_AND_SHORT_B['x'], ('B', 2): 20.0})
-            padded['bp_y'] = curve_table({**A_AND_SHORT_B['y'], ('B', 2): 130.0})
-            unmasked = named_spec(
-                'piecewise_short_curve',
-                {'parameters': {'bp_present': None}, 'piecewise': {'cost_curve': {'where': None}}},
-            )
-
-            with sps.build(to_spec(SHORT_CURVE).expand(), short_curve_inputs()) as masked_model:
-                masked = masked_model.metrics()
-                assert masked_model.solve(solver_name='highs').objective == pytest.approx(155.0), (
-                    'B runs at 20 on its own two points and A at 5'
-                )
-            with sps.build(to_spec(unmasked).expand(), padded) as padded_model:
-                grown = padded_model.metrics()
-                assert padded_model.solve(solver_name='highs').objective == pytest.approx(155.0), (
-                    'the same answer, larger'
-                )
-
-            assert masked.columns < grown.columns, 'an absent breakpoint declares no weight and no segment binary'
-
         @pytest.mark.parametrize(
             'patch',
             [
@@ -433,19 +419,37 @@ class TestContract:
                 assert run.result.objective == pytest.approx(155.0, rel=1e-9, abs=1e-9), 'B at 20 and A at 5'
 
         @pytest.mark.parametrize(
-            'bp_present',
-            [pytest.param(_present(('A', 0), ('A', 1), ('A', 2), ('B', 0), ('B', 2)), id='a-gap-in-the-condition')],
+            'patch',
+            [
+                pytest.param({'piecewise': {'cost_curve': {'method': 'convex'}}}, id='convex'),
+                pytest.param({'piecewise': {'cost_curve': {'method': 'incremental'}}}, id='incremental'),
+                pytest.param(
+                    {'piecewise': {'cost_curve': {'method': 'lp', 'links': {'op_cost': ['op_cost', 'bp_y', '>=']}}}},
+                    id='lp',
+                ),
+            ],
         )
-        def test_a_condition_with_a_gap_in_it_is_refused(self, bp_present):
-            """The rows read the condition as a length, so a gap in it would build another curve; both curves are whole here."""
+        def test_a_condition_with_a_gap_in_it_is_refused_where_a_breakpoint_is_read_against_the_one_before(self, patch):
+            """These methods read the condition as a length, so a gap in it would build another curve; both curves are whole here."""
             from tests.differential import both_lanes_refuse
 
-            sources = short_curve_inputs() | {
-                'bp_x': curve_table(WHOLE['x']),
-                'bp_y': curve_table(WHOLE['y']),
-                'bp_present': bp_present,
-            }
-            both_lanes_refuse(SHORT_CURVE, sources, 'must mark a consecutive run')
+            both_lanes_refuse(override(SHORT_CURVE, [patch]), _gapped_inputs(), 'must mark a consecutive run')
+
+        @pytest.mark.parametrize(
+            'patch',
+            [
+                pytest.param({}, id='adjacency'),
+                pytest.param({'piecewise': {'cost_curve': {'method': 'sos2'}}}, id='sos2'),
+            ],
+        )
+        def test_a_curve_under_a_set_runs_straight_across_a_gap_in_its_condition(self, patch):
+            """A set makes the breakpoints either side of a left-out one neighbours, so B runs from (10, 100) to (30, 200)."""
+            from tests.differential import differential
+
+            with differential(override(SHORT_CURVE, [patch]), _gapped_inputs()) as run:
+                assert run.result.objective == pytest.approx(175.0, rel=1e-6, abs=1e-9), (
+                    'B on its chord of slope 5 rather than through (20, 130), which would cost 155'
+                )
 
         def test_a_condition_that_marks_no_breakpoint_leaves_no_curve(self):
             """A condition false at every breakpoint of B is no curve; B declares no weight and runs at its bound for nothing."""
@@ -760,7 +764,7 @@ class TestEdgeCases:
             """A binary kept where no weight reaches is slack the objective cannot see, so the columns are read."""
             result = sps.solve(to_spec(SHORT_CURVE).expand(), short_curve_inputs())
 
-            built = {(row['generator'], row['bp']) for row in result.primal('cost_curve_seg').to_dicts()}
+            built = {(row['generator'], row['bp']) for row in result.primal('cost_curve_segment').to_dicts()}
 
             assert ('B', 2) not in built, "B's curve stops at bp 1, so bp 2 has no segment to pick"
             assert ('A', 2) in built, 'A runs the whole axis'

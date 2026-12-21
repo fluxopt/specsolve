@@ -1,7 +1,7 @@
-# Lines between buses through two maps of one schema, the flow into each bus meeting its load.
+# Lines between buses through two mappings into one dimension, the flow into each bus meeting its load.
 dimensions: {line: {}, bus: {dtype: str}}
-relations: {line_from: {key: line, values: bus}, line_to: {key: line, values: bus}}
+mappings: {line: {line_from: {dim: bus}, line_to: {dim: bus}}}
 parameters: {flow_max: {dims: [line]}, load: {dims: [bus]}}
 variables: {f: {dims: [line], bounds: {lower: 0, upper: flow_max}}}
-constraints: {served: {dims: [bus], expression: 'sum(f, over=line, by=line_to[bus]) >= load'}}
+constraints: {served: {dims: [bus], expression: 'sum(f, over=line, by=line[line_to]) >= load'}}
 objective: {sense: minimize, expression: sum(f)}

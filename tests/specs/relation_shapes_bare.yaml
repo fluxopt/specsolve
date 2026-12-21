@@ -1,6 +1,5 @@
-# Generators connected to buses by a bare relation, each bus's load capping what the generators connected to it make.
-dimensions: {generator: {dtype: str}, bus: {dtype: str}}
-relations: {connection: {key: [generator, bus], missing: absent}}
+# Generators connected to buses by a dimension with members, each bus's load capping what the generators connected to it make.
+dimensions: {generator: {dtype: str}, bus: {dtype: str}, connection: {over: [generator, bus], missing: absent}}
 parameters: {p_max: {dims: [generator]}, load: {dims: [bus]}, w: {dims: [generator]}}
 variables: {p: {dims: [generator], bounds: {lower: 0, upper: p_max}}}
 constraints: {balance: {dims: [bus], expression: 'sum(p, over=generator, by=connection[bus]) <= load'}}

@@ -19,7 +19,7 @@ from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
 from specsolve._inputs import as_program
 from specsolve._names import InternalColumn
-from specsolve._sources import tidy_sources
+from specsolve._sources import attachable, tidy_sources
 from tests.helpers import PORT_REFERENCES, named_spec, port_sources, port_spec, rolling_archive
 from tests.models import (
     ARCHIVE_CATALOGED,
@@ -283,8 +283,8 @@ class TestContract:
             archive = archive_written(to_spec(port_spec(name)).expand(), sources, tmp_path / 'model.zip')
             spec, unpacked = archive_question(sps.read_archive(archive, tmp_path / 'out'))
 
-            assert set(unpacked) == {*program.parameters, *program.dimensions, *program.relations}, (
-                'the archive holds one member per attachable key — every declared parameter, dimension and relation, '
+            assert set(unpacked) == set(attachable(program)), (
+                'the archive holds one member per attachable key — every declared parameter, dimension and mapping, '
                 'and nothing a piecewise block derives'
             )
             before = tidy_sources(program, sources)
@@ -597,13 +597,13 @@ class TestContract:
                 ('base', 'sources/bus.parquet', 'bus', 'dimension', 'nodes', 'str', 'bus', 'bus'),
                 ('base', 'sources/cost.parquet', 'cost', 'parameter', None, 'float', 'generator', 'generator'),
                 ('base', 'sources/generator.parquet', 'generator', 'dimension', None, 'str', 'generator', 'generator'),
+                ('base', 'sources/generator.site.parquet', 'generator.site', 'mapping', None, None, 'generator', 'generator'),
+                ('base', 'sources/generator.site.parquet', 'generator.site', 'mapping', None, None, 'site', 'bus'),
                 ('base', 'sources/load.parquet', 'load', 'parameter', None, 'float', 'bus', 'bus'),
                 ('base', 'sources/p_max.parquet', 'p_max', 'parameter', 'rating', 'float', 'generator', 'generator'),
-                ('base', 'sources/sited.parquet', 'sited', 'relation', None, None, 'at', 'bus'),
-                ('base', 'sources/sited.parquet', 'sited', 'relation', None, None, 'generator', 'generator'),
             ], (
                 'one row per column that holds labels of each file, in path and column order: the constraint load and the '
-            'parameter load are told apart by path, a relation names each role and its dimension, a name over no '
+            'parameter load are told apart by path, a mapping names each column and its dimension, a name over no '
             'dimension has one row with no column, and dtype is only what the spec declares'
             )  # fmt: skip
 

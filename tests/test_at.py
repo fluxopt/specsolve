@@ -1,4 +1,4 @@
-"""``at()``: over ``examples/multi_period.yaml``, through a reduction, through a relation that leaves a label out, and where it cannot be written."""
+"""``at()``: over ``examples/multi_period.yaml``, through a reduction, through a mapping that leaves a label out, and where it cannot be written."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pytest
 from mathspec import override
 
 import specsolve as sps
-from tests.helpers import EXAMPLES_DIR, by_coordinate, named_spec, relation
+from tests.helpers import EXAMPLES_DIR, by_coordinate, mapping_table, named_spec
 
 MULTI_PERIOD = EXAMPLES_DIR / 'multi_period.yaml'
 
@@ -28,7 +28,7 @@ PULLBACK_INTO_SHIFT = named_spec(
         'constraints': {
             'link': {
                 'dims': ['flow', 't', 'u'],
-                'expression': 'take <= shift(at(level, by=component_of[component]), along=t, offset=1, edge=0)',
+                'expression': 'take <= shift(at(level, by=flow[component]), along=t, offset=1, edge=0)',
             }
         },
     },
@@ -44,22 +44,22 @@ THROUGH_A_REDUCTION = named_spec(
         'constraints': {
             'draw': {
                 'dims': [],
-                'expression': 'sum(at(level, by=component_of[component]) * share, over=flow) >= 9',
+                'expression': 'sum(at(level, by=flow[component]) * share, over=flow) >= 9',
             }
         },
         'objective': {'sense': 'minimize', 'expression': 'sum(level * 1.0) + sum(take * cost)'},
     },
 )
 
-#: A flow reads a level over a pair of labels, through a relation that leaves ``f3`` out.
+#: A flow reads a level over a pair of labels, through two mappings that leave ``f3`` out.
 PAIRED = named_spec('at_paired')
 
 
 def _dangling_sources() -> dict:
-    """Three flows, of which ``component_of`` maps ``f1`` and ``f2`` to ``c1`` and leaves ``f3`` out."""
+    """Three flows, of which ``flow.component`` maps ``f1`` and ``f2`` to ``c1`` and leaves ``f3`` out."""
     return {
         'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
-        'component_of': pl.DataFrame({'flow': ['f1', 'f2'], 'component': ['c1', 'c1']}),
+        'flow.component': pl.DataFrame({'flow': ['f1', 'f2'], 'component': ['c1', 'c1']}),
         'component': ['c1', 'c2'],
     }
 
@@ -67,7 +67,7 @@ def _dangling_sources() -> dict:
 def _sources(capex_2050_wind: float = 8.0):
     return {
         'snapshot': pl.DataFrame({'snapshot': SNAPSHOTS}),
-        'period_of': pl.DataFrame({'snapshot': SNAPSHOTS, 'period': PERIOD_OF}),
+        'snapshot.period': pl.DataFrame({'snapshot': SNAPSHOTS, 'period': PERIOD_OF}),
         'period': pl.DataFrame({'period': [2030, 2050]}),
         'generator': pl.DataFrame({'generator': GENERATORS}),
         'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 20.0, 40.0, 60.0]}),
@@ -89,7 +89,7 @@ class TestContract:
             """2030 splits its build, and 2050, every snapshot weighing four hours, builds wind alone, as the page says."""
             sources = {
                 'snapshot': pl.DataFrame({'snapshot': SNAPSHOTS}),
-                'period_of': pl.DataFrame({'snapshot': SNAPSHOTS, 'period': [2030] * 4 + [2050] * 2}),
+                'snapshot.period': pl.DataFrame({'snapshot': SNAPSHOTS, 'period': [2030] * 4 + [2050] * 2}),
                 'period': pl.DataFrame({'period': [2030, 2050]}),
                 'generator': pl.DataFrame({'generator': GENERATORS}),
                 'load': pl.DataFrame({'snapshot': SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 20.0, 40.0, 60.0]}),
@@ -110,7 +110,7 @@ class TestContract:
             sources = {
                 't': [0, 1],
                 'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
-                'component_of': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'component': ['c1', 'c1', 'c2']}),
+                'flow.component': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'component': ['c1', 'c1', 'c2']}),
                 'component': pl.DataFrame({'component': ['c1', 'c2']}),
                 'cost': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'value': [1.0, 2.0, 1.5]}),
                 'oncost': pl.DataFrame({'component': ['c1', 'c2'], 'value': [5.0, 7.0]}),
@@ -136,7 +136,7 @@ class TestContract:
                 ), 'f1 runs full and f2 tops it up to 12, both gated by c1'
 
     class TestWhereAPullbackHasNothingToRead:
-        def test_at_through_a_null_relation_takes_the_row_with_it(self):
+        def test_at_through_a_null_mapping_takes_the_row_with_it(self):
             """A flow mapping nowhere has no value to read, so its row is not built and take[f3] is limited by its own bound (#897)."""
             from tests.differential import differential
 
@@ -148,7 +148,7 @@ class TestContract:
                 assert int((labels != -1).sum()) == 2, 'the linopy lane builds a row of link for f1 and f2 alone'
                 assert labels.values.ravel()[2] == -1, 'and none at f3'
 
-        def test_at_through_a_null_relation_agrees_between_lanes(self):
+        def test_at_through_a_null_mapping_agrees_between_lanes(self):
             """The relational lane builds the two rows the linopy lane does, and the LP file re-solves to them (#897, #968)."""
             from tests.differential import differential
 
@@ -159,7 +159,7 @@ class TestContract:
                 )
 
         def test_at_over_a_narrowed_variable_takes_the_row_with_it(self):
-            """A pullback carries the condition under it and not only the relation's own gaps, so f3 reads an absent level (#968)."""
+            """A pullback carries the condition under it and not only the mapping's own gaps, so f3 reads an absent level (#968)."""
             from tests.differential import differential
 
             spec = override(
@@ -168,7 +168,7 @@ class TestContract:
             )
             sources = {
                 'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
-                'component_of': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'component': ['c1', 'c1', 'c2']}),
+                'flow.component': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'component': ['c1', 'c1', 'c2']}),
                 'component': ['c1', 'c2'],
                 'usable': pl.DataFrame({'component': ['c1', 'c2'], 'value': [1.0, 0.0]}),
             }
@@ -187,11 +187,11 @@ class TestRefusals:
                 'over_g',
                 {
                     'dimensions': {'k': {'dtype': 'str'}},
-                    'relations': {'r': {'key': 'k', 'values': 'g'}},
-                    'constraints': {'c': {'dims': ['k'], 'expression': 'at(x + 3, by=r[g]) <= 5'}},
+                    'mappings': {'k': {'g': {'dim': 'g'}}},
+                    'constraints': {'c': {'dims': ['k'], 'expression': 'at(x + 3, by=k[g]) <= 5'}},
                 },
             )
-            sources = {'g': ['h1'], 'k': ['k1', 'k2'], 'r': pl.DataFrame({'k': ['k1', 'k2'], 'g': ['h1', 'h1']})}
+            sources = {'g': ['h1'], 'k': ['k1', 'k2'], 'k.g': pl.DataFrame({'k': ['k1', 'k2'], 'g': ['h1', 'h1']})}
             with pytest.raises(
                 sps.errors.SpecsolveError, match=r"at\(by=\) acts along \['g'\].*specsolve cannot build that"
             ):
@@ -231,7 +231,7 @@ class TestEdgeCases:
                 'unit': pl.DataFrame({'unit': list(up_time)}),
                 't': pl.DataFrame({'t': hours}),
                 'tf': pl.DataFrame({'tf': hours}),
-                'same_moment': relation('tf', 't', hours, hours),
+                'tf.same_moment': mapping_table('tf', 'same_moment', hours, hours),
             }
             with sps.solve(named_spec('at_up_time_incidence'), sources) as result:
                 assert result.objective == pytest.approx(13.0), (
@@ -247,7 +247,7 @@ class TestEdgeCases:
 
             sources = {
                 'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
-                'component_of': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'component': ['c1', 'c1', 'c2']}),
+                'flow.component': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'component': ['c1', 'c1', 'c2']}),
                 'component': ['c1', 'c2'],
                 'cost': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'value': [1.0, 2.0, 1.5]}),
                 'share': pl.DataFrame({'flow': ['f1', 'f2', 'f3'], 'value': [1.0, 2.0, 3.0]}),
@@ -266,16 +266,16 @@ class TestEdgeCases:
                 'over_g',
                 {
                     'dimensions': {'k': {'dtype': 'str'}},
-                    'relations': {'on': {'key': 'g', 'values': 'k', 'missing': 'absent'}},
+                    'mappings': {'g': {'k': {'dim': 'k', 'missing': 'absent'}}},
                     'parameters': {'cap': {'dims': ['k']}},
-                    'constraints': {'c': {'dims': ['g'], 'expression': 'x <= at(cap, by=on[k])'}},
+                    'constraints': {'c': {'dims': ['g'], 'expression': 'x <= at(cap, by=g[k])'}},
                     'objective': {'sense': 'maximize'},
                 },
             )
             sources = {
                 'g': ['a', 'b'],
                 'k': pl.DataFrame(schema={'k': pl.String}),
-                'on': pl.DataFrame(schema={'g': pl.String, 'k': pl.String}),
+                'g.k': pl.DataFrame(schema={'g': pl.String, 'k': pl.String}),
                 'cap': pl.DataFrame(schema={'k': pl.String, 'value': pl.Float64}),
             }
             with differential(spec, sources) as run:
@@ -294,13 +294,15 @@ class TestEdgeCases:
                     'f3 keeps no row at either t, so its take runs to its bound'
                 )
 
-        def test_at_through_a_pair_the_relation_leaves_out_takes_the_row_with_it(self):
+        def test_at_through_a_pair_the_mapping_leaves_out_takes_the_row_with_it(self):
             """A pullback reads a tuple of labels, so one null anywhere leaves nothing and f3 has no row."""
             from tests.differential import differential
 
+            placed = pl.DataFrame({'flow': ['f1', 'f2'], 'component': ['c1', 'c1'], 'kind': ['k1', 'k1']})
             sources = {
                 'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
-                'placed': pl.DataFrame({'flow': ['f1', 'f2'], 'component': ['c1', 'c1'], 'kind': ['k1', 'k1']}),
+                'flow.component': placed,
+                'flow.kind': placed,
                 'component': ['c1', 'c2'],
                 'kind': ['k1'],
             }

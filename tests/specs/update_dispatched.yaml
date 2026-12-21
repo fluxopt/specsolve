@@ -6,10 +6,11 @@ dimensions:
 parameters:
   dispatch: {dims: [snapshot, generator]}
   cost: {dims: [generator]}
-relations:
-  bus: {key: generator, values: node}
+mappings:
+  generator:
+    node: {dim: node}
 expressions:
   cost_by_gen: dispatch * cost
   total_cost: sum(dispatch * cost)
   served: sum(dispatch, over=generator)
-  by_node: sum(dispatch, over=generator, by=bus[node])
+  by_node: sum(dispatch, over=generator, by=generator[node])

@@ -48,6 +48,7 @@ from tests.models import (
     QUADRATIC_COST,
     QUADRATIC_ROW,
     RESOLUTION_PARITY_ACCEPTED,
+    RESOLUTION_PARITY_SPEC,
     ROW_READER_COMMITMENT,
     ROW_READER_COMMITMENT_DATA,
     SOS_CAP,
@@ -125,7 +126,6 @@ ZERO_TERMS_SOURCES = {
     'z': pl.DataFrame({'i': [0, 1, 2], 'value': [0.0, 0.0, 0.0]}),
     'za': pl.DataFrame({'i': [0, 1], 'value': [0.0, 0.0]}),
     'd': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 0.0, 1.0]}),
-    'big': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, math.inf, 1.0]}),
 }
 
 
@@ -192,9 +192,6 @@ SHORTCUTS = {
     'zero-an-objective': _zeros('x >= 1', 'sum(x * x * z) + sum(v * a)'),
     'zero-over-a-zero-divisor': _zeros('x >= (v * a) / d'),
     'zero-an-infinite-coefficient-times-zero': _zeros('x >= (v / d) * a'),
-    'zero-an-infinite-factor-then-zero': _zeros('x >= (v * big) * a'),
-    'zero-then-an-infinite-factor': _zeros('x >= (v * a) * big'),
-    'zero-an-infinite-objective-coefficient-times-zero': _zeros('x >= 1', 'sum(v * a * big)'),
     'zero-a-region-zero-times-an-infinity-then-zero': _zeros('x >= k * a'),
 }
 
@@ -312,7 +309,7 @@ BROADCAST_SOURCES = {
     'w': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'value': [1.0, 2.0, 5.0]}),
     'limit': pl.DataFrame({'snapshot': [0, 0, 1, 1], 'bus': ['b1', 'b2'] * 2, 'value': [9.0, 100.0, 9.0, 100.0]}),
     'generator': ['g1', 'g2', 'g3'],
-    'gen_bus': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'bus': ['b1', 'b1', 'b2']}),
+    'generator.bus': pl.DataFrame({'generator': ['g1', 'g2', 'g3'], 'bus': ['b1', 'b1', 'b2']}),
     'bus': pl.DataFrame({'bus': ['b1', 'b2']}),
 }
 
@@ -810,7 +807,11 @@ class TestEdgeCases:
     class TestBothLanesResolveAConditionAlike:
         @pytest.mark.parametrize(
             'patch',
-            [pytest.param({'variables': {'p': {'where': w}}}, id=w) for w in RESOLUTION_PARITY_ACCEPTED if w != 'False']
+            [
+                pytest.param({**RESOLUTION_PARITY_SPEC, 'variables': {'p': {'where': w}}}, id=w)
+                for w in RESOLUTION_PARITY_ACCEPTED
+                if w != 'False'
+            ]
             + [
                 pytest.param(
                     {
@@ -878,7 +879,9 @@ class TestEdgeCases:
                 [
                     {
                         'variables': {'x': {'dims': ['snapshot', 'generator']}},
-                        'constraints': {'cap': {'expression': 'sum(x * w, over=generator, by=gen_bus[bus]) <= limit'}},
+                        'constraints': {
+                            'cap': {'expression': 'sum(x * w, over=generator, by=generator[bus]) <= limit'}
+                        },
                     }
                 ],
             )

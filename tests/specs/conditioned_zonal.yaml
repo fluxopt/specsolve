@@ -1,6 +1,10 @@
 # Generators capped per zone, the zone a generator sits in depending on the period.
-dimensions: {generator: {dtype: str}, period: {dtype: int, ordered: true}, zone: {dtype: str}}
-relations: {zone_of: {key: [generator, period], values: zone, missing: absent}}
+dimensions:
+  generator: {dtype: str}
+  period: {dtype: int, ordered: true}
+  zone: {dtype: str}
+  zone_of: {over: [generator, period], missing: absent}
+mappings: {zone_of: {zone: {dim: zone}}}
 parameters: {cost: {dims: [generator]}, zone_cap: {dims: [period, zone]}, demand: {dims: [period]}}
 variables: {p: {dims: [generator, period], bounds: {lower: 0}}}
 constraints:

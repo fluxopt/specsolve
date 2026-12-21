@@ -1381,7 +1381,7 @@ class TestEdgeCases:
                 pytest.raises(sps.errors.DataError, match=re.escape(refusal)) as refused,
             ):
                 sps.solve_over(SOLVE_OVER_DISPATCH, sources, sps.EachLabel('period'))
-            assert 'in a parameter or a relation over' in str(refused.value), 'the message names the rewrite'
+            assert 'in a parameter over' in str(refused.value), 'the message names the rewrite'
 
     class TestTheCarry:
         """The row at the horizon end is handed to the next window as a parameter."""

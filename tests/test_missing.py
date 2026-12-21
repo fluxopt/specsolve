@@ -1,4 +1,4 @@
-"""What a missing row means as each parameter or relation declares it; the data gives a and leaves b out."""
+"""What a missing row means as each parameter or mapping declares it; the data gives a and leaves b out."""
 
 from __future__ import annotations
 
@@ -84,15 +84,6 @@ class TestContract:
             [
                 pytest.param({'parameters': {'cap': {'missing': 2.5}}}, 6.5, id='a-value-on-a-constant-side'),
                 pytest.param(
-                    {
-                        'parameters': {'cap': {'missing': float('inf')}},
-                        'variables': {'x': {'bounds': {'lower': 0, 'upper': 'cap'}}},
-                        'constraints': {'c': {'expression': 'x <= 7'}},
-                    },
-                    11.0,
-                    id='an-infinite-bound-is-open',
-                ),
-                pytest.param(
                     {'parameters': {'cap': {'missing': 5.0}}, 'variables': {'x': {'where': 'cap > 3'}}},
                     9.0,
                     id='a-comparison-reads-it',
@@ -115,8 +106,8 @@ class TestContract:
                     'b reads the declared value'
                 )
 
-        def test_a_relation_short_of_a_key_is_refused_by_default_and_the_key_is_named(self) -> None:
-            """A map with no missing value has a row for every key, so a unit on no bus is refused on both lanes."""
+        def test_a_mapping_short_of_a_key_is_refused_by_default_and_the_key_is_named(self) -> None:
+            """A mapping with no missing value has a row for every key, so a unit on no bus is refused on both lanes."""
             from tests.differential import both_lanes_refuse
 
             spec = override(
@@ -124,19 +115,19 @@ class TestContract:
                 [
                     {
                         'dimensions': {'bus': {'dtype': 'str'}},
-                        'relations': {'on_bus': {'key': 'g', 'values': 'bus'}},
+                        'mappings': {'g': {'bus': {'dim': 'bus'}}},
                         'parameters': {'cap': None, 'load': {'dims': ['bus']}},
-                        'constraints': {'c': {'dims': ['bus'], 'expression': 'sum(x, over=g, by=on_bus[bus]) <= load'}},
+                        'constraints': {'c': {'dims': ['bus'], 'expression': 'sum(x, over=g, by=g[bus]) <= load'}},
                     }
                 ],
             )
             sources = {
                 'g': ['a', 'b'],
                 'bus': ['n'],
-                'on_bus': pl.DataFrame({'g': ['a'], 'bus': ['n']}),
+                'g.bus': pl.DataFrame({'g': ['a'], 'bus': ['n']}),
                 'load': pl.DataFrame({'bus': ['n'], 'value': [4.0]}),
             }
-            both_lanes_refuse(spec, sources, re.escape("relation 'on_bus' has no row at g=b"))
+            both_lanes_refuse(spec, sources, re.escape("mapping 'g.bus' has no row at g=b"))
 
         def test_a_bool_that_declares_true_admits_where_the_data_has_no_row(self) -> None:
             """A bare bool name reads its value, so a missing value of true keeps b and the data's false drops a."""
@@ -163,3 +154,65 @@ class TestContract:
             with sps.solve(spec, capped_sources(1.0)) as result:
                 assert result.metrics.rows == 2, 'a row at a and a row at b'
                 assert result.termination_condition == 'infeasible'
+
+
+class TestRefusals:
+    class TestWhatAMissingRowMeans:
+        def test_a_missing_row_read_by_a_mapping_is_refused_until_it_is_built(self) -> None:
+            """A missing row read by the label a mapping gives its coordinate is language the engine does not build yet, so it is refused by name."""
+            spec = override(
+                CAPPED,
+                [
+                    {
+                        'dimensions': {'kind': {'dtype': 'str', 'one_of': ['main', 'spare']}},
+                        'mappings': {'g': {'kind': {'dim': 'kind'}}},
+                        'parameters': {
+                            'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 0}, 'otherwise': 'refused'}}
+                        },
+                    }
+                ],
+            )
+            with pytest.raises(
+                sps.errors.LanguageError, match=re.escape("parameter 'cap' reads a missing row by a mapping")
+            ) as refused:
+                sps.check(spec)
+            assert 'plain missing:' in str(refused.value), 'the refusal names the entry that is built'
+
+        def test_a_bound_read_through_a_mapping_is_refused_until_it_is_built(self) -> None:
+            """A bound that reads a parameter through a mapping is language the engine does not build yet, so it is refused by name."""
+            spec = override(
+                CAPPED,
+                [
+                    {
+                        'dimensions': {'kind': {'dtype': 'str'}},
+                        'mappings': {'g': {'kind': {'dim': 'kind'}}},
+                        'parameters': {'cap': None, 'limit': {'dims': ['kind']}},
+                        'variables': {'x': {'bounds': {'lower': 0, 'upper': 'at(limit, by=g[kind])'}}},
+                        'constraints': {'c': None},
+                    }
+                ],
+            )
+            with pytest.raises(
+                sps.errors.LanguageError, match=re.escape("variable 'x' reads its upper bound through a table")
+            ) as refused:
+                sps.check(spec)
+            assert 'write it as a constraint' in str(refused.value), 'the refusal names the rewrite'
+
+        def test_a_lookup_that_fills_where_it_reads_nothing_is_refused_until_it_is_built(self) -> None:
+            """A lookup that fills where it reads nothing is language the engine does not build yet, so it is refused by name."""
+            spec = override(
+                CAPPED,
+                [
+                    {
+                        'dimensions': {'kind': {'dtype': 'str'}},
+                        'mappings': {'g': {'kind': {'dim': 'kind', 'missing': 'absent'}}},
+                        'parameters': {'limit': {'dims': ['kind']}},
+                        'constraints': {'c': {'expression': 'x <= at(limit, by=g[kind], missing=0)'}},
+                    }
+                ],
+            )
+            with pytest.raises(
+                sps.errors.LanguageError, match=re.escape("a lookup through 'g' fills where it reads nothing")
+            ) as refused:
+                sps.check(spec)
+            assert 'missing:' in str(refused.value), 'the refusal names the entry that fills'

@@ -595,7 +595,7 @@ def _compiled(text):
     Through a whole model, because the resolver is the language's.
     """
     program = named_spec(
-        'over_g_t', {'parameters': {'p_max': {'dims': ['g']}}, 'variables': {'x': {'where': text}}}
+        'over_g_t', {'parameters': {'p_max': {'dims': ['g'], 'missing': 'absent'}}, 'variables': {'x': {'where': text}}}
     ).program
     return program, program.variables['x'].where
 
@@ -654,7 +654,7 @@ class TestAFailureNamesTheEntryAndTheFile:
                 {'variables': {'x': {'where': '<<<'}}},
                 {},
                 ValueError,
-                'Cannot parse the condition',
+                "Cannot parse '<<<'",
                 "Variable 'x'",
                 id='malformed-where',
             ),

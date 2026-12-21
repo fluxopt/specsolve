@@ -1,6 +1,6 @@
 # `x` absent at `t=2`, beside a constant `d` over every `t` and a group `r` of each `t`, under a balance a test writes.
 dimensions: {t: {dtype: int, ordered: true}, r: {dtype: str}}
-relations: {r_of: {key: t, values: r}}
+mappings: {t: {r: {dim: r}}}
 parameters: {k: {dims: [t]}, d: {dims: [t]}, load: {dims: []}}
 variables: {x: {dims: [t], where: t != 2, bounds: {lower: 0}}}
 objective: {sense: minimize, expression: 'sum(x, over=t)'}

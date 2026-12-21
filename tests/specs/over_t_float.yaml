@@ -1,4 +1,0 @@
-# A skeleton: `x` over the real-valued labels `t`, held in [0, 10], its sum minimized. A test adds the parameter and the row it is about.
-dimensions: {t: {dtype: float}}
-variables: {x: {dims: [t], bounds: {lower: 0, upper: 10}}}
-objective: {sense: minimize, expression: sum(x)}

@@ -147,8 +147,8 @@ flowchart TB
         direction TB
         subgraph ENC["encoded, _encoding.py"]
             direction TB
-            ENCODE["<b>encode</b> · per relation and parameter<br/>each column into its dimension's type"]
-            CONTENT["<b>content</b> · per relation and parameter<br/>every label known, no coordinate twice, no refused gap"]
+            ENCODE["<b>encode</b> · per table and parameter<br/>each column into its dimension's type"]
+            CONTENT["<b>content</b> · per table and parameter<br/>every label known, no coordinate twice, no refused gap"]
             ENCODE --> CONTENT
         end
         subgraph ATT["attach, _engine/attaching.py"]
@@ -251,7 +251,7 @@ flowchart TB
         TOUCHED{{"for each parameter:<br/>was its own source replaced,<br/>or the labels of one of its dimensions?"}}
         AGAIN["read and checked again<br/>a <b>shape</b>, an <b>encode</b> and a <b>content</b> lap for it"]
         KEPT["taken as the standing build read it<br/>no lap"]
-        EVERY["every time: each dimension and relation,<br/>then <b>fill</b>, <b>specialize</b> and <b>assumptions</b>"]
+        EVERY["every time: each dimension and mapping,<br/>then <b>fill</b>, <b>specialize</b> and <b>assumptions</b>"]
         TOUCHED -->|yes| AGAIN
         TOUCHED -->|no| KEPT
         AGAIN --> EVERY
@@ -359,8 +359,8 @@ absence is pushed into the operand first
 | `Multiply` | `x * y` | one-to-one | a join on the shared dimensions, a constant factor with a reduction under it added up to one value per coordinate first; two variable factors pair into a quadratic term |
 | `Divide` | `x / p` | one-to-one | a **left** join, so a divisor parameter with no row leaves a null to report; where the divisor is absent, so is the quotient; a divisor with a reduction under it is added up to one value per coordinate first; at a read, a divisor that is zero makes the quotient absent |
 | `Power` | `p ** q` | one-to-one | an inner join and `pow`, each side with a reduction under it added up to one value per coordinate first |
-| `Sum` | `sum(x)`, `sum(x, over=d)`, `sum(x, over=c, by=r[d])` | many-to-one | the summed dimensions projected away — no aggregate; over the axes of a `Join` under it, one inner join with the relation's table on the columns the join matches, the dropped dimensions traded for the added ones, and a bare relation fans a label out to every group |
-| `Join` | `at(x, by=r[d])` | one-to-one | the relation's table joined on the columns read, the key coming back, fanning out; a `Join` that opens axes stands only under the `Sum` over them |
+| `Sum` | `sum(x)`, `sum(x, over=d)`, `sum(x, over=c, by=t[m])` | many-to-one | the summed dimensions projected away — no aggregate; over the axes of a `Join` under it, one inner join with the dimension's table on the columns the join matches, the dropped dimensions traded for the added ones, and a dimension with members fans a label out to every group |
+| `Join` | `at(x, by=t[m])` | one-to-one | the dimension's table joined on the columns read, the key coming back, fanning out; a `Join` that opens axes stands only under the `Sum` over them |
 | `Translate` | `shift(x, along=d, offset=n)` | one-to-one | a remap through the dimension's `POSITION`, modulo its size under `wrap` |
 | `WindowSum` | `sum_back(x, along=d, window=w)` | one-to-many | a row lands at every position whose window reaches it — no aggregate |
 | `Cases` | a named expression's `cases:` block | one-to-one | each region's value cut to its own condition and the lists of terms concatenated |
@@ -371,7 +371,7 @@ upstream. The engine raises `DataError` about the data, and `SpecsolveError`
 for the one construct the language accepts and this lane cannot build (#1137).
 
 **Neither reduction aggregates.** A `Sum` drops columns or, through a
-relation, swaps them, and a `WindowSum` replicates rows. Every duplicate collapses once, in the
+table, swaps them, and a `WindowSum` replicates rows. Every duplicate collapses once, in the
 terminal `SUM(coeff) GROUP BY row, col` at assembly.
 
 ## The relational lane
@@ -438,7 +438,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/scope.py` | the program, its attached data, and the variables' index tables built so far |
 | `_engine/queries.py` | program → lazy queries, as terms |
 | `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant, and where each is present |
-| `_engine/relations.py` | a relation's table as a relation join reads it, and `shift` and `sum_back` |
+| `_engine/tables.py` | a dimension table as a join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
@@ -494,17 +494,17 @@ The names the code uses for its own parts. The names a caller meets are in
   columns, or by position, keyed by that position, where it is dense
   (`AttachedSources.dense_values`).
 
-**Query builder**, **expression query**, **condition query** and **relation join**
+**Query builder**, **expression query**, **condition query** and **table join**
 : `QueryBuilder` (`queries.py`) turns a program's expressions into polars
   lazy queries, as an expression's terms (`ExpressionTerms`). An expression
   query is one call of it: the builder, and where the expression stands —
   the context a message names, whether a product of two variables is
   admitted, whether a quotient is reported (`_ExpressionQuery`). A condition
   query turns one `where` into a boolean column of a table, joining each
-  leaf's parameter or relation onto the table once (`_ConditionQuery`,
-  `conditions.py`). A relation join matches a table to a relation on the
+  leaf's parameter or dimension table onto the table once (`_ConditionQuery`,
+  `conditions.py`). A table join matches a table to a dimension table on the
   dimensions the call joins on, and trades them for the ones it adds
-  (`relations.relation_join`); join is mathspec's word.
+  (`tables.table_join`); join is mathspec's word.
 
 **Term**, **presence** and **region**
 : One additive term of an expression, over its own dimensions: linear,
@@ -631,7 +631,7 @@ Each word on the left is a retired name for a part of the code.
 | `left-hand side`, `left-hand sides` | the row's terms; activity, for their value at the solution |
 | `lhs` | the row's terms; `lhs` only for a constraint's left side as written |
 | `rhs` | constant, for a row's number; `rhs` only for a constraint's right side as written |
-| `walk`, `walked` | join, for reading a table through a relation (`relation_join`) |
+| `walk`, `walked` | join, for reading a table through a dimension table (`table_join`) |
 
 ## Extension checklists
 

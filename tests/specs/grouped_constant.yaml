@@ -1,7 +1,7 @@
-# A bus imports up to the capacity of the generators a relation places at it.
+# A bus imports up to the capacity of the generators a mapping places at it.
 dimensions: {generator: {}, bus: {dtype: str}}
-relations: {gen_bus: {key: generator, values: bus}}
+mappings: {generator: {bus: {dim: bus}}}
 parameters: {capacity: {dims: [generator]}}
 variables: {imports: {dims: [bus], bounds: {lower: 0, upper: 100}}}
-constraints: {import_limit: {dims: [bus], expression: 'imports <= sum(capacity, over=generator, by=gen_bus[bus])'}}
+constraints: {import_limit: {dims: [bus], expression: 'imports <= sum(capacity, over=generator, by=generator[bus])'}}
 objective: {sense: maximize, expression: 'sum(imports, over=bus)'}
