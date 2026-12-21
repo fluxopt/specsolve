@@ -341,7 +341,6 @@ class TestContract:
                     ),
                     {'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'spare']})},
                     id='the-mapping-of-the-dimension-its-alias-reads',
-                    marks=pytest.mark.xfail(strict=True, reason='an update keeps the fill an alias read before'),
                 ),
             ],
         )

@@ -152,17 +152,21 @@ def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
     unchanged only where none of them is in *changed*.
     """
     read = {
-        name: {name, *(program.dimensions[d].alias or d for d in p.dims), *_read_by(p)}
+        name: {name, *(program.dimensions[d].alias or d for d in p.dims), *_read_by(program, p)}
         for name, p in program.parameters.items()
     }
     return frozenset(name for name, names in read.items() if not names & set(changed))
 
 
-def _read_by(p: Parameter) -> set[str]:
-    """The sources a ``missing: {by: ...}`` reads a label from: the dimension table's own, and its mapping's."""
+def _read_by(program: Program, p: Parameter) -> set[str]:
+    """The sources a ``missing: {by: ...}`` reads a label from: the dimension table's own, and its mapping's.
+
+    An alias has no source, so its table is read from those of the dimension it aliases.
+    """
     if not isinstance(p.missing, MissingBy):
         return set()
-    return {p.missing.by, f'{p.missing.by}.{p.missing.column}'}
+    subject = program.dimensions[p.missing.by].alias or p.missing.by
+    return {subject, f'{subject}.{p.missing.column}'}
 
 
 def _relabelled(
