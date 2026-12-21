@@ -1,0 +1,36 @@
+description: >-
+  The multi-cut master: choose modules and upgrades against one estimate of
+  operating cost per weather year. A cut is labelled by its weather year and
+  the step that read it, so the cut dimension has those two members.
+dimensions:
+  bus: {dtype: str}
+  to_bus: {alias: bus}
+  carrier: {dtype: str}
+  scenario: {dtype: str}
+  step: {dtype: int, description: "the iteration a cut was read in"}
+  unit: {over: [bus, carrier], missing: absent}
+  line: {over: [bus, to_bus], missing: absent}
+  cut: {over: [scenario, step], missing: absent, description: "optimality cuts gathered so far"}
+parameters:
+  capex: {dims: [unit]}
+  module: {dims: [unit]}
+  max_modules: {dims: [unit]}
+  line_capex: {dims: [line]}
+  line_max: {dims: [line]}
+  probability: {dims: [scenario]}
+  cut_const: {dims: [cut], description: "intercept of a cut"}
+  cut_modules: {dims: [cut, unit], description: "how a cut prices modules"}
+  cut_upgrade: {dims: [cut, line], description: "how a cut prices an upgrade"}
+variables:
+  modules: {dims: [unit], domain: integer, bounds: {lower: 0, upper: max_modules}}
+  upgrade: {dims: [line], bounds: {lower: 0, upper: line_max}}
+  theta: {dims: [scenario], bounds: {lower: 0}, description: "the estimate of a year's operating cost"}
+constraints:
+  optimality:
+    dims: [cut]
+    expression: >-
+      at(theta, by=cut[scenario]) >= cut_const + sum(cut_modules * modules, over=unit)
+      + sum(cut_upgrade * upgrade, over=line)
+objective:
+  sense: minimize
+  expression: sum(modules * module * capex) + sum(upgrade * line_capex) + sum(probability * theta)

@@ -54,6 +54,7 @@ TRACKED = [
     'docs/development/verification.md',
     'docs/development/architecture.md',
     'examples/benders/README.md',
+    'examples/stochastic_expansion/README.md',
 ]
 DOCSTRING_MODULES = ['src/specsolve/__init__.py', 'src/specsolve/_api.py', 'tests/linopy_lane/__init__.py']
 DATA_PAGE = REPO / 'docs' / 'howto' / 'data.md'

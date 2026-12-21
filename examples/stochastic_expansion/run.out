@@ -1,0 +1,36 @@
+tiny: Size(buses=4, scenarios=2, snapshots=12)
+whole model: 446 columns, 552 rows, 1436 nonzeros
+whole model: 205038.8
+
+  step   0  relaxed  lower        33822.7  upper     24922200.7  gap  9.99e-01
+  step   1  relaxed  lower        33822.7  upper     12545792.9  gap  9.97e-01
+  step   2  relaxed  lower        33822.7  upper      6137421.2  gap  9.94e-01
+  step   3  relaxed  lower        33822.7  upper      3536018.5  gap  9.90e-01
+  step   4  relaxed  lower        39241.7  upper      2605259.1  gap  9.85e-01
+  step   5  relaxed  lower        39241.7  upper      2337218.0  gap  9.83e-01
+  step   6  relaxed  lower        39241.7  upper      1371057.9  gap  9.71e-01
+  step   7  relaxed  lower        39241.7  upper       988898.1  gap  9.60e-01
+  step   8  relaxed  lower        44192.8  upper       826291.8  gap  9.47e-01
+  step   9  relaxed  lower        44192.8  upper       647835.9  gap  9.32e-01
+  step  10  relaxed  lower        44192.8  upper       621836.8  gap  9.29e-01
+  step  11  relaxed  lower        44192.8  upper       442688.4  gap  9.00e-01
+  step  12  relaxed  lower       149902.6  upper       400688.0  gap  6.26e-01
+  step  13  relaxed  lower       149902.6  upper       267459.1  gap  4.40e-01
+  step  14  relaxed  lower       158026.8  upper       267459.1  gap  4.09e-01
+  step  15  relaxed  lower       189721.4  upper       223568.8  gap  1.51e-01
+  step  16  relaxed  lower       193787.6  upper       212891.2  gap  8.97e-02
+  step  17  relaxed  lower       194896.2  upper       212891.2  gap  8.45e-02
+  step  18  relaxed  lower       195721.5  upper       206282.7  gap  5.12e-02
+  step  19  relaxed  lower       195721.5  upper       206282.7  gap  5.12e-02
+  step  20  relaxed  lower       198143.2  upper       205600.4  gap  3.63e-02
+  step  21  relaxed  lower       199668.5  upper       205600.4  gap  2.89e-02
+  step  22  relaxed  lower       202231.8  upper       205600.4  gap  1.64e-02
+  step  23  relaxed  lower       202517.7  upper       205600.4  gap  1.50e-02
+  step  24  relaxed  lower       203186.4  upper       204423.7  gap  6.05e-03
+  step  25  whole    lower       203851.3  upper       209755.9  gap  2.81e-02
+  step  26  whole    lower       203857.0  upper       209755.9  gap  2.81e-02
+  step  27  whole    lower       204298.6  upper       205374.1  gap  5.24e-03
+  step  28  whole    lower       204301.3  upper       205086.3  gap  3.83e-03
+
+benders: 205086.3 in 29 steps, gap 3.8e-03
+difference to the whole model: +2.32e-04
