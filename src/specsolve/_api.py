@@ -35,7 +35,7 @@ from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured, numbers_only
 from specsolve._engine.attaching import attach
-from specsolve._inputs import as_program, as_spec, expression_node
+from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import as_sources, mapping_sources, tidy_sources
@@ -165,17 +165,21 @@ def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
     unchanged only where none of them is in *changed*.
     """
     read = {
-        name: {name, *(program.dimensions[d].alias or d for d in p.dims), *_read_by(p)}
+        name: {name, *(program.dimensions[d].alias or d for d in p.dims), *_read_by(program, p)}
         for name, p in program.parameters.items()
     }
     return frozenset(name for name, names in read.items() if not names & set(changed))
 
 
-def _read_by(p: Parameter) -> set[str]:
-    """The sources a ``missing: {by: ...}`` reads a label from: the dimension table's own, and its mapping's."""
+def _read_by(program: Program, p: Parameter) -> set[str]:
+    """The sources a ``missing: {by: ...}`` reads a label from: the dimension table's own, and its mapping's.
+
+    An alias has no source, so its table is read from those of the dimension it aliases.
+    """
     if not isinstance(p.missing, MissingBy):
         return set()
-    return {p.missing.by, f'{p.missing.by}.{p.missing.column}'}
+    subject = program.dimensions[p.missing.by].alias or p.missing.by
+    return {subject, mapping_source(subject, p.missing.column)}
 
 
 def _relabelled(

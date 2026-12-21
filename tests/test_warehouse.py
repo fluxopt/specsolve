@@ -18,7 +18,7 @@ PAGE = Path(__file__).resolve().parent.parent / 'docs' / 'howto' / 'warehouse.md
 #: mathspec advises a dimension with members that only an output expression reads as never used.
 pytestmark = pytest.mark.filterwarnings("ignore:dimension 'connection' is never used")
 
-SPEC = named_spec('warehouse_every_relation')
+SPEC = named_spec('warehouse_every_table')
 
 GENERATORS = ['wind', 'gas', 'coal']
 BUSES = ['north', 'south']

@@ -58,8 +58,20 @@ PAIRED = named_spec('at_paired')
 #: Each of three units bounded above by the limit of the kind a mapping gives it, and capped at 7.
 KINDS = named_spec('at_kinds')
 
-#: Each of three units capped by the limit of its kind read with ``missing=2``, through a mapping that may leave one out.
-KINDS_CAPPED = named_spec('at_kinds_capped')
+#: ``KINDS`` capped by the limit of its kind read with ``missing=2``, through a mapping that may leave a unit out.
+KINDS_CAPPED = override(
+    KINDS,
+    [
+        {
+            'mappings': {'f': {'kind': {'missing': 'absent'}}},
+            'variables': {'x': {'bounds': {'lower': 0, 'upper': 10}}},
+            'constraints': {'c': {'expression': 'x <= at(limit, by=f[kind], missing=2)'}},
+        }
+    ],
+)
+
+#: ``KINDS_CAPPED`` with nothing to decide, so ``evaluate`` reads it.
+KINDS_READ = override(KINDS_CAPPED, [{'variables': {'x': None}, 'constraints': {'c': None}, 'objective': None}])
 
 #: A flow's take capped by its component's level plus a boost that is built only where ``gate`` holds.
 BOOSTED = named_spec('at_boosted')
@@ -91,15 +103,13 @@ def _three_on_two(**more: object) -> dict:
     }
 
 
-def _b_has_no_kind(**more: object) -> dict:
+def _b_has_no_kind() -> dict:
     """Units a, b and c, of which the mapping gives a and c the kind main and b none, with a limit of 4 for main."""
-    return {
-        'f': ['a', 'b', 'c'],
-        'kind': ['main'],
-        'f.kind': pl.DataFrame({'f': ['a', 'c'], 'kind': ['main', 'main']}),
-        'limit': pl.DataFrame({'kind': ['main'], 'value': [4.0]}),
-        **more,
-    }
+    return _three_on_two(
+        kind=['main'],
+        **{'f.kind': pl.DataFrame({'f': ['a', 'c'], 'kind': ['main', 'main']})},
+        limit=pl.DataFrame({'kind': ['main'], 'value': [4.0]}),
+    )
 
 
 def _sources(capex_2050_wind: float = 8.0):
@@ -445,7 +455,7 @@ class TestContract:
 
         def test_a_read_of_a_lookup_with_a_missing_value_has_a_value_at_every_key(self) -> None:
             """A read of the lookup has a value at every key, the fill where the mapping gives none."""
-            read = sps.evaluate(named_spec('at_kinds_read'), _b_has_no_kind(), 'at(limit, by=f[kind], missing=2)')
+            read = sps.evaluate(KINDS_READ, _b_has_no_kind(), 'at(limit, by=f[kind], missing=2)')
             assert by_coordinate(read) == {('a',): 4.0, ('b',): 2.0, ('c',): 4.0}, (
                 "a and c read main's 4, and b, which has no kind, the fill"
             )
