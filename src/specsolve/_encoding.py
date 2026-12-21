@@ -23,7 +23,14 @@ from specsolve._inputs import mapping_source
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.solver import BASIS_STATUSES
-from specsolve._sources import checked_parameter, labels_of, mapping_columns, parameter_table, subject_key
+from specsolve._sources import (
+    checked_parameter,
+    labels_of,
+    mapping_columns,
+    member_columns,
+    parameter_table,
+    subject_key,
+)
 from specsolve.errors import DataError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -164,8 +171,7 @@ def _table(
     )
     rows = _in_dimension_types(pl.DataFrame({column: labels for column, _ in own}), own, dimensions)
     if declared.over:
-        members = tuple((m, m) for m in declared.over)
-        tuples = _checked_rows(f"dimension '{name}'", members, tidy[name], dimensions)
+        tuples = _checked_rows(f"dimension '{name}'", member_columns(program, name), tidy[name], dimensions)
         rows = pl.concat([rows, tuples], how='horizontal')
         if declared.missing == 'refused':
             _refuse_a_missing_row('dimension', name, tuples, {m: dimensions[m] for m in declared.over})
