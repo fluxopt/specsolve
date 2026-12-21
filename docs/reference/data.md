@@ -74,13 +74,14 @@ alias takes the labels of the dimension it aliases and no source.
 per member, in the order the members sort in. A parameter over the dimension
 holds that struct in the dimension's column, its fields matched by name and
 each read as a column over its member is. A `dict` is keyed by a tuple of the
-members in that order, and a sequence runs along the tuples in the order the
-dimension lists them.
+members in that order, and a pandas index or column holds the same tuples. A
+sequence runs along the tuples in the order the dimension lists them.
 
 ```python
 units = pl.DataFrame({'period': [1, 1, 2], 'plant': ['a', 'b', 'a']})
 cap = units.select(pl.struct('period', 'plant').alias('unit'), value=pl.Series([1.0, 2.0, 4.0]))
 same_cap = {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}
+also_cap = pd.Series(same_cap.values(), index=list(same_cap))
 ```
 
 A result holds the same struct, and its pandas table one tuple per label.
@@ -157,7 +158,7 @@ A reported quotient by zero is absent
 | a dimension's labels, or a column over it, of another type than its `dtype` | names both types, and the `dtype` to declare or the column to convert |
 | a label the dimension does not have | names the parameter and the strays |
 | a column over a dimension with members that is not a struct of exactly its members | names the members, and the `pl.struct` that packs them |
-| a `dict` key over a dimension with members that is not a tuple of one label per member | names the members, in the order the tuple takes them |
+| a `dict` key, or a label beside tuples in a pandas index or column, over a dimension with members that is not a tuple of one label per member | names the members, in the order the tuple takes them |
 | two rows for one coordinate | |
 | a mapping with two rows for one label of its subject | names the labels |
 | a dimension with members holding one tuple twice | names the tuples |

@@ -114,7 +114,9 @@ def read_start(
         read[reader] = {}
         for name, obj in tables.items():
             values = Parameter(dims=declared[name].dims, dtype='float' if reader == 'primal' else 'str')
-            shaped = parameter_table(name, values, as_parameter_source(name, values.dims, obj, kind), labels, kind)
+            shaped = parameter_table(
+                name, values, as_parameter_source(program, name, values.dims, obj, kind), labels, kind
+            )
             table = checked_parameter(name, values, shaped, labels, kind)
             encoded = _in_dimension_types(table, [(d, d) for d in values.dims], dimensions)
             _refuse_unknown_or_repeated_coordinates(name, kind, values.dims, table, encoded, dimensions)

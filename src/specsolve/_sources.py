@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
@@ -27,6 +28,7 @@ from specsolve._inputs import (
     is_pandas_series,
     mapping_source,
     read_column,
+    read_tuples,
     series_to_table,
 )
 from specsolve._messages import coordinates_text
@@ -136,19 +138,26 @@ def as_sources(program: Program, sources: Mapping[str, Source]) -> dict[str, Rea
         elif name in program.dimensions:
             read[name] = _as_labels_source(name, obj)
         else:
-            read[name] = as_parameter_source(name, program.parameters[name].dims, obj)
+            read[name] = as_parameter_source(program, name, program.parameters[name].dims, obj)
     return read
 
 
-def as_parameter_source(name: str, dims: Sequence[str], obj: Source, kind: str = 'parameter') -> ReadSource:
-    """One source of the values of *name*, over *dims*, as [`as_sources`][] reads it; *kind* names the entry in a refusal."""
+def as_parameter_source(
+    program: Program, name: str, dims: Sequence[str], obj: Source, kind: str = 'parameter'
+) -> ReadSource:
+    """One source of the values of *name*, over *dims*, as [`as_sources`][] reads it; *kind* names the entry in a refusal.
+
+    Labels written as tuples are packed here, since a sweep cuts a source by a
+    member before any dimension's labels are read.
+    """
     owner = f"{kind} '{name}'"
-    if (table := _as_table_or_path(owner, obj, [*dims, PublicColumn.VALUE])) is not None:
+    members = {d: program.dimensions[d].over for d in dims if program.dimensions[d].over}
+    if (table := _as_table_or_path(owner, obj, [*dims, PublicColumn.VALUE], members)) is not None:
         return table
     if isinstance(obj, (bool, int, float)):
         return obj
     if is_pandas_series(obj) and len(dims) == 1:
-        return from_pandas(series_to_table(cast('pd.Series', obj), dims[0]), owner)
+        return from_pandas(series_to_table(cast('pd.Series', obj), dims[0]), owner, members)
     if isinstance(obj, Mapping) or _is_sequence(obj):
         if len(dims) != 1:
             said = (
@@ -160,7 +169,12 @@ def as_parameter_source(name: str, dims: Sequence[str], obj: Source, kind: str =
                 f"{owner}: {said}, and '{name}' is over {list(dims)}. Pass a table with columns "
                 f'{[*dims, PublicColumn.VALUE]} instead.'
             )
-        return cast('Mapping[Label, float]', obj) if isinstance(obj, Mapping) else _sequence(owner, obj)
+        if not isinstance(obj, Mapping):
+            return _sequence(owner, obj)
+        if dims[0] in members:
+            keys = read_tuples(list(obj), dims[0], members[dims[0]], owner)
+            return pl.LazyFrame({dims[0]: keys, PublicColumn.VALUE: list(obj.values())})
+        return cast('Mapping[Label, float]', obj)
     raise DataError(
         f'{owner}: cannot adapt {type(obj).__name__} to a tidy table — pass any table polars can read with columns '
         f'{[*dims, PublicColumn.VALUE]} (polars, pyarrow, pandas), a parquet path, or the plain-Python shapes: a '
@@ -201,8 +215,10 @@ def _as_table_source(owner: str, obj: Source, columns: Sequence[str]) -> ReadSou
     )
 
 
-def _as_table_or_path(owner: str, obj: Source, columns: Sequence[str]) -> pl.LazyFrame | str | Path | None:
-    """*obj* as a lazy table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's.
+def _as_table_or_path(
+    owner: str, obj: Source, columns: Sequence[str], members: Mapping[str, Sequence[str]] = MappingProxyType({})
+) -> pl.LazyFrame | str | Path | None:
+    """*obj* as a lazy table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`as_table`][specsolve._inputs.as_table] takes them.
 
     An xarray array and a pandas Series over two levels are refused here,
     whatever their entry: each says what it is over in a way no table reads.
@@ -221,7 +237,7 @@ def _as_table_or_path(owner: str, obj: Source, columns: Sequence[str]) -> pl.Laz
             f'counterpart in the tables a build reads, and its depth is a second claim about what it is over. Pass a '
             f'tidy table carrying {list(columns)} — series.reset_index() is the whole change.'
         )
-    return as_table(obj, owner)
+    return as_table(obj, owner, members)
 
 
 def _is_sequence(obj: object) -> bool:
@@ -601,8 +617,7 @@ def _spread(
     if isinstance(obj, (bool, int, float)):
         return _broadcast(name, obj, dims, labels, kind)
     if isinstance(obj, Mapping):
-        keys = _keys(name, list(obj), labels.get(dims[0]), kind)
-        return pl.LazyFrame({dims[0]: keys, PublicColumn.VALUE: list(obj.values())})
+        return pl.LazyFrame({dims[0]: list(obj), PublicColumn.VALUE: list(obj.values())})
     values = cast('pl.Series', obj)
     listed = _labels(name, dims[0], labels, kind)
     if len(values) != len(listed):
@@ -636,29 +651,6 @@ def _labels(name: str, dim: str, labels: Mapping[str, pl.Series], kind: str) -> 
             f"carrying its own '{dim}' column."
         )
     return listed
-
-
-def _keys(name: str, keys: Sequence[object], listed: pl.Series | None, kind: str) -> list[object]:
-    """The keys of a ``{label: value}`` map, a tuple turned into the struct of a dimension with members.
-
-    A tuple names the members in the order of the struct's fields, the order
-    [`tidy_to_pandas`][specsolve._answer.result.tidy_to_pandas] gives them back in.
-
-    Raises:
-        DataError: A key of a dimension with members that is no tuple of one label per member.
-    """
-    if listed is None or not isinstance(listed.dtype, pl.Struct):
-        return list(keys)
-    fields = [field.name for field in listed.dtype.fields]
-    structs: list[object] = []
-    for key in keys:
-        if not isinstance(key, tuple) or len(key) != len(fields):
-            raise DataError(
-                f"{kind} '{name}' has the key {key!r}, and a label of '{listed.name}' is one label of each of "
-                f'its members {fields}. Key it by a tuple of them, in that order.'
-            )
-        structs.append(dict(zip(fields, key, strict=True)))
-    return structs
 
 
 def least_value(program: Program, sources: Mapping[str, ReadSource], name: str) -> int:
