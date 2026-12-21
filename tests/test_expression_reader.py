@@ -4,27 +4,13 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
+from tests.helpers import by_coordinate, in_coordinate_order, named_spec
 from tests.models import EXPRESSION_READER_SPEC
 
-#: A size that is a given number where `fixed` has a row and a chosen one where the label is sizable.
-SIZED = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-parameters:
-  fixed: {dims: [g], missing: absent}
-  sizable: {dims: [g], dtype: bool, missing: false}
-  out: {dims: [g]}
-variables:
-  chosen: {dims: [g], where: sizable, bounds: {lower: 0, upper: 10}}
-expressions:
-  size: {dims: [g], cases: {given: {when: fixed, expression: fixed}}, otherwise: chosen}
-constraints:
-  enough: {dims: [g], where: sizable, expression: chosen >= out}
-objective: {sense: minimize, expression: 'sum(chosen, over=g)'}
-""")
+SIZED = named_spec('expression_reader_sized')
 
 #: The cheaper g1 serves the load up to its 100, and g2 the 20 over it.
 PRIMAL = {
@@ -110,11 +96,13 @@ class TestContract:
             """Absence reaches a reader as it does a constraint, so the absent generator has no rows rather than zeros."""
             spec = override(
                 EXPRESSION_READER_SPEC,
-                **{
-                    'variables.p.where': 'p_max > 0',
-                    'expressions': {'scaled': 'p * cost'},
-                    'constraints.balance.expression': 'sum(p, over=generator) == load',
-                },
+                [
+                    {
+                        'variables': {'p': {'where': 'p_max > 0'}},
+                        'expressions': {'scaled': 'p * cost'},
+                        'constraints': {'balance': {'expression': 'sum(p, over=generator) == load'}},
+                    }
+                ],
             )
             sources = priced_sources(p_max=pl.DataFrame({'generator': ['g1', 'g2'], 'value': [200.0, 0.0]}))
             with sps.solve(spec, sources) as result:
@@ -133,16 +121,19 @@ class TestContract:
             """r is 1 at g1 and absent at g2; presence leaves a product from both sides, so bonus is owed at g1 alone."""
             spec = override(
                 EXPRESSION_READER_SPEC,
-                **{
-                    'parameters.r_max': {'dims': ['generator']},
-                    'parameters.bonus': {'dims': ['snapshot', 'generator']},
-                    'variables.r': {
-                        'dims': ['snapshot', 'generator'],
-                        'bounds': {'lower': 1, 'upper': 1},
-                        'where': 'r_max > 0',
-                    },
-                    'expressions.summed_with': summed,
-                },
+                [
+                    {
+                        'parameters': {'r_max': {'dims': ['generator']}, 'bonus': {'dims': ['snapshot', 'generator']}},
+                        'variables': {
+                            'r': {
+                                'dims': ['snapshot', 'generator'],
+                                'bounds': {'lower': 1, 'upper': 1},
+                                'where': 'r_max > 0',
+                            }
+                        },
+                        'expressions': {'summed_with': summed},
+                    }
+                ],
             )
             sources = priced_sources(
                 r_max=pl.DataFrame({'generator': ['g1', 'g2'], 'value': [1.0, 0.0]}),
@@ -158,7 +149,7 @@ class TestContract:
 
         def test_a_dual_is_absent_where_its_constraint_has_no_row(self) -> None:
             """`balance` has no row at the first snapshot, so a sum that reads its dual has no value there, where the load alone would read 50."""
-            spec = override(EXPRESSION_READER_SPEC, **{'constraints.balance.where': 'load > 60'})
+            spec = override(EXPRESSION_READER_SPEC, [{'constraints': {'balance': {'where': 'load > 60'}}}])
             with sps.solve(spec, priced_sources()) as result:
                 assert by_coordinate(result.evaluate('dual(balance) + load')) == {('1',): 140.0, ('2',): 90.0}, (
                     'no row at snapshot 0'
@@ -202,7 +193,7 @@ class TestContract:
             self, expression: str, fixed: dict, out: tuple, expected: dict
         ) -> None:
             """A reported quotient has no row where its divisor is absent or zero, however it got there, and no inf (#1775)."""
-            spec = override(SIZED, **{'expressions.q': expression})
+            spec = override(SIZED, [{'expressions': {'q': expression}}])
             with sps.solve(spec, sized_sources(fixed, out)) as result:
                 assert by_coordinate(result.evaluate('q')) == pytest.approx(expected, rel=1e-9, abs=1e-9), (
                     'a row only where the divisor is nonzero'
@@ -213,7 +204,7 @@ class TestContract:
         )
         def test_a_sum_of_quotients_skips_the_one_whose_divisor_is_absent_or_zero(self, fixed: dict) -> None:
             """A term of a sum with no value is one term fewer, so the sum reads 2/4 + 5/5 and skips c (#1775)."""
-            spec = override(SIZED, **{'expressions.q': 'sum(out / size, over=g)'})
+            spec = override(SIZED, [{'expressions': {'q': 'sum(out / size, over=g)'}}])
             with sps.solve(spec, sized_sources(fixed)) as result:
                 assert by_coordinate(result.evaluate('q')) == pytest.approx({(): 1.5}, rel=1e-9, abs=1e-9), (
                     'one row, the two terms that have a value'
@@ -230,20 +221,16 @@ class TestContract:
         )
         def test_a_reported_divisor_that_a_missing_row_makes_zero_is_refused_at_load(self, expression: str) -> None:
             """A missing row of a parameter whose missing value is 0 makes the divisor 0, so the entry is refused at load."""
-            spec = override(
-                SIZED,
-                **{
-                    'expressions.q': expression,
-                    'parameters.fixed.missing': 0,
-                    'parameters.spare': {'dims': ['g'], 'missing': 0},
-                },
-            )
+            patch = {
+                'expressions': {'q': expression},
+                'parameters': {'fixed': {'missing': 0}, 'spare': {'dims': ['g'], 'missing': 0}},
+            }
             sources = sized_sources({'a': 4.0}) | {'spare': pl.DataFrame({'g': ['a'], 'value': [1.0]})}
             with pytest.raises(
                 sps.errors.SchemaError,
                 match="Named expression 'q': the divisor contains 'fixed', which is declared missing: 0",
             ):
-                sps.solve(spec, sources)
+                sps.solve(override(SIZED, [patch]), sources)
 
 
 class TestEdgeCases:
@@ -288,7 +275,7 @@ class TestEdgeCases:
 
         def test_the_splice_steps_over_an_entry_of_its_own_name(self) -> None:
             """The spliced entry lands beside a declared one of its own name, so an expression still reads the declared one."""
-            spec = override(EXPRESSION_READER_SPEC, **{'expressions._evaluated': 'sum(p, over=generator) * 3'})
+            spec = override(EXPRESSION_READER_SPEC, [{'expressions': {'_evaluated': 'sum(p, over=generator) * 3'}}])
             with sps.solve(spec, priced_sources()) as result:
                 assert in_coordinate_order(result.evaluate('_evaluated * 2')) == pytest.approx(
                     [300.0, 720.0, 480.0], rel=1e-9, abs=1e-9
@@ -299,11 +286,12 @@ class TestEdgeCases:
             """A variable whose missing value is 0 is zero where it has no row, so the absent generator adds 0.5 ** 0."""
             spec = override(
                 EXPRESSION_READER_SPEC,
-                **{
-                    'variables.p.where': 'p_max > 0',
-                    'variables.p.missing': 0,
-                    'expressions.grown': 'sum(0.5 ** p, over=generator)',
-                },
+                [
+                    {
+                        'variables': {'p': {'where': 'p_max > 0', 'missing': 0}},
+                        'expressions': {'grown': 'sum(0.5 ** p, over=generator)'},
+                    }
+                ],
             )
             sources = priced_sources(p_max=pl.DataFrame({'generator': ['g1', 'g2'], 'value': [200.0, 0.0]}))
             with sps.solve(spec, sources) as result:
@@ -316,7 +304,7 @@ class TestEdgeCases:
 
         def test_a_quotient_is_absent_where_its_divisor_is_absent_or_zero(self) -> None:
             """A reported quotient has no row where its divisor is absent or zero, however it got there, and no inf (#1775)."""
-            spec = override(SIZED, **{'expressions.q': 'out / size'})
+            spec = override(SIZED, [{'expressions': {'q': 'out / size'}}])
             with sps.solve(spec, sized_sources({'a': 4.0})) as result:
                 assert by_coordinate(result.evaluate('q')) == pytest.approx(
                     {('a',): 0.5, ('b',): 1.0}, rel=1e-9, abs=1e-9
@@ -324,7 +312,7 @@ class TestEdgeCases:
 
         def test_a_zero_term_does_not_make_a_divisor_that_is_a_sum_zero(self) -> None:
             """The zero rule reads the total of a divisor that is a sum, 4 + 0, so every coordinate divides by 4."""
-            spec = override(SIZED, **{'expressions.q': 'out / sum(fixed, over=g)'})
+            spec = override(SIZED, [{'expressions': {'q': 'out / sum(fixed, over=g)'}}])
             with sps.solve(spec, sized_sources({'a': 4.0, 'c': 0.0})) as result:
                 assert by_coordinate(result.evaluate('q')) == pytest.approx(
                     {('a',): 0.5, ('b',): 1.25, ('c',): 0.25}, rel=1e-9, abs=1e-9

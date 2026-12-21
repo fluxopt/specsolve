@@ -1,0 +1,14 @@
+# A unit's missing capacity read by the label its kind is given: 3 for main, and 0 for spare.
+dimensions:
+  f: {dtype: str}
+  kind: {dtype: str, one_of: [main, spare]}
+mappings:
+  f: {kind: {dim: kind}}
+parameters:
+  cap: {dims: [f], missing: {by: 'f[kind]', fill: {spare: 0}, otherwise: 3}}
+  w: {dims: [f]}
+variables:
+  x: {dims: [f], bounds: {lower: 0, upper: 10}}
+constraints:
+  c: {dims: [f], expression: x <= cap}
+objective: {sense: maximize, expression: sum(x * w)}

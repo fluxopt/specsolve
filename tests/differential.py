@@ -11,10 +11,11 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import to_spec
 
 import specsolve as sps
 from specsolve.errors import DataError
-from tests.helpers import RTOL, by_coordinate, schema_of, solve_written_file
+from tests.helpers import RTOL, by_coordinate, solve_written_file
 from tests.oracle import linopy, specsolve_linopy, xr
 
 if TYPE_CHECKING:
@@ -55,7 +56,7 @@ def differential(
 
     Duals are never compared: an LP with alternative optima has many optimal duals.
     """
-    model = schema_of(spec).expand()
+    model = to_spec(spec).expand()
     m = specsolve_linopy.build(model, dict(sources))
     m.solve(solver_name='highs', output_flag=False, io_api='direct', sanitize_zeros=False)
     oracle = float(m.objective.value)
@@ -88,7 +89,7 @@ def at_a_point(
     spec: str | Path | dict[str, Any], sources: Mapping[str, Any]
 ) -> Iterator[Callable[[str | Mapping[str, Any]], pl.DataFrame]]:
     """Both lanes with every variable fixed at one seeded point; yield a reader that asserts they agree, at any degree."""
-    model = schema_of(spec).expand()
+    model = to_spec(spec).expand()
     m = specsolve_linopy.build(model, dict(sources))
     point = _hold(m)
     with sps.build(model, dict(sources)) as built:
@@ -135,7 +136,7 @@ def _table(values: xr.DataArray) -> pl.DataFrame:
 
 def both_lanes_refuse(spec: str | Path | dict[str, Any], sources: Mapping[str, Any], match: str) -> str:
     """Both lanes, built apart, refuse *sources* with one sentence, which is returned."""
-    model = schema_of(spec).expand()
+    model = to_spec(spec).expand()
     with pytest.raises(DataError, match=match) as relational:
         sps.build(model, dict(sources)).close()
     with pytest.raises(DataError, match=match) as linopy_lane:

@@ -1,0 +1,12 @@
+# `on` gates the variable `x`, the constraint `limit` and the region of `used` that `floor` reads.
+dimensions: {g: {}, t: {dtype: int, ordered: true}}
+parameters: {'on': {dims: [g], dtype: bool}, cap: {dims: [g]}}
+variables:
+  x: {dims: [g, t], where: 'on', bounds: {lower: 0, upper: cap}}
+  y: {dims: [g, t], bounds: {lower: 0, upper: 1}}
+expressions:
+  used: {dims: [g, t], cases: {running: {when: 'on', expression: x}}, otherwise: y}
+constraints:
+  limit: {dims: [g, t], where: 'on', expression: x <= cap}
+  floor: {dims: [g, t], expression: used >= 1}
+objective: {sense: minimize, expression: sum(x) + sum(y)}

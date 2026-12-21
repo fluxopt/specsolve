@@ -97,7 +97,7 @@ def _value_differences(model: Model, got: sps.types.Result, expected: sps.types.
     found = {}
     for kind, entries in kinds:
         read = getattr(got, kind)
-        for name in model.spec.get(entries, {}):
+        for name in getattr(model.spec, entries):
             if (why := _table_difference(read(name), getattr(expected, kind)(name))) is not None:
                 found[f'{kind}:{name}'] = why
     return found

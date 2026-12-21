@@ -5,69 +5,87 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
 import pytest
-from mathspec import program
+from mathspec import override, program, to_spec
 
 import specsolve as sps
 from specsolve._api import attach_sources
 from specsolve._sources import as_sources, tidy_sources
 from specsolve.errors import DataError, LanguageError, NoSolutionError, SpecsolveError
 from tests.differential import ACTIVITY_ONLY, ACTIVITY_RTOL, differential
-from tests.helpers import EXAMPLES_DIR, expanded, schema_of, sources_annotations
+from tests.helpers import EXAMPLES_DIR, SPECS, named_spec, patched_file, sources_annotations
 from tests.models import (
     COMMITMENT_YAML,
     DIAGNOSTICS_SCALING,
     DIAGNOSTICS_SCALING_SOURCES,
+    DISPATCH_SPEC,
     DISPATCH_YAML,
     commitment_inputs,
     curve_table,
     dispatch_inputs,
     dispatch_table_inputs,
+    law_spec,
 )
 from tests.oracle import builder, linopy, loader, operators, pd, specsolve_linopy, where, xr
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from mathspec.spec import Spec
 
-FEASIBILITY = Path('tests/specs/objective_feasibility.yaml')
+FEASIBILITY = SPECS / 'objective_feasibility.yaml'
 
-SCALAR_GATE = {
-    'dimensions': {'i': {'dtype': 'int'}},
-    'parameters': {'on': {'dims': [], 'dtype': 'bool'}},
-    'variables': {
-        'x': {'dims': ['i'], 'bounds': {'lower': 1, 'upper': 5}, 'where': 'on'},
-        'y': {'dims': ['i'], 'bounds': {'lower': 2, 'upper': 5}},
+#: `y` stands where the scalar bool `on` holds, beside an `x` fixed at 2.
+SCALAR_GATE = named_spec(
+    'over_t',
+    {
+        'parameters': {'on': {'dims': [], 'dtype': 'bool'}},
+        'variables': {
+            'x': {'bounds': {'lower': 2}},
+            'y': {'dims': ['t'], 'where': 'on', 'bounds': {'lower': 1, 'upper': 5}},
+        },
+        'objective': {'expression': 'sum(x) + sum(y)'},
     },
-    'objective': {'sense': 'minimize', 'expression': 'sum(x) + sum(y)'},
-}
+)
 
-TERMS_ON_THE_RIGHT = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['g']}},
-    'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'limit': {'dims': ['g'], 'expression': 'cap >= p'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
-}
+#: The terms on the right of the comparison. The language puts them on neither
+#: side — `ConstraintDeclaration` says which side a tool gathers them onto
+#: is its own arrangement — and linopy takes them only on the left.
+TERMS_ON_THE_RIGHT = named_spec(
+    'over_g',
+    {
+        'parameters': {'cap': {'dims': ['g']}},
+        'constraints': {'limit': {'dims': ['g'], 'expression': 'cap >= x'}},
+        'objective': {'sense': 'maximize'},
+    },
+)
 
-EXPRESSION_YAML = """
-dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}}
-parameters: {p_max: {dims: [generator]}, cost: {dims: [generator]}, load: {dims: [snapshot]}}
-variables:
-  p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}
-expressions:
-  total_gen: sum(p, over=generator)
-  spend: sum(p * cost, over=generator)
-  squared: sum(p * p, over=generator)
-  price: dual(balance)
-constraints:
-  balance: {dims: [snapshot], expression: total_gen == load}
-objective: {sense: minimize, expression: 'sum(sum(p * cost, over=generator), over=snapshot)'}
-"""
+TERMS_ON_THE_RIGHT_DATA = {'g': ['a', 'b'], 'cap': {'a': 4.0, 'b': 6.0}}
+
+#: One parameter, read as a bound.
+CAPPED = named_spec(
+    'over_g', {'parameters': {'cap': {'dims': ['g']}}, 'variables': {'x': {'bounds': {'upper': 'cap'}}}}
+)
+
+#: Dispatch whose balance reads a named expression, beside entries the math never reads.
+EXPRESSIONS = override(
+    DISPATCH_SPEC,
+    [
+        {
+            'expressions': {
+                'total_gen': 'sum(p, over=generator)',
+                'spend': 'sum(p * cost, over=generator)',
+                'squared': 'sum(p * p, over=generator)',
+                'price': 'dual(balance)',
+            },
+            'constraints': {'balance': {'expression': 'total_gen == load'}},
+        }
+    ],
+)
 
 #: Distinct costs and no load at a capacity make the primal and the duals unique, so `price` compares lane to lane.
 EXPRESSION_DATA = {
@@ -79,55 +97,39 @@ EXPRESSION_DATA = {
 }
 
 #: `p` absent where `p_max` is zero and declared `missing: 0`, and an entry only a nonlinear read tells from an affine one.
-ZERO_ABSENCE_YAML = EXPRESSION_YAML.replace('p_max}}', 'p_max}, where: p_max > 0, missing: 0}').replace(
-    '  price:', '  grown: sum(0.5 ** p, over=generator)\n  price:'
+ZERO_ABSENCE = override(
+    EXPRESSIONS,
+    [
+        {
+            'variables': {'p': {'where': 'p_max > 0', 'missing': 0}},
+            'expressions': {'grown': 'sum(0.5 ** p, over=generator)'},
+        }
+    ],
 )
 
 #: A curve whose `where:` reads `bp_x`, ragged on purpose: hydro states two breakpoints where the axis has four.
-NARROWED_CURVE_YAML = """
-dimensions: {snapshot: {dtype: int, ordered: true}, generator: {dtype: str}, bp: {dtype: int, ordered: true}}
-parameters:
-  p_max: {dims: [generator]}
-  load: {dims: [snapshot]}
-  bp_x: {dims: [generator, bp], missing: absent}
-  bp_y: {dims: [generator, bp], missing: absent}
-variables:
-  p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}
-  op_cost: {dims: [snapshot, generator], bounds: {lower: 0}}
-piecewise:
-  cost_curve:
-    along: bp
-    dims: [snapshot, generator]
-    where: bp_x
-    links:
-      p: [p, bp_x]
-      op_cost: [op_cost, bp_y, ">="]
-    method: convex
-expressions:
-  spend: sum(op_cost, over=generator)
-constraints:
-  balance: {dims: [snapshot], expression: 'sum(p, over=generator) == load'}
-objective: {sense: minimize, expression: 'sum(sum(op_cost, over=generator), over=snapshot)'}
-"""
+NARROWED_CURVE = override(
+    to_spec(EXAMPLES_DIR / 'piecewise.yaml'),
+    [
+        {
+            'parameters': {'bp_x': {'missing': 'absent'}, 'bp_y': {'missing': 'absent'}},
+            'piecewise': {'cost_curve': {'where': 'bp_x', 'links': {'op_cost': ['op_cost', 'bp_y', '>=']}}},
+            'expressions': {'spend': 'sum(op_cost, over=generator)'},
+        }
+    ],
+)
 
 #: `x` is bounded above by `ub`, which has a row at `a` alone.
-_BOUND_SPEC = """
-    dimensions:
-      f: {dtype: str}
-    parameters:
-      ub: {dims: [f]}
-    variables:
-      x: {dims: [f], bounds: {lower: 0, upper: ub}}
-    constraints:
-      c:
-        dims: [f]
-        expression: x <= 100
-    objective:
-      sense: maximize
-      expression: sum(x)
-"""
+_BOUND_SPEC = named_spec(
+    'over_g',
+    {
+        'parameters': {'ub': {'dims': ['g']}},
+        'variables': {'x': {'bounds': {'upper': 'ub'}}},
+        'objective': {'sense': 'maximize'},
+    },
+)
 
-_BOUND_DATA = {'f': ['a', 'b'], 'ub': pd.Series([10.0], index=pd.Index(['a'], name='f'))}
+_BOUND_DATA = {'g': ['a', 'b'], 'ub': pd.Series([10.0], index=pd.Index(['a'], name='g'))}
 
 
 def _curve(**points: list[float]):
@@ -143,12 +145,12 @@ class TestBothLanesReadTheSameModel:
     @pytest.mark.parametrize(
         ('spec', 'sources', 'objective'),
         [
-            pytest.param(SCALAR_GATE, {'i': [1, 2], 'on': True}, 6.0, id='a-scalar-bool-condition-that-holds'),
-            pytest.param(SCALAR_GATE, {'i': [1, 2], 'on': False}, 4.0, id='a-scalar-bool-condition-that-is-false'),
+            pytest.param(SCALAR_GATE, {'t': [1, 2], 'on': True}, 6.0, id='a-scalar-bool-condition-that-holds'),
+            pytest.param(SCALAR_GATE, {'t': [1, 2], 'on': False}, 4.0, id='a-scalar-bool-condition-that-is-false'),
             pytest.param(
                 TERMS_ON_THE_RIGHT,
-                {'g': ['a', 'b'], 'cap': {'a': 10.0, 'b': 20.0}},
-                30.0,
+                TERMS_ON_THE_RIGHT_DATA,
+                10.0,
                 id='a-constraint-carrying-its-terms-on-the-right-1534',
             ),
         ],
@@ -159,26 +161,26 @@ class TestBothLanesReadTheSameModel:
             assert agreed.oracle == pytest.approx(objective), f'both lanes reach {objective}'
 
     def test_a_dense_array_is_no_source(self):
-        spec = {**TERMS_ON_THE_RIGHT, 'constraints': {}}
+        spec = override(TERMS_ON_THE_RIGHT, [{'constraints': {}}])
         with pytest.raises(DataError, match=r'an xarray\.DataArray is not a source'):
             sps.build(spec, {'g': ['a'], 'cap': xr.DataArray([1.0], dims=['g'], coords={'g': ['a']})})
 
     @pytest.mark.parametrize(
-        ('text', 'data', 'name', 'each'),
+        ('model', 'data', 'name', 'each'),
         [
-            pytest.param(EXPRESSION_YAML, EXPRESSION_DATA, 'total_gen', None, id='referenced-by-a-constraint'),
-            pytest.param(EXPRESSION_YAML, EXPRESSION_DATA, 'spend', None, id='declared-but-never-referenced'),
-            pytest.param(EXPRESSION_YAML, EXPRESSION_DATA, 'squared', None, id='degree-two-the-math-never-reads'),
-            pytest.param(EXPRESSION_YAML, EXPRESSION_DATA, 'price', None, id='reading-a-dual'),
+            pytest.param(EXPRESSIONS, EXPRESSION_DATA, 'total_gen', None, id='referenced-by-a-constraint'),
+            pytest.param(EXPRESSIONS, EXPRESSION_DATA, 'spend', None, id='declared-but-never-referenced'),
+            pytest.param(EXPRESSIONS, EXPRESSION_DATA, 'squared', None, id='degree-two-the-math-never-reads'),
+            pytest.param(EXPRESSIONS, EXPRESSION_DATA, 'price', None, id='reading-a-dual'),
             pytest.param(
-                ZERO_ABSENCE_YAML,
+                ZERO_ABSENCE,
                 {**EXPRESSION_DATA, 'p_max': pd.Series({'g1': 200.0, 'g2': 0.0})},
                 'grown',
                 1.0,
                 id='an-absent-slot-declared-zero-under-a-nonlinear-read',
             ),
             pytest.param(
-                NARROWED_CURVE_YAML,
+                NARROWED_CURVE,
                 {
                     'snapshot': [0],
                     'generator': ['hydro', 'gas'],
@@ -194,11 +196,10 @@ class TestBothLanesReadTheSameModel:
             ),
         ],
     )
-    def test_both_lanes_read_one_value_of_a_named_expression(self, tmp_path, text, data, name, each):
+    def test_both_lanes_read_one_value_of_a_named_expression(self, yaml_file, model, data, name, each):
         """`result.evaluate(name)` and the lane's `evaluate` read one value (#562); `0.5 ** p` reads 1 at a zero."""
-        path = tmp_path / 'expressions.yaml'
-        path.write_text(text)
-        spec = expanded(path) if 'piecewise' in text else path
+        path = yaml_file(model, 'expressions.yaml')
+        spec = to_spec(path).expand() if model.piecewise else path
         with differential(path, data) as run:
             got = _by_snapshot(run.result.evaluate(name))
             theirs = specsolve_linopy.evaluate(run.model, spec, name, dict(data)).to_series()
@@ -234,7 +235,7 @@ class TestAnInfeasibleSolveHasNoActivityToRead:
 class TestAModelWithNoObjective:
     def test_both_lanes_build_it_and_the_file_writes_an_empty_objective(self, tmp_path: Path) -> None:
         """The constraint is the whole model, so it binds; the answer is a point at the zero the sink was handed (#845)."""
-        spec = Path('tests/specs/objective_feasibility.yaml')
+        spec = FEASIBILITY
         sources = {'g': ['wind', 'gas'], 'cap': {'wind': 40.0, 'gas': 100.0}, 'need': 90.0}
         assert 'meet' in specsolve_linopy.build(spec, sources).constraints, 'the linopy lane built the same file'
         with sps.solve(spec, sources) as result:
@@ -259,10 +260,9 @@ class TestAModelWithNoObjective:
 
 
 class TestTheLaneRefusesADualOfAMixedIntegerModel:
-    def test_the_dual_is_refused_and_the_affine_entry_still_reads(self, tmp_path: Path) -> None:
+    def test_the_dual_is_refused_and_the_affine_entry_still_reads(self, yaml_file) -> None:
         """HiGHS stores a zero dual on every row of a mixed-integer model, so the lane refuses to read one."""
-        integer = tmp_path / 'integer.yaml'
-        integer.write_text(EXPRESSION_YAML.replace('p_max}}', 'p_max}, domain: integer}'))
+        integer = yaml_file(override(EXPRESSIONS, [{'variables': {'p': {'domain': 'integer'}}}]), 'integer.yaml')
         built = specsolve_linopy.build(integer, dict(EXPRESSION_DATA))
         built.solve(solver_name='highs')
         with pytest.raises(SpecsolveError, match='duals are undefined for a mixed-integer model'):
@@ -374,11 +374,11 @@ class TestTheLinopyGrouper:
 
 @pytest.fixture
 def yaml_file(tmp_path):
-    """Write YAML text to a file — the only shape the linopy lane accepts."""
+    """Write a model to a YAML file, which the lane names in a failure's note."""
 
-    def write(text: str, name: str = 'm.yaml'):
+    def write(model: Spec, name: str = 'm.yaml'):
         path = tmp_path / name
-        path.write_text(textwrap.dedent(text).lstrip())
+        path.write_text(model.to_yaml())
         return path
 
     return write
@@ -422,12 +422,7 @@ class TestTheLaneIsAPureProducer:
 
 
 def _schema(dims=None, params=None) -> Spec:
-    raw = {}
-    if dims:
-        raw['dimensions'] = dims
-    if params:
-        raw['parameters'] = params
-    return schema_of(raw)
+    return to_spec({'dimensions': dims or {}, 'parameters': params or {}})
 
 
 def _program(schema: Spec):
@@ -596,20 +591,14 @@ def gens():
     return ds, {'g': pd.Index(['wind', 'solar', 'gas'], name='g')}
 
 
-def _compiled(text, parameters=('p_max',), dimensions=('g',)):
+def _compiled(text):
     """The program a model with condition *text* compiles to, and that condition.
 
     Through a whole model, because the resolver is the language's.
     """
-    from mathspec import to_spec
-
-    spec = {
-        'dimensions': {d: {'dtype': 'int', 'ordered': True} if d == 't' else {'dtype': 'str'} for d in dimensions},
-        'parameters': {name: {'dims': list(dimensions), 'missing': 'absent'} for name in parameters},
-        'variables': {'x': {'dims': list(dimensions), 'where': text, 'bounds': {'lower': 0, 'upper': 1}}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-    }
-    program = to_spec(spec).program
+    program = named_spec(
+        'over_g_t', {'parameters': {'p_max': {'dims': ['g'], 'missing': 'absent'}}, 'variables': {'x': {'where': text}}}
+    ).program
     return program, program.variables['x'].where
 
 
@@ -638,18 +627,9 @@ class TestTheLaneReadsACompiledCondition:
         )
 
     def test_a_dimension_comparison_is_decided_on_the_coordinate_itself(self):
-        program, node = _compiled('t > 0', parameters=(), dimensions=('t',))
+        program, node = _compiled('t > 0')
         mask = where.evaluate_where(node, _context(program, xr.Dataset(), {'t': pd.Index([0, 1, 2], name='t')}))
         assert [bool(mask.sel(t=t)) for t in (0, 1, 2)] == [False, True, True], 'only t=0 fails `t > 0`'
-
-
-_MINIMAL = """
-    dimensions:
-      g: {dtype: str}
-    variables:
-      p:
-        dims: [g]
-"""
 
 
 def _has_note(exc: BaseException, substring: str) -> bool:
@@ -659,9 +639,10 @@ def _has_note(exc: BaseException, substring: str) -> bool:
 #: A parameter with no `missing:` that the data does not cover, which only the
 #: data can show: the refusal names the parameter, and the file is reached
 #: through `note()`.
-_UNCOVERED_PARAMETER = (
-    "parameters:\n  cap: {dims: [g]}\nconstraints:\n  c:\n    dims: [g]\n    expression: 'p <= cap'\n"
-)
+_UNCOVERED_PARAMETER = {
+    'parameters': {'cap': {'dims': ['g']}},
+    'constraints': {'c': {'dims': ['g'], 'expression': 'x <= cap'}},
+}
 _NO_ROWS = {'g': ['a'], 'cap': pd.Series([], index=pd.Index([], name='g', dtype='object'), dtype='float64')}
 
 
@@ -669,18 +650,18 @@ class TestAFailureNamesTheEntryAndTheFile:
     """The context `add_note()` carries out of a build."""
 
     @pytest.mark.parametrize(
-        ('tail', 'data', 'error', 'match', 'context'),
+        ('patch', 'data', 'error', 'match', 'context'),
         [
             pytest.param(
-                "    where: '<<<'\n",
+                {'variables': {'x': {'where': '<<<'}}},
                 {},
                 ValueError,
                 "Cannot parse '<<<'",
-                "Variable 'p'",
+                "Variable 'x'",
                 id='malformed-where',
             ),
             pytest.param(
-                "constraints:\n  c:\n    dims: [g]\n    expression: 'p + 1'\n",
+                {'constraints': {'c': {'dims': ['g'], 'expression': 'x + 1'}}},
                 {},
                 ValueError,
                 'has no comparison operator',
@@ -688,7 +669,7 @@ class TestAFailureNamesTheEntryAndTheFile:
                 id='constraint-without-comparison',
             ),
             pytest.param(
-                "objective:\n  expression: 'p == 1'\n",
+                {'objective': {'expression': 'x == 1'}},
                 {},
                 ValueError,
                 'holds a comparison operator',
@@ -696,7 +677,7 @@ class TestAFailureNamesTheEntryAndTheFile:
                 id='objective-with-comparison',
             ),
             pytest.param(
-                "constraints:\n  c:\n    dims: []\n    expression: '1 <= 2'\n",
+                {'constraints': {'c': {'dims': [], 'expression': '1 <= 2'}}},
                 {},
                 ValueError,
                 'decides nothing',
@@ -713,8 +694,8 @@ class TestAFailureNamesTheEntryAndTheFile:
             ),
         ],
     )
-    def test_a_failure_names_the_entry_and_the_file(self, yaml_file, tail, data, error, match, context):
-        bad = yaml_file(textwrap.dedent(_MINIMAL).lstrip() + tail, 'bad.yaml')
+    def test_a_failure_names_the_entry_and_the_file(self, tmp_path, patch, data, error, match, context):
+        bad = patched_file(tmp_path, 'over_g', patch)
 
         with pytest.raises(error, match=match) as ei:
             specsolve_linopy.build(bad, {'g': ['a'], **data})
@@ -733,36 +714,20 @@ class TestTheConventionThisLaneSpeaks:
     def test_the_two_lanes_agree_about_a_narrowed_variable_without_the_harness(self, tmp_path):
         """Both lanes, driven from a subprocess with nothing but the package imported."""
         spec = tmp_path / 'masked.yaml'
-        spec.write_text(
-            textwrap.dedent("""
-                dimensions: {f: {dtype: str}}
-                parameters:
-                  gate: {dims: [f], dtype: bool, missing: false}
-                  relmax: {dims: [f]}
-                variables:
-                  x: {dims: [f], bounds: {lower: 0, upper: 100}}
-                  size: {dims: [f], where: gate, bounds: {lower: 0, upper: 50}}
-                constraints:
-                  env:
-                    dims: [f]
-                    expression: "x - relmax * size <= 0"
-                objective:
-                  sense: maximize
-                  expression: "sum(x)"
-            """).lstrip()
-        )
+        spec.write_text(law_spec('x - w * y <= 0', dims=['f', 't']).to_yaml())
         probe = textwrap.dedent(f"""
         import warnings; warnings.simplefilter('ignore')
         import pandas as pd, polars as pl
         import specsolve as sps
         from tests import linopy_lane as fkl
-        data = {{'f': ['a', 'b'], 'gate': pd.Series({{'a': True}}), 'relmax': pd.Series({{'a': 0.5, 'b': 0.5}})}}
+        data = {{'f': ['a', 'b'], 't': [0], 'gate': pd.Series({{'a': True}}), 'w': pd.Series({{'a': 0.5, 'b': 0.5}})}}
         m = fkl.build({str(spec)!r}, data)
         m.solve(solver_name='highs', output_flag=False)
         native = sps.solve({str(spec)!r}, {{
             'f': ['a', 'b'],
+            't': [0],
             'gate': pl.DataFrame({{'f': ['a'], 'value': [True]}}),
-            'relmax': pl.DataFrame({{'f': ['a', 'b'], 'value': [0.5, 0.5]}}),
+            'w': pl.DataFrame({{'f': ['a', 'b'], 'value': [0.5, 0.5]}}),
         }})
         print(float(m.objective.value), native.objective)
     """)
@@ -778,15 +743,15 @@ class TestTheConventionThisLaneSpeaks:
         with pytest.raises(DataError) as linopy_lane:
             specsolve_linopy.build(yaml_file(_BOUND_SPEC), dict(_BOUND_DATA))
         with pytest.raises(DataError) as native:
-            sps.build(yaml_file(_BOUND_SPEC), dict(_BOUND_DATA)).close()
+            sps.build(_BOUND_SPEC, dict(_BOUND_DATA)).close()
         assert str(linopy_lane.value) == str(native.value), 'one defect, one sentence'
-        assert "parameter 'ub' has no row at f=b" in str(native.value), (
+        assert "parameter 'ub' has no row at g=b" in str(native.value), (
             'the refusal names the parameter and the coordinate'
         )
 
     def test_a_missing_zero_bound_reads_as_zero_on_both_lanes(self, yaml_file):
         """`ub` is `missing: 0`, so `x` at `b` is capped at 0 and only `a` runs, to 10."""
-        spec = yaml_file(_BOUND_SPEC.replace('ub: {dims: [f]}', 'ub: {dims: [f], missing: 0}'), 'zero.yaml')
+        spec = yaml_file(override(_BOUND_SPEC, [{'parameters': {'ub': {'missing': 0}}}]), 'zero.yaml')
         with differential(spec, dict(_BOUND_DATA)) as run:
             assert run.oracle == pytest.approx(10.0), 'b is bounded at 0, so the sum is a at 10'
 
@@ -794,7 +759,7 @@ class TestTheConventionThisLaneSpeaks:
 class TestWhatTheLaneEvaluatesAndRefuses:
     def test_the_lane_values_an_expression_the_file_never_declared(self, yaml_file):
         """An expression string is what `evaluate` takes, alongside a name the file declares."""
-        path = yaml_file(EXPRESSION_YAML, 'expressions.yaml')
+        path = yaml_file(EXPRESSIONS, 'expressions.yaml')
         m = specsolve_linopy.build(path, dict(EXPRESSION_DATA))
         m.solve(solver_name='highs')
         written = specsolve_linopy.evaluate(m, path, 'sum(p, over=generator)', dict(EXPRESSION_DATA))
@@ -805,9 +770,7 @@ class TestWhatTheLaneEvaluatesAndRefuses:
 
     def test_the_lane_refuses_an_expression_against_a_compiled_program(self, yaml_file):
         """A Program is what a model compiles to, and compiling does not run backwards."""
-        from mathspec import to_spec
-
-        path = yaml_file(EXPRESSION_YAML, 'expressions.yaml')
+        path = yaml_file(EXPRESSIONS, 'expressions.yaml')
         m = specsolve_linopy.build(path, dict(EXPRESSION_DATA))
         m.solve(solver_name='highs')
         with pytest.raises(SpecsolveError, match='compiled Program'):
@@ -817,37 +780,17 @@ class TestWhatTheLaneEvaluatesAndRefuses:
 #: A shift over a variable-free expression: the vacated positions have no
 #: value, and inventing one silently pins a bound to zero.
 _BARE_SHIFT = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
     'parameters': {'eff': {'dims': ['t']}},
-    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 5}}},
     'constraints': {'c': {'dims': ['t'], 'expression': 'x <= shift(eff, along=t, offset=1)'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
 }
 
 
 #: The one construct this lane accepts and cannot build: a bare parameter term
 #: in the objective, which linopy does not hold. `osemosys_utopia` owes one
 #: as the fixed cost of capacity that already stood in 1990.
-OBJECTIVE_CONSTANT = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'standing': {'dims': []}},
-    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 1}}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x) + standing'},
-}
-
-
-#: The terms on the right of the comparison. The language puts them on neither
-#: side — `ConstraintDeclaration` says which side a tool gathers them onto
-#: is its own arrangement — and linopy takes them only on the left.
-TERM_ON_THE_RIGHT = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'cap': {'dims': ['g']}, 'cost': {'dims': ['g']}},
-    'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'limit': {'dims': ['g'], 'expression': 'cap >= p'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(cost * p, over=g)'},
-}
-
-TERM_ON_THE_RIGHT_DATA = {'g': ['a', 'b'], 'cap': {'a': 10.0, 'b': 20.0}, 'cost': {'a': 1.0, 'b': 1.0}}
+OBJECTIVE_CONSTANT = named_spec(
+    'over_t', {'parameters': {'standing': {'dims': []}}, 'objective': {'expression': 'sum(x) + standing'}}
+)
 
 
 class TestWhatTheLaneTakesAndRefuses:
@@ -865,35 +808,30 @@ class TestWhatTheLaneTakesAndRefuses:
     @pytest.mark.parametrize(
         'as_spec',
         [
-            pytest.param(lambda raw, path: path, id='a-path'),
-            pytest.param(lambda raw, path: raw, id='a-mapping'),
-            pytest.param(lambda raw, path: schema_of(raw), id='a-loaded-model'),
+            pytest.param(lambda spec, path: path, id='a-path'),
+            pytest.param(lambda spec, path: spec.to_dict(), id='a-mapping'),
+            pytest.param(lambda spec, path: spec, id='a-loaded-model'),
         ],
     )
     def test_the_lane_takes_a_model_the_same_three_ways_the_runner_does(self, tmp_path, as_spec):
         """`sps.build` and this take the same first argument, so neither decides the lane (#845)."""
-        import yaml as pyyaml
-
-        raw = {
-            'dimensions': {'g': {'dtype': 'str'}},
-            'parameters': {'cap': {'dims': ['g']}},
-            'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-        }
         path = tmp_path / 'm.yaml'
-        path.write_text(pyyaml.safe_dump(raw))
+        path.write_text(CAPPED.to_yaml())
 
-        built = specsolve_linopy.build(as_spec(raw, path), {'g': ['wind', 'gas'], 'cap': {'wind': 40.0, 'gas': 100.0}})
+        built = specsolve_linopy.build(
+            as_spec(CAPPED, path), {'g': ['wind', 'gas'], 'cap': {'wind': 40.0, 'gas': 100.0}}
+        )
         assert 'x' in built.variables, 'the same file, whichever way it was handed over'
 
-    def test_a_construct_the_streaming_lane_refuses_is_refused_here_too(self):
+    def test_a_construct_the_streaming_lane_refuses_is_refused_here_too(self, tmp_path):
         """One `as_program`, both lanes: the compile step's refusals fire on this lane too."""
         import specsolve as sps
 
+        path = patched_file(tmp_path, 'over_t', _BARE_SHIFT)
         with pytest.raises(LanguageError, match='vacated positions') as native:
-            sps.check(_BARE_SHIFT)
+            sps.check(path)
         with pytest.raises(LanguageError, match='vacated positions') as linopy_lane:
-            specsolve_linopy.build(_BARE_SHIFT, {'eff': {0: 1.0, 1: 2.0, 2: 3.0}})
+            specsolve_linopy.build(path, {'eff': {0: 1.0, 1: 2.0, 2: 3.0}})
 
         assert str(native.value) == str(linopy_lane.value), 'one refusal, one wording, whichever lane was asked'
 
@@ -913,8 +851,8 @@ class TestWhatTheLaneTakesAndRefuses:
 
     def test_a_constraint_carrying_its_terms_on_the_right_builds_on_both_lanes(self):
         """`cap >= p` builds on both lanes, though linopy takes a term only on the left (#1534)."""
-        with differential(TERM_ON_THE_RIGHT, TERM_ON_THE_RIGHT_DATA) as agreed:
-            assert agreed.oracle == pytest.approx(30.0), 'each generator is capped by its own row, at 10 and at 20'
+        with differential(TERMS_ON_THE_RIGHT, TERMS_ON_THE_RIGHT_DATA) as agreed:
+            assert agreed.oracle == pytest.approx(10.0), 'each generator is capped by its own row, at 4 and at 6'
             assert set(np.unique(agreed.model.constraints['limit'].sign.values)) == {'<='}, (
                 'the swap flips the sense with it: `cap >= p` is built as `p <= cap`'
             )
@@ -924,16 +862,8 @@ class TestWhatTheLaneTakesAndRefuses:
         import specsolve as sps
         from specsolve.errors import DataError
 
-        spec = {
-            'dimensions': {'g': {}},
-            'parameters': {'cap': {'dims': ['g']}, 'cost': {'dims': ['g']}},
-            'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-            'objective': {'sense': 'maximize', 'expression': 'sum(x * cost)'},
-        }
-        sources = {
-            'cap': pd.Series({'wind': 40.0, 'gas': 100.0}).rename_axis('g'),
-            'cost': pd.Series({'wind': 3.0, 'gas': 1.0}).rename_axis('g'),
-        }
+        spec = CAPPED
+        sources = {'cap': pd.Series({'wind': 40.0, 'gas': 100.0}).rename_axis('g')}
 
         with pytest.raises(DataError, match="dimension 'g' has no labels") as native:
             sps.build(spec, sources).close()
@@ -946,19 +876,8 @@ class TestWhatTheLaneTakesAndRefuses:
 
     def test_from_yaml_fails_before_data_validation(self, tmp_path):
         """A typo in an expression errors even when data= is absent."""
-        f = tmp_path / 'm.yaml'
-        f.write_text(
-            'dimensions:\n'
-            '  g: {dtype: str}\n'
-            'variables:\n'
-            '  p:\n'
-            '    dims: [g]\n'
-            'constraints:\n'
-            '  cap:\n'
-            '    dims: [g]\n'
-            '    expression: pp <= 100\n'
-        )
-        with pytest.raises(ValueError, match="'pp' not found"):
+        f = patched_file(tmp_path, 'over_g', {'constraints': {'cap': {'dims': ['g'], 'expression': 'xx <= 100'}}})
+        with pytest.raises(ValueError, match="'xx' not found"):
             specsolve_linopy.build(f, {})
 
     def test_dispatch_yaml_agrees_variable_by_variable(self):

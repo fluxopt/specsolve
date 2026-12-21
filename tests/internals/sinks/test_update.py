@@ -12,8 +12,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import polars as pl
 import pytest
-import yaml
-from mathspec import to_spec
+from mathspec import override, to_spec
 from polars.testing import assert_frame_equal
 
 import specsolve as sps
@@ -21,7 +20,7 @@ from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from tests.helpers import expanded, override, port_sources
+from tests.helpers import named_spec, port_sources
 from tests.models import (
     DISPATCH_YAML,
     KNAPSACK,
@@ -62,17 +61,24 @@ def _reach(north: str, south: str, a: float = 1.0) -> dict[str, pl.DataFrame]:
     return {'reach': update_reaching(*served)}
 
 
-def _case(model: str, dispatch_yaml: Path) -> tuple[Any, dict[str, Any]]:
-    """The rung's model and the sources that build it, labels included."""
-    dispatch = update_sources() | UPDATE_COORDINATES
-    if model == 'derated':
-        spec = yaml.safe_load(dispatch_yaml.read_text())
-        spec['parameters']['derate'] = {'dims': ['generator'], 'missing': 1}
-        spec['constraints']['derated'] = {
+#: The dispatch model with `gas` alone derated: `derate` is `missing: 1`, so `where: derate` caps only the labels given.
+DERATED = {
+    'parameters': {'derate': {'dims': ['generator'], 'missing': 1}},
+    'constraints': {
+        'derated': {
             'dims': ['snapshot', 'generator'],
             'where': 'derate',
             'expression': 'p <= derate * p_max',
         }
+    },
+}
+
+
+def _case(model: str, dispatch_yaml: Path) -> tuple[Any, dict[str, Any]]:
+    """The rung's model and the sources that build it, labels included."""
+    dispatch = update_sources() | UPDATE_COORDINATES
+    if model == 'derated':
+        spec = override(to_spec(dispatch_yaml), [DERATED])
         return spec, dispatch | {'derate': pl.DataFrame({'generator': ['gas'], 'value': [0.5]})}
     return {
         'dispatch': (dispatch_yaml, dispatch),
@@ -256,27 +262,18 @@ def _priced(program: Any) -> list[str]:
     return list(program.constraints)
 
 
-FLEET = yaml.safe_load("""
-dimensions: {generator: {dtype: str}}
-parameters: {cap: {dims: [generator]}, demand: {dims: []}}
-variables: {p: {dims: [generator], bounds: {lower: 0, upper: cap}}}
-constraints: {meet: {dims: [], expression: 'sum(p, over=generator) >= demand'}}
-objective: {sense: minimize, expression: 'sum(p)'}
-""")
-
-
 def _fleet_cap() -> pl.DataFrame:
     return pl.DataFrame({'generator': ['a', 'b'], 'value': [10.0, 10.0]})
 
 
 def _labels_as_an_iterator() -> dict[str, Any]:
-    return {'generator': iter(['a', 'b']), 'cap': _fleet_cap()}
+    return UPDATE_ROLE_DATA | {'generator': iter(['a', 'b']), 'cap': _fleet_cap()}
 
 
 def _cap_as_a_record_batch_reader() -> dict[str, Any]:
     pa = pytest.importorskip('pyarrow')
     table = _fleet_cap().to_arrow()
-    return {'generator': ['a', 'b'], 'cap': pa.RecordBatchReader.from_batches(table.schema, table.to_batches())}
+    return UPDATE_ROLE_DATA | {'cap': pa.RecordBatchReader.from_batches(table.schema, table.to_batches())}
 
 
 #: The option name each sink gives a time limit; `solver_options` is forwarded
@@ -306,26 +303,19 @@ def _same_tables(got: Any, want: Any) -> None:
 #: Where a coefficient changes, the loaded solver still loads again: it takes its matrix whole.
 COEFFICIENT = 'sum(eff * p, over=generator) >= demand'
 
-#: `cap` never exceeds 100, so `idle` holds no column and `unmet` no row; `floor` and `ceiling` feed only them.
-IDLE = yaml.safe_load("""
-dimensions: {g: {}}
-parameters: {cap: {dims: [g]}, floor: {dims: [g]}, ceiling: {dims: [g]}}
-variables:
-  x: {dims: [g], bounds: {lower: 0, upper: cap}}
-  idle: {dims: [g], where: cap > 100, bounds: {lower: 0, upper: ceiling}}
-constraints: {unmet: {dims: [g], where: cap > 100, expression: x >= floor}}
-objective: {sense: maximize, expression: sum(x)}
-""")
+IDLE = named_spec('update_idle')
 
 #: `on` is false at every generator, so `used` is 0 and `unmet` is built with no variable: `0 <= floor`.
-NO_VARIABLE_LEFT = yaml.safe_load("""
-dimensions: {g: {}}
-parameters: {floor: {dims: [g]}, 'on': {dims: [g], dtype: bool}}
-variables: {x: {dims: [g], bounds: {lower: 0, upper: 10}}}
-expressions: {used: {dims: [g], cases: {running: {when: 'on', expression: x}}, otherwise: '0'}}
-constraints: {unmet: {dims: [g], expression: used <= floor}}
-objective: {sense: maximize, expression: sum(x)}
-""")
+NO_VARIABLE_LEFT = named_spec(
+    'over_g',
+    {
+        'parameters': {'floor': {'dims': ['g']}, 'on': {'dims': ['g'], 'dtype': 'bool'}},
+        'expressions': {
+            'used': {'dims': ['g'], 'cases': {'running': {'when': 'on', 'expression': 'x'}}, 'otherwise': '0'}
+        },
+        'constraints': {'unmet': {'dims': ['g'], 'expression': 'used <= floor'}},
+    },
+)
 
 
 def _by_g(**values: Any) -> dict[str, Any]:
@@ -357,44 +347,47 @@ def _no_variable_data(floor: float) -> dict[str, object]:
 
 #: A variable whose coefficient a `cases:` condition picks: 2 where `flag`
 #: holds, 1 elsewhere.
-CASES_ON_A_VARIABLE = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'flag': {'dims': ['t'], 'dtype': 'bool'}},
-    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'expressions': {
-        'scaled': {'dims': ['t'], 'cases': {'flagged': {'when': 'flag', 'expression': '2 * x'}}, 'otherwise': 'x'}
+CASES_ON_A_VARIABLE = named_spec(
+    'over_t',
+    {
+        'parameters': {'flag': {'dims': ['t'], 'dtype': 'bool'}},
+        'expressions': {
+            'scaled': {
+                'dims': ['t'],
+                'cases': {'flagged': {'when': 'flag', 'expression': '2 * x'}},
+                'otherwise': 'x',
+            }
+        },
+        'constraints': {'under': {'dims': ['t'], 'expression': 'scaled <= 10'}},
+        'objective': {'sense': 'maximize'},
     },
-    'constraints': {'under': {'dims': ['t'], 'expression': 'scaled <= 10'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+)
 
 #: A shift whose offset is a parameter, so `lead` picks which column each row reads.
-SHIFT_BY_A_PARAMETER = {
-    'dimensions': {'g': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'lead': {'dims': ['g'], 'dtype': 'int'}},
-    'variables': {
-        'level': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
-        'take': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}},
+SHIFT_BY_A_PARAMETER = named_spec(
+    'over_g_t',
+    {
+        'parameters': {'lead': {'dims': ['g'], 'dtype': 'int'}},
+        'variables': {'take': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}}},
+        'constraints': {'link': {'dims': ['g', 't'], 'expression': 'take <= shift(x, along=t, offset=lead, edge=0)'}},
+        'objective': {'sense': 'maximize', 'expression': 'sum(take) - sum(x)'},
     },
-    'constraints': {'link': {'dims': ['g', 't'], 'expression': 'take <= shift(level, along=t, offset=lead, edge=0)'}},
-    'objective': {
-        'sense': 'maximize',
-        'expression': 'sum(sum(take, over=g), over=t) - sum(sum(level, over=g), over=t)',
-    },
-}
+)
 
 #: `on` is 1 at every generator, so the data settles every atom of it true and the build drops it.
 FLAGGED = {
     'a constraint where': {
-        'constraints.floor': {'dims': ['generator'], 'where': 'on > 0', 'expression': 'p >= 1'},
+        'constraints': {'floor': {'dims': ['generator'], 'where': 'on > 0', 'expression': 'p >= 1'}}
     },
     'a cases condition in the objective': {
-        'expressions.charge': {
-            'dims': ['generator'],
-            'cases': {'cheap': {'when': 'on > 0', 'expression': 'price'}},
-            'otherwise': '3 * price',
+        'expressions': {
+            'charge': {
+                'dims': ['generator'],
+                'cases': {'cheap': {'when': 'on > 0', 'expression': 'price'}},
+                'otherwise': '3 * price',
+            }
         },
-        'objective.expression': 'sum(p * charge)',
+        'objective': {'expression': 'sum(p * charge)'},
     },
 }
 
@@ -496,15 +489,15 @@ class TestContract:
             if port['name'] in TOO_SLOW_TO_RESCALE:
                 pytest.skip(f'{port["name"]} is too slow to rescale — see TOO_SLOW_TO_RESCALE')
 
-            program = expanded(port['spec']).program
+            program = to_spec(port['spec']).expand().program
             given = _declared(port_sources(port['name']), program)
 
-            with sps.build(expanded(port['spec']), given) as model:
+            with sps.build(to_spec(port['spec']).expand(), given) as model:
                 model.solve()
                 for step, factor in enumerate(SCALINGS):
                     change = _scaled(given, factor)
                     where = f'{port["name"]} x{factor}'
-                    with sps.solve(expanded(port['spec']), change) as reference:
+                    with sps.solve(to_spec(port['spec']).expand(), change) as reference:
                         got = model.update(change).solve(start=None)
 
                         assert got.termination_condition == reference.termination_condition, (
@@ -608,7 +601,9 @@ class TestContract:
 
         def test_an_update_refuses_a_divisor_falling_to_zero_in_a_fresh_builds_words(self):
             """`p / eff` read again on the old indices still refuses a zero divisor."""
-            spec = override(UPDATE_ROLES, **{'constraints.meet.expression': 'sum(p / eff, over=generator) >= demand'})
+            spec = override(
+                UPDATE_ROLES, [{'constraints': {'meet': {'expression': 'sum(p / eff, over=generator) >= demand'}}}]
+            )
             with pytest.raises(sps.errors.DataError, match='eff') as fresh:
                 sps.build(spec, UPDATE_ROLE_DATA | _roles(eff=[0.0, 2.0]))
             with sps.build(spec, UPDATE_ROLE_DATA) as model, pytest.raises(sps.errors.DataError) as updated:
@@ -662,25 +657,7 @@ class TestContract:
 
         def test_a_update_can_grow_a_dimension(self):
             """Appending rows is an update — the Benders master, in three lines."""
-            master = {
-                'dimensions': {'generator': {'dtype': 'str'}, 'cut': {'dtype': 'int'}},
-                'parameters': {
-                    'invest': {'dims': ['generator']},
-                    'cut_const': {'dims': ['cut']},
-                    'cut_slope': {'dims': ['cut', 'generator']},
-                },
-                'variables': {
-                    'cap': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 100}},
-                    'theta': {'dims': [], 'bounds': {'lower': 0}},
-                },
-                'constraints': {
-                    'optimality_cut': {
-                        'dims': ['cut'],
-                        'expression': 'theta >= cut_const + sum(cut_slope * cap, over=generator)',
-                    }
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(cap * invest) + theta'},
-            }
+            master = named_spec('update_benders_master')
             invest = pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]})
 
             def cuts(n: int) -> dict[str, pl.DataFrame]:
@@ -712,13 +689,13 @@ class TestContract:
 
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
             """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
-            spec = {
-                'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-                'parameters': {'a': {'dims': ['t'], 'missing': 0}, 'cap': {'dims': ['t']}, 'eff': {'dims': ['t']}},
-                'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0}}},
-                'constraints': {'limit': {'dims': ['t'], 'expression': 'a * x <= cap / eff'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'a': {'dims': ['t'], 'missing': 0}, 'cap': {'dims': ['t']}, 'eff': {'dims': ['t']}},
+                    'constraints': {'limit': {'dims': ['t'], 'expression': 'a * x <= cap / eff'}},
+                },
+            )
             t = [0, 1, 2]
             data = {
                 't': t,
@@ -761,12 +738,18 @@ class TestContract:
                 pytest.param({}, {'price': [3.0, 1.0]}, True, 1, id='a cost'),
                 pytest.param({}, {'price': [0.0, 2.0]}, True, 1, id='a cost falling to zero shrinks the objective'),
                 pytest.param(
-                    {'constraints.meet.expression': COEFFICIENT}, {'eff': [0.5, 2.0]}, True, 1, id='a coefficient'
+                    {'constraints': {'meet': {'expression': COEFFICIENT}}},
+                    {'eff': [0.5, 2.0]},
+                    True,
+                    1,
+                    id='a coefficient',
                 ),
                 pytest.param(
                     {
-                        'constraints.meet.expression': COEFFICIENT,
-                        'constraints.each': {'dims': ['generator'], 'expression': 'p <= cap'},
+                        'constraints': {
+                            'meet': {'expression': COEFFICIENT},
+                            'each': {'dims': ['generator'], 'expression': 'p <= cap'},
+                        }
                     },
                     {'eff': [0.0, 2.0]},
                     True,
@@ -774,18 +757,24 @@ class TestContract:
                     id='a coefficient to zero before another constraint',
                 ),
                 pytest.param(
-                    {'constraints.meet.expression': 'sum(p / eff, over=generator) >= demand'},
+                    {'constraints': {'meet': {'expression': 'sum(p / eff, over=generator) >= demand'}}},
                     {'eff': [0.5, 2.0]},
                     True,
                     1,
                     id='a divisor',
                 ),
-                pytest.param({'variables.p.where': 'on > 0'}, {'on': [0.0, 1.0]}, False, 2, id='a variable where'),
                 pytest.param(
-                    {'constraints.meet.where': 'demand > 10'}, {'demand': [15.0]}, False, 2, id='a constraint where'
+                    {'variables': {'p': {'where': 'on > 0'}}}, {'on': [0.0, 1.0]}, False, 2, id='a variable where'
                 ),
                 pytest.param(
-                    {'parameters.cap.missing': 'absent'},
+                    {'constraints': {'meet': {'where': 'demand > 10'}}},
+                    {'demand': [15.0]},
+                    False,
+                    2,
+                    id='a constraint where',
+                ),
+                pytest.param(
+                    {'parameters': {'cap': {'missing': 'absent'}}},
                     {'cap': pl.DataFrame({'generator': ['a'], 'value': [8.0]})},
                     False,
                     1,
@@ -798,10 +787,10 @@ class TestContract:
             self, spliced, entries, change, skips, loads
         ):
             """Numbers that feed bounds, constants, linear coefficients and costs at their coordinates skip the build."""
-            spec = override(UPDATE_ROLES, **entries)
+            spec = override(UPDATE_ROLES, [entries])
             new = {
                 name: _roles(**{name: value})[name]
-                if name in UPDATE_ROLES['parameters'] and isinstance(value, list)
+                if name in UPDATE_ROLES.parameters and isinstance(value, list)
                 else value
                 for name, value in change.items()
             }
@@ -819,7 +808,7 @@ class TestContract:
             """Each real-valued parameter of a port, its numbers changed alone, gives a fresh build's tables and diagnostics, whichever way the update went."""
             if port['name'] in TOO_SLOW_TO_RESCALE:
                 pytest.skip(f'{port["name"]} is too slow to rescale — see TOO_SLOW_TO_RESCALE')
-            spec = expanded(port['spec'])
+            spec = to_spec(port['spec']).expand()
             given = _declared(port_sources(port['name']), spec.program)
             with sps.build(spec, given) as model:
                 for name, value in given.items():
@@ -946,7 +935,7 @@ class TestContract:
             self, port: dict[str, Any], tmp_path: Path
         ) -> None:
             """Each numeric parameter moved in turn on one model, then all put back in one update: a fresh build's LP file."""
-            spec = expanded(port['spec'])
+            spec = to_spec(port['spec']).expand()
             given = port_sources(port['name'])
             moves = {name: moved for name, table in sorted(given.items()) if (moved := _moved(table)) is not None}
             assert moves, f'{port["name"]} has no number to move, so it checks nothing'
@@ -994,12 +983,14 @@ class TestEdgeCases:
 
         def test_a_coefficient_reaches_highs_as_given_down_to_its_cut_and_one_below_it_warns(self):
             """HiGHS holds a coefficient below its own default cut; only a last-bit difference stays as loaded."""
-            spec = yaml.safe_load("""
-        parameters: {a: {dims: []}}
-        variables: {x: {dims: [], bounds: {lower: 0}}}
-        constraints: {c: {dims: [], expression: 'a * x >= 0.001'}}
-        objective: {sense: minimize, expression: x}
-        """)
+            spec = named_spec(
+                'scalar',
+                {
+                    'parameters': {'a': {'dims': []}},
+                    'variables': {'x': {'bounds': {'lower': 0}}},
+                    'constraints': {'c': {'dims': [], 'expression': 'a * x >= 0.001'}},
+                },
+            )
             with sps.build(spec, {'a': pl.DataFrame({'value': [5e-10]})}) as model:
                 model.solve().close()
                 assert list(model._solver.handle.getLp().a_matrix_.value_) == [5e-10], 'held below the default of 1e-9'
@@ -1016,9 +1007,7 @@ class TestEdgeCases:
         def test_an_update_keeps_a_one_shot_source_it_does_not_replace(self):
             """An update read every source again, so a one-shot source the build had spent came back empty."""
             cap = pl.DataFrame({'generator': ['a', 'b'], 'value': [10.0, 10.0]})
-            with sps.build(
-                FLEET, {'generator': iter(['a', 'b']), 'cap': cap, 'demand': pl.DataFrame({'value': [8.0]})}
-            ) as model:
+            with sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {'generator': iter(['a', 'b']), 'cap': cap}) as model:
                 assert model.solve().objective == pytest.approx(8.0), (
                     'the demand, met from the generators the build read'
                 )
@@ -1034,7 +1023,7 @@ class TestEdgeCases:
         )
         def test_an_update_keeps_a_one_shot_iterator_or_record_batch_reader_it_does_not_replace(self, one_shot):
             """An update read every source again, so a one-shot source the build had spent came back empty."""
-            with sps.build(FLEET, one_shot() | {'demand': pl.DataFrame({'value': [8.0]})}) as model:
+            with sps.build(UPDATE_ROLES, one_shot()) as model:
                 assert model.solve().objective == pytest.approx(8.0), (
                     'the demand, met from the generators the build read'
                 )
@@ -1090,13 +1079,7 @@ class TestEdgeCases:
 
         def test_an_update_keeps_a_filled_parameter_with_the_coordinates_its_data_gave(self):
             """`derate` is `missing: 1` with a row for `gas` alone, so `where: derate` caps only `gas`, after the update too."""
-            spec = yaml.safe_load(DISPATCH_YAML.read_text())
-            spec['parameters']['derate'] = {'dims': ['generator'], 'missing': 1}
-            spec['constraints']['derated'] = {
-                'dims': ['snapshot', 'generator'],
-                'where': 'derate',
-                'expression': 'p <= derate * p_max',
-            }
+            spec = override(to_spec(DISPATCH_YAML), [DERATED])
             derate = pl.DataFrame({'generator': ['gas'], 'value': [0.5]})
             data = update_sources() | UPDATE_COORDINATES | {'derate': derate}
             load = pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})
@@ -1154,19 +1137,13 @@ class TestEdgeCases:
             ('spec', 'data', 'change'),
             [
                 pytest.param(
-                    yaml.safe_load("""
-                dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
-                parameters: {lead: {dims: [g], dtype: int}}
-                variables: {level: {dims: [g, t], bounds: {lower: 0, upper: 10}}, take: {dims: [g, t], bounds: {lower: 0, upper: 10}}}
-                constraints: {link: {dims: [g, t], expression: 'take <= shift(level, along=t, offset=lead, edge=0)'}}
-                objective: {sense: maximize, expression: 'sum(sum(take, over=g), over=t) - sum(sum(level, over=g), over=t)'}
-                """),
+                    SHIFT_BY_A_PARAMETER,
                     {'g': ['a', 'b'], 't': [0, 1, 2], 'lead': pl.DataFrame({'g': ['a', 'b'], 'value': [1, 1]})},
                     {'lead': pl.DataFrame({'g': ['a', 'b'], 'value': [0, 1]})},
                     id='a shift offset',
                 ),
                 pytest.param(
-                    override(UPDATE_ROLES, **{'parameters.cap.missing': 'absent'}),
+                    override(UPDATE_ROLES, [{'parameters': {'cap': {'missing': 'absent'}}}]),
                     UPDATE_ROLE_DATA | {'cap': pl.DataFrame({'generator': ['a'], 'value': [8.0]})},
                     {'cap': pl.DataFrame({'generator': ['b'], 'value': [8.0]})},
                     id='as many coordinates but other ones',
@@ -1174,7 +1151,13 @@ class TestEdgeCases:
                 pytest.param(
                     override(
                         UPDATE_ROLES,
-                        **{'constraints.floor': {'dims': ['generator'], 'where': 'on > 0', 'expression': 'p >= 1'}},
+                        [
+                            {
+                                'constraints': {
+                                    'floor': {'dims': ['generator'], 'where': 'on > 0', 'expression': 'p >= 1'}
+                                }
+                            }
+                        ],
                     ),
                     UPDATE_ROLE_DATA,
                     _roles(on=[0.0, 0.0]),
@@ -1183,10 +1166,12 @@ class TestEdgeCases:
                 pytest.param(
                     override(
                         UPDATE_ROLES,
-                        **{
-                            'parameters.lim': {'dims': ['generator'], 'missing': 'absent'},
-                            'constraints.each': {'dims': ['generator'], 'expression': 'p * lim <= cap'},
-                        },
+                        [
+                            {
+                                'parameters': {'lim': {'dims': ['generator'], 'missing': 'absent'}},
+                                'constraints': {'each': {'dims': ['generator'], 'expression': 'p * lim <= cap'}},
+                            }
+                        ],
                     ),
                     UPDATE_ROLE_DATA | {'lim': pl.DataFrame({'generator': ['a'], 'value': [1.0]})},
                     _roles(cap=[8.0, 9.0]),
@@ -1204,7 +1189,7 @@ class TestEdgeCases:
             """A quadratic row goes to a sink whole, coefficients and all, so none of them is read again or pushed."""
             pytest.importorskip('gurobipy', reason='only the gurobi sink takes a quadratic constraint')
             spec = override(
-                UPDATE_ROLES, **{'constraints.meet.expression': 'sum(eff * p * p, over=generator) <= demand'}
+                UPDATE_ROLES, [{'constraints': {'meet': {'expression': 'sum(eff * p * p, over=generator) <= demand'}}}]
             )
             with (
                 sps.build(spec, UPDATE_ROLE_DATA) as model,
@@ -1256,7 +1241,7 @@ class TestEdgeCases:
         @pytest.mark.parametrize('overrides', [pytest.param(v, id=k) for k, v in FLAGGED.items()])
         def test_a_flag_the_build_settled_builds_again_when_it_changes(self, overrides):
             """`on` drops from 1 to 0 at every generator, so the flag the build settled true and wrote out of its program now settles false."""
-            spec = override(UPDATE_ROLES, **overrides)
+            spec = override(UPDATE_ROLES, [overrides])
             off = {'on': UPDATE_ROLE_DATA['on'].with_columns(pl.Series('value', [0.0, 0.0]))}
             with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | off) as reference:
                 model.update(off)
@@ -1278,11 +1263,13 @@ class TestEdgeCases:
         @pytest.mark.parametrize(
             ('edited', 'count'),
             [
-                pytest.param({'variables.p.domain': 'integer'}, None, id='a variable type'),
+                pytest.param({'variables': {'p': {'domain': 'integer'}}}, None, id='a variable type'),
                 pytest.param(
-                    {'constraints.meet.expression': 'sum(reach * p, over=plant) == demand'}, None, id='a comparison'
+                    {'constraints': {'meet': {'expression': 'sum(reach * p, over=plant) == demand'}}},
+                    None,
+                    id='a comparison',
                 ),
-                pytest.param({'objective.sense': 'maximize'}, None, id='the sense'),
+                pytest.param({'objective': {'sense': 'maximize'}}, None, id='the sense'),
                 pytest.param(None, 'column_count', id='the column count'),
                 pytest.param(None, 'row_count', id='the row count'),
             ],
@@ -1291,7 +1278,7 @@ class TestEdgeCases:
             """A type, a comparison and the sense come from the YAML; the counts mark where one hashed vector ends."""
             tables = _reach_tables(UPDATE_REACH)
             if count is None:
-                moved = _reach_tables(override(UPDATE_REACH, **edited))
+                moved = _reach_tables(override(UPDATE_REACH, [edited]))
             else:
                 moved = replace(tables, **{count: getattr(tables, count) + 1})
             assert moved.structure != tables.structure, (
@@ -1410,7 +1397,8 @@ class TestEdgeCases:
             """A quadratic row goes to the solver whole, so a coefficient of its linear part loads the model again."""
             pytest.importorskip('gurobipy', reason='only the gurobi sink takes a quadratic constraint')
             spec = override(
-                UPDATE_ROLES, **{'constraints.meet.expression': 'sum(eff * p + p * p, over=generator) >= demand'}
+                UPDATE_ROLES,
+                [{'constraints': {'meet': {'expression': 'sum(eff * p + p * p, over=generator) >= demand'}}}],
             )
             changed = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.5, 4.0]))}
             with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | changed) as reference:

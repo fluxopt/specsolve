@@ -1,0 +1,5 @@
+# `x` over the instants `d`, each held under its own `cap` and their sum maximized.
+dimensions: {d: {dtype: datetime}}
+parameters: {cap: {dims: [d]}}
+variables: {x: {dims: [d], bounds: {lower: 0, upper: cap}}}
+objective: {sense: maximize, expression: sum(x)}

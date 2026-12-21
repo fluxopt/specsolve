@@ -1,0 +1,6 @@
+# A binary knapsack whose capacity is a parameter over a one-label dimension.
+dimensions: {i: {dtype: int}, one: {dtype: int}}
+parameters: {w: {dims: [i]}, cap: {dims: [one]}}
+variables: {x: {dims: [i], domain: binary}}
+constraints: {budget: {dims: [one], expression: 'sum(x * w, over=i) <= cap'}}
+objective: {sense: maximize, expression: 'sum(x * w, over=i)'}

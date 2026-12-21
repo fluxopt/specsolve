@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import datetime
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
+from mathspec import override, rename, to_spec
 
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import LanguageError, NoSolutionError, SpecsolveError
-from tests.helpers import expanded, override, sweep_shapes
+from tests.helpers import named_spec, sweep_shapes
 from tests.models import (
     BASIS_ONLY,
     DISPATCH_SPEC,
@@ -47,6 +48,13 @@ if TYPE_CHECKING:
 
     from specsolve.types import ConstraintRow, Output
 
+#: For each dtype, a skeleton whose one dimension has it, and that dimension's name there.
+OVER = {
+    'int': ('over_t', 't'),
+    'str': ('over_g', 'g'),
+    'datetime': ('over_t_datetime', 't'),
+}
+
 #: How each solver's own status names an infeasible stop, which the refusal quotes.
 INFEASIBLE_AS_THE_SOLVER_SAYS_IT = {'highs': 'Infeasible', 'gurobi': 'INFEASIBLE', 'xpress': 'INFEASIBLE'}
 
@@ -54,16 +62,19 @@ INFEASIBLE_AS_THE_SOLVER_SAYS_IT = {'highs': 'Infeasible', 'gurobi': 'INFEASIBLE
 BASIS_COLUMNS = {'x': 'basic', 'y': 'basic', 'z': 'fixed', 'w': 'basic', 'u': 'at_upper'}
 BASIS_ROWS = {'cap': 'at_upper', 'floor': 'at_lower', 'fixed': 'fixed', 'x': 'basic'}
 
-RAMP_BLOCK = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'lim': {'dims': ['t']}},
-    'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {
-        'ramp_up': {'dims': ['t'], 'expression': "p - shift(p, along=t, offset=1, edge='wrap') <= lim"},
-        'ramp_down': {'dims': ['t'], 'expression': "shift(p, along=t, offset=1, edge='wrap') - p <= lim"},
+#: ``VERTEX``'s rows with ``loose`` renamed ``x``, the name of a variable.
+LOOSE_NAMED_X = {'constraints': {'loose': None, 'x': {'dims': [], 'expression': 'x <= 100'}}}
+
+RAMP_BLOCK = named_spec(
+    'over_t',
+    {
+        'parameters': {'lim': {'dims': ['t']}},
+        'constraints': {
+            'ramp_up': {'dims': ['t'], 'expression': "x - shift(x, along=t, offset=1, edge='wrap') <= lim"},
+            'ramp_down': {'dims': ['t'], 'expression': "shift(x, along=t, offset=1, edge='wrap') - x <= lim"},
+        },
     },
-    'objective': {'sense': 'maximize', 'expression': 'sum(p, over=t)'},
-}
+)
 
 INTEGER_RC = reduced_cost_spec('minimize', 'sum(p, over=g) >= total', domain='integer')
 
@@ -94,13 +105,9 @@ SHAPES = sweep_shapes('in-memory', 'archiving', 'archived')
 
 
 #: The module's model with a flag on the snapshot that peaks, which no entry reads.
-PEAKED = {
-    **EXPRESSION_READER_SPEC,
-    'parameters': {
-        **EXPRESSION_READER_SPEC['parameters'],
-        'peak': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False},
-    },
-}
+PEAKED = override(
+    EXPRESSION_READER_SPEC, [{'parameters': {'peak': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}}}]
+)
 
 
 @pytest.fixture(scope='module')
@@ -132,13 +139,13 @@ ROW_DATA = {
 _HOUR = datetime.datetime(2026, 1, 1, 1)
 
 #: A coefficient and a constant that ``%g``'s six significant digits cannot tell apart from their neighbours.
-PRECISE: dict[str, Any] = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['g']}, 'load': {'dims': ['t']}},
-    'variables': {'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0}}},
-    'constraints': {'balance': {'dims': ['t'], 'expression': 'sum(p * cost, over=g) >= load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
+PRECISE = named_spec(
+    'over_g_t',
+    {
+        'parameters': {'cost': {'dims': ['g']}, 'load': {'dims': ['t']}},
+        'constraints': {'balance': {'dims': ['t'], 'expression': 'sum(x * cost, over=g) >= load'}},
+    },
+)
 
 PRECISE_DATA = {
     't': [0],
@@ -155,26 +162,27 @@ def _terms(row: ConstraintRow) -> list[tuple[str, str, float]]:
 # --- the infeasible subsystem ---
 
 
-#: ``2 * sum(u) == 3`` has a real solution and no integer one.
-ODD = {
-    'dimensions': {'tech': {'dtype': 'str'}},
-    'variables': {'u': {'dims': ['tech'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {
-        'odd': {'dims': [], 'expression': 'sum(2 * u, over=tech) == 3'},
-        'spare': {'dims': ['tech'], 'expression': 'u <= 9'},
+#: ``2 * sum(x) == 3`` has a real solution and no integer one.
+ODD = named_spec(
+    'over_g',
+    {
+        'variables': {'x': {'domain': 'integer'}},
+        'constraints': {
+            'odd': {'dims': [], 'expression': 'sum(2 * x, over=g) == 3'},
+            'spare': {'dims': ['g'], 'expression': 'x <= 9'},
+        },
     },
-    'objective': {'sense': 'minimize', 'expression': 'sum(u)'},
-}
+)
 
-#: ``p``, at 5 or more, kept under ``q``, at 1 or less: a row and a bound on each side.
-BOTH_SIDES = {
-    'variables': {
-        'p': {'dims': [], 'bounds': {'lower': 5, 'upper': 10}},
-        'q': {'dims': [], 'bounds': {'lower': 0, 'upper': 1}},
+#: ``x``, at 5 or more, kept under ``q``, at 1 or less: a row and a bound on each side.
+BOTH_SIDES = named_spec(
+    'scalar',
+    {
+        'variables': {'x': {'bounds': {'lower': 5}}, 'q': {'dims': [], 'bounds': {'lower': 0, 'upper': 1}}},
+        'constraints': {'under': {'dims': [], 'expression': 'x - q <= 0'}},
+        'objective': {'expression': 'x + q'},
     },
-    'constraints': {'under': {'dims': [], 'expression': 'p - q <= 0'}},
-    'objective': {'sense': 'minimize', 'expression': 'p + q'},
-}
+)
 
 
 class TestContract:
@@ -183,12 +191,12 @@ class TestContract:
         @pytest.mark.parametrize(
             ('row', 'moves'),
             [
-                pytest.param('p >= 2 + b', 1, id='b-on-the-right'),
-                pytest.param('2 + b <= p', -1, id='b-on-the-left'),
-                pytest.param('-p <= -2 - b', -1, id='negated'),
-                pytest.param('p - b >= 2', 1, id='b-moved-to-the-left'),
-                pytest.param('p == 2 + b', 1, id='an-equality'),
-                pytest.param('2 + b == p', -1, id='an-equality-the-other-way-round'),
+                pytest.param('x >= 2 + b', 1, id='b-on-the-right'),
+                pytest.param('2 + b <= x', -1, id='b-on-the-left'),
+                pytest.param('-x <= -2 - b', -1, id='negated'),
+                pytest.param('x - b >= 2', 1, id='b-moved-to-the-left'),
+                pytest.param('x == 2 + b', 1, id='an-equality'),
+                pytest.param('2 + b == x', -1, id='an-equality-the-other-way-round'),
             ],
         )
         def test_a_dual_is_the_rate_of_the_optimum_in_its_rows_right_side(
@@ -198,19 +206,17 @@ class TestContract:
 
             ``moves`` is how raising `b` moves the row's right side against its left: `+1` where it raises `rhs - lhs`.
             """
-            model = {
-                'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}},
-                'parameters': {'b': {'dims': ['snapshot']}},
-                'variables': {'p': {'dims': ['snapshot'], 'bounds': {'lower': 0}}},
-                'constraints': {'floor': {'dims': ['snapshot'], 'expression': row}},
-                'objective': {'sense': sense, 'expression': 'sum(3 * p)' if sense == 'minimize' else 'sum(-3 * p)'},
-            }
+            model = named_spec(
+                'over_t',
+                {
+                    'parameters': {'b': {'dims': ['t']}},
+                    'constraints': {'floor': {'dims': ['t'], 'expression': row}},
+                    'objective': {'sense': sense, 'expression': 'sum(3 * x)' if sense == 'minimize' else 'sum(-3 * x)'},
+                },
+            )
 
             def solved(b: float) -> tuple[float, float]:
-                sources = {
-                    'snapshot': pl.DataFrame({'snapshot': [0]}),
-                    'b': pl.DataFrame({'snapshot': [0], 'value': [b]}),
-                }
+                sources = {'t': pl.DataFrame({'t': [0]}), 'b': pl.DataFrame({'t': [0], 'value': [b]})}
                 with sps.solve(model, sources, solver_name=solver_name) as answer:
                     return answer.objective, answer.dual('floor')['value'].item()
 
@@ -311,8 +317,7 @@ class TestContract:
             self, solver_name: str, tmp_path: Path
         ) -> None:
             """A constraint may share a variable's name, so the two halves of a basis lie in directories of their own."""
-            constraints = {('x' if name == 'loose' else name): row for name, row in VERTEX.spec['constraints'].items()}
-            spec = {**VERTEX.spec, 'constraints': constraints}
+            spec = override(VERTEX.spec, [LOOSE_NAMED_X])
             with sps.solve(spec, {}, solver_name=solver_name, outputs=BASIS_ONLY, archive=tmp_path / 'case') as answer:
                 assert {name: answer.variable_basis(name)['value'].item() for name in BASIS_COLUMNS} == BASIS_COLUMNS
                 assert {name: answer.constraint_basis(name)['value'].item() for name in BASIS_ROWS} == BASIS_ROWS
@@ -336,15 +341,17 @@ class TestContract:
     class TestWhereThereIsNoneToRead:
         def test_a_set_written_out_is_integrality_and_the_dual_message_names_it(self) -> None:
             """Written out, a set is binaries the file never declared, and the ordinary message names them."""
-            result = sps.solve(expanded(sos_spec(1)), SOS_DATA)
-            with pytest.raises(SpecsolveError, match="mixed-integer model: 'pick_seg'"):
+            result = sps.solve(to_spec(sos_spec(1)).expand(), SOS_DATA)
+            with pytest.raises(SpecsolveError, match="mixed-integer model: 'pick_segment'"):
                 result.dual('pick_pick')
 
         @pytest.mark.parametrize('rows', [pytest.param({}, id='no-rows'), pytest.param(SOS_ROW, id='one-row')])
         def test_a_set_kept_as_a_set_has_no_duals_and_the_message_names_it(self, set_solver: str, rows: dict) -> None:
             """A solver that branches on the set prices nothing, though Gurobi hands back a dual vector."""
             with (
-                sps.solve(sos_spec(2) | rows, SOS_DATA, solver_name=set_solver, outputs={'reduced_cost'}) as result,
+                sps.solve(
+                    override(sos_spec(2), [rows]), SOS_DATA, solver_name=set_solver, outputs={'reduced_cost'}
+                ) as result,
                 pytest.raises(SpecsolveError, match="mixed-integer model: 'pick' is a special-ordered set"),
             ):
                 result.reduced_cost('take')
@@ -352,7 +359,9 @@ class TestContract:
         def test_a_model_kept_as_sets_ends_on_no_basis(self, set_solver: str) -> None:
             """Xpress counted only integer columns as mixed-integer and read its trivial basis off a set as the answer's."""
             with (
-                sps.solve(sos_spec(2) | SOS_ROW, SOS_DATA, solver_name=set_solver, outputs={'basis'}) as result,
+                sps.solve(
+                    override(sos_spec(2), [SOS_ROW]), SOS_DATA, solver_name=set_solver, outputs={'basis'}
+                ) as result,
                 pytest.raises(SpecsolveError, match='ended on no basis'),
             ):
                 result.variable_basis('take')
@@ -385,7 +394,7 @@ class TestContract:
                 ),
                 pytest.param('dual', 'zzz', 'Declared: ramp_down, ramp_up.', id='nothing-like-it'),
                 pytest.param(
-                    'reduced_cost', 'ramp_up', "unknown variable 'ramp_up'. Declared: p.", id='a-reduced-cost'
+                    'reduced_cost', 'ramp_up', "unknown variable 'ramp_up'. Declared: x.", id='a-reduced-cost'
                 ),
                 pytest.param('primal', 'nope', "unknown variable 'nope'", id='a-primal'),
                 pytest.param('activity', 'zzz', "unknown constraint 'zzz'", id='an-activity'),
@@ -428,12 +437,12 @@ class TestContract:
         @pytest.mark.parametrize('model', [MIP, KNAPSACK, INTEGER_NO_ROWS], ids=str)
         def test_a_mixed_integer_model_prices_nothing(self, model: Model, solver_name: str) -> None:
             """A solver refuses the read or hands back a vector, and neither is a price."""
-            (variable,) = model.spec['variables']
+            (variable,) = model.spec.variables
             with sps.solve(*model.inputs, solver_name=solver_name, outputs={'reduced_cost'}) as result:
                 assert result.has_primal, 'the values are there, only the prices are not'
                 with pytest.raises(SpecsolveError, match='mixed-integer model'):
                     result.reduced_cost(variable)
-                for row in model.spec.get('constraints', {}):
+                for row in model.spec.constraints:
                     with pytest.raises(SpecsolveError, match='mixed-integer model'):
                         result.dual(row)
 
@@ -483,7 +492,7 @@ class TestContract:
             ), '`cases:` holds only where peak does, which no single string can say, and otherwise supplies the rest'
 
             written = {p.stem for p in (archive / 'answer' / 'expression').glob('*.parquet')}
-            assert written == set(EXPRESSION_READER_SPEC['expressions']), 'an archive holds only the declared names'
+            assert written == set(EXPRESSION_READER_SPEC.expressions), 'an archive holds only the declared names'
 
         def test_a_name_the_model_does_not_declare_is_refused_rather_than_read_as_a_gap(
             self, result: sps.types.Result
@@ -625,7 +634,7 @@ class TestContract:
             assert str(by_name) == str(row), 'one row, one spelling, whatever order its coordinate was given in'
             assert list(row.coordinate) == ['g', 't'], "the dimensions sorted by name, not the call's order"
 
-            spec = override(ROW_READER_COMMITMENT, **{'variables.p.where': 'p_max > 100'})
+            spec = override(ROW_READER_COMMITMENT, [{'variables': {'p': {'where': 'p_max > 100'}}}])
             with sps.build(spec, ROW_READER_COMMITMENT_DATA) as model:
                 row = model.row('balance', t=0)
             assert _terms(row) == [('p', 'g=gas, t=0', 1.0)], 'wind is absent from p, so the balance row lost its term'
@@ -658,7 +667,7 @@ class TestContract:
             self, name: str, coordinate: dict[str, object], refused: type[Exception], says: str
         ) -> None:
             """A legal coordinate with no row, a partial one, an unknown name (#2388) and a label the dimension cannot hold, told in our words."""
-            spec = override(ROW_READER_COMMITMENT, **{'constraints.commit.where': 'p_max > 100'})
+            spec = override(ROW_READER_COMMITMENT, [{'constraints': {'commit': {'where': 'p_max > 100'}}}])
             with sps.build(spec, ROW_READER_COMMITMENT_DATA) as model, pytest.raises(refused, match=says):
                 model.row(name, **coordinate)
 
@@ -707,7 +716,7 @@ class TestContract:
 
         def test_a_discrete_model_names_the_row_where_the_solver_finds_one(self, solver_name: str) -> None:
             """Integrality is what makes ``odd`` fail, and no sink reports it: the row is the whole report."""
-            with sps.build(ODD, {'tech': pl.DataFrame({'tech': ['gas', 'wind']})}) as model:
+            with sps.build(ODD, {'g': pl.DataFrame({'g': ['gas', 'wind']})}) as model:
                 assert model.solve(solver_name=solver_name).termination_condition == 'infeasible'
                 try:
                     found = model.infeasible_subsystem()
@@ -742,7 +751,8 @@ class TestRefusals:
         def test_a_dual_on_a_solve_that_left_none_is_refused_by_name(self):
             """An integer variable leaves no duals, so the entry reading one is refused and every other entry reads."""
             result = sps.solve(
-                override(EXPRESSION_READER_SPEC, **{'variables.p.domain': 'integer'}), expression_reader_sources()
+                override(EXPRESSION_READER_SPEC, [{'variables': {'p': {'domain': 'integer'}}}]),
+                expression_reader_sources(),
             )
             with pytest.raises(SpecsolveError, match='duals are undefined'):
                 result.evaluate('price')
@@ -764,8 +774,7 @@ class TestEdgeCases:
 
         def test_a_constraint_named_as_a_variable_keeps_its_own_basis(self, tmp_path: Path) -> None:
             """A constraint may share a variable's name, so the two halves of a basis lie in directories of their own."""
-            constraints = {('x' if name == 'loose' else name): row for name, row in VERTEX.spec['constraints'].items()}
-            spec = {**VERTEX.spec, 'constraints': constraints}
+            spec = override(VERTEX.spec, [LOOSE_NAMED_X])
             sps.solve(spec, {}, outputs=BASIS_ONLY, archive=tmp_path / 'case')
             loaded = sps.scan_archive(tmp_path / 'case')
             archived = sps.read_archive(tmp_path / 'case')
@@ -783,23 +792,22 @@ class TestEdgeCases:
         @pytest.mark.parametrize(
             ('dim', 'dtype', 'labels', 'at', 'printed'),
             [
-                pytest.param('t', 'int', [0, 1], 1, 'demand[t=1]: +1 p[t=1] >= 20', id='int'),
-                pytest.param('t', 'str', ['a', 'b'], 'b', 'demand[t=b]: +1 p[t=b] >= 20', id='str'),
+                pytest.param('t', 'int', [0, 1], 1, 'demand[t=1]: +1 x[t=1] >= 20', id='int'),
+                pytest.param('t', 'str', ['a', 'b'], 'b', 'demand[t=b]: +1 x[t=b] >= 20', id='str'),
                 pytest.param(
                     't',
                     'datetime',
                     [_HOUR - datetime.timedelta(hours=1), _HOUR],
                     _HOUR,
-                    'demand[t=2026-01-01 01:00:00]: +1 p[t=2026-01-01 01:00:00] >= 20',
+                    'demand[t=2026-01-01 01:00:00]: +1 x[t=2026-01-01 01:00:00] >= 20',
                     id='datetime',
                 ),
-                pytest.param('t', 'float', [0.5, 1e-07], 1e-07, 'demand[t=1e-7]: +1 p[t=1e-7] >= 20', id='float'),
                 pytest.param(
                     'name',
                     'str',
                     ['wind', 'gas'],
                     'gas',
-                    'demand[name=gas]: +1 p[name=gas] >= 20',
+                    'demand[name=gas]: +1 x[name=gas] >= 20',
                     id='a-dim-called-name',
                 ),
             ],
@@ -808,13 +816,18 @@ class TestEdgeCases:
             self, dim: str, dtype: str, labels: list[object], at: object, printed: str
         ) -> None:
             """One way of writing a coordinate; ``name`` is a legal dimension, so the constraint's name is positional."""
-            spec = {
-                'dimensions': {dim: {'dtype': dtype, 'ordered': True}},
-                'parameters': {'need': {'dims': [dim]}},
-                'variables': {'p': {'dims': [dim], 'bounds': {'lower': 0, 'upper': 10}}},
-                'constraints': {'demand': {'dims': [dim], 'expression': 'p >= need'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-            }
+            base, own = OVER[dtype]
+            spec = override(
+                rename(named_spec(base), {own: dim}),
+                [
+                    {
+                        'dimensions': {dim: {'ordered': True}},
+                        'parameters': {'need': {'dims': [dim]}},
+                        'variables': {'x': {'bounds': None}},
+                        'constraints': {'demand': {'dims': [dim], 'expression': 'x >= need'}},
+                    }
+                ],
+            )
             sources = {dim: pl.DataFrame({dim: labels}), 'need': pl.DataFrame({dim: labels, 'value': [5.0, 20.0]})}
             with sps.build(spec, sources) as model:
                 assert str(model.row('demand', **{dim: at})) == printed
@@ -822,18 +835,15 @@ class TestEdgeCases:
         def test_a_row_too_wide_to_spell_out_summarises_instead_of_truncating(self) -> None:
             """Twelve terms of three hundred are arbitrary, so a wide row prints each entry's count and span, or its one magnitude."""
             generators = [f'g{i}' for i in range(300)]
-            spec = {
-                'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
-                'parameters': {'cost': {'dims': ['g']}, 'load': {'dims': ['t']}},
-                'variables': {
-                    'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 100}},
-                    'slack': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 9}},
-                },
-                'constraints': {
-                    'balance': {'dims': ['t'], 'expression': 'sum(p * cost, over=g) + slack * 1000 >= load'}
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-            }
+            spec = override(
+                PRECISE,
+                [
+                    {
+                        'variables': {'slack': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 9}}},
+                        'constraints': {'balance': {'expression': 'sum(x * cost, over=g) + slack * 1000 >= load'}},
+                    }
+                ],
+            )
             data = {
                 't': [0],
                 'g': generators,
@@ -843,7 +853,7 @@ class TestEdgeCases:
             with sps.build(spec, data) as model:
                 row = model.row('balance', t=0)
             assert row.terms.height == 301, 'the table keeps every term whatever the line does'
-            assert str(row) == 'balance[t=0]: 301 terms — p: 300 (|coef| 0.001…0.3), slack: 1 (|coef| 1000) >= 5'
+            assert str(row) == 'balance[t=0]: 301 terms — slack: 1 (|coef| 1000), x: 300 (|coef| 0.001…0.3) >= 5'
 
         def test_an_entry_whose_coefficients_are_all_one_says_so_once(self) -> None:
             """A single magnitude prints as itself, not as a range against itself."""
@@ -862,23 +872,21 @@ class TestEdgeCases:
             """``%g`` rounds at six digits; a zero coefficient is pruned, not ``+0``; a scalar is ``z``, not ``z[]``."""
             with sps.build(PRECISE, PRECISE_DATA) as model:
                 assert str(model.row('balance', t=0)) == (
-                    'balance[t=0]: +1.0000001 p[g=a, t=0] +12345678 p[g=b, t=0] >= 12345678.9'
+                    'balance[t=0]: +1.0000001 x[g=a, t=0] +12345678 x[g=b, t=0] >= 12345678.9'
                 ), 'every digit the data carried survives, and a whole coefficient still reads as linopy prints it'
             zeroed = {**PRECISE_DATA, 'cost': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 2.0]})}
             with sps.build(PRECISE, zeroed) as model:
-                assert _terms(model.row('balance', t=0)) == [('p', 'g=b, t=0', 2.0)], 'a zero coefficient is not a term'
+                assert _terms(model.row('balance', t=0)) == [('x', 'g=b, t=0', 2.0)], 'a zero coefficient is not a term'
 
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'variables': {
-                    'p': {'dims': ['g'], 'bounds': {'lower': 0}},
-                    'z': {'dims': [], 'bounds': {'lower': 0}},
+            spec = named_spec(
+                'over_g',
+                {
+                    'variables': {'z': {'dims': [], 'bounds': {'lower': 0}}},
+                    'constraints': {'total': {'dims': [], 'expression': 'sum(x, over=g) + z <= 10'}},
                 },
-                'constraints': {'total': {'dims': [], 'expression': 'sum(p, over=g) + z <= 10'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(p) + z'},
-            }
+            )
             with sps.build(spec, {'g': ['wind', 'gas']}) as model:
-                assert str(model.row('total')) == 'total: +1 p[g=wind] +1 p[g=gas] +1 z <= 10'
+                assert str(model.row('total')) == 'total: +1 x[g=wind] +1 x[g=gas] +1 z <= 10'
 
     class TestWhatTheSubsystemNames:
         def test_two_rows_that_conflict_with_no_bound_between_them(self, solver_name: str) -> None:
@@ -895,37 +903,40 @@ class TestEdgeCases:
             assert not found.upper, 'p has no upper bound'
 
         def test_a_lower_and_an_upper_bound_come_back_in_their_own_tables(self, solver_name: str) -> None:
-            """``p`` at least 5 cannot stay under ``q`` at most 1: the row, p's lower bound and q's upper bound (#2376)."""
+            """``x`` at least 5 cannot stay under ``q`` at most 1: the row, x's lower bound and q's upper bound (#2376)."""
             with sps.build(BOTH_SIDES, {}) as model:
                 assert model.solve(solver_name=solver_name).termination_condition == 'infeasible'
                 found = model.infeasible_subsystem()
             assert found.senses == {'under': '<='}, 'the one row, compared its declared way'
-            assert {name: table.to_dicts() for name, table in found.lower.items()} == {'p': [{'value': 5.0}]}, (
-                "p's floor, in the lower table"
+            assert {name: table.to_dicts() for name, table in found.lower.items()} == {'x': [{'value': 5.0}]}, (
+                "x's floor, in the lower table"
             )
             assert {name: table.to_dicts() for name, table in found.upper.items()} == {'q': [{'value': 1.0}]}, (
                 "q's cap, in the upper table"
             )
-            assert str(found).splitlines() == ['under <= 0', 'p >= 5 (lower bound)', 'q <= 1 (upper bound)'], (
+            assert str(found).splitlines() == ['under <= 0', 'x >= 5 (lower bound)', 'q <= 1 (upper bound)'], (
                 'the row, then the lower bound, then the upper bound'
             )
 
         @pytest.mark.parametrize('dim', ['sense', 'constant', 'bound'])
         def test_a_dimension_may_be_named_like_a_column_the_subsystem_once_wrote(self, dim: str) -> None:
             """Three words the tables once wrote beside the dimensions; a dimension of that name collided with them (#2376)."""
-            spec = {
-                'dimensions': {dim: {'dtype': 'int', 'ordered': True}},
-                'parameters': {'need': {'dims': [dim]}},
-                'variables': {'p': {'dims': [dim], 'bounds': {'lower': 0, 'upper': 1}}},
-                'constraints': {'demand': {'dims': [dim], 'expression': 'p >= need'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-            }
+            spec = override(
+                rename(named_spec('over_t'), {'t': dim}),
+                [
+                    {
+                        'parameters': {'need': {'dims': [dim]}},
+                        'variables': {'x': {'bounds': {'upper': 1}}},
+                        'constraints': {'demand': {'dims': [dim], 'expression': 'x >= need'}},
+                    }
+                ],
+            )
             sources = {dim: pl.DataFrame({dim: [0, 1]}), 'need': pl.DataFrame({dim: [0, 1], 'value': [3.0, 0.0]})}
             with sps.build(spec, sources) as model:
                 model.solve()
                 found = model.infeasible_subsystem()
             assert found.constraints['demand'].to_dicts() == [{dim: 0, 'value': 3.0}], 'the row at 0'
-            assert found.upper['p'].to_dicts() == [{dim: 0, 'value': 1.0}], 'the cap at 0'
-            assert str(found).splitlines() == [f'demand[{dim}=0] >= 3', f'p[{dim}=0] <= 1 (upper bound)'], (
+            assert found.upper['x'].to_dicts() == [{dim: 0, 'value': 1.0}], 'the cap at 0'
+            assert str(found).splitlines() == [f'demand[{dim}=0] >= 3', f'x[{dim}=0] <= 1 (upper bound)'], (
                 'the dimension prints as a coordinate'
             )

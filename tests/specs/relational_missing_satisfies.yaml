@@ -1,0 +1,9 @@
+# Four variables under a `where` that a missing value of `a` or `b` can make true: a negation, an `or`, and two `and`s.
+dimensions: {i: {dtype: int}}
+parameters: {a: {dims: [i], missing: absent}, b: {dims: [i], missing: absent}}
+variables:
+  absent: {dims: [i], where: not a, bounds: {lower: 0, upper: 1}}
+  either: {dims: [i], where: a > 0 or b > 0, bounds: {lower: 0, upper: 1}}
+  both: {dims: [i], where: a and a > 0, bounds: {lower: 0, upper: 1}}
+  mixed: {dims: [i], where: a and not b, bounds: {lower: 0, upper: 1}}
+objective: {sense: minimize, expression: 'sum(absent, over=i)'}

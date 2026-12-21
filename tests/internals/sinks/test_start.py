@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import polars as pl
 import pytest
-import yaml
 
 import specsolve as sps
 from specsolve import _sinks as sinks
@@ -23,6 +22,7 @@ from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import NoSolutionError, SpecsolveError, SpecsolveWarning
+from tests.helpers import named_spec
 from tests.models import (
     BUSY_DISPATCH,
     BUSY_DISPATCH_CAPPED,
@@ -99,7 +99,7 @@ def _basis_from(kind: str, solver_name: str, tmp_path: Path) -> Any:
     readers = {'tables': ['variable_basis', 'constraint_basis'], 'half': ['variable_basis']}.get(kind)
     if readers is None:
         return before
-    names = {'variable_basis': BUSY_DISPATCH.spec['variables'], 'constraint_basis': BUSY_DISPATCH.spec['constraints']}
+    names = {'variable_basis': BUSY_DISPATCH.spec.variables, 'constraint_basis': BUSY_DISPATCH.spec.constraints}
     return {
         reader: {
             name: getattr(before, reader)(name).with_columns(pl.col('value').cast(pl.String)) for name in names[reader]
@@ -116,7 +116,7 @@ CAPPED = (
 
 def _as_tables(answer: Result, reader: str) -> dict[str, pl.DataFrame]:
     """Every table *reader* returns off *answer*, a status as plain text: a start as one written elsewhere would be."""
-    names = BUSY_DISPATCH.spec['constraints'] if reader == 'constraint_basis' else BUSY_DISPATCH.spec['variables']
+    names = BUSY_DISPATCH.spec.constraints if reader == 'constraint_basis' else BUSY_DISPATCH.spec.variables
     return {name: getattr(answer, reader)(name).with_columns(pl.col('value').cast(pl.String)) for name in names}
 
 
@@ -655,7 +655,7 @@ class TestContract:
             monkeypatch: pytest.MonkeyPatch,
         ) -> None:
             earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS)
-            tables = {name: earlier.primal(name) for name in WINDOW['variables']}
+            tables = {name: earlier.primal(name) for name in WINDOW.variables}
             given = _warmed(monkeypatch)
             again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start={'primal': tables})
             assert len(given) == len(earlier.keys), 'every window is started'
@@ -878,19 +878,19 @@ class TestEdgeCases:
     class TestAnLpStartsFromABasis:
         def test_an_entry_whose_dims_changed_starts_as_new(self) -> None:
             """Its coordinates are not the earlier ones, so none of its statuses carry, and the rest still do."""
-            scalar = yaml.safe_load("""
-        variables: {x: {dims: [], bounds: {lower: 0, upper: 5}}}
-        constraints: {cap: {dims: [], expression: x <= 3}}
-        objective: {sense: maximize, expression: x}
-        """)
-            indexed = yaml.safe_load("""
-        dimensions: {i: {}}
-        variables: {x: {dims: [i], bounds: {lower: 0, upper: 5}}}
-        constraints: {cap: {dims: [], expression: 'sum(x, over=i) <= 3'}}
-        objective: {sense: maximize, expression: 'sum(x, over=i)'}
-        """)
+            scalar = named_spec(
+                'scalar',
+                {'constraints': {'cap': {'dims': [], 'expression': 'x <= 3'}}, 'objective': {'sense': 'maximize'}},
+            )
+            indexed = named_spec(
+                'over_g',
+                {
+                    'constraints': {'cap': {'dims': [], 'expression': 'sum(x, over=g) <= 3'}},
+                    'objective': {'sense': 'maximize'},
+                },
+            )
             before = sps.solve(scalar, {}, outputs=START_BASIS_ONLY)
-            with sps.solve(indexed, {'i': ['a', 'b']}, start=before) as after:
+            with sps.solve(indexed, {'g': ['a', 'b']}, start=before) as after:
                 assert after.objective == pytest.approx(3.0), 'the cap binds however the sum is split'
 
         def test_one_solvers_basis_starts_another(self, solver_name: str) -> None:

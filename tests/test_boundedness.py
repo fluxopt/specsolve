@@ -10,22 +10,12 @@ from mathspec import advice, to_spec
 
 import specsolve as sps
 from specsolve.errors import SpecsolveWarning
-from tests.helpers import EXAMPLES_DIR, spec_mapping
+from tests.helpers import EXAMPLES_DIR, named_spec
 
 #: A cost that sums a variable with no bound and no constraint, so no data bounds the minimum.
-FREE_SLACK = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  cap: {dims: [t]}
-  cost: {dims: [t]}
-variables:
-  x: {dims: [t], bounds: {lower: 0, upper: cap}}
-  slack: {dims: [t]}
-constraints:
-  limit: {dims: [t], expression: x <= cap}
-objective: {sense: minimize, expression: 'sum(x + slack, over=t)'}
-""")
+FREE_SLACK = named_spec(
+    'over_t', {'variables': {'slack': {'dims': ['t']}}, 'objective': {'expression': 'sum(x + slack, over=t)'}}
+)
 
 
 class TestContract:
@@ -40,7 +30,7 @@ class TestContract:
 
         def test_the_note_closes_no_door(self):
             """Every verb but `check` is silent, which the suite holds by raising on a warning, and the solve still answers unbounded."""
-            sources = {'t': [0, 1, 2], 'cap': [1.0, 1.0, 1.0], 'cost': [1.0, 1.0, 1.0]}
+            sources = {'t': [0, 1, 2]}
             with sps.solve(FREE_SLACK, sources) as result:
                 assert result.termination_condition == 'unbounded'
 

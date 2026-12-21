@@ -1,0 +1,8 @@
+# A load counts toward its bus only where it is active, and stands at zero where not.
+dimensions: {bus: {dtype: str}, load: {dtype: str}}
+mappings: {load: {bus: {dim: bus}}}
+parameters: {p_set: {dims: [load]}, active: {dims: [load], dtype: bool, missing: false}}
+variables: {g: {dims: [bus], bounds: {lower: 0}}}
+expressions: {demand: {dims: [load], cases: {'on': {when: active, expression: p_set}}, otherwise: 0}}
+constraints: {balance: {dims: [bus], expression: 'g == sum(demand, over=load, by=load[bus])'}}
+objective: {sense: minimize, expression: sum(g)}
