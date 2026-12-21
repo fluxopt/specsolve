@@ -28,7 +28,8 @@ declared dimension, and a named one by its name. A name outside the declared
 dimensions raises.
 
 **A `MultiIndex` and an `xr.DataArray` are refused.** Pass
-`series.reset_index()` or `array.to_series().reset_index()`.
+`series.reset_index()` or `array.to_series().reset_index()`. Over a
+[dimension with members](#where-coordinates-come-from), a `MultiIndex` is read.
 
 **A sequence and a pandas column are read by one rule.** A missing value is a
 null, whether it is written `None`, `NaN`, `NaT` or `pd.NA`. A nullable
@@ -72,14 +73,17 @@ alias takes the labels of the dimension it aliases and no source.
 
 **A label of a dimension with members is a struct of its members**, one field
 per member, in the order the members sort in. A parameter over the dimension
-holds that struct in the dimension's column, its fields matched by name and
-each read as a column over its member is. A `dict` is keyed by a tuple of the
+holds that struct in the dimension's column, or one column per member in its
+place. Either is matched by name, and each member read as a column over it is.
+A pandas Series with a `MultiIndex` is read by the names of its levels, one per
+member and one per other dimension. A `dict` is keyed by a tuple of the
 members in that order, and a pandas index or column holds the same tuples. A
 sequence runs along the tuples in the order the dimension lists them.
 
 ```python
 units = pl.DataFrame({'period': [1, 1, 2], 'plant': ['a', 'b', 'a']})
-cap = units.select(pl.struct('period', 'plant').alias('unit'), value=pl.Series([1.0, 2.0, 4.0]))
+cap = units.with_columns(value=pl.Series([1.0, 2.0, 4.0]))
+packed_cap = cap.select(pl.struct('period', 'plant').alias('unit'), 'value')
 same_cap = {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}
 also_cap = pd.Series(same_cap.values(), index=list(same_cap))
 ```
@@ -157,6 +161,7 @@ A reported quotient by zero is absent
 | a table missing a declared dimension column, or `value` | names the columns needed |
 | a dimension's labels, or a column over it, of another type than its `dtype` | names both types, and the `dtype` to declare or the column to convert |
 | a label the dimension does not have | names the parameter and the strays |
+| a pandas Series with a `MultiIndex` over a dimension with members, its levels not named after the members and the other dimensions | names its levels, and the names needed |
 | a column over a dimension with members that is not a struct of exactly its members | names the members, and the `pl.struct` that packs them |
 | a `dict` key, or a label beside tuples in a pandas index or column, over a dimension with members that is not a tuple of one label per member | names the members, in the order the tuple takes them |
 | two rows for one coordinate | |

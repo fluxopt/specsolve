@@ -147,13 +147,15 @@ def as_parameter_source(
 ) -> ReadSource:
     """One source of the values of *name*, over *dims*, as [`as_sources`][] reads it; *kind* names the entry in a refusal.
 
-    Labels written as tuples are packed here, since a sweep cuts a source by a
-    member before any dimension's labels are read.
+    A label of a dimension with members is packed into its struct here, since a
+    sweep cuts a source by a member before any dimension's labels are read.
     """
     owner = f"{kind} '{name}'"
     members = {d: program.dimensions[d].over for d in dims if program.dimensions[d].over}
+    if members and is_multi_indexed(obj):
+        obj = _levels_as_columns(owner, cast('pd.Series', obj), [m for d in dims for m in members.get(d, (d,))])
     if (table := _as_table_or_path(owner, obj, [*dims, PublicColumn.VALUE], members)) is not None:
-        return table
+        return _with_members_packed(table, members) if members else table
     if isinstance(obj, (bool, int, float)):
         return obj
     if is_pandas_series(obj) and len(dims) == 1:
@@ -179,6 +181,38 @@ def as_parameter_source(
         f'{owner}: cannot adapt {type(obj).__name__} to a tidy table — pass any table polars can read with columns '
         f'{[*dims, PublicColumn.VALUE]} (polars, pyarrow, pandas), a parquet path, or the plain-Python shapes: a '
         f'dict, a sequence, or one number.'
+    )
+
+
+def _levels_as_columns(owner: str, series: pd.Series, names: Sequence[str]) -> pd.DataFrame:
+    """A pandas Series over a dimension with members, each level a column; refused where the levels are not *names*, in any order."""
+    levels = list(series.index.names)
+    if len(levels) != len(names) or set(levels) != set(names):
+        raise DataError(
+            f'{owner}: a pandas Series with a MultiIndex is read by the names of its levels, and this one has the '
+            f'levels {levels}, not {list(names)}. Name each level after the member or the dimension it holds: '
+            f'series.rename_axis([...]).'
+        )
+    return series.rename(PublicColumn.VALUE).reset_index()
+
+
+def _with_members_packed(
+    table: pl.LazyFrame | str | Path, members: Mapping[str, Sequence[str]]
+) -> pl.LazyFrame | str | Path:
+    """*table* with one struct column per dimension of *members* it carries as a column per member.
+
+    The dimension's own column is read where the table has one, so its members
+    beside it are undeclared columns. No name is ambiguous: mathspec refuses an
+    entry over two dimensions that share a member, or over a dimension and its
+    member. A path with nothing to pack stays a path.
+    """
+    scan = cast('pl.LazyFrame', as_table(table))
+    carried = set(scan.collect_schema().names())
+    packed = {d: over for d, over in members.items() if d not in carried and carried.issuperset(over)}
+    if not packed:
+        return table
+    return scan.with_columns(pl.struct(over).alias(d) for d, over in packed.items()).drop(
+        m for over in packed.values() for m in over
     )
 
 
@@ -692,7 +726,7 @@ def checked_parameter(
             f"source for {kind} '{name}' is missing columns {sorted(missing)} "
             f'(need dimensions {list(p.dims)} plus {PublicColumn.VALUE!r}; has {available}). Rename them to '
             f'the declared dimensions, or drop the index names to attach positionally.'
-            + _struct_hint(sorted(missing), labels_by_dimension)
+            + _members_hint(sorted(missing), labels_by_dimension)
         )
     owner = f"{kind} '{name}'"
     checked = _members_typed(owner, table.select(wanted).pipe(collected), p.dims, labels_by_dimension)
@@ -704,13 +738,13 @@ def checked_parameter(
     return checked
 
 
-def _struct_hint(missing: Sequence[str], labels_by_dimension: Mapping[str, pl.Series]) -> str:
-    """The rewrite that packs a missing column over a dimension with members out of its member columns."""
+def _members_hint(missing: Sequence[str], labels_by_dimension: Mapping[str, pl.Series]) -> str:
+    """What a table short of a column over a dimension with members may carry in its place."""
     for dim in missing:
         listed = labels_by_dimension.get(dim)
         if listed is not None and isinstance(listed.dtype, pl.Struct):
-            members = ', '.join(repr(field.name) for field in listed.dtype.fields)
-            return f" A label of '{dim}' is a struct of its members: pl.struct({members}).alias('{dim}') packs them."
+            members = [field.name for field in listed.dtype.fields]
+            return f" '{dim}' is a dimension with members: carry a column for each of its members {members}."
     return ''
 
 
