@@ -861,9 +861,12 @@ model between solves: a row's constant (`rhs`), the objective's coefficients
 (`coefficient`), a row added (`add-row`) or removed (`drop-row`), a column
 added (`add-column`), and a coordinate a `where` drops (`presence`). Two models
 take all eight, at `tiny` and `s` unless `--sizes` names others: `plain`, whose
-sums are plain ones, and `linked`, whose cut reads its variable through `at`
-and a relation, whose column enters a sum grouped through a relation, and
-whose `where` compares a relation's label. Every grid model HiGHS solves takes
+sums are plain ones, and `linked`, whose cut is labelled by its future and its
+step and reads its variable through `at`, whose column enters a sum grouped
+through a mapping, and whose `where` compares a mapping's label. A new cut's
+row lands before `within`'s in `plain` and after every other row in `linked`,
+since rows come in the order of their constraints' names, so `add-row` times
+both places a loop adds a row. Every grid model HiGHS solves takes
 `rhs`, `cost` and `bound` at `tiny` too, so a change that slows an update down
 under one construct shows in that construct's cell. At `below`, a step that
 loads a new solver solves from cold and takes seconds, so the solver is that
