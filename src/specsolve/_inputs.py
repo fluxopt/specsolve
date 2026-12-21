@@ -73,12 +73,17 @@ def as_program(spec: SpecLike) -> Program:
     return program
 
 
+def mapping_source(subject: str, mapping: str) -> str:
+    """The key the rows of *subject*'s *mapping* arrive under in the sources: ``subject.mapping``."""
+    return f'{subject}.{mapping}'
+
+
 def _one_namespace(program: Program) -> tuple[tuple[str, str], ...]:
     """Every entry outside ``constraints:`` as ``(kind, name)``, the namespace in which no two names may be one."""
     return (
         *(('dimension', name) for name in program.dimensions),
         *(
-            ('mapping', f'{subject}.{name}')
+            ('mapping', mapping_source(subject, name))
             for subject in program.dimension_tables
             for name in program.mappings_of(subject)
         ),

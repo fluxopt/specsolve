@@ -19,6 +19,7 @@ from specsolve._answer import ENTRIES
 from specsolve._attached import AttachedSources, Dimension, Positions, label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected
+from specsolve._inputs import mapping_source
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.solver import BASIS_STATUSES
@@ -181,7 +182,7 @@ def _table(
             _refuse_a_missing_row('dimension', name, tuples, {m: dimensions[m] for m in declared.over})
     key = list(subject_key(program, subject))
     for mapping in mappings:
-        source = f'{subject}.{mapping}'
+        source = mapping_source(subject, mapping)
         columns = mapping_columns(program, subject, mapping)
         mapped = _checked_rows(f"mapping '{source}'", columns, tidy[source], dimensions)
         if declared.over and (stray := mapped.join(rows.select(key), on=key, how='anti')).height:

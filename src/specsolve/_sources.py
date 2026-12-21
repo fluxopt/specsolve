@@ -18,7 +18,7 @@ from mathspec.errors import did_you_mean
 
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
-from specsolve._inputs import as_table, is_dense_array, is_multi_indexed
+from specsolve._inputs import as_table, is_dense_array, is_multi_indexed, mapping_source
 from specsolve._messages import coordinates_text
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
@@ -44,7 +44,7 @@ def attachable(program: Program) -> frozenset[str]:
 def mapping_sources(program: Program) -> tuple[tuple[str, str, str], ...]:
     """Each mapping of *program* as ``(subject, source, mapping)``, its source named ``subject.mapping``."""
     return tuple(
-        (subject, f'{subject}.{mapping}', mapping)
+        (subject, mapping_source(subject, mapping), mapping)
         for subject in program.dimension_tables
         for mapping in program.mappings_of(subject)
     )
@@ -342,7 +342,7 @@ def _refuse_a_mapping_on_the_labels(program: Program, dim: str, source: Source) 
             raise DataError(
                 f"the labels table of dimension '{dim}' carries a '{mapping}' column, and '{mapping}' is a "
                 f"mapping of '{dim}'. A mapping is supplied under its own key, not beside the labels of its "
-                f"subject: pass sources['{dim}.{mapping}'], a table of '{dim}' and '{mapping}'."
+                f"subject: pass sources['{mapping_source(dim, mapping)}'], a table of '{dim}' and '{mapping}'."
             )
 
 

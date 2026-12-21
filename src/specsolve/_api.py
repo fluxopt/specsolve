@@ -35,7 +35,7 @@ from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured, numbers_only
 from specsolve._engine.attaching import attach
-from specsolve._inputs import as_program, as_spec, expression_node
+from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import refuse_unknown_sources, tidy_sources
@@ -166,7 +166,7 @@ def _read_by(program: Program, p: Parameter) -> set[str]:
     if not isinstance(p.missing, MissingBy):
         return set()
     subject = program.dimensions[p.missing.by].alias or p.missing.by
-    return {subject, f'{subject}.{p.missing.column}'}
+    return {subject, mapping_source(subject, p.missing.column)}
 
 
 def _relabelled(
