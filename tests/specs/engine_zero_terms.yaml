@@ -1,0 +1,15 @@
+# `a` is zero at `i = 1` and `z` everywhere; `za` is zero where it has a row, `d` a zero divisor.
+dimensions: {i: {dtype: int, ordered: true}}
+parameters:
+  a: {dims: [i]}
+  z: {dims: [i]}
+  za: {dims: [i], missing: absent}
+  d: {dims: [i]}
+variables:
+  x: {dims: [i], bounds: {lower: 0, upper: 10}}
+  v: {dims: [i], bounds: {lower: 0, upper: 10}}
+  w: {dims: [i], where: a > 0, missing: 0, bounds: {lower: 0, upper: 10}}
+expressions:
+  av: {dims: [i], expression: a * v}
+  k: {dims: [i], cases: {positive: {when: a > 0, expression: v}}, otherwise: (v / d) * z}
+objective: {sense: minimize, expression: sum(x) + sum(v)}

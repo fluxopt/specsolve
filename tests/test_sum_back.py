@@ -3,179 +3,104 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import in_coordinate_order, override, spec_mapping
+from tests.helpers import in_coordinate_order, named_spec
 
-#: Two units told when to start, each staying on for its own number of periods once it does.
-UP_TIME = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-  t: {dtype: int, ordered: true}
-parameters:
-  min_up: {dims: [g], dtype: int}
-  must_start: {dims: [g, t]}
-  cost: {dims: [g]}
-variables:
-  started: {dims: [g, t], domain: binary}
-  'on': {dims: [g, t], domain: binary}
-constraints:
-  starts_when_told: {dims: [g, t], expression: started >= must_start}
-  stays_up_its_own_time: {dims: [g, t], expression: 'sum_back(started, along=t, window=min_up) <= on'}
-objective: {sense: minimize, expression: sum(on * cost)}
-""")
+if TYPE_CHECKING:
+    from mathspec.spec import Spec
+
+UP_TIME = named_spec('sum_back_up_time')
 
 #: A minimum up time that stops at each representative day.
-DAY_WINDOW = spec_mapping("""
-description: A minimum up time that stops at each representative day.
-dimensions:
-  t: {dtype: int, ordered: true}
-  day: {dtype: str}
-mappings:
-  t: {day: {dim: day, missing: absent}}
-parameters:
-  must_start: {dims: [t]}
-variables:
-  started: {dims: [t], domain: binary}
-  'on': {dims: [t], domain: binary}
-constraints:
-  starts_when_told: {dims: [t], expression: started >= must_start}
-  stays_up_inside_its_day: {dims: [t], expression: 'sum_back(started, along=t, window=3, within=t[day]) <= on'}
-objective: {sense: minimize, expression: sum(on)}
-""")
+DAY_WINDOW = named_spec(
+    'sum_back_up_time',
+    {
+        'dimensions': {'day': {'dtype': 'str'}},
+        'mappings': {'t': {'day': {'dim': 'day', 'missing': 'absent'}}},
+        'constraints': {
+            'stays_up': {'expression': 'sum_back(started, along=t, window=min_up, within=t[day]) <= on'}
+        },
+    },
+)
 
 #: A window whose width is one number with no dimensions.
-SCALAR_WIDTH = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  w: {dims: [], dtype: int}
-variables:
-  x: {dims: [t], bounds: {lower: 0}}
-constraints:
-  c: {dims: [t], expression: 'sum_back(x, along=t, window=w) >= 1'}
-objective: {sense: minimize, expression: sum(x)}
-""")
+SCALAR_WIDTH = named_spec(
+    'over_t',
+    {
+        'parameters': {'w': {'dims': [], 'dtype': 'int'}},
+        'constraints': {'c': {'dims': ['t'], 'expression': 'sum_back(x, along=t, window=w) >= 1'}},
+    },
+)
 
-#: A width per entity that is absent where its data has no row, capping `y` by a window of `x`.
-ABSENT_WIDTH = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-  u: {dtype: str}
-parameters:
-  w: {dims: [u], dtype: int, missing: absent}
-  live: {dims: [t], dtype: bool}
-variables:
-  x: {dims: [t, u], bounds: {lower: 0, upper: 10}}
-  y: {dims: [t, u], bounds: {lower: 0, upper: 10}}
-constraints:
-  c: {dims: [t, u], expression: 'y <= sum_back(x, along=t, window=w)'}
-objective: {sense: maximize, expression: sum(y) - 1000 * sum(x)}
-""")
+#: A width per entity that is absent where its data has no row, capping `take` by a window of `level`.
+ABSENT_WIDTH = named_spec(
+    'shift_per_entity',
+    {
+        'parameters': {'steps': {'missing': 'absent'}, 'live': {'dims': ['t'], 'dtype': 'bool'}},
+        'constraints': {'link': {'expression': 'take <= sum_back(level, along=t, window=steps)'}},
+    },
+)
 
-#: `level` absent where `usable` says so, and `take` capped only by the row a test patches in.
-NARROWED = Path(__file__).parent / 'specs' / 'narrowed_operand.yaml'
-
-#: A window of `x` that is absent where `live` is false, capping `y`.
-ONLY_ABSENT = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  live: {dims: [t], dtype: bool}
-variables:
-  x: {dims: [t], where: live, bounds: {lower: 0, upper: 10}}
-  y: {dims: [t], bounds: {lower: 0, upper: 10}}
-constraints:
-  window: {dims: [t], expression: 'y <= sum_back(x, along=t, window=2)'}
-objective: {sense: maximize, expression: 'sum(y, over=t)'}
-""")
-
-#: Two to the power of a window whose width is absent where its data has no row.
-POWER_OF_A_WINDOW = spec_mapping("""
-dimensions:
-  s: {dtype: int, ordered: true}
-  t: {dtype: str}
-parameters:
-  a: {dims: [s, t]}
-  w: {dims: [t], dtype: int, missing: absent}
-variables:
-  p: {dims: [s, t], bounds: {lower: 0, upper: 1}}
-  q: {dims: [s, t], bounds: {lower: 0, upper: 1}}
-constraints:
-  c: {dims: [s], expression: 'sum((p + q) * 2 ** sum_back(a, along=s, window=w), over=t) <= 1'}
-objective: {sense: maximize, expression: sum(p + q)}
-""")
+POWER_OF_A_WINDOW = named_spec('sum_back_power_of_a_window')
 
 #: A window over an operand that carries a constant beside its variable.
-CONSTANT_OPERAND = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  p: {dims: [t]}
-variables:
-  x: {dims: [t], bounds: {lower: 0, upper: 10}}
-constraints:
-  w: {dims: [t], expression: 'sum_back(x - p, along=t, window=2) >= 0'}
-objective: {sense: minimize, expression: 'sum(x, over=t)'}
-""")
+CONSTANT_OPERAND = named_spec(
+    'over_t',
+    {
+        'parameters': {'p': {'dims': ['t']}},
+        'constraints': {'w': {'dims': ['t'], 'expression': 'sum_back(x - p, along=t, window=2) >= 0'}},
+    },
+)
 
 #: A window whose width is read through a mapping that leaves a coordinate in no season.
-WIDTH_THROUGH_A_MAPPING = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-  season: {dtype: str}
-mappings:
-  t: {season: {dim: season, missing: absent}}
-parameters:
-  w: {dims: [season], dtype: int}
-  price: {dims: [t]}
-variables:
-  x: {dims: [t], bounds: {lower: 0, upper: 5}}
-constraints:
-  rolling: {dims: [t], expression: 'sum_back(x, along=t, window=w, within=t[season]) <= 4'}
-objective: {sense: maximize, expression: 'sum(x * price, over=t)'}
-""")
+WIDTH_THROUGH_A_MAPPING = named_spec(
+    'over_t',
+    {
+        'dimensions': {'season': {'dtype': 'str'}},
+        'mappings': {'t': {'season': {'dim': 'season', 'missing': 'absent'}}},
+        'parameters': {'w': {'dims': ['season'], 'dtype': 'int'}},
+        'constraints': {
+            'rolling': {
+                'dims': ['t'],
+                'expression': 'sum_back(x, along=t, window=w, within=t[season]) <= 4',
+            }
+        },
+        'objective': {'sense': 'maximize'},
+    },
+)
 
 #: A window per entity beside a need the entities meet together.
-ZERO_WIDTHS = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-  u: {dtype: str}
-parameters:
-  w: {dims: [u], dtype: int}
-  need: {dims: [t]}
-variables:
-  x: {dims: [t, u], bounds: {lower: 0}}
-constraints:
-  meet: {dims: [t], expression: 'sum(x, over=u) >= need'}
-  window: {dims: [t, u], expression: 'sum_back(x, along=t, window=w) >= 0'}
-objective: {sense: minimize, expression: sum(x)}
-""")
+ZERO_WIDTHS = named_spec(
+    'over_g_t',
+    {
+        'parameters': {'w': {'dims': ['g'], 'dtype': 'int'}, 'need': {'dims': ['t']}},
+        'constraints': {
+            'meet': {'dims': ['t'], 'expression': 'sum(x, over=g) >= need'},
+            'window': {'dims': ['g', 't'], 'expression': 'sum_back(x, along=t, window=w) >= 0'},
+        },
+    },
+)
 
 #: A window per entity over a `level` that is absent where `usable` is zero, capping `take`.
-PER_ENTITY_ABSENT = spec_mapping("""
-dimensions:
-  g: {dtype: str}
-  t: {dtype: int, ordered: true}
-parameters:
-  width: {dims: [g], dtype: int}
-  usable: {dims: [t]}
-variables:
-  level: {dims: [g, t], where: usable > 0, bounds: {lower: 0, upper: 10}}
-  take: {dims: [g, t], bounds: {lower: 0, upper: 10}}
-constraints:
-  capped: {dims: [g, t], expression: 'take <= sum_back(level, along=t, window=width)'}
-objective: {sense: maximize, expression: 'sum(sum(take, over=g), over=t) - 1000 * sum(sum(level, over=g), over=t)'}
-""")
+PER_ENTITY_ABSENT = named_spec(
+    'shift_per_entity',
+    {
+        'parameters': {'usable': {'dims': ['t']}},
+        'variables': {'level': {'where': 'usable > 0'}},
+        'constraints': {'link': {'expression': 'take <= sum_back(level, along=t, window=steps)'}},
+    },
+)
 
 
-def _up_time(window: str) -> dict:
+def _up_time(window: str) -> Spec:
     """[`UP_TIME`][] with *window* in place of its own window, read as ``window <= on``."""
-    return override(UP_TIME, **{'constraints.stays_up_its_own_time.expression': f'{window} <= on'})
+    return override(UP_TIME, [{'constraints': {'stays_up': {'expression': f'{window} <= on'}}}])
 
 
 def _up_time_sources(start: int, min_up: tuple[int, int] = (3, 1)) -> dict:
@@ -184,7 +109,6 @@ def _up_time_sources(start: int, min_up: tuple[int, int] = (3, 1)) -> dict:
         'g': ['slow', 'fast'],
         't': [0, 1, 2, 3, 4],
         'min_up': pl.DataFrame({'g': ['slow', 'fast'], 'value': list(min_up)}),
-        'cost': pl.DataFrame({'g': ['slow', 'fast'], 'value': [1.0, 1.0]}),
         'must_start': pl.DataFrame(
             {
                 'g': ['slow'] * 5 + ['fast'] * 5,
@@ -196,33 +120,35 @@ def _up_time_sources(start: int, min_up: tuple[int, int] = (3, 1)) -> dict:
 
 
 def _day_sources(must_start: list[int]) -> dict:
-    """Six hours in two days of three, the unit told to start where *must_start* is one."""
+    """Six hours in two days of three, the one unit up for three and told to start where *must_start* is one."""
     return {
+        'g': ['u'],
         't': [0, 1, 2, 3, 4, 5],
         'day': ['early', 'late'],
         't.day': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5], 'day': ['early'] * 3 + ['late'] * 3}),
-        'must_start': pl.DataFrame({'t': [0, 1, 2, 3, 4, 5], 'value': must_start}),
+        'min_up': pl.DataFrame({'g': ['u'], 'value': [3]}),
+        'must_start': pl.DataFrame({'g': ['u'] * 6, 't': [0, 1, 2, 3, 4, 5], 'value': must_start}),
     }
 
 
-def _within_its_day(window: str) -> dict:
-    """[`DAY_WINDOW`][] with *window* in place of its own window, read as ``window <= on``."""
-    return override(DAY_WINDOW, **{'constraints.stays_up_inside_its_day.expression': f'{window} <= on'})
+def _within_its_day(window: str, **patch: Any) -> Spec:
+    """[`DAY_WINDOW`][] with *patch*, and *window* in place of its own window, read as ``window <= on``."""
+    return override(DAY_WINDOW, [patch, {'constraints': {'stays_up': {'expression': f'{window} <= on'}}}])
 
 
-def _narrowed(window: str) -> dict:
-    """[`NARROWED`][] with `take` capped by *window*."""
-    return override(
-        spec_mapping(NARROWED), **{'constraints.capped': {'dims': ['t'], 'expression': f'take <= {window}'}}
+def _narrowed(window: str) -> Spec:
+    """`shift_narrowed_operand` with `take` capped by *window*."""
+    return named_spec(
+        'shift_narrowed_operand', {'constraints': {'capped': {'dims': ['t'], 'expression': f'take <= {window}'}}}
     )
 
 
 def _absent_widths() -> dict:
-    """[`ABSENT_WIDTH`][]'s data: `w` has a row at `b` alone, and `live` is false at the last period."""
+    """[`ABSENT_WIDTH`][]'s data: `steps` has a row at `b` alone, and `live` is false at the last period."""
     return {
+        'g': ['a', 'b'],
         't': [0, 1, 2],
-        'u': ['a', 'b'],
-        'w': pl.DataFrame({'u': ['b'], 'value': [2]}),
+        'steps': pl.DataFrame({'g': ['b'], 'value': [2]}),
         'live': pl.DataFrame({'t': [0, 1, 2], 'value': [True, True, False]}),
     }
 
@@ -330,17 +256,17 @@ class TestContract:
         @pytest.mark.parametrize(
             'patch',
             [
-                pytest.param({'variables.x.where': 'live'}, id='narrowed-operand'),
+                pytest.param({'variables': {'level': {'where': 'live'}}}, id='narrowed-operand'),
                 pytest.param({}, id='dense-operand'),
             ],
         )
         def test_an_entity_whose_width_is_absent_has_no_window_and_no_row(self, patch: dict) -> None:
-            """A missing-absent width with no row at an entity leaves its window undefined there, so y[a] is capped by no row (#2095)."""
+            """A missing-absent width with no row at an entity leaves its window undefined there, so take[a] is capped by no row (#2095)."""
             from tests.differential import differential
 
-            with differential(override(ABSENT_WIDTH, **patch), _absent_widths(), lp=True) as run:
+            with differential(override(ABSENT_WIDTH, [patch]), _absent_widths(), lp=True) as run:
                 assert run.relational.metrics().rows == 3
-                assert run.result.objective == pytest.approx(30.0, rel=1e-9, abs=1e-9), 'y[a] at its bound'
+                assert run.result.objective == pytest.approx(30.0, rel=1e-9, abs=1e-9), 'take[a] at its bound'
 
         def test_a_window_over_only_absent_coordinates_is_zero_and_its_row_stands(self) -> None:
             """A width of 1 at the absent snapshot is an empty sum, so its row holds take[1] at 0 rather than dropping (#2092)."""
@@ -368,13 +294,13 @@ class TestContract:
                 assert run.result.objective == pytest.approx(0.0, rel=1e-9, abs=1e-9), 'every take capped'
 
         def test_a_window_over_only_absent_terms_is_zero_and_its_row_stands(self) -> None:
-            """The first two windows reach only absent x, an empty sum, so their rows stand and hold y[0] and y[1] at 0 (#2092)."""
+            """The first two windows reach only absent level, an empty sum, so their rows stand and hold take[0] and take[1] at 0 (#2092)."""
             from tests.differential import differential
 
-            sources = {'t': [0, 1, 2], 'live': pl.DataFrame({'t': [0, 1, 2], 'value': [False, False, True]})}
-            with differential(ONLY_ABSENT, sources, lp=True) as run:
+            sources = {'t': [0, 1, 2], 'usable': pl.DataFrame({'t': [0, 1, 2], 'value': [0.0, 0.0, 1.0]})}
+            with differential(_narrowed('sum_back(level, along=t, window=2)'), sources, lp=True) as run:
                 assert run.relational.metrics().rows == 3
-                assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), 'y[2] alone at its bound'
+                assert run.result.objective == pytest.approx(0.0, rel=1e-9, abs=1e-9), 'every take capped'
 
         def test_a_width_read_through_a_mapping_that_maps_nothing_there_builds_no_row(self) -> None:
             """A coordinate in no group has no width, which is a window of nothing, so it holds no row and reaches its own bound (#1535)."""
@@ -385,11 +311,10 @@ class TestContract:
                 'season': ['summer'],
                 't.season': pl.DataFrame({'t': [0, 1, 2], 'season': ['summer'] * 3}),
                 'w': pl.DataFrame({'season': ['summer'], 'value': [2]}),
-                'price': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [1.0, 1.0, 1.0, 1.0]}),
             }
             with differential(WIDTH_THROUGH_A_MAPPING, sources, lp=True) as run:
                 assert run.relational.metrics().rows == 3
-                assert run.result.objective == pytest.approx(13.0, rel=1e-9, abs=1e-9), 'the last hour at its bound'
+                assert run.result.objective == pytest.approx(18.0, rel=1e-9, abs=1e-9), 'the last hour at its bound'
 
         def test_a_per_entity_window_over_only_absent_coordinates_keeps_that_entitys_row(self) -> None:
             """narrow's window at the absent snapshot reaches that coordinate alone, an empty sum, and its row holds take at 0 (#2092)."""
@@ -398,7 +323,7 @@ class TestContract:
             sources = {
                 'g': ['narrow', 'wide'],
                 't': [0, 1, 2, 3],
-                'width': pl.DataFrame({'g': ['narrow', 'wide'], 'value': [1, 2]}),
+                'steps': pl.DataFrame({'g': ['narrow', 'wide'], 'value': [1, 2]}),
                 'usable': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [1.0, 0.0, 1.0, 1.0]}),
             }
             with differential(PER_ENTITY_ABSENT, sources, lp=True) as run:
@@ -449,9 +374,9 @@ class TestEdgeCases:
             """The width is read under the group's column, so the early day holds for one hour and the late day for three."""
             from tests.differential import differential
 
-            spec = override(
-                _within_its_day('sum_back(started, along=t, window=up, within=t[day])'),
-                **{'parameters.up': {'dims': ['day'], 'dtype': 'int'}},
+            spec = _within_its_day(
+                'sum_back(started, along=t, window=up, within=t[day])',
+                parameters={'up': {'dims': ['day'], 'dtype': 'int'}},
             )
             sources = _day_sources([0, 1, 0, 1, 0, 0]) | {
                 'up': pl.DataFrame({'day': ['early', 'late'], 'value': [1, 3]})
@@ -502,7 +427,7 @@ class TestEdgeCases:
             """w has no row at x, so the window is absent there, and 2 ** its empty sum must not put p or q in the row at x (#2323)."""
             from tests.differential import differential
 
-            spec = override(POWER_OF_A_WINDOW, **{'constraints.c.expression': expression})
+            spec = override(POWER_OF_A_WINDOW, [{'constraints': {'c': {'expression': expression}}}])
             with differential(spec, _power_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'p and q at x are free'
 
@@ -511,9 +436,9 @@ class TestEdgeCases:
             from tests.differential import differential
 
             sources = {
+                'g': ['a', 'b'],
                 't': [0, 1, 2],
-                'u': ['a', 'b'],
-                'w': pl.DataFrame({'u': ['a', 'b'], 'value': [0, 0]}),
+                'w': pl.DataFrame({'g': ['a', 'b'], 'value': [0, 0]}),
                 'need': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]}),
             }
             with differential(ZERO_WIDTHS, sources, lp=True) as run:
