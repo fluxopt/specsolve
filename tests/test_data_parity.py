@@ -211,7 +211,6 @@ CAPPED = {
     None: 'data_parity_capped',
     'str': 'data_parity_capped',
     'int': 'data_parity_capped_int',
-    'float': 'data_parity_capped_float',
     'datetime': 'data_parity_capped_datetime',
 }
 
@@ -668,9 +667,6 @@ class TestContract:
                 ),
                 pytest.param(None, pl.Series(['a', 'b'], dtype=ENUM), pl.String, ENUM, id='an-enum'),
                 pytest.param('int', pl.Series([1, 2], dtype=pl.Int8), pl.Int8, pl.Int8, id='a-narrower-integer'),
-                pytest.param(
-                    'float', pl.Series([0.5, 1.5], dtype=pl.Float32), pl.Float32, pl.Float32, id='a-narrower-float'
-                ),
                 pytest.param('datetime', pl.Series(DAYS), MICROSECONDS, MICROSECONDS, id='dates'),
             ],
         )

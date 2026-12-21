@@ -29,7 +29,7 @@ class TestContract:
                     'datetime',
                     id='datetime-given-strings',
                 ),
-                pytest.param({'dtype': 'float'}, [1, 2], 'Int64', 'float', id='float-given-integers'),
+                pytest.param({'dtype': 'int'}, [0.5, 1.5], 'Float64', 'int', id='int-given-floats'),
                 pytest.param({'dtype': 'str'}, DAYS, 'Date,', 'str', id='str-given-dates'),
             ],
         )

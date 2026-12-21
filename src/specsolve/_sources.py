@@ -206,19 +206,17 @@ def _no_labels_message(dim: str) -> str:
     )
 
 
-#: Whether a label column's type is one the declared dimension dtype holds: any width of integer or float,
+#: Whether a label column's type is one the declared dimension dtype holds: any width of integer,
 #: any encoding of string, any unit or time zone of datetime. A date under ``datetime`` arrives here as a
 #: datetime already, [`in_microseconds`][] having read it as the microsecond its day starts on.
 _HOLDS: dict[str, Callable[[pl.DataType], bool]] = {
     'int': lambda t: t.is_integer(),
-    'float': lambda t: t.is_float(),
     'str': lambda t: t == pl.String or isinstance(t, (pl.Categorical, pl.Enum)),
     'datetime': lambda t: isinstance(t, pl.Datetime),
 }
 
 _DECLARED: dict[str, pl.DataType] = {
     'int': pl.Int64(),
-    'float': pl.Float64(),
     'str': pl.String(),
     'datetime': pl.Datetime('us'),
 }
