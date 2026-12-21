@@ -80,6 +80,11 @@ member and one per other dimension. A `dict` is keyed by a tuple of the
 members in that order, and a pandas index or column holds the same tuples. A
 sequence runs along the tuples in the order the dimension lists them.
 
+**A tuple lists the members in alphabetical order, not in the order `over:`
+writes them.** With `trade: {over: [to_bus, from_bus]}`, the key `('A', 'B')`
+is from A to B. Where two members have the same type, attaching cannot see that
+a tuple is the wrong way round, so use one column per member.
+
 ```python
 units = pl.DataFrame({'period': [1, 1, 2], 'plant': ['a', 'b', 'a']})
 cap = units.with_columns(value=pl.Series([1.0, 2.0, 4.0]))
