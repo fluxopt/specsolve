@@ -14,7 +14,7 @@ from mathspec import override, program, to_spec
 
 import specsolve as sps
 from specsolve._api import attach_sources
-from specsolve._sources import as_sources, tidy_sources
+from specsolve._sources import as_sources
 from specsolve.errors import DataError, LanguageError, NoSolutionError, SpecsolveError
 from tests.differential import ACTIVITY_ONLY, ACTIVITY_RTOL, differential
 from tests.helpers import EXAMPLES_DIR, SPECS, named_spec, patched_file, sources_annotations
@@ -432,10 +432,8 @@ def _program(schema: Spec):
 
 
 def _master_coords(schema: Spec, sources=None) -> dict:
-    """The labels, through `tidy_sources`, which both lanes read data through."""
-    return loader.dimension_coords(
-        _program(schema), tidy_sources(_program(schema), as_sources(_program(schema), sources or {}))
-    )[0]
+    """The labels, through `tidy`, which both lanes read data through."""
+    return loader.dimension_coords(_program(schema), sps.tidy(schema, sources or {}))[0]
 
 
 class TestTheLoaderReadsADimensionsLabelsOffItsSource:
@@ -521,7 +519,7 @@ class TestTheLoaderTakesEveryShapeOfAParameter:
     def test_accepted_shapes(self, values, data, select, expected):
         dtype = 'int' if isinstance(values[0], int) else 'str'
         s = _schema(dims={'x': {'dtype': dtype}}, params={'a': {'dims': ['x']}})
-        tidy = tidy_sources(_program(s), as_sources(_program(s), {'x': values, 'a': data}))
+        tidy = sps.tidy(s, {'x': values, 'a': data})
         ds = loader.load_parameters(_program(s), tidy, *loader.dimension_coords(_program(s), tidy))
         assert float(ds['a'].sel(**select)) == expected
 
@@ -536,7 +534,7 @@ class TestTheLoaderTakesEveryShapeOfAParameter:
     )
     def test_a_dims_less_parameter_keeps_the_dtype_it_declares(self, dtype, value, kind):
         s = _schema(params={'a': {'dims': [], 'dtype': dtype}})
-        tidy = tidy_sources(_program(s), as_sources(_program(s), {'a': pd.DataFrame({'value': [value]})}))
+        tidy = sps.tidy(s, {'a': pd.DataFrame({'value': [value]})})
         ds = loader.load_parameters(_program(s), tidy, *loader.dimension_coords(_program(s), tidy))
         assert ds['a'].dtype.kind == kind, f'declared {dtype}, loaded as {ds["a"].dtype}'
         assert ds['a'].item() == value

@@ -18,7 +18,7 @@ from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
 from specsolve._names import InternalColumn
-from specsolve._sources import as_sources, attachable, tidy_sources
+from specsolve._sources import attachable
 from tests.helpers import PORT_REFERENCES, named_spec, port_sources, port_spec, rolling_archive
 from tests.models import (
     ARCHIVE_CATALOGED,
@@ -286,14 +286,13 @@ class TestContract:
                 'the archive holds one member per attachable key — every declared parameter, dimension and mapping, '
                 'and nothing a piecewise block derives'
             )
-            before = tidy_sources(program, as_sources(program, sources))
-            after = tidy_sources(spec.program, as_sources(spec.program, unpacked))
+            before = sps.tidy(to_spec(port_spec(name)).expand(), sources)
+            after = sps.tidy(spec, unpacked)
             differing = [key for key in before if not before[key].equals(after[key])]
             assert not differing, (
                 f'tables that came back changed: {differing} — the archive carries the labels, values and dtypes'
             )
-            tidied = sps.tidy(to_spec(port_spec(name)).expand(), sources)
-            unlike = [key for key, table in tidied.items() if not unpacked[key].equals(table)]
+            unlike = [key for key, table in before.items() if not unpacked[key].equals(table)]
             assert not unlike, f'members that are not the table tidy() returns: {unlike}'
 
         def test_the_archive_is_the_file_and_stored_parquet(self, tmp_path: Path) -> None:

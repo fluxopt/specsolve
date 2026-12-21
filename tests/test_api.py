@@ -55,15 +55,12 @@ TWO_DIMS = named_spec(
 )
 
 
-def _labelled(dtype: str) -> dict:
-    """A model over one dimension `d` of *dtype*, whose one parameter `p` is over it."""
-    return {
-        'dimensions': {'d': {'dtype': dtype}},
-        'parameters': {'p': {'dims': ['d']}},
-        'variables': {'x': {'dims': ['d'], 'bounds': {'lower': 0}}},
-        'constraints': {'c': {'dims': ['d'], 'expression': 'x >= p'}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-    }
+#: A model over one dimension `d`, whose one parameter `p` is over it, by the dtype of `d`.
+_LABELLED = {
+    'str': named_spec('api_labels_str'),
+    'int': named_spec('api_labels_int'),
+    'datetime': named_spec('api_labels_datetime'),
+}
 
 
 #: Labels a read would give another meaning, each with the model they are given to and the refusal.
@@ -422,8 +419,8 @@ class TestContract:
             pd = pytest.importorskip('pandas')
             given = labels(pd)
             listed = [3, 1] if dtype == 'int' else ['b', 'a']
-            assert sps.tidy(_labelled(dtype), {'d': given, 'p': 1.0})['d'].equals(
-                sps.tidy(_labelled(dtype), {'d': listed, 'p': 1.0})['d']
+            assert sps.tidy(_LABELLED[dtype], {'d': given, 'p': 1.0})['d'].equals(
+                sps.tidy(_LABELLED[dtype], {'d': listed, 'p': 1.0})['d']
             ), 'the same labels, in the order they arrived'
 
         def test_a_parquet_source_is_read_at_the_build_so_a_file_rewritten_afterwards_does_not_reach_the_model(
@@ -856,16 +853,16 @@ class TestRefusals:
             """Two types in one column, a gap written as NaN or NA, or a shape with labels in two places is refused rather than guessed."""
             pd = pytest.importorskip('pandas')
             with pytest.raises(sps.errors.DataError, match=match):
-                sps.build(_labelled(dtype), {'d': labels(pd), 'p': 1.0}).close()
+                sps.build(_LABELLED[dtype], {'d': labels(pd), 'p': 1.0}).close()
 
         def test_values_of_two_types_in_a_list_are_refused_by_name(self):
             """A list read strictly is refused with the types it mixes, where polars raised a TypeError."""
             with pytest.raises(
                 sps.errors.DataError, match=r"^parameter 'p' holds values of more than one type \(float, int\)"
             ):
-                sps.build(_labelled('str'), {'d': ['a', 'b'], 'p': [1, 2.5]}).close()
+                sps.build(_LABELLED['str'], {'d': ['a', 'b'], 'p': [1, 2.5]}).close()
 
-        def test_a_relation_given_as_a_sequence_is_refused_before_any_source_is_read(self):
+        def test_a_mapping_given_as_a_sequence_is_refused_before_any_source_is_read(self):
             """Only a table carries a mapping's columns, which its kind alone says."""
             spec = named_spec(
                 'over_g', {'dimensions': {'bus': {'dtype': 'str'}}, 'mappings': {'g': {'bus': {'dim': 'bus'}}}}

@@ -188,13 +188,15 @@ def is_dense_array(obj: object) -> bool:
     return xr is not None and isinstance(obj, xr.DataArray)
 
 
+def is_pandas_series(obj: object) -> bool:
+    """Whether *obj* is a pandas Series, checked only where pandas is already imported."""
+    pd = sys.modules.get('pandas')
+    return pd is not None and isinstance(obj, pd.Series)
+
+
 def is_multi_indexed(obj: object) -> bool:
     """Whether *obj* is a pandas Series carrying more than one index level."""
-    if 'pandas' not in sys.modules:
-        return False
-    import pandas as pd
-
-    return isinstance(obj, pd.Series) and obj.index.nlevels > 1
+    return is_pandas_series(obj) and cast('pd.Series', obj).index.nlevels > 1
 
 
 def as_table(obj: Source, owner: str = 'a source') -> pl.LazyFrame | None:

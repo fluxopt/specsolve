@@ -8,7 +8,6 @@ own type.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -20,7 +19,15 @@ from mathspec.errors import did_you_mean
 
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
-from specsolve._inputs import as_table, from_pandas, is_dense_array, is_multi_indexed, read_column, series_to_table
+from specsolve._inputs import (
+    as_table,
+    from_pandas,
+    is_dense_array,
+    is_multi_indexed,
+    is_pandas_series,
+    read_column,
+    series_to_table,
+)
 from specsolve._messages import coordinates_text
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
@@ -114,12 +121,12 @@ def as_sources(program: Program, sources: Mapping[str, Source]) -> dict[str, Rea
             of its kind takes.
     """
     refuse_unknown_sources(program, sources)
-    relations = table_sources(program)
+    tables = table_sources(program)
     read: dict[str, ReadSource] = {}
     for name, obj in sources.items():
-        if name in relations:
+        if name in tables:
             kind = 'dimension' if name in program.dimensions else 'mapping'
-            read[name] = _as_relation(f"{kind} '{name}'", obj, [c for c, _ in relations[name]])
+            read[name] = _as_table_source(f"{kind} '{name}'", obj, [c for c, _ in tables[name]])
         elif name in program.dimensions:
             read[name] = _as_labels_source(name, obj)
         else:
@@ -134,7 +141,7 @@ def as_parameter_source(name: str, dims: Sequence[str], obj: Source, kind: str =
         return table
     if isinstance(obj, (bool, int, float)):
         return obj
-    if _is_pandas_series(obj) and len(dims) == 1:
+    if is_pandas_series(obj) and len(dims) == 1:
         return from_pandas(series_to_table(cast('pd.Series', obj), dims[0]), owner)
     if isinstance(obj, Mapping) or _is_sequence(obj):
         if len(dims) != 1:
@@ -160,7 +167,7 @@ def _as_labels_source(dim: str, obj: Source) -> ReadSource:
     owner = f"dimension '{dim}'"
     if (table := _as_table_or_path(owner, obj, [dim])) is not None:
         return table
-    if _is_pandas_series(obj):
+    if is_pandas_series(obj):
         raise DataError(
             f"the labels of dimension '{dim}' are a pandas Series, which holds labels twice over: in its index and in "
             f'its values. Pass the ones you mean: series.to_numpy() for its values, series.index for its index.'
@@ -178,7 +185,7 @@ def _as_labels_source(dim: str, obj: Source) -> ReadSource:
     return _sequence(owner, obj)
 
 
-def _as_relation(owner: str, obj: Source, columns: Sequence[str]) -> ReadSource:
+def _as_table_source(owner: str, obj: Source, columns: Sequence[str]) -> ReadSource:
     """The rows of a dimension with members, or of a mapping, as a table or a path: no other shape carries its columns."""
     if (table := _as_table_or_path(owner, obj, columns)) is not None:
         return table
@@ -209,11 +216,6 @@ def _as_table_or_path(owner: str, obj: Source, columns: Sequence[str]) -> pl.Laz
             f'tidy table carrying {list(columns)} — series.reset_index() is the whole change.'
         )
     return as_table(obj, owner)
-
-
-def _is_pandas_series(obj: object) -> bool:
-    pd = sys.modules.get('pandas')
-    return pd is not None and isinstance(obj, pd.Series)
 
 
 def _is_sequence(obj: object) -> bool:
