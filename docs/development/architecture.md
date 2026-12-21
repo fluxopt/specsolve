@@ -79,9 +79,14 @@ flowchart TB
 
 - **The language is another package.** `mathspec` reads a file and compiles it
   to a `Program`. It cannot import anything here.
+- **A source's shape is decided once, where a verb receives it.**
+  `_sources.as_sources` turns every shape [the data contract](../reference/data.md)
+  accepts into a read source, and refuses one its kind alone rules out. Every
+  verb calls it on the sources it is given, so a pandas table is converted
+  once however often a build, an update or a sweep reads it.
 - **Both lanes read data through one function.**
-  `_sources.tidy_sources` reads every shape [the data contract](../reference/data.md)
-  accepts into tidy polars tables, and refuses a source that is not one.
+  `_sources.tidy_sources` reads the read sources into tidy polars tables, and
+  refuses what needs a dimension's labels to refuse.
 - **Data reaches a build through one function, in seven steps.**
   `_api.attach_sources` reads a caller's sources and returns them twice: as
   the tidy tables, and as a build reads them. `tidy_sources` reads each
@@ -129,6 +134,8 @@ flowchart TB
 
     subgraph LOAD["load · Model.__init__"]
         READSPEC["read, checked and compiled by mathspec<br/><i>as_spec and as_program, _inputs.py</i>"]
+        READSOURCES["<b>read sources</b> · once per source<br/>a table, a path or one column, by its kind<br/><i>as_sources, _sources.py</i>"]
+        READSPEC --> READSOURCES
     end
     SPECFILE --> READSPEC
     READSPEC --> PROGRAM(["Spec and Program"])
@@ -139,7 +146,8 @@ flowchart TB
         SHAPE["<b>shape</b> · once per entry, then once over all<br/>its columns, their types, no null, each label once"]
         READ --> SHAPE
     end
-    DATA --> READ
+    DATA --> READSOURCES
+    READSOURCES --> READ
     PROGRAM --> READ
     SHAPE --> TABLES(["the tidy tables<br/>what sps.tidy returns and an archive holds"])
 
@@ -477,6 +485,13 @@ The names the code uses for its own parts. The names a caller meets are in
   a comparison or a defined test, that holds everywhere or nowhere becomes its
   literal, and an entry it empties holds no row (`attaching.specialized`). The
   attached sources hold the specialized program, and a build reads it.
+
+**Read source**
+: A source as `as_sources` leaves it for every reader after a verb's entry
+  (`ReadSource`, `_inputs.py`): a path, which stays one until `tidy_sources`
+  reads every path at once, a polars table, one polars column for any
+  sequence, a `{label: value}` dict, or one number. numpy, pandas and plain
+  Python sequences become a column by one rule, `_inputs.read_column`.
 
 **Attached sources**
 : The caller's data as every query reads it (`AttachedSources`,

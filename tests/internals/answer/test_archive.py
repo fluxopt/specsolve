@@ -17,9 +17,8 @@ from specsolve import _archive_layout as archive_layout
 from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
-from specsolve._inputs import as_program
 from specsolve._names import InternalColumn
-from specsolve._sources import attachable, tidy_sources
+from specsolve._sources import attachable
 from tests.helpers import PORT_REFERENCES, named_spec, port_sources, port_spec, rolling_archive
 from tests.models import (
     ARCHIVE_CATALOGED,
@@ -287,14 +286,13 @@ class TestContract:
                 'the archive holds one member per attachable key — every declared parameter, dimension and mapping, '
                 'and nothing a piecewise block derives'
             )
-            before = tidy_sources(program, sources)
-            after = tidy_sources(spec.program, unpacked)
+            before = sps.tidy(to_spec(port_spec(name)).expand(), sources)
+            after = sps.tidy(spec, unpacked)
             differing = [key for key in before if not before[key].equals(after[key])]
             assert not differing, (
                 f'tables that came back changed: {differing} — the archive carries the labels, values and dtypes'
             )
-            tidied = sps.tidy(to_spec(port_spec(name)).expand(), sources)
-            unlike = [key for key, table in tidied.items() if not unpacked[key].equals(table)]
+            unlike = [key for key, table in before.items() if not unpacked[key].equals(table)]
             assert not unlike, f'members that are not the table tidy() returns: {unlike}'
 
         def test_the_archive_is_the_file_and_stored_parquet(self, tmp_path: Path) -> None:
@@ -453,9 +451,9 @@ class TestContract:
                 assert result.sources is None, 'no archive holds this answer, so it holds no sources'
                 return
             assert result.sources is not None, 'an archive holds this answer, so it carries the sources'
-            assert set(result.sources) == set(
-                tidy_sources(as_program(to_spec(DISPATCH_YAML)), dispatch_table_inputs())
-            ), 'one source per key the file declares'
+            assert set(result.sources) == set(sps.tidy(DISPATCH_YAML, dispatch_table_inputs())), (
+                'one source per key the file declares'
+            )
             if held == 'paths':
                 assert all(
                     path == tmp_path / 'case' / 'sources' / f'{name}.parquet' for name, path in result.sources.items()
