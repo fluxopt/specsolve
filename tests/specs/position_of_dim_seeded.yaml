@@ -1,0 +1,10 @@
+# A store seeded at its first snapshot and carried along the rest, selling at a price that rises.
+dimensions: {snapshot: {dtype: int, ordered: true}}
+parameters: {soc_initial: {dims: []}, inflow: {dims: [snapshot]}, price: {dims: [snapshot]}}
+variables:
+  soc: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
+  out: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
+constraints:
+  soc_start: {dims: [snapshot], where: position(snapshot) == 0, expression: soc == soc_initial + inflow - out}
+  soc_carry: {dims: [snapshot], where: position(snapshot) != 0, expression: 'soc == shift(soc, along=snapshot, offset=1) + inflow - out'}
+objective: {sense: maximize, expression: sum(out * price)}

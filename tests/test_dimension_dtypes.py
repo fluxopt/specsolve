@@ -8,18 +8,7 @@ import polars as pl
 import pytest
 
 from tests.differential import both_lanes_refuse
-from tests.helpers import override, spec_mapping
-
-#: One dimension of declared dtype, its labels bounding one variable each.
-ONE_DIMENSION = spec_mapping("""
-dimensions:
-  d: {dtype: int}
-parameters:
-  cap: {dims: [d]}
-variables:
-  x: {dims: [d], bounds: {lower: 0, upper: cap}}
-objective: {sense: maximize, expression: sum(x)}
-""")
+from tests.helpers import named_spec
 
 DAYS = [dt.date(2030, 1, 1), dt.date(2030, 1, 2)]
 MIDNIGHTS = [dt.datetime(2030, 1, 1), dt.datetime(2030, 1, 2)]
@@ -40,7 +29,7 @@ class TestContract:
                     'datetime',
                     id='datetime-given-strings',
                 ),
-                pytest.param({'dtype': 'float'}, [1, 2], 'Int64', 'float', id='float-given-integers'),
+                pytest.param({'dtype': 'int'}, [0.5, 1.5], 'Float64', 'int', id='int-given-floats'),
                 pytest.param({'dtype': 'str'}, DAYS, 'Date,', 'str', id='str-given-dates'),
             ],
         )
@@ -48,11 +37,17 @@ class TestContract:
             self, declared: dict, labels: list, given: str, dtype: str
         ) -> None:
             """The refusal names the dimension, the type given and the type declared, str where the spec declares none."""
-            sources = {'d': pl.DataFrame({'d': labels}), 'cap': pl.DataFrame({'d': labels, 'value': [1.0, 2.0]})}
             sentence = both_lanes_refuse(
-                override(ONE_DIMENSION, **{'dimensions.d': declared}),
-                sources,
-                match=f"^the labels of dimension 'd' are {given}",
+                named_spec(
+                    'scalar',
+                    {
+                        'dimensions': {'g': declared},
+                        'variables': {'x': {'dims': ['g']}},
+                        'objective': {'expression': 'sum(x)'},
+                    },
+                ),
+                {'g': pl.DataFrame({'g': labels})},
+                match=f"^the labels of dimension 'g' are {given}",
             )
             assert 'declares' in sentence, 'the refusal says what the spec declares'
             assert f'dtype: {dtype}' in sentence, 'and names the declared dtype'

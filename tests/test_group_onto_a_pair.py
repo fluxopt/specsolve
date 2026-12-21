@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import polars as pl
 import pytest
+from mathspec import override
 
-from tests.helpers import by_coordinate, override, spec_mapping
+from tests.helpers import by_coordinate, named_spec
 
-PLACEMENT = Path(__file__).parent / 'specs' / 'group_onto_a_pair_placement.yaml'
+PLACEMENT = named_spec('group_onto_a_pair_placement')
 
 #: The placement model with a headroom at each (bus, technology) the objective rewards.
 HEADROOM = override(
-    spec_mapping(PLACEMENT),
-    **{'variables.headroom': {'dims': ['bus', 'technology'], 'bounds': {'lower': 0, 'upper': 100}}},
+    PLACEMENT, [{'variables': {'headroom': {'dims': ['bus', 'technology'], 'bounds': {'lower': 0, 'upper': 100}}}}]
 )
 
 
@@ -62,13 +60,17 @@ class TestContract:
             from tests.differential import differential
 
             spec = override(
-                spec_mapping(PLACEMENT),
-                **{
-                    'constraints.technology_at_bus': {
-                        'dims': ['generator'],
-                        'expression': 'p <= at(limit, by=generator[bus, technology])',
+                PLACEMENT,
+                [
+                    {
+                        'constraints': {
+                            'technology_at_bus': {
+                                'dims': ['generator'],
+                                'expression': 'p <= at(limit, by=generator[bus, technology])',
+                            }
+                        }
                     }
-                },
+                ],
             )
             with differential(spec, placement_sources(demand=24.0), lp=True) as run:
                 assert run.result.objective == pytest.approx(49.0, rel=1e-9, abs=1e-9), 'the lanes reach 49'
@@ -94,14 +96,18 @@ class TestEdgeCases:
 
             spec = override(
                 HEADROOM,
-                **{
-                    'constraints.technology_at_bus.expression': (
-                        'sum(p, over=generator, by=generator[bus, technology]) + headroom <= limit'
-                    ),
-                    'objective.expression': (
-                        'sum(p * cost, over=generator) - sum(sum(headroom, over=bus), over=technology)'
-                    ),
-                },
+                [
+                    {
+                        'constraints': {
+                            'technology_at_bus': {
+                                'expression': 'sum(p, over=generator, by=generator[bus, technology]) + headroom <= limit'
+                            }
+                        },
+                        'objective': {
+                            'expression': 'sum(p * cost, over=generator) - sum(sum(headroom, over=bus), over=technology)'
+                        },
+                    }
+                ],
             )
             with differential(spec, placement_sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(32.0, rel=1e-9, abs=1e-9), 'the lanes reach 32'
@@ -115,13 +121,17 @@ class TestEdgeCases:
 
             spec = override(
                 HEADROOM,
-                **{
-                    'parameters.bonus': {'dims': ['generator']},
-                    'constraints.technology_at_bus.expression': (
-                        'headroom <= limit - sum(bonus, over=generator, by=generator[bus, technology])'
-                    ),
-                    'objective.expression': 'sum(p * cost, over=generator) - sum(headroom)',
-                },
+                [
+                    {
+                        'parameters': {'bonus': {'dims': ['generator']}},
+                        'constraints': {
+                            'technology_at_bus': {
+                                'expression': 'headroom <= limit - sum(bonus, over=generator, by=generator[bus, technology])'
+                            }
+                        },
+                        'objective': {'expression': 'sum(p * cost, over=generator) - sum(headroom)'},
+                    }
+                ],
             )
             sources = placement_sources(
                 demand=0.0, bonus=pl.DataFrame({'generator': ['g1', 'g2', 'g3', 'g4'], 'value': [1.0, 1.0, 1.0, 1.0]})

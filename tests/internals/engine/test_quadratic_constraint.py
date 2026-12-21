@@ -6,10 +6,11 @@ from dataclasses import replace
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve._names import InternalColumn
-from tests.helpers import recomputed_row_values
+from tests.helpers import named_spec, recomputed_row_values
 from tests.models import QUADRATIC_ROW
 
 gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
@@ -17,13 +18,11 @@ gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no
 QUADRATIC_CONSTRAINT_RTOL = 1e-6
 
 
-def quadratic_constraint_spec(**patch) -> dict:
-    return {**QUADRATIC_ROW.spec, **patch}
-
-
 def _coefficients(expression: str, sources=None) -> pl.DataFrame:
     """The quadratic stream of a model whose row is *expression*."""
-    varied = quadratic_constraint_spec(constraints={'coupled': {'dims': ['g'], 'expression': expression}})
+    varied = override(
+        QUADRATIC_ROW.spec, [{'constraints': {'cap': None, 'coupled': {'dims': ['g'], 'expression': expression}}}]
+    )
     with sps.build(varied, dict(sources or QUADRATIC_ROW.sources)) as model:
         return model._built.tables.qmatrix
 
@@ -49,11 +48,16 @@ class TestEdgeCases:
     class TestWhereTheRowsLandAndWhatThatBuys:
         def test_quadratic_entries_take_the_tail_of_the_label_space(self):
             """Quadratic rows are contiguous at the tail however the file orders them, so every read-back is a slice."""
-            first = quadratic_constraint_spec(
-                constraints={
-                    'coupled': {'dims': ['g'], 'expression': 'p * q >= floor'},
-                    'cap': {'dims': [], 'expression': 'sum(p, over=g) <= 9'},
-                }
+            first = override(
+                QUADRATIC_ROW.spec,
+                [
+                    {
+                        'constraints': {
+                            'coupled': {'dims': ['g'], 'expression': 'p * q >= floor'},
+                            'cap': {'dims': [], 'expression': 'sum(p, over=g) <= 9'},
+                        }
+                    }
+                ],
             )
             with sps.build(first, QUADRATIC_ROW.sources) as model:
                 tables = model._built.tables
@@ -65,21 +69,22 @@ class TestEdgeCases:
 
         def test_a_quadratic_row_keeps_its_own_pair_beside_a_row_with_no_term(self):
             """A row the data leaves with no term is built, and every quadratic coefficient stays on its own row."""
-            sparse = {
-                'dimensions': {'g': {'dtype': 'str'}},
-                'parameters': {'k': {'dims': ['g'], 'missing': 0}},
-                'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}}},
-                'constraints': {'quad': {'dims': ['g'], 'expression': 'k * p * p <= 10'}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(p, over=g)'},
-            }
+            sparse = named_spec(
+                'over_g',
+                {
+                    'parameters': {'k': {'dims': ['g'], 'missing': 0}},
+                    'constraints': {'quad': {'dims': ['g'], 'expression': 'k * x * x <= 10'}},
+                    'objective': {'sense': 'maximize'},
+                },
+            )
             sources = {'g': ['a', 'b', 'c'], 'k': pl.DataFrame({'g': ['b', 'c'], 'value': [1.0, 4.0]})}
             with sps.build(sparse, sources) as model:
                 assert model._built.tables.qmatrix.rows() == [(1, 1, 1, 1.0), (2, 2, 2, 4.0)], (
-                    'row a holds no pair, row b holds p_b² at 1 and row c holds p_c² at 4'
+                    'row a holds no pair, row b holds x_b² at 1 and row c holds x_c² at 4'
                 )
                 assert model.solve(solver_name='gurobi').objective == pytest.approx(
                     10 + 10**0.5 + 2.5**0.5, rel=1e-3
-                ), 'p_a is free to its bound, and p_b and p_c stop where their own rows bind'
+                ), 'x_a is free to its bound, and x_b and x_c stop where their own rows bind'
 
         def test_a_pair_in_a_row_is_stored_once_whichever_order_it_was_written(self):
             """``q · p`` and ``p · q`` are one coefficient of one row, in the upper triangle, as the LP file writes it."""

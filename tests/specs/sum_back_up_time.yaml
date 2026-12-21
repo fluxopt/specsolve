@@ -1,0 +1,8 @@
+# Units told when to start, each staying on for its own `min_up` periods once it does.
+dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
+parameters: {min_up: {dims: [g], dtype: int}, must_start: {dims: [g, t]}}
+variables: {started: {dims: [g, t], domain: binary}, 'on': {dims: [g, t], domain: binary}}
+constraints:
+  starts_when_told: {dims: [g, t], expression: started >= must_start}
+  stays_up: {dims: [g, t], expression: 'sum_back(started, along=t, window=min_up) <= on'}
+objective: {sense: minimize, expression: sum(on)}

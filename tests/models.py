@@ -21,20 +21,20 @@ import json
 import struct
 import zipfile
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import polars as pl
 import pytest
-import yaml as pyyaml
+from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve.errors import SpecsolveError
-from tests.helpers import EXAMPLES_DIR, expanded, override, schema_of, spec_mapping
+from tests.helpers import EXAMPLES_DIR, SPECS, named_spec, patched_file
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
+    from pathlib import Path
 
     from mathspec import Spec
 
@@ -65,7 +65,7 @@ class Model:
     """
 
     name: str
-    spec: Mapping[str, Any]
+    spec: Spec
     sources: Mapping[str, Any]
     options: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     termination: Collection[str] = ('optimal',)
@@ -79,7 +79,7 @@ class Model:
         return self.name
 
     @property
-    def inputs(self) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    def inputs(self) -> tuple[Spec, dict[str, Any]]:
         """The spec and a copy of the data, as ``sps.solve`` and ``sps.build`` take them first."""
         return self.spec, dict(self.sources)
 
@@ -121,18 +121,7 @@ SIMPLEX_ITERATIONS = {
 
 DISPATCH_YAML = EXAMPLES_DIR / 'dispatch.yaml'
 
-#: The math of ``examples/dispatch.yaml`` as a dict; vary it with :func:`override`.
-DISPATCH_SPEC: dict[str, Any] = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
-    'parameters': {
-        'p_max': {'dims': ['generator']},
-        'cost': {'dims': ['generator']},
-        'load': {'dims': ['snapshot']},
-    },
-    'variables': {'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'balance': {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) == load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-}
+DISPATCH_SPEC = named_spec('dispatch')
 
 #: Generators of ``examples/dispatch.yaml``, and the snapshot count. Distinct
 #: costs, so the optimal vertex is unique and primals are comparable across
@@ -200,13 +189,11 @@ def dispatch_spec_inputs():
 
 
 def dispatch_spec_path(directory: Path, **patch: Any) -> Path:
-    """``DISPATCH_SPEC``, varied and written to disk — the linopy lane only takes a path."""
-    path = directory / 'spec.yaml'
-    path.write_text(pyyaml.safe_dump(override(DISPATCH_SPEC, **patch)))
-    return path
+    """``DISPATCH_SPEC``, varied and written to disk unloaded — the linopy lane only takes a path."""
+    return patched_file(directory, 'dispatch', patch)
 
 
-def scaled_dispatch(n_generators: int, n_snapshots: int) -> tuple[dict, dict]:
+def scaled_dispatch(n_generators: int, n_snapshots: int) -> tuple[Spec, dict]:
     """``DISPATCH_SPEC`` widened to the given size, with data to match."""
     generators = [f'g{i}' for i in range(n_generators)]
     data = {
@@ -227,13 +214,7 @@ def scaled_dispatch(n_generators: int, n_snapshots: int) -> tuple[dict, dict]:
 
 LP = Model(
     'lp',
-    {
-        'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-        'parameters': {'load': {'dims': ['t']}, 'price': {'dims': ['t']}},
-        'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}},
-        'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(p * price, over=t)'},
-    },
+    named_spec('lp'),
     {
         't': [0, 1, 2],
         'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]}),
@@ -245,13 +226,14 @@ LP = Model(
 #: Maximisation and an objective constant, the two things a solver is told outside the tables.
 MAX = Model(
     'maximisation_and_constant',
-    {
-        'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-        'parameters': {'cap': {'dims': ['t']}},
-        'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}},
-        'constraints': {'lim': {'dims': ['t'], 'expression': 'p <= cap'}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(p, over=t) + 5'},
-    },
+    named_spec(
+        'no_rows',
+        {
+            'parameters': {'cap': {'dims': ['t']}},
+            'constraints': {'lim': {'dims': ['t'], 'expression': 'p <= cap'}},
+            'objective': {'expression': 'sum(p, over=t) + 5'},
+        },
+    ),
     {'t': [0, 1], 'cap': pl.DataFrame({'t': [0, 1], 'value': [3.0, 4.0]})},
     unique_duals=True,
 )
@@ -260,16 +242,13 @@ MAX = Model(
 #: a handoff that passed only ``Q`` drops it.
 QP = Model(
     'quadratic_objective',
-    {
-        'dimensions': {'g': {'dtype': 'str'}},
-        'parameters': {'need': {'dims': []}, 'toll': {'dims': ['g']}},
-        'variables': {
-            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-            'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+    named_spec(
+        'quadratic_cost',
+        {
+            'parameters': {'weight': None, 'toll': {'dims': ['g']}},
+            'objective': {'expression': 'sum(p * p + p * q + q * q + q * toll, over=g)'},
         },
-        'constraints': {'meet': {'dims': [], 'expression': 'sum(p, over=g) + sum(q, over=g) >= need'}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(p * p + p * q + q * q + q * toll, over=g)'},
-    },
+    ),
     {
         'g': ['a', 'b'],
         'need': pl.DataFrame({'value': [24.0]}),
@@ -282,11 +261,7 @@ QP = Model(
 #: slacks or the duals of such a problem rather than returning empty vectors.
 NO_ROWS = Model(
     'no_rows',
-    {
-        'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-        'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(p, over=t)'},
-    },
+    named_spec('no_rows'),
     {'t': [0, 1]},
     unique_duals=True,
 )
@@ -296,22 +271,7 @@ NO_ROWS = Model(
 #: bounds are equal, and a row binding from each side next to one that is loose.
 VERTEX = Model(
     'every_basis_status',
-    {
-        'variables': {
-            'x': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}},
-            'y': {'dims': [], 'bounds': {'lower': 0, 'upper': 10}},
-            'z': {'dims': [], 'bounds': {'lower': 3, 'upper': 3}},
-            'w': {'dims': [], 'bounds': {'lower': -10, 'upper': 10}},
-            'u': {'dims': [], 'bounds': {'lower': 0, 'upper': 2}},
-        },
-        'constraints': {
-            'cap': {'dims': [], 'expression': 'x + y <= 4'},
-            'floor': {'dims': [], 'expression': 'x - y >= 1'},
-            'fixed': {'dims': [], 'expression': 'w + z == 5'},
-            'loose': {'dims': [], 'expression': 'x <= 100'},
-        },
-        'objective': {'sense': 'maximize', 'expression': 'x + 2*y + w + u'},
-    },
+    named_spec('every_basis_status'),
     {},
 )
 
@@ -320,16 +280,7 @@ VERTEX = Model(
 #: evenly where a linear one would fill the cheapest first.
 QUADRATIC_COST = Model(
     'quadratic_cost',
-    {
-        'dimensions': {'g': {'dtype': 'str'}},
-        'parameters': {'need': {'dims': []}, 'weight': {'dims': ['g']}},
-        'variables': {
-            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-            'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-        },
-        'constraints': {'meet': {'dims': [], 'expression': 'sum(p, over=g) + sum(q, over=g) >= need'}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(p * p, over=g)'},
-    },
+    named_spec('quadratic_cost'),
     {
         'g': ['a', 'b'],
         'need': pl.DataFrame({'value': [4.0]}),
@@ -339,9 +290,9 @@ QUADRATIC_COST = Model(
 )
 
 
-def quadratic_objective_spec(expression: str, **patch) -> dict:
+def quadratic_objective_spec(expression: str, **patch) -> Spec:
     """``QUADRATIC_COST.spec`` with another objective."""
-    return {**QUADRATIC_COST.spec, 'objective': {'sense': 'minimize', 'expression': expression}, **patch}
+    return named_spec('quadratic_cost', {'objective': {'expression': expression}}, patch)
 
 
 #: ``p·q >= floor`` per generator, with a linear cap over the pair. Four
@@ -349,36 +300,25 @@ def quadratic_objective_spec(expression: str, **patch) -> dict:
 #: arithmetic: at the bound ``p = q = 2`` on each generator.
 QUADRATIC_ROW = Model(
     'quadratic_row',
-    {
-        'dimensions': {'g': {'dtype': 'str'}},
-        'parameters': {'floor': {'dims': []}},
-        'variables': {
-            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-            'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
+    named_spec(
+        'quadratic_cost',
+        {
+            'parameters': {'need': None, 'weight': None, 'floor': {'dims': []}},
+            'constraints': {
+                'meet': None,
+                'cap': {'dims': [], 'expression': 'sum(p, over=g) <= 9'},
+                'coupled': {'dims': ['g'], 'expression': 'p * q >= floor'},
+            },
+            'objective': {'expression': 'sum(p + q, over=g)'},
         },
-        'constraints': {
-            'cap': {'dims': [], 'expression': 'sum(p, over=g) <= 9'},
-            'coupled': {'dims': ['g'], 'expression': 'p * q >= floor'},
-        },
-        'objective': {'sense': 'minimize', 'expression': 'sum(p + q, over=g)'},
-    },
+    ),
     {'g': ['a', 'b'], 'floor': pl.DataFrame({'value': [4.0]})},
 )
 
 
 BUSY_SNAPSHOTS = list(range(40))
 BUSY_GENERATORS = [f'g{i}' for i in range(6)]
-_BUSY_SPEC = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
-    'parameters': {
-        'p_max': {'dims': ['generator']},
-        'cost': {'dims': ['snapshot', 'generator']},
-        'load': {'dims': ['snapshot']},
-    },
-    'variables': {'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'balance': {'dims': ['snapshot'], 'expression': 'sum(p, over=generator) == load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-}
+_BUSY_SPEC = named_spec('dispatch', {'parameters': {'cost': {'dims': ['snapshot', 'generator']}}})
 
 
 def busy_sources(
@@ -408,14 +348,15 @@ BUSY_DISPATCH = Model('busy_dispatch', _BUSY_SPEC, busy_sources())
 #: case rather than the column refusal arriving first.
 BUSY_DISPATCH_CAPPED = Model(
     'busy_dispatch_capped',
-    {
-        **_BUSY_SPEC,
-        'parameters': {**_BUSY_SPEC['parameters'], 'cap': {'dims': ['generator']}},
-        'constraints': {
-            **_BUSY_SPEC['constraints'],
-            'capped': {'dims': ['generator'], 'expression': 'sum(p, over=snapshot) <= cap'},
-        },
-    },
+    override(
+        _BUSY_SPEC,
+        [
+            {
+                'parameters': {'cap': {'dims': ['generator']}},
+                'constraints': {'capped': {'dims': ['generator'], 'expression': 'sum(p, over=snapshot) <= cap'}},
+            }
+        ],
+    ),
     busy_sources() | {'cap': pl.DataFrame({'generator': BUSY_GENERATORS, 'value': [4000.0] * len(BUSY_GENERATORS)})},
 )
 
@@ -426,13 +367,7 @@ BUSY_DISPATCH_CAPPED = Model(
 
 MIP = Model(
     'mip',
-    {
-        'dimensions': {'i': {'dtype': 'int'}, 'one': {'dtype': 'int'}},
-        'parameters': {'w': {'dims': ['i']}, 'cap': {'dims': ['one']}},
-        'variables': {'x': {'dims': ['i'], 'domain': 'binary'}},
-        'constraints': {'budget': {'dims': ['one'], 'expression': 'sum(x * w, over=i) <= cap'}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(x * w, over=i)'},
-    },
+    named_spec('mip'),
     {
         'i': [0, 1, 2],
         'one': [0],
@@ -444,7 +379,7 @@ MIP = Model(
 #: Two integer columns, their bounds, an objective, and not one row.
 INTEGER_NO_ROWS = Model(
     'integer_no_rows',
-    NO_ROWS.spec | {'variables': {'p': {**NO_ROWS.spec['variables']['p'], 'domain': 'integer'}}},
+    named_spec('no_rows', {'variables': {'p': {'domain': 'integer'}}}),
     NO_ROWS.sources,
 )
 
@@ -463,13 +398,7 @@ def knapsack_sources(items: list[str] = ITEMS) -> dict[str, pl.DataFrame]:
 #: A knapsack: the discrete model the update, start and warm-start tests share.
 KNAPSACK = Model(
     'knapsack',
-    {
-        'dimensions': {'item': {'dtype': 'str'}},
-        'parameters': {'worth': {'dims': ['item']}, 'weight': {'dims': ['item']}, 'capacity': {'dims': []}},
-        'variables': {'take': {'dims': ['item'], 'domain': 'binary'}},
-        'constraints': {'fits': {'dims': [], 'expression': 'sum(weight * take, over=item) <= capacity'}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(take * worth)'},
-    },
+    named_spec('knapsack'),
     knapsack_sources(),
 )
 
@@ -503,39 +432,8 @@ LIMIT_BEFORE_A_SOLUTION = Model(
     determined=False,
 )
 
-#: Unit commitment: binary ``u`` with ``p <= p_max * u`` and a fixed cost of committing.
 #: Its data is :func:`commitment_inputs`.
-COMMITMENT_YAML = """
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  generator: {dtype: str}
-
-parameters:
-  p_max: {dims: [generator]}
-  cost: {dims: [generator]}
-  fix_cost: {dims: [generator]}
-  load: {dims: [snapshot]}
-
-variables:
-  u:
-    dims: [snapshot, generator]
-    domain: binary
-  p:
-    dims: [snapshot, generator]
-    bounds: {lower: 0, upper: p_max}
-
-constraints:
-  commitment:
-    dims: [snapshot, generator]
-    expression: p <= p_max * u
-  balance:
-    dims: [snapshot]
-    expression: sum(p, over=generator) == load
-
-objective:
-  sense: minimize
-  expression: sum(p * cost) + sum(u * fix_cost)
-"""
+COMMITMENT_YAML = (SPECS / 'commitment.yaml').read_text()
 
 
 def commitment_inputs():
@@ -597,17 +495,12 @@ SOS_DATA = {
     'cap': by_site_and_size(SOS_CAP),
 }
 
-SOS_BASE: dict[str, Any] = {
-    'dimensions': {'site': {'dtype': 'str'}, 'size': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'value': {'dims': ['site', 'size']}, 'cap': {'dims': ['site', 'size']}},
-    'variables': {'take': {'dims': ['site', 'size'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(sum(take * value, over=site), over=size)'},
-}
+SOS_BASE = named_spec('sos_base')
 
 
-def sos_spec(sos_type: int) -> dict[str, Any]:
+def sos_spec(sos_type: int) -> Spec:
     """The base model with one set over ``take``'s ``size`` dimension."""
-    return SOS_BASE | {'sos': {'pick': {'variable': 'take', 'along': 'size', 'type': sos_type}}}
+    return named_spec('sos_base', {'sos': {'pick': {'variable': 'take', 'along': 'size', 'type': sos_type}}})
 
 
 def sos_best(sos_type: int | None, sizes: list[int] = SOS_SIZES) -> float:
@@ -630,12 +523,12 @@ def sos_best(sos_type: int | None, sizes: list[int] = SOS_SIZES) -> float:
     )
 
 
-SOS2_NO_ROWS = Model('sos2_no_rows', sos_spec(2), SOS_DATA, reference=expanded(sos_spec(2)))
+SOS2_NO_ROWS = Model('sos2_no_rows', sos_spec(2), SOS_DATA, reference=to_spec(sos_spec(2)).expand())
 
-_SOS2_AND_A_ROW = sos_spec(2) | {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
+_SOS2_AND_A_ROW = override(sos_spec(2), [{'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}])
 
 #: The sets beside one row that does not bind.
-SOS2 = Model('sos2', _SOS2_AND_A_ROW, SOS_DATA, reference=expanded(_SOS2_AND_A_ROW))
+SOS2 = Model('sos2', _SOS2_AND_A_ROW, SOS_DATA, reference=to_spec(_SOS2_AND_A_ROW).expand())
 
 
 # ---------------------------------------------------------------------------
@@ -645,13 +538,15 @@ SOS2 = Model('sos2', _SOS2_AND_A_ROW, SOS_DATA, reference=expanded(_SOS2_AND_A_R
 #: ``p`` is capped below a load it has to equal.
 INFEASIBLE = Model(
     'infeasible_by_a_bound',
-    {
-        'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-        'parameters': {'load': {'dims': ['t']}},
-        'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 1}}},
-        'constraints': {'meet': {'dims': ['t'], 'expression': 'p == load'}},
-        'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-    },
+    named_spec(
+        'lp',
+        {
+            'parameters': {'price': None},
+            'variables': {'p': {'bounds': {'upper': 1}}},
+            'constraints': {'meet': {'expression': 'p == load'}},
+            'objective': {'expression': 'sum(p)'},
+        },
+    ),
     {'t': [0], 'load': pl.DataFrame({'t': [0], 'value': [99.0]})},
     termination=('infeasible',),
     has_primal=False,
@@ -665,16 +560,7 @@ SHORT_CAP = [1.0, 5.0]
 #: so the certificate is the simple ``Σ weight * constant > 0``.
 SHORT = Model(
     'infeasible_lp',
-    {
-        'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}},
-        'parameters': {'need': {'dims': ['snapshot']}, 'cap': {'dims': ['snapshot']}},
-        'variables': {'p': {'dims': ['snapshot'], 'bounds': {'lower': 0}}},
-        'constraints': {
-            'demand': {'dims': ['snapshot'], 'expression': 'p >= need'},
-            'limit': {'dims': ['snapshot'], 'expression': 'p <= cap'},
-        },
-        'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-    },
+    named_spec('infeasible_lp'),
     {
         'snapshot': pl.DataFrame({'snapshot': [0, 1]}),
         'need': pl.DataFrame({'snapshot': [0, 1], 'value': SHORT_NEED}),
@@ -689,13 +575,7 @@ SHORT = Model(
 #: The knapsack of ``MIP`` asked to weigh more than its capacity allows.
 INFEASIBLE_MIP = Model(
     'infeasible_mip',
-    MIP.spec
-    | {
-        'constraints': {
-            **MIP.spec['constraints'],
-            'floor': {'dims': ['one'], 'expression': 'sum(x * w, over=i) >= cap + 1'},
-        }
-    },
+    named_spec('mip', {'constraints': {'floor': {'dims': ['one'], 'expression': 'sum(x * w, over=i) >= cap + 1'}}}),
     MIP.sources,
     termination=('infeasible',),
     has_primal=False,
@@ -706,13 +586,14 @@ INFEASIBLE_MIP = Model(
 #: unbounded from infeasible, and Gurobi's stops there.
 UNBOUNDED = Model(
     'unbounded',
-    {
-        'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-        'parameters': {'load': {'dims': ['t']}},
-        'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}}},
-        'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(p, over=t)'},
-    },
+    named_spec(
+        'no_rows',
+        {
+            'parameters': {'load': {'dims': ['t']}},
+            'variables': {'p': {'bounds': {'upper': None}}},
+            'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
+        },
+    ),
     {'t': [0], 'load': pl.DataFrame({'t': [0], 'value': [1.0]})},
     termination=('unbounded', 'infeasible_or_unbounded'),
     has_primal=False,
@@ -770,41 +651,7 @@ def charging_at_each_horizon_end() -> dict[str, object]:
     return span_sources(12) | {'load': pl.DataFrame({'snapshot': range(12), 'value': load})}
 
 
-#: Storage over a window's *own* labels, with the initial condition split out by a `where` on a dimension
-#: literal. `soc_step` carries no `edge=`, so its vacated row drops and the
-#: narrowed `soc_open` supplies it from a carried parameter.
-WINDOW = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'generator': {'dtype': 'str'}},
-    'parameters': {
-        'p_max': {'dims': ['generator']},
-        'cost': {'dims': ['generator']},
-        'load': {'dims': ['snapshot']},
-        'soc_initial': {'dims': []},
-    },
-    'variables': {
-        'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
-        'charge': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 30}},
-        'discharge': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 30}},
-        'soc': {'dims': ['snapshot'], 'bounds': {'lower': 0, 'upper': 100}},
-    },
-    'constraints': {
-        'balance': {
-            'dims': ['snapshot'],
-            'expression': 'sum(p, over=generator) + discharge - charge == load',
-        },
-        'soc_open': {
-            'dims': ['snapshot'],
-            'where': 'position(snapshot) == 0',
-            'expression': 'soc == soc_initial + charge * 0.9 - discharge',
-        },
-        'soc_step': {
-            'dims': ['snapshot'],
-            'where': 'position(snapshot) > 0',
-            'expression': 'soc == shift(soc, along=snapshot, offset=1) + charge * 0.9 - discharge',
-        },
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-}
+WINDOW = named_spec('swept_window')
 
 #: The window model solved whole, over three snapshots: the store fills on spare wind in the first two
 #: and has only the third to discharge in, so there is one optimum.
@@ -821,11 +668,13 @@ CARRIED_AXIS = replace(ROLLING_AXIS, carry={'soc_initial': 'soc'})
 #: The window model with its cost named twice: `spend` keeps the window's labels
 #: (pointwise in `t`, so it can be stitched) and `window_spend` reduces over them
 #: (one number per window, so it cannot).
-SPENDING = override(
-    WINDOW,
-    **{
-        'expressions.spend': 'sum(p * cost, over=generator)',
-        'expressions.window_spend': 'sum(sum(p * cost, over=generator), over=snapshot)',
+SPENDING = named_spec(
+    'swept_window',
+    {
+        'expressions': {
+            'spend': 'sum(p * cost, over=generator)',
+            'window_spend': 'sum(sum(p * cost, over=generator), over=snapshot)',
+        }
     },
 )
 
@@ -845,22 +694,7 @@ def archive_written(spec, sources, out: Path, outputs: frozenset[Output] = froze
         return out
 
 
-#: A mapping named after no dimension, a named expression over no dimension, and a
-#: constraint sharing its name with a parameter, which names outside the flat
-#: namespace may do.
-ARCHIVE_CATALOGED = {
-    'dimensions': {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str', 'description': 'nodes'}},
-    'mappings': {'generator': {'site': {'dim': 'bus'}}},
-    'parameters': {
-        'p_max': {'dims': ['generator'], 'description': 'rating'},
-        'cost': {'dims': ['generator']},
-        'load': {'dims': ['bus']},
-    },
-    'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'load': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=generator[site]) == load'}},
-    'expressions': {'spend': {'expression': 'sum(p * cost)', 'description': 'what the dispatch costs'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost)'},
-}
+ARCHIVE_CATALOGED = named_spec('archive_cataloged')
 
 
 def archive_cataloged_sources(north: float) -> dict[str, object]:
@@ -910,27 +744,7 @@ BASIS_ONLY: frozenset[Output] = frozenset({'basis'})
 # coefficient_fold: the model tests/internals/engine/test_engine.py folds
 # ---------------------------------------------------------------------------
 
-COEFFICIENT_FOLD_SPEC = {
-    'dimensions': {'i': {'dtype': 'int', 'ordered': True}, 'j': {}},
-    'parameters': {
-        'a': {'dims': ['i']},
-        'b': {'dims': ['i']},
-        'c': {'dims': ['j']},
-        'd': {'dims': ['i'], 'missing': 'absent'},
-        'e': {'dims': ['i'], 'missing': 0},
-        'flag': {'dims': ['i'], 'dtype': 'bool', 'missing': False},
-        's': {'dims': []},
-        'r': {'dims': []},
-    },
-    'variables': {
-        'x': {'dims': ['i'], 'bounds': {'lower': 0, 'upper': 10}},
-        'y': {'dims': ['i', 'j'], 'bounds': {'lower': 0, 'upper': 10}},
-    },
-    'expressions': {
-        'capped': {'dims': ['i'], 'cases': {'flagged': {'when': 'flag', 'expression': 'a'}}, 'otherwise': 5}
-    },
-    'objective': {'sense': 'maximize', 'expression': 'sum(x) + sum(y)'},
-}
+COEFFICIENT_FOLD_SPEC = named_spec('coefficient_fold')
 
 COEFFICIENT_FOLD_SOURCES = {
     'i': [0, 1, 2],
@@ -988,22 +802,14 @@ def data_parity_tidy(**cols: list[Any]) -> pl.DataFrame:
     return pl.DataFrame(cols)
 
 
-def data_parity_written(tmp_path: Path, spec: dict) -> Path:
+def data_parity_written(tmp_path: Path, spec: Spec) -> Path:
     """*spec* on disk, because the linopy lane only takes a path."""
     path = tmp_path / 'spec.yaml'
-    path.write_text(pyyaml.safe_dump(spec))
+    path.write_text(spec.to_yaml())
     return path
 
 
-#: A dimension with a mapping.
-DATA_PARITY_MAPPING_SPEC = {
-    'dimensions': {'g': {}, 'b': {'dtype': 'str'}},
-    'mappings': {'g': {'b': {'dim': 'b'}}},
-    'parameters': {'p_max': {'dims': ['g']}},
-    'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'k': {'dims': ['b'], 'expression': 'sum(x, over=g, by=g[b]) <= 10'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+DATA_PARITY_MAPPING_SPEC = named_spec('data_parity_relation')
 
 DATA_PARITY_P_MAX = {'p_max': data_parity_tidy(g=['w', 's'], value=[5.0, 5.0])}
 DATA_PARITY_MAP = {'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}
@@ -1017,12 +823,7 @@ DATA_PARITY_MAP = {'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}
 DENSE_SOURCES_GENERATORS = [f'g{i}' for i in range(300)]
 DENSE_SOURCES_HOURS = list(range(200))
 
-DENSE_SOURCES_SPEC = {
-    'dimensions': {'g': {}, 't': {'dtype': 'int'}},
-    'parameters': {'cap': {'dims': ['g', 't']}},
-    'variables': {'p': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(p)'},
-}
+DENSE_SOURCES_SPEC = named_spec('dense_sources')
 
 
 def dense_sources_sources(cap: pl.DataFrame) -> dict[str, object]:
@@ -1041,20 +842,7 @@ def dense_sources_dense() -> pl.DataFrame:
 # diagnostics: what tests/test_diagnostics.py shares with tests/test_linopy_lane.py
 # ---------------------------------------------------------------------------
 
-#: Three constraints that differ only in scale. `badly_scaled` spans nine orders of
-#: magnitude, `signed` carries `ordinary`'s coefficients negated, and one cost
-#: is negative.
-DIAGNOSTICS_SCALING = {
-    'dimensions': {'unit': {'dtype': 'str'}},
-    'parameters': {'small': {'dims': ['unit']}, 'large': {'dims': ['unit']}, 'cost': {'dims': ['unit']}},
-    'variables': {'p': {'dims': ['unit'], 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {
-        'ordinary': {'dims': ['unit'], 'expression': 'p * small >= 1'},
-        'badly_scaled': {'dims': ['unit'], 'expression': 'p * large <= 10000000'},
-        'signed': {'dims': ['unit'], 'expression': '0 - p * small >= -100'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost, over=unit)'},
-}
+DIAGNOSTICS_SCALING = named_spec('diagnostics_scaling')
 
 DIAGNOSTICS_SCALING_SOURCES = {
     'unit': ['a', 'b'],
@@ -1068,23 +856,7 @@ DIAGNOSTICS_SCALING_SOURCES = {
 # empty_entries: what tests/internals/engine/test_engine.py reads
 # ---------------------------------------------------------------------------
 
-#: `e` has no label: `y`, `over_nothing` and `sized` span it. `cap` never
-#: exceeds 100, so `admits_nothing`'s `where` admits no row.
-EMPTY_ENTRIES_SPEC = {
-    'dimensions': {'g': {}, 'e': {}},
-    'parameters': {'cap': {'dims': ['g']}, 'size': {'dims': ['e']}},
-    'variables': {
-        'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 'cap'}},
-        'y': {'dims': ['e'], 'bounds': {'lower': 0, 'upper': 'size'}},
-    },
-    'constraints': {
-        'live': {'dims': ['g'], 'expression': 'x + sum(y, over=e) <= 1'},
-        'over_nothing': {'dims': ['e'], 'expression': 'y <= size'},
-        'admits_nothing': {'dims': ['g'], 'where': 'cap > 100', 'expression': 'x >= 1'},
-    },
-    'assumptions': {'sized': {'holds': 'size > 0'}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+EMPTY_ENTRIES_SPEC = named_spec('empty_entries')
 
 EMPTY_ENTRIES_SOURCES = {
     'g': ['a', 'b'],
@@ -1094,20 +866,7 @@ EMPTY_ENTRIES_SOURCES = {
 }
 
 
-#: `flag` has no row and `cap` none above 3, so a `where` that needs either admits
-#: nothing; each is over `g` alone, a sixth of the product an entry over
-#: `g` and `t` spans. `e` has no label, so a count along it is 0.
-EMPTY_ENTRIES_TABLED_SPEC = {
-    'dimensions': {'g': {}, 't': {'dtype': 'int'}, 'e': {}},
-    'parameters': {
-        'flag': {'dims': ['g'], 'dtype': 'bool', 'missing': 'absent'},
-        'cap': {'dims': ['g']},
-        'on': {'dims': ['g', 'e'], 'dtype': 'bool', 'missing': 'absent'},
-    },
-    'conditions': {'flagged': {'condition': 'flag'}},
-    'variables': {'x': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 1}}},
-    'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-}
+EMPTY_ENTRIES_TABLED_SPEC = named_spec('empty_entries_tabled')
 
 EMPTY_ENTRIES_TABLED_SOURCES = {
     'g': ['a', 'b'],
@@ -1125,10 +884,9 @@ EMPTY_ENTRIES_EVERYWHERE_SOURCES = EMPTY_ENTRIES_TABLED_SOURCES | {
     'active': pl.DataFrame({'g': ['a', 'a', 'a', 'b', 'b', 'b'], 't': [1, 2, 3] * 2, 'value': [True] * 6}),
     'level': pl.DataFrame({'g': ['a'], 't': [1], 'value': [5.0]}),
 }
-EMPTY_ENTRIES_EVERYWHERE_PARAMETERS = {
-    **EMPTY_ENTRIES_TABLED_SPEC['parameters'],
-    'active': {'dims': ['g', 't'], 'dtype': 'bool'},
-    'level': {'dims': ['g', 't'], 'missing': 0.0},
+#: The patch that declares `active` and `level` on :data:`EMPTY_ENTRIES_TABLED_SPEC`, for those sources.
+EMPTY_ENTRIES_EVERYWHERE = {
+    'parameters': {'active': {'dims': ['g', 't'], 'dtype': 'bool'}, 'level': {'dims': ['g', 't'], 'missing': 0.0}}
 }
 
 
@@ -1136,16 +894,7 @@ EMPTY_ENTRIES_EVERYWHERE_PARAMETERS = {
 # infeasible_subsystem: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
-INFEASIBLE_SUBSYSTEM_SHORT = {
-    'dimensions': {'snapshot': {'dtype': 'int', 'ordered': True}, 'tech': {'dtype': 'str'}},
-    'parameters': {'demand': {'dims': ['snapshot']}, 'cap': {'dims': ['tech']}},
-    'variables': {'p': {'dims': ['snapshot', 'tech'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {
-        'balance': {'dims': ['snapshot'], 'expression': 'sum(p, over=tech) == demand'},
-        'ramp': {'dims': ['tech'], 'expression': 'sum(p, over=snapshot) <= 1000'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
+INFEASIBLE_SUBSYSTEM_SHORT = named_spec('infeasible_subsystem_short')
 
 INFEASIBLE_SUBSYSTEM_SOURCES = {
     'snapshot': pl.DataFrame({'snapshot': [0, 1]}),
@@ -1178,7 +927,7 @@ MPS_TEXT_DISPATCH_DATA = {
 }
 
 #: The MILP fixture as a loaded model — a ``str`` reaching the API is a path.
-MPS_TEXT_COMMITMENT = schema_of(COMMITMENT_YAML)
+MPS_TEXT_COMMITMENT = to_spec(COMMITMENT_YAML)
 
 MPS_TEXT_COMMITMENT_DATA = MPS_TEXT_DISPATCH_DATA | {
     'fix_cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [10.0, 300.0]})
@@ -1186,29 +935,15 @@ MPS_TEXT_COMMITMENT_DATA = MPS_TEXT_DISPATCH_DATA | {
 
 #: The quadratic-objective fixture with its objective moved into a row — the
 #: other position degree 2 reaches, and the one whose rows would arrive empty.
-MPS_TEXT_QUADRATIC_ROW_SPEC = {
-    **QUADRATIC_COST.spec,
-    'constraints': {
-        **QUADRATIC_COST.spec['constraints'],
-        'coupled': {'dims': ['g'], 'expression': 'p * p <= 9'},
+MPS_TEXT_QUADRATIC_ROW_SPEC = named_spec(
+    'quadratic_cost',
+    {
+        'constraints': {'coupled': {'dims': ['g'], 'expression': 'p * p <= 9'}},
+        'objective': {'expression': 'sum(p, over=g)'},
     },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p, over=g)'},
-}
+)
 
-#: A free column beside bounded ones, so the bounds section takes all four of its spellings; ``spill``, which the
-#: objective never names; and ``idle``, which nothing names, the column MPS could drop without the file looking wrong.
-MPS_TEXT_FREE_SPEC: dict[str, Any] = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'load': {'dims': ['t']}},
-    'variables': {
-        'p': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}},
-        'slack': {'dims': ['t']},
-        'spill': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 5}},
-        'idle': {'dims': ['t'], 'bounds': {'lower': 1, 'upper': 7}},
-    },
-    'constraints': {'meet': {'dims': ['t'], 'expression': 'p + slack + spill == load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p, over=t) + sum(slack * 2, over=t)'},
-}
+MPS_TEXT_FREE_SPEC = named_spec('mps_text_free')
 
 MPS_TEXT_FREE_DATA = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [30.0, 70.0]})}
 
@@ -1255,20 +990,13 @@ REDUCED_COST_CASES = [
 
 def reduced_cost_spec(
     sense: str, balance: str, objective: str = 'sum(price * p, over=g)', domain: str = 'continuous'
-) -> dict:
+) -> Spec:
     """The three generators, with the balance and the objective written as given."""
-    return {
-        'dimensions': {'g': {'dtype': 'str'}},
-        'parameters': {
-            'price': {'dims': ['g']},
-            'floor': {'dims': ['g']},
-            'cap': {'dims': ['g']},
-            'total': {'dims': []},
-        },
-        'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 'floor', 'upper': 'cap'}, 'domain': domain}},
-        'constraints': {'balance': {'dims': [], 'expression': balance}},
-        'objective': {'sense': sense, 'expression': objective},
-    }
+    return named_spec(
+        'reduced_cost',
+        {'objective': {'sense': sense, 'expression': objective}},
+        {'constraints': {'balance': {'expression': balance}}, 'variables': {'p': {'domain': domain}}},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1302,28 +1030,14 @@ RESOLUTION_PARITY_ACCEPTED = [
 
 #: What each of them is set into ``DISPATCH_SPEC`` with: a bare name and a count
 #: test that a row exists, so the names they read are declared sparse.
-RESOLUTION_PARITY_SPEC = {'parameters.p_max.missing': 'absent', 'parameters.load.missing': 'absent'}
+RESOLUTION_PARITY_SPEC = {'parameters': {'p_max': {'missing': 'absent'}, 'load': {'missing': 'absent'}}}
 
 
 # ---------------------------------------------------------------------------
 # row_reader: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
-#: Two variables in one row, and a coefficient that only data knows — the two
-#: things a rendered coordinate and a built read exist for.
-ROW_READER_COMMITMENT: dict[str, Any] = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
-    'parameters': {'p_max': {'dims': ['g']}, 'load': {'dims': ['t']}},
-    'variables': {
-        'p': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
-        'u': {'dims': ['t', 'g'], 'domain': 'binary'},
-    },
-    'constraints': {
-        'commit': {'dims': ['t', 'g'], 'expression': 'p <= p_max * u'},
-        'balance': {'dims': ['t'], 'expression': 'sum(p, over=g) == load'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
+ROW_READER_COMMITMENT = named_spec('row_reader_commitment')
 
 ROW_READER_COMMITMENT_DATA = {
     't': [0, 1],
@@ -1337,24 +1051,17 @@ ROW_READER_COMMITMENT_DATA = {
 # sink_refusal: what tests/internals/sinks/test_sinks.py uses
 # ---------------------------------------------------------------------------
 
-#: A pure LP: every sink takes it whole.
-SINK_REFUSAL_PLAIN = {
-    'dimensions': {'g': {'dtype': 'str'}},
-    'parameters': {'cost': {'dims': ['g']}},
-    'variables': {'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {'total': {'dims': [], 'expression': 'sum(p, over=g) <= 5'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost, over=g)'},
-}
+SINK_REFUSAL_PLAIN = named_spec('sink_refusal_plain')
 
 SINK_REFUSAL_SOURCES = {'g': ['a', 'b'], 'cost': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 3.0]})}
 
 #: The same model with a set on it, which HiGHS has no concept of.
-SINK_REFUSAL_WITH_A_SET = SINK_REFUSAL_PLAIN | {'sos': {'pick': {'variable': 'p', 'along': 'g', 'type': 1}}}
+SINK_REFUSAL_WITH_A_SET = named_spec(
+    'sink_refusal_plain', {'sos': {'pick': {'variable': 'p', 'along': 'g', 'type': 1}}}
+)
 
 #: The same model with an integer decision.
-SINK_REFUSAL_INTEGRAL = SINK_REFUSAL_PLAIN | {
-    'variables': {'p': {'dims': ['g'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}}
-}
+SINK_REFUSAL_INTEGRAL = named_spec('sink_refusal_plain', {'variables': {'p': {'domain': 'integer'}}})
 
 
 def sink_refusal_of(spec, sink: str, sources=SINK_REFUSAL_SOURCES) -> str | None:
@@ -1372,15 +1079,12 @@ def sink_refusal_of(spec, sink: str, sources=SINK_REFUSAL_SOURCES) -> str | None
 # ---------------------------------------------------------------------------
 
 
-def slack_spec(rows: dict[str, str], domain: str = 'continuous') -> dict:
-    return {
-        'variables': {
-            'x': {'dims': [], 'bounds': {'lower': -10, 'upper': 10}, 'domain': domain},
-            'y': {'dims': [], 'bounds': {'lower': -10, 'upper': 10}},
-        },
-        'constraints': {name: {'dims': [], 'expression': written} for name, written in rows.items()},
-        'objective': {'sense': 'minimize', 'expression': 'x + y'},
-    }
+def slack_spec(rows: dict[str, str], domain: str = 'continuous') -> Spec:
+    return named_spec(
+        'slack',
+        {'constraints': {name: {'dims': [], 'expression': written} for name, written in rows.items()}},
+        {'variables': {'x': {'domain': domain}}},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1512,16 +1216,7 @@ START_BY_DRAW = sps.EachLabel('draw')
 # timings: what tests/internals/engine/test_timings.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
-TIMINGS_SPEC = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'load': {'dims': ['t']}},
-    'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}}, 'q': {'dims': ['t'], 'bounds': {'lower': 0}}},
-    'constraints': {
-        'balance': {'dims': ['t'], 'expression': 'p + q == load'},
-        'cap': {'dims': ['t'], 'expression': 'p <= 3'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(p + 2 * q, over=t)'},
-}
+TIMINGS_SPEC = named_spec('timings')
 TIMINGS_DATA = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [5.0, 4.0, 6.0]})}
 TIMINGS_GROWN = {'t': [0, 1, 2, 3], 'load': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [5.0, 4.0, 6.0, 1.0]})}
 
@@ -1536,14 +1231,7 @@ TIMINGS_BUILD = [
 ]
 
 
-TIMINGS_GROUPED = {
-    'dimensions': {'generator': {'dtype': 'str'}, 'bus': {'dtype': 'str'}},
-    'mappings': {'generator': {'bus': {'dim': 'bus'}}},
-    'parameters': {'p_max': {'dims': ['generator']}, 'load': {'dims': ['bus']}},
-    'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-    'constraints': {'balance': {'dims': ['bus'], 'expression': 'sum(p, over=generator, by=generator[bus]) >= load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p, over=generator)'},
-}
+TIMINGS_GROUPED = named_spec('timings_grouped')
 TIMINGS_GROUPED_DATA = {
     'bus': ['north', 'south'],
     'generator': ['g1', 'g2'],
@@ -1577,19 +1265,7 @@ def update_sources() -> dict[str, pl.DataFrame]:
 #: coefficient's row, and the objective constant.
 UPDATE_ZONES = ['north', 'south']
 UPDATE_PLANTS = ['a', 'b', 'c', 'd']
-UPDATE_REACH = {
-    'dimensions': {'zone': {'dtype': 'str'}, 'plant': {'dtype': 'str'}},
-    'parameters': {
-        'reach': {'dims': ['zone', 'plant'], 'missing': 0},
-        'cost': {'dims': ['plant']},
-        'demand': {'dims': ['zone']},
-        'levy': {'dims': []},
-    },
-    'variables': {'p': {'dims': ['plant'], 'bounds': {'lower': 0, 'upper': 100}}},
-    'constraints': {'meet': {'dims': ['zone'], 'expression': 'sum(reach * p, over=plant) >= demand'}},
-    #: `levy` is the objective's **constant**: the one term with no column.
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost) + levy'},
-}
+UPDATE_REACH = named_spec('update_reach')
 
 
 def update_reaching(*served: tuple[str, str, float]) -> pl.DataFrame:
@@ -1612,21 +1288,7 @@ def update_reach_sources() -> dict[str, pl.DataFrame]:
     }
 
 
-#: One parameter in each role: `cap` a bound, `demand` a constant, `price`
-#: a cost, and `on` and `eff` unused until a case writes them in.
-UPDATE_ROLES = {
-    'dimensions': {'generator': {'dtype': 'str'}},
-    'parameters': {
-        'cap': {'dims': ['generator']},
-        'on': {'dims': ['generator']},
-        'eff': {'dims': ['generator']},
-        'price': {'dims': ['generator']},
-        'demand': {'dims': []},
-    },
-    'variables': {'p': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
-    'constraints': {'meet': {'dims': [], 'expression': 'sum(p, over=generator) >= demand'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p * price)'},
-}
+UPDATE_ROLES = named_spec('update_roles')
 UPDATE_ROLE_GENERATORS = ['a', 'b']
 UPDATE_ROLE_DATA = {
     'generator': UPDATE_ROLE_GENERATORS,
@@ -1639,29 +1301,12 @@ UPDATE_ROLE_DATA = {
 
 #: `eff` scales `p` on each generator's own row, after `meet`'s, so a changed
 #: coefficient sits in a row the matrix does not start with.
-UPDATE_PER_ROW = override(
-    UPDATE_ROLES, **{'constraints.limit': {'dims': ['generator'], 'expression': 'eff * p <= cap'}}
+UPDATE_PER_ROW = named_spec(
+    'update_roles', {'constraints': {'limit': {'dims': ['generator'], 'expression': 'eff * p <= cap'}}}
 )
 
 
-#: A dispatch already decided, so a spec with no variables whose expressions are a calculation.
-DISPATCHED = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  generator: {dtype: str}
-  node: {dtype: str}
-parameters:
-  dispatch: {dims: [snapshot, generator]}
-  cost: {dims: [generator]}
-mappings:
-  generator:
-    node: {dim: node}
-expressions:
-  cost_by_gen: dispatch * cost
-  total_cost: sum(dispatch * cost)
-  served: sum(dispatch, over=generator)
-  by_node: sum(dispatch, over=generator, by=generator[node])
-""")
+DISPATCHED = named_spec('update_dispatched')
 
 
 def dispatched_sources() -> dict[str, Any]:
@@ -1733,7 +1378,7 @@ def transport_data():
 # ---------------------------------------------------------------------------
 
 #: The two dimensions every expression in the law and sweep tests is written over.
-LAW_DIMS = {'f': {'dtype': 'str'}, 't': {'dtype': 'int', 'ordered': True}}
+LAW_DIMS = named_spec('laws_partly_absent').dimensions
 
 
 def law_data() -> dict[str, Any]:
@@ -1752,7 +1397,7 @@ def law_spec(
     dims: list[str],
     objective: str = 'sum(x)',
     also: dict | None = None,
-) -> dict:
+) -> Spec:
     """A model whose only variable content is *expression*, in a binding row.
 
     Args:
@@ -1761,16 +1406,11 @@ def law_spec(
         objective: What is maximised.
         also: A second named constraint, for the cases that need two rules.
     """
-    return {
-        'dimensions': dict(LAW_DIMS),
-        'parameters': {'gate': {'dims': ['f'], 'dtype': 'bool', 'missing': False}, 'w': {'dims': ['f']}},
-        'variables': {
-            'x': {'dims': ['f', 't'], 'bounds': {'lower': 0, 'upper': 100}},
-            'y': {'dims': ['f', 't'], 'where': 'gate', 'bounds': {'lower': 0, 'upper': 50}},
-        },
-        'constraints': {'c': {'dims': dims, 'expression': expression}, **(also or {})},
-        'objective': {'sense': 'maximize', 'expression': objective},
-    }
+    return named_spec(
+        'laws_partly_absent',
+        {'constraints': {'c': {'dims': dims, 'expression': expression}, **(also or {})}},
+        {'objective': {'expression': objective}},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1778,13 +1418,14 @@ def law_spec(
 # ---------------------------------------------------------------------------
 
 #: Three columns and three rows, every declared row built.
-SOLVER_VECTOR_SPEC = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'load': {'dims': ['t']}},
-    'variables': {'x': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}}},
-    'constraints': {'meet': {'dims': ['t'], 'expression': 'x >= load'}},
-    'objective': {'sense': 'minimize', 'expression': 'sum(x, over=t)'},
-}
+SOLVER_VECTOR_SPEC = named_spec(
+    'over_t',
+    {
+        'parameters': {'load': {'dims': ['t']}},
+        'constraints': {'meet': {'dims': ['t'], 'expression': 'x >= load'}},
+        'objective': {'expression': 'sum(x, over=t)'},
+    },
+)
 
 SOLVER_VECTOR_LOAD = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})}
 
@@ -1793,34 +1434,25 @@ SOLVER_VECTOR_LOAD = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'val
 # expression_reader: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
-EXPRESSION_READER_SPEC = {
-    'dimensions': {
-        'snapshot': {'dtype': 'int', 'ordered': True},
-        'generator': {'dtype': 'str'},
+EXPRESSION_READER_SPEC = named_spec(
+    'dispatch',
+    {
+        'expressions': {
+            'total_gen': 'sum(p, over=generator)',
+            'spend': 'sum(p * cost, over=generator)',
+            'answer': '21 * 2',
+            'total_cost': 'sum(sum(p * cost, over=generator), over=snapshot)',
+            'squared': 'sum(p * p, over=generator)',
+            'price': 'dual(balance)',
+            'weighted': 'dual(balance) * total_gen',
+            'rational': '1 / (1 + total_gen)',
+        }
     },
-    'parameters': {
-        'p_max': {'dims': ['generator']},
-        'cost': {'dims': ['generator']},
-        'load': {'dims': ['snapshot']},
+    {
+        'constraints': {'balance': {'expression': 'total_gen == load'}},
+        'objective': {'expression': 'sum(sum(p * cost, over=generator), over=snapshot)'},
     },
-    'variables': {
-        'p': {'dims': ['snapshot', 'generator'], 'bounds': {'lower': 0, 'upper': 'p_max'}},
-    },
-    'expressions': {
-        'total_gen': 'sum(p, over=generator)',
-        'spend': 'sum(p * cost, over=generator)',
-        'answer': '21 * 2',
-        'total_cost': 'sum(sum(p * cost, over=generator), over=snapshot)',
-        'squared': 'sum(p * p, over=generator)',
-        'price': 'dual(balance)',
-        'weighted': 'dual(balance) * total_gen',
-        'rational': '1 / (1 + total_gen)',
-    },
-    'constraints': {
-        'balance': {'dims': ['snapshot'], 'expression': 'total_gen == load'},
-    },
-    'objective': {'sense': 'minimize', 'expression': 'sum(sum(p * cost, over=generator), over=snapshot)'},
-}
+)
 
 
 def expression_reader_sources() -> dict[str, pl.DataFrame]:
@@ -1837,92 +1469,11 @@ def expression_reader_sources() -> dict[str, pl.DataFrame]:
 # piecewise: the curves, a copy of `mathspec`'s test models, since a test package is not shipped
 # ---------------------------------------------------------------------------
 
-NONCONVEX_YAML = (Path(__file__).parent / 'specs' / 'piecewise_nonconvex.yaml').read_text()
+NONCONVEX_YAML = (SPECS / 'piecewise_nonconvex.yaml').read_text()
 #: The same restriction said as a set; it reaches the default's optimum on every sink.
-SOS2_SPEC = override(spec_mapping(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'sos2'})
-CHP_YAML = """
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  bp: {dtype: int, ordered: true}
-
-parameters:
-  load: {dims: [snapshot]}
-  power_bp: {dims: [bp]}
-  fuel_bp: {dims: [bp]}
-  heat_bp: {dims: [bp]}
-
-variables:
-  power:
-    dims: [snapshot]
-    bounds: {lower: 0, upper: 100}
-  fuel:
-    dims: [snapshot]
-    bounds: {lower: 0}
-  heat:
-    dims: [snapshot]
-    bounds: {lower: 0}
-
-piecewise:
-  chp:
-    along: bp
-    dims: [snapshot]
-    links:
-      power: [power, power_bp]
-      fuel: [fuel, fuel_bp]
-      heat: [heat, heat_bp]
-
-constraints:
-  balance:
-    dims: [snapshot]
-    expression: power == load
-
-objective:
-  sense: minimize
-  expression: sum(fuel, over=snapshot)
-"""
-GATED_YAML = """
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  bp: {dtype: int, ordered: true}
-
-parameters:
-  load: {dims: [snapshot]}
-  on_flag: {dims: [snapshot]}
-  bp_x: {dims: [bp]}
-  bp_y: {dims: [bp]}
-
-variables:
-  u:
-    dims: [snapshot]
-    domain: binary
-  p:
-    dims: [snapshot]
-    bounds: {lower: 0, upper: 100}
-  op_cost:
-    dims: [snapshot]
-    bounds: {lower: 0}
-
-piecewise:
-  cost_curve:
-    along: bp
-    dims: [snapshot]
-    links:
-      p: [p, bp_x]
-      op_cost: [op_cost, bp_y]
-    activity: u
-
-constraints:
-  commit:
-    dims: [snapshot]
-    expression: u == on_flag
-  balance:
-    dims: [snapshot]
-    expression: p == load * on_flag
-
-objective:
-  sense: minimize
-  expression: sum(op_cost, over=snapshot)
-"""
+SOS2_SPEC = named_spec('piecewise_nonconvex', {'piecewise': {'cost_curve': {'method': 'sos2'}}})
+CHP_YAML = (SPECS / 'piecewise_chp.yaml').read_text()
+GATED_YAML = (SPECS / 'piecewise_gated.yaml').read_text()
 
 
 def curve_table(points: dict) -> pl.DataFrame:
@@ -1941,7 +1492,7 @@ def curve_table(points: dict) -> pl.DataFrame:
 # ---------------------------------------------------------------------------
 
 #: A unit's ports, an int `port` carried as a column by a mapping and by two parameters.
-PORTS_YAML = Path(__file__).parent / 'specs' / 'label_types_ports.yaml'
+PORTS_YAML = SPECS / 'label_types_ports.yaml'
 
 
 def ports_sources(**replaced: object) -> dict[str, object]:
@@ -1959,141 +1510,26 @@ def ports_sources(**replaced: object) -> dict[str, object]:
 # specs two modules read
 # ---------------------------------------------------------------------------
 
-#: A floor per bus, priced by a weight per snapshot the objective sums away: ``y * w`` holds a row per
-#: (bus, snapshot) and a column per bus, so the objective merges rows that share a column.
-BROADCAST_OBJECTIVE = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  bus: {dtype: str}
-parameters:
-  w: {dims: [snapshot]}
-  floor: {dims: [bus]}
-variables:
-  y: {dims: [bus], bounds: {lower: 0, upper: 100}}
-constraints:
-  atleast: {dims: [bus], expression: y >= floor}
-objective: {sense: minimize, expression: sum(y * w)}
-""")
-
-#: A bus imports up to the capacity of the generators a mapping places at it.
-GROUPED_CONSTANT = spec_mapping("""
-dimensions:
-  generator: {}
-  bus: {dtype: str}
-mappings:
-  generator:
-    bus: {dim: bus}
-parameters:
-  capacity: {dims: [generator]}
-variables:
-  imports: {dims: [bus], bounds: {lower: 0, upper: 100}}
-constraints:
-  import_limit: {dims: [bus], expression: 'imports <= sum(capacity, over=generator, by=generator[bus])'}
-objective: {sense: maximize, expression: 'sum(imports, over=bus)'}
-""")
-
-#: A cap over a pair of buses.
-BUS_PAIRS = spec_mapping("""
-dimensions:
-  from_bus: {dtype: str}
-  to_bus: {dtype: str}
-parameters:
-  cap: {dims: [from_bus, to_bus]}
-variables:
-  f: {dims: [from_bus, to_bus], bounds: {lower: 0, upper: cap}}
-objective: {sense: maximize, expression: sum(f)}
-""")
+BROADCAST_OBJECTIVE = named_spec('broadcast_objective')
+GROUPED_CONSTANT = named_spec('grouped_constant')
+BUS_PAIRS = named_spec('bus_pairs')
 
 #: One row, ``a * x >= 0.001``, whose coefficient the data sets.
-ONE_COEFFICIENT_ROW = spec_mapping("""
-parameters:
-  a: {dims: []}
-variables:
-  x: {dims: [], bounds: {lower: 0}}
-constraints:
-  c: {dims: [], expression: a * x >= 0.001}
-objective: {sense: minimize, expression: x}
-""")
+ONE_COEFFICIENT_ROW = named_spec(
+    'scalar',
+    {
+        'parameters': {'a': {'dims': []}},
+        'variables': {'x': {'bounds': {'upper': None}}},
+        'constraints': {'c': {'dims': [], 'expression': 'a * x >= 0.001'}},
+    },
+)
 
 #: One square term in the objective, ``a * x * x - x``, whose coefficient the data sets.
-ONE_COEFFICIENT_SQUARE = spec_mapping("""
-parameters:
-  a: {dims: []}
-variables:
-  x: {dims: [], bounds: {lower: 0, upper: 10}}
-objective: {sense: minimize, expression: a * x * x - x}
-""")
+ONE_COEFFICIENT_SQUARE = named_spec(
+    'scalar', {'parameters': {'a': {'dims': []}}, 'objective': {'expression': 'a * x * x - x'}}
+)
 
-#: The window model with a store per entry of a `storage` dimension, each with its own efficiency.
-MULTI_STORE = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  generator: {dtype: str}
-  storage: {dtype: str}
-parameters:
-  p_max: {dims: [generator]}
-  cost: {dims: [generator]}
-  load: {dims: [snapshot]}
-  soc_initial: {dims: [storage]}
-  efficiency: {dims: [storage]}
-variables:
-  p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}
-  charge: {dims: [snapshot, storage], bounds: {lower: 0, upper: 5}}
-  discharge: {dims: [snapshot, storage], bounds: {lower: 0, upper: 5}}
-  soc: {dims: [snapshot, storage], bounds: {lower: 0, upper: 100}}
-constraints:
-  balance:
-    dims: [snapshot]
-    expression: sum(p, over=generator) + sum(discharge, over=storage) - sum(charge, over=storage) == load
-  soc_open:
-    dims: [snapshot, storage]
-    where: position(snapshot) == 0
-    expression: soc == soc_initial + charge * efficiency - discharge
-  soc_step:
-    dims: [snapshot, storage]
-    where: position(snapshot) > 0
-    expression: soc == shift(soc, along=snapshot, offset=1) + charge * efficiency - discharge
-objective: {sense: minimize, expression: sum(p * cost)}
-""")
-
-#: A scalar row, a scalar column and a scalar parameter beside a column per `f`.
-SCALAR_ROW = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  cost: {dims: [f]}
-  budget: {dims: []}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 100}}
-  slack: {dims: [], bounds: {lower: 0, upper: 10}}
-constraints:
-  budget_row: {dims: [], expression: 'sum(x, over=f) - slack <= budget'}
-objective: {sense: maximize, expression: sum(x * cost)}
-""")
-
-#: ``x`` capped by ten times ``d`` through the quotient ``x / d``.
-DIVISOR = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  d: {dims: [f]}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 100}}
-constraints:
-  c: {dims: [f], expression: x / d <= 10}
-objective: {sense: maximize, expression: sum(x)}
-""")
-
-#: A cost and a cap over string labels, the cost read as zero where it has no row.
-CAPPED_COST = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  cost: {dims: [f], missing: 0}
-  cap: {dims: [f]}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: cap}}
-constraints:
-  k: {dims: [f], expression: x <= cap}
-objective: {sense: maximize, expression: sum(x * cost)}
-""")
+MULTI_STORE = named_spec('multi_store')
+SCALAR_ROW = named_spec('scalar_row')
+DIVISOR = named_spec('divisor')
+CAPPED_COST = named_spec('capped_cost')

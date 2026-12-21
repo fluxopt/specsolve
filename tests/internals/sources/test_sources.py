@@ -9,13 +9,13 @@ from dataclasses import replace
 
 import polars as pl
 import pytest
+from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve import _collect as collect
 from specsolve import _parquet as parquet
 from specsolve._names import InternalColumn
 from specsolve._sources import attachable, tidy_sources
-from tests.helpers import expanded, override, spec_mapping
 from tests.models import (
     BASIS_ONLY,
     DATA_PARITY_MAP,
@@ -142,12 +142,13 @@ _ONE_DIM_CURVE = {
 def _nominated_condition_spec():
     """`NONCONVEX_YAML` narrowed by `where: bp_x`, so the weights exist where `bp_x` has a row."""
     return override(
-        spec_mapping(NONCONVEX_YAML),
-        **{
-            'piecewise.cost_curve.where': 'bp_x',
-            'parameters.bp_x.missing': 'absent',
-            'parameters.bp_y.missing': 'absent',
-        },
+        to_spec(NONCONVEX_YAML),
+        [
+            {
+                'piecewise': {'cost_curve': {'where': 'bp_x'}},
+                'parameters': {'bp_x': {'missing': 'absent'}, 'bp_y': {'missing': 'absent'}},
+            }
+        ],
     )
 
 
@@ -368,16 +369,16 @@ class TestEdgeCases:
                 return real(source, dim, dtype)
 
             monkeypatch.setattr(reading, '_labels_table', counted)
-            spec = {
-                **DENSE_SOURCES_SPEC,
-                'dimensions': {**DENSE_SOURCES_SPEC['dimensions'], 'site': {}},
-                'mappings': {'g': {'site': {'dim': 'site'}}},
-                'parameters': {
-                    **DENSE_SOURCES_SPEC['parameters'],
-                    'cost': {'dims': ['g']},
-                    'floor': {'dims': ['g', 't']},
-                },
-            }
+            spec = override(
+                DENSE_SOURCES_SPEC,
+                [
+                    {
+                        'dimensions': {'site': {}},
+                        'mappings': {'g': {'site': {'dim': 'site'}}},
+                        'parameters': {'cost': {'dims': ['g']}, 'floor': {'dims': ['g', 't']}},
+                    }
+                ],
+            )
             sources = dense_sources_sources(dense_sources_dense()) | {
                 'site': ['north', 'south'],
                 'g.site': pl.DataFrame(
@@ -401,10 +402,7 @@ class TestEdgeCases:
                 return real(self, dtype, *args, **kwargs)
 
             monkeypatch.setattr(pl.Expr, 'cast', counted)
-            spec = {
-                **DENSE_SOURCES_SPEC,
-                'parameters': {**DENSE_SOURCES_SPEC['parameters'], 'cost': {'dims': ['g']}, 'floor': {'dims': ['g']}},
-            }
+            spec = override(DENSE_SOURCES_SPEC, [{'parameters': {'cost': {'dims': ['g']}, 'floor': {'dims': ['g']}}}])
             sources = dense_sources_sources(dense_sources_dense()) | {
                 'cost': pl.DataFrame({'g': DENSE_SOURCES_GENERATORS, 'value': 1.0}),
                 'floor': pl.DataFrame({'g': DENSE_SOURCES_GENERATORS, 'value': 0.0}),
@@ -429,7 +427,7 @@ class TestEdgeCases:
 
         def test_a_curve_narrowed_by_its_own_breakpoints_asks_for_nothing_extra(self):
             """A `where:` naming a values parameter declares no second name to attach, and the curve still solves."""
-            program = expanded(_nominated_condition_spec(), 'piecewise').program
+            program = to_spec(_nominated_condition_spec()).expand('piecewise').program
 
             assert sorted(attachable(program)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
                 "the file's own parameters and dimensions, and nothing a block invented"
@@ -437,6 +435,6 @@ class TestEdgeCases:
             assert sorted(tidy_sources(program, _ONE_DIM_CURVE)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
                 'and `tidy_sources` gives back one table per name it takes'
             )
-            assert sps.solve(expanded(_nominated_condition_spec()), _ONE_DIM_CURVE).objective == pytest.approx(95.0), (
-                'and the data still attaches and the curve solves, narrowed to the rows of its own breakpoints'
-            )
+            assert sps.solve(to_spec(_nominated_condition_spec()).expand(), _ONE_DIM_CURVE).objective == pytest.approx(
+                95.0
+            ), 'and the data still attaches and the curve solves, narrowed to the rows of its own breakpoints'

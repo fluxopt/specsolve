@@ -1,0 +1,9 @@
+# Two draws chained by a carry that switches a variable off: `p` exists only while `seed` is positive.
+dimensions: {g: {dtype: str}}
+parameters: {seed: {dims: []}, demand: {dims: []}}
+variables:
+  state: {dims: [], bounds: {lower: 0, upper: 0}}
+  p: {dims: [g], bounds: {lower: 0, upper: 10}, where: seed > 0}
+  q: {dims: [], bounds: {lower: 0, upper: 100}}
+constraints: {meet: {dims: [], expression: q >= demand}}
+objective: {sense: minimize, expression: q + state + sum(p)}
