@@ -181,6 +181,7 @@ class Highs(Solver):
             self._options == dict(solver_options or {})
             and tables.row_count > self._row_count
             and not tables.qmatrix.height
+            and np.array_equal(tables.row_starts[: self._row_count + 1], self._row_starts)
             and tables.structure_through(self._row_count) == self.structure()
         )
 
@@ -215,6 +216,7 @@ class Highs(Solver):
         )
         self._coefficients = np.concatenate([self._coefficients, values.to_numpy()])
         self._row_count = tables.row_count
+        self._row_starts = tables.row_starts
         self._structure = tables
         self.push(tables)
 

@@ -177,7 +177,9 @@ class SinkTables:
         import hashlib
 
         digest = hashlib.blake2b(f'{self.column_count} {row_count} {self.objective_sense}'.encode(), digest_size=16)
-        kept = self.rows.slice(0, int(self.rows[InternalColumn.ROW].search_sorted(row_count, 'left')))
+        kept = self.rows
+        if row_count < self.row_count:
+            kept = self.rows.slice(0, int(np.searchsorted(self.rows[InternalColumn.ROW].to_numpy(), row_count)))
         for vector in (
             self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
             self.quad[InternalColumn.SMALLER_COL].to_numpy(),

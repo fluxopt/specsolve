@@ -148,6 +148,7 @@ class Solver(ABC):
         self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
         self._column_count = tables.column_count
         self._row_count = tables.row_count
+        self._row_starts = tables.row_starts
         #: Every rule that depends on it reads this, never the solver's own attribute.
         self._is_discrete = tables.is_discrete
 
