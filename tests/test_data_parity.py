@@ -161,7 +161,7 @@ def _verdict_linopy(path: Path, data: dict[str, Any]) -> type[Exception] | str:
     return ACCEPTED
 
 
-TEMPORAL_MAPPING_SPEC = named_spec('data_parity_temporal_relation')
+TEMPORAL_MAPPING_SPEC = named_spec('data_parity_temporal_mapping')
 
 
 def _spelled(spelling: str, columns: dict[str, list[Any]], path: Path) -> Any:
@@ -998,7 +998,7 @@ class TestRefusals:
                 'b': data_parity_tidy(b=[1, 2]),
                 'g.b': data_parity_tidy(g=['w', 's'], b=[1, 99]),
             }
-            spec = named_spec('data_parity_relation_int')
+            spec = named_spec('data_parity_mapping_int')
             assert '99.' in both_lanes_refuse(spec, sources, match="not 'b' labels"), 'the label as the caller wrote it'
 
         def test_a_mapping_a_label_holds_twice_is_refused_before_it_can_drop_a_row(self):
