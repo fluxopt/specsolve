@@ -59,6 +59,23 @@ BY_KIND_GIVEN = override(
 )
 
 
+#: ``BY_KIND`` over ``peer``, an alias of ``f``, so its missing row reads the kind ``f.kind`` gives.
+BY_KIND_OF_AN_ALIAS = override(
+    BY_KIND,
+    [
+        {
+            'dimensions': {'peer': {'alias': 'f'}},
+            'parameters': {
+                'cap': {'dims': ['peer'], 'missing': {'by': 'peer[kind]', 'fill': {'spare': 0}, 'otherwise': 3}},
+                'w': {'dims': ['peer']},
+            },
+            'variables': {'x': {'dims': ['peer']}},
+            'constraints': {'c': {'dims': ['peer']}},
+        }
+    ],
+)
+
+
 def kinded_sources(kinds: dict[str, str]) -> dict[str, object]:
     """Entries a, b and any other *kinds* names, each it names of its kind, with a row of cap for a alone."""
     return {
@@ -315,6 +332,16 @@ class TestContract:
                     ),
                     {'on': pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [True, False, True]})},
                     id='another-parameter-while-it-is-kept',
+                ),
+                pytest.param(
+                    BY_KIND_OF_AN_ALIAS,
+                    by_kind_sources(
+                        cap=pl.DataFrame({'peer': ['a'], 'value': [4.0]}),
+                        w=pl.DataFrame({'peer': ['a', 'b', 'c'], 'value': [1.0, 1.0, 1.0]}),
+                    ),
+                    {'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'spare']})},
+                    id='the-mapping-of-the-dimension-its-alias-reads',
+                    marks=pytest.mark.xfail(strict=True, reason='an update keeps the fill an alias read before'),
                 ),
             ],
         )
