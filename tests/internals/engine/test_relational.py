@@ -491,7 +491,7 @@ class TestContract:
         def test_a_dictionary_encoded_label_the_dimension_lacks_is_refused(self, dtype):
             """A stray label is refused whatever dictionary its column arrived with."""
             cap = pl.DataFrame({'g': ['a', 'c'], 'value': [3.0, 4.0]}).with_columns(pl.col('g').cast(dtype))
-            with pytest.raises(DataError, match="not labels of it: 'c'"):
+            with pytest.raises(DataError, match="that are not 'g' labels: 'c'"):
                 sps.build(NODE_CAP_SPEC, {'g': ['a', 'b'], 'cap': cap})
 
         @pytest.mark.parametrize(

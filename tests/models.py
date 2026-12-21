@@ -809,7 +809,7 @@ def data_parity_written(tmp_path: Path, spec: Spec) -> Path:
     return path
 
 
-DATA_PARITY_RELATION_SPEC = named_spec('data_parity_relation')
+DATA_PARITY_MAPPING_SPEC = named_spec('data_parity_relation')
 
 DATA_PARITY_P_MAX = {'p_max': data_parity_tidy(g=['w', 's'], value=[5.0, 5.0])}
 DATA_PARITY_MAP = {'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'e'])}

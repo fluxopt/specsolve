@@ -86,7 +86,7 @@ class TestContract:
                     {('g1', '1'): 10.0, ('g1', '2'): 5.0, ('g2', '1'): 0.0, ('g2', '2'): 0.0}, rel=1e-9, abs=1e-9
                 ), 'g1 serves both periods, uncapped in period 1'
 
-        def test_a_pullback_reads_a_conditioned_map_at_the_row_it_stands_on(self):
+        def test_a_pullback_reads_a_map_keyed_by_two_columns_at_the_row_it_stands_on(self):
             """at(by=) reads the cap of this generator's zone in this period, so (g2, 1) reads zone s."""
             from tests.differential import differential
 
@@ -116,11 +116,11 @@ class TestContract:
             zone_of = _zone_of(['g1', 'g1', 'g2', 'g2', 'g1'], [1, 2, 1, 2, 1], ['n', 's', 's', 's', 'n'])
             with pytest.raises(
                 sps.errors.DataError,
-                match=re.escape("dimension 'zone_of' holds 1 tuple(s) more than once: generator=g1, period=1"),
+                match=re.escape("dimension 'zone_of' holds 1 key(s) more than once: generator=g1, period=1"),
             ):
                 sps.solve(ZONAL, _zonal_sources(zone_of=zone_of))
 
-        def test_a_conditioned_map_short_of_a_key_column_is_refused(self):
+        def test_a_map_keyed_by_two_columns_short_of_a_key_column_is_refused(self):
             """Every member arrives as a column, and the message names the ones it wants."""
             zone_of = pl.DataFrame({'generator': ['g1', 'g1', 'g2', 'g2'], 'zone': ['n', 's', 's', 's']})
             with pytest.raises(
@@ -129,7 +129,7 @@ class TestContract:
             ):
                 sps.solve(ZONAL, _zonal_sources(zone_of=zone_of))
 
-    class TestAPartitionByAConditionedMap:
+    class TestAPartitionByAMappingOfADimensionWithMembers:
         @pytest.mark.parametrize(
             ('patch', 'objective', 'primal'),
             [
@@ -185,7 +185,7 @@ class TestContract:
                 ),
             ],
         )
-        def test_a_partition_by_a_conditioned_map_walks_inside_each_generators_own_seasons(
+        def test_a_partition_by_a_mapping_of_a_dimension_with_members_walks_inside_each_generators_own_seasons(
             self, patch, objective, primal
         ):
             """A shift ramps from the edge of this generator's own season, so g2 ramps 1, 1, 2, 3, a window stops at that edge, and a position marks the generator's own first period of each season."""
@@ -213,7 +213,7 @@ class TestRefusals:
 
 class TestEdgeCases:
     class TestAMapKeyedByAPairIsReadAtThePair:
-        def test_a_where_reads_a_conditioned_map_at_both_key_dimensions(self):
+        def test_a_where_reads_a_map_keyed_by_two_columns_at_both_key_dimensions(self):
             """zone_of[zone] == 'n' selects the pairs and not the generators, and only (g1, 1) sits in zone n."""
             from tests.differential import differential
 

@@ -108,7 +108,8 @@ def tidy(spec: SpecLike, sources: Mapping[str, Source]) -> dict[str, pl.DataFram
         ``shift`` counts, so a label's row is its position. The labels
         of a ``str`` dimension are ``String``, whatever encoding they arrived
         in. A dimension with members as one column per member, each tuple
-        once. Each parameter as ``(dims…, value)`` and each mapping, under
+        once. Each parameter as ``(dims…, value)``, a column over a dimension
+        with members holding a struct of the members, and each mapping, under
         ``subject.mapping``, as its subject's key and its own column. Every other column is in the type it arrived in,
         a datetime in microseconds.
 

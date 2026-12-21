@@ -1,4 +1,4 @@
-"""Table shapes: a join onto a product, a dimension with members, two mappings into one dimension, and the refusals.
+"""Table shapes: a join onto a product, a dimension with members and its labels, two mappings into one dimension.
 
 Where only the relational lane is checked, each optimum is hand-derived and the LP file re-solved to it. A join onto a
 pair is in ``test_group_onto_a_pair.py``, and a self-map in ``test_self_map.py``.
@@ -7,6 +7,7 @@ pair is in ``test_group_onto_a_pair.py``, and a self-map in ``test_self_map.py``
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import polars as pl
@@ -66,10 +67,10 @@ NARROWED_SUM_SOURCES = {
 
 
 #: A cap per bus over the generators a dimension with members connects to it.
-BARE = named_spec('relation_shapes_bare')
+MEMBERS = named_spec('relation_shapes_bare')
 
 
-def _bare_sources() -> dict[str, Any]:
+def _members_sources() -> dict[str, Any]:
     """g1 connected to buses a and b, g2 to b alone, and nothing to c."""
     return {
         'generator': ['g1', 'g2'],
@@ -93,7 +94,7 @@ SEASON_OF = pl.DataFrame(
 )
 
 
-def _conditioned_partition_sources() -> dict[str, Any]:
+def _member_partition_sources() -> dict[str, Any]:
     return {
         'generator': ['g1', 'g2'],
         'period': PERIODS,
@@ -118,6 +119,19 @@ def _ends_sources() -> dict[str, Any]:
     }
 
 
+#: A cap per unit, where a unit is a (period, plant) tuple and three of the four are listed.
+UNITS_SPEC = named_spec('dimension_tables_units')
+UNITS = {'period': [1, 2], 'plant': ['a', 'b'], 'unit': pl.DataFrame({'period': [1, 1, 2], 'plant': ['a', 'b', 'a']})}
+
+#: The caps 1, 2 and 4, one struct of the members per listed unit.
+STRUCT_CAP = pl.DataFrame(
+    {
+        'unit': [{'period': 1, 'plant': 'a'}, {'period': 1, 'plant': 'b'}, {'period': 2, 'plant': 'a'}],
+        'value': [1.0, 2.0, 4.0],
+    }
+)
+
+
 class TestContract:
     class TestSeveralValueColumns:
         """One join onto a product of dimensions."""
@@ -138,32 +152,36 @@ class TestContract:
     class TestADimensionWithMembers:
         """A dimension with members, whose labels are the tuples it lists."""
 
-        def test_a_sum_through_a_dimension_with_members_counts_a_member_in_every_group_it_is_related_to(self):
+        def test_a_sum_through_a_dimension_with_members_counts_a_label_in_every_group_it_is_listed_with(self):
             """g1 is connected to both buses, so its term is in two sums and bus b holds both generators under one limit."""
             from tests.differential import differential
 
-            with differential(BARE, _bare_sources(), lp=True) as run:
+            with differential(MEMBERS, _members_sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(5.0, rel=1e-9, abs=1e-9), 'b caps g1 and g2 together at 5'
 
         def test_a_dimension_with_members_listing_a_tuple_twice_is_refused(self):
             """A label of a dimension with members is its whole tuple, so a tuple listed twice is one label twice."""
             twice = pl.DataFrame({'generator': ['g1', 'g1', 'g2', 'g1'], 'bus': ['a', 'b', 'b', 'a']})
-            says = "dimension 'connection' holds 1 tuple(s) more than once: bus=a, generator=g1"
+            says = "dimension 'connection' holds 1 key(s) more than once: bus=a, generator=g1"
             with pytest.raises(sps.errors.DataError, match=re.escape(says)):
-                sps.solve(BARE, _bare_sources() | {'connection': twice}).close()
+                sps.solve(MEMBERS, _members_sources() | {'connection': twice}).close()
 
-    class TestAPartitionByAConditionedMap:
+    class TestAPartitionByAMappingOfADimensionWithMembers:
         """A mapping of a dimension with members, keyed on more than the dimension it joins on."""
 
-        def test_a_shift_grouped_by_a_conditioned_map_stays_inside_each_generators_own_season(self, tmp_path):
+        def test_a_shift_grouped_by_a_mapping_of_a_dimension_with_members_stays_inside_each_generators_own_season(
+            self, tmp_path
+        ):
             """The neighbour is the period before in this generator's season, so each season ramps from its own edge."""
             spec = named_spec('conditioned_seasons')
-            objective, primals = _solved(spec, _conditioned_partition_sources(), tmp_path)
+            objective, primals = _solved(spec, _member_partition_sources(), tmp_path)
             assert objective == pytest.approx(13.0, rel=RTOL), "g1's 1 + 2 twice, and g2's 1 beside 1 + 2 + 3"
             assert primals['p'][('g2', 4)] == pytest.approx(3.0), "the third period of g2's winter ramps to 3"
             assert primals['p'][('g1', 3)] == pytest.approx(1.0), "g1's winter restarts from its edge"
 
-        def test_a_window_grouped_by_a_conditioned_map_stops_at_each_generators_own_season_edge(self, tmp_path):
+        def test_a_window_grouped_by_a_mapping_of_a_dimension_with_members_stops_at_each_generators_own_season_edge(
+            self, tmp_path
+        ):
             """A window of two stays inside each (generator, season) group; across the axis it reaches 6 a generator."""
             spec = named_spec(
                 'conditioned_seasons',
@@ -176,10 +194,12 @@ class TestContract:
                     }
                 },
             )
-            objective, _primals = _solved(spec, _conditioned_partition_sources(), tmp_path)
+            objective, _primals = _solved(spec, _member_partition_sources(), tmp_path)
             assert objective == pytest.approx(15.0, rel=RTOL), "g1's 3 per season, and g2's 3 beside 3 + 0 + 3"
 
-        def test_a_position_grouped_by_a_conditioned_map_marks_each_generators_own_first_period(self, tmp_path):
+        def test_a_position_grouped_by_a_mapping_of_a_dimension_with_members_marks_each_generators_own_first_period(
+            self, tmp_path
+        ):
             """`position(period, within=gen_period[season]) == 0` is the first period of each (generator, season) group."""
             spec = named_spec(
                 'conditioned_seasons',
@@ -193,14 +213,14 @@ class TestContract:
                     }
                 },
             )
-            objective, primals = _solved(spec, _conditioned_partition_sources(), tmp_path)
+            objective, primals = _solved(spec, _member_partition_sources(), tmp_path)
             pinned = sorted(coordinate for coordinate, value in primals['p'].items() if value == 0.0)
             assert pinned == [('g1', 1), ('g1', 3), ('g2', 1), ('g2', 2)], 'the first period of each generator-season'
             assert objective == pytest.approx(20.0, rel=RTOL), 'the four unpinned coordinates at their bound of 5'
 
-        def test_a_pair_the_conditioned_partition_leaves_out_reaches_nothing(self, tmp_path):
+        def test_a_tuple_the_mapping_leaves_out_reaches_nothing(self, tmp_path):
             """`g2` in period 4 is in no season, so it has no neighbour, its row is not built and it runs to its bound."""
-            sources = _conditioned_partition_sources()
+            sources = _member_partition_sources()
             sources['gen_period.season'] = SEASON_OF.filter(~((pl.col('generator') == 'g2') & (pl.col('period') == 4)))
             spec = named_spec('conditioned_seasons')
             objective, primals = _solved(spec, sources, tmp_path)
@@ -259,6 +279,119 @@ class TestContract:
                     {'a': 3.0, 'b': 3.0}, rel=1e-9, abs=1e-9
                 ), 'only a and b sit in zone n, and c has no column'
 
+    class TestALabelOfADimensionWithMembers:
+        """A label of a dimension with members is a struct of its members, its fields in the order they sort in."""
+
+        def test_a_parameter_over_a_dimension_with_members_is_a_struct_column_on_both_lanes(self):
+            """A parameter over a dimension with members holds one struct of the members per row."""
+            from tests.differential import differential
+
+            with differential(UNITS_SPEC, {**UNITS, 'cap': STRUCT_CAP}) as run:
+                assert run.result.objective == pytest.approx(7.0, rel=1e-9, abs=1e-9), 'each struct caps its own unit'
+
+        @pytest.mark.parametrize(
+            ('cap', 'objective'),
+            [
+                pytest.param(
+                    pl.DataFrame(
+                        {
+                            'unit': [
+                                {'plant': 'a', 'period': 1},
+                                {'plant': 'b', 'period': 1},
+                                {'plant': 'a', 'period': 2},
+                            ],
+                            'value': [1.0, 2.0, 4.0],
+                        }
+                    ),
+                    7.0,
+                    id='a-struct-with-its-fields-in-another-order',
+                ),
+                pytest.param(3.0, 9.0, id='one-number-over-every-listed-tuple'),
+                pytest.param([1.0, 2.0, 4.0], 7.0, id='a-sequence-along-the-tuples-in-listed-order'),
+                pytest.param(
+                    {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}, 7.0, id='a-dict-keyed-by-a-tuple-in-field-order'
+                ),
+            ],
+        )
+        def test_a_parameter_over_a_dimension_with_members_takes_each_shape_of_source(self, cap, objective):
+            """A struct's fields match by name, one number spreads over every listed tuple, a sequence runs along them in listed order, and a dict is keyed by a tuple of the members in field order."""
+            with sps.solve(UNITS_SPEC, {**UNITS, 'cap': cap}) as result:
+                assert result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'each unit at its own cap'
+
+        @pytest.mark.parametrize(
+            ('cap', 'says'),
+            [
+                pytest.param(
+                    pl.DataFrame({'period': [1, 1, 2], 'plant': ['a', 'b', 'a'], 'value': [1.0, 2.0, 4.0]}),
+                    ["missing columns ['unit']", "pl.struct('period', 'plant').alias('unit')"],
+                    id='the-member-columns-and-not-the-struct-that-packs-them',
+                ),
+                pytest.param(
+                    pl.DataFrame({'unit': [{'plant': 'a'}, {'plant': 'b'}, {'plant': 'a'}], 'value': [1.0, 2.0, 4.0]}),
+                    ["a label of 'unit' is a struct of its members ['period', 'plant']"],
+                    id='a-struct-short-of-a-member',
+                ),
+                pytest.param(
+                    pl.DataFrame(
+                        {
+                            'unit': [
+                                {'period': '1', 'plant': 'a'},
+                                {'period': '1', 'plant': 'b'},
+                                {'period': '2', 'plant': 'a'},
+                            ],
+                            'value': [1.0, 2.0, 4.0],
+                        }
+                    ),
+                    ["parameter 'cap', in 'unit',"],
+                    id='a-field-of-another-type-than-its-member',
+                ),
+                pytest.param(
+                    pl.DataFrame(
+                        {'unit': [{'period': 1, 'plant': 'a'}, {'period': 2, 'plant': 'b'}], 'value': [1.0, 2.0]}
+                    ),
+                    ["that are not 'unit' labels"],
+                    id='a-tuple-of-known-members-the-dimension-does-not-list',
+                ),
+            ],
+        )
+        def test_a_column_over_a_dimension_with_members_that_holds_no_label_of_it_is_refused(self, cap, says):
+            """The member columns, a struct short of a member or with a field of another type, and an unlisted tuple are no labels of the dimension."""
+            with pytest.raises(sps.errors.DataError) as refused:
+                sps.build(UNITS_SPEC, {**UNITS, 'cap': cap}).close()
+            for words in says:
+                assert words in str(refused.value), f'the refusal does not say {words!r}'
+
+        @pytest.mark.parametrize(
+            'key',
+            [pytest.param(('a', 1, 'x'), id='a-tuple-of-three'), pytest.param('a', id='a-bare-label')],
+        )
+        def test_a_dict_key_that_is_no_tuple_of_the_members_is_refused(self, key):
+            with pytest.raises(sps.errors.DataError, match=r'Key it by a tuple of them, in that order'):
+                sps.build(UNITS_SPEC, {**UNITS, 'cap': {key: 1.0}}).close()
+
+        def test_a_result_gives_a_tuple_per_label_in_pandas(self):
+            pytest.importorskip('pandas')
+            with sps.solve(UNITS_SPEC, {**UNITS, 'cap': 3.0}) as result:
+                frame = result.to_pandas('x')
+            assert list(frame['unit']) == [(1, 'a'), (1, 'b'), (2, 'a')], (
+                'each label is one tuple of its members, period before plant, in label order'
+            )
+
+        def test_tidy_gives_a_struct_per_label(self):
+            tables = sps.tidy(UNITS_SPEC, {**UNITS, 'cap': 3.0})
+            assert tables['cap'].schema['unit'] == pl.Struct({'period': pl.Int64, 'plant': pl.String}), (
+                'the struct holds one field per member, in the type of its labels'
+            )
+
+        def test_a_parameter_over_a_dimension_with_members_is_cut_by_a_window_on_a_member(self):
+            """A window over period cuts a parameter over unit on its period field, so each window reads its own caps."""
+            runs = sps.solve_over(
+                UNITS_SPEC, {**UNITS, 'cap': STRUCT_CAP}, sps.EachWindow('period', horizon=1, lookahead=0)
+            )
+            assert runs.records['objective'].to_list() == pytest.approx([3.0, 4.0], rel=1e-9, abs=1e-9), (
+                "period 1's caps of 1 and 2, then period 2's cap of 4"
+            )
+
 
 class TestEdgeCases:
     class TestADimensionWithMembers:
@@ -269,7 +402,7 @@ class TestEdgeCases:
             from tests.differential import differential
 
             spec = override(
-                BARE,
+                MEMBERS,
                 [
                     {
                         'variables': {'x': {'dims': ['bus'], 'bounds': {'lower': 0, 'upper': 10}}},
@@ -283,7 +416,7 @@ class TestEdgeCases:
                     }
                 ],
             )
-            with differential(spec, _bare_sources(), lp=True) as run:
+            with differential(spec, _members_sources(), lp=True) as run:
                 assert run.result.objective == pytest.approx(4.0, rel=1e-9, abs=1e-9), '1 at a and 3 at b'
                 assert primal_by_coordinate(run.result, 'x', 'bus') == pytest.approx(
                     {'a': 1.0, 'b': 3.0, 'c': 0.0}, rel=1e-9, abs=1e-9
@@ -294,7 +427,7 @@ class TestEdgeCases:
             from tests.differential import differential
 
             spec = override(
-                BARE,
+                MEMBERS,
                 [
                     {
                         'variables': {
@@ -309,8 +442,60 @@ class TestEdgeCases:
                     {'objective': {'expression': 'sum(x)'}},
                 ],
             )
-            with differential(spec, _bare_sources(), lp=True) as run:
-                assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'one column per related pair'
+            with differential(spec, _members_sources(), lp=True) as run:
+                assert run.result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'one column per listed tuple'
                 assert primal_by_coordinate(run.result, 'x', 'bus', 'generator') == pytest.approx(
                     {('a', 'g1'): 1.0, ('b', 'g1'): 1.0, ('b', 'g2'): 1.0}, rel=1e-9, abs=1e-9
-                ), 'each related pair at its bound, and no other'
+                ), 'each listed tuple at its bound, and no other'
+
+        def test_two_tuples_whose_members_print_alike_are_two_labels(self):
+            """A tuple's label is a struct of its members, so ('x, y', 'z') and ('x', 'y, z') are two labels."""
+            spec = override(
+                MEMBERS,
+                [
+                    {
+                        'parameters': {'p_max': None, 'load': None, 'w': None},
+                        'variables': {'p': None, 'x': {'dims': ['connection'], 'bounds': {'lower': 0, 'upper': 1}}},
+                        'constraints': {'balance': None},
+                        'objective': {'expression': 'sum(x)'},
+                    }
+                ],
+            )
+            sources = {
+                'generator': ['z', 'y, z'],
+                'bus': ['x, y', 'x'],
+                'connection': pl.DataFrame({'generator': ['z', 'y, z'], 'bus': ['x, y', 'x']}),
+            }
+            with sps.solve(spec, sources) as result:
+                assert result.objective == pytest.approx(2.0, rel=1e-9, abs=1e-9), 'one column per listed tuple'
+
+    class TestALabelOfADimensionWithMembers:
+        """A label of a dimension with members is a struct of its members, its fields in the order they sort in."""
+
+        @pytest.mark.parametrize('unit', [pytest.param('us', id='microseconds'), pytest.param('ms', id='milliseconds')])
+        def test_a_datetime_member_of_a_struct_is_read_in_microseconds(self, unit):
+            """A field over a datetime member is read as a column over it is, so a millisecond timestamp matches its label."""
+            first, second = datetime(2030, 1, 1), datetime(2030, 1, 2)
+            units = pl.DataFrame({'period': [first, first, second], 'plant': ['a', 'b', 'a']})
+            cap = units.select(
+                pl.struct(pl.col('period').cast(pl.Datetime(unit)), 'plant').alias('unit'),
+                value=pl.Series([1.0, 2.0, 4.0]),
+            )
+            spec = named_spec('dimension_tables_units_datetime')
+            with sps.solve(spec, {'period': [first, second], 'plant': ['a', 'b'], 'unit': units, 'cap': cap}) as result:
+                assert result.objective == pytest.approx(7.0, rel=1e-9, abs=1e-9), 'each timestamp caps its own unit'
+
+        def test_a_parameter_with_no_rows_over_a_dimension_with_members_takes_the_struct_type(self):
+            empty = pl.DataFrame({'unit': pl.Series([], dtype=pl.String), 'value': pl.Series([], dtype=pl.Float64)})
+            spec = override(UNITS_SPEC, [{'parameters': {'cap': {'missing': 0}}}])
+            with sps.solve(spec, {**UNITS, 'cap': empty}) as result:
+                assert result.objective == 0.0, 'no row caps every unit at its missing value'
+
+        def test_a_start_over_a_dimension_with_members_is_read(self):
+            """A start reads each dimension's labels as they arrived, rather than a column its tuples do not have."""
+            with sps.build(UNITS_SPEC, {**UNITS, 'cap': 3.0}) as model:
+                first = model.solve()
+                again = model.solve(start={'primal': {'x': first.primal('x')}})
+                assert again.objective == pytest.approx(first.objective, rel=RTOL), (
+                    'a start changes how the solve begins, not where it ends'
+                )

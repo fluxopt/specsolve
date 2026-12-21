@@ -22,8 +22,8 @@ from tests.helpers import named_spec
 from tests.models import (
     CAPPED_COST,
     DATA_PARITY_MAP,
+    DATA_PARITY_MAPPING_SPEC,
     DATA_PARITY_P_MAX,
-    DATA_PARITY_RELATION_SPEC,
     DENSE_SOURCES_SPEC,
     PORTS_YAML,
     data_parity_tidy,
@@ -356,7 +356,7 @@ class TestContract:
                 ),
                 pytest.param(
                     dense_sources_dense().with_columns(t=pl.when(pl.int_range(pl.len()) == 7).then(999).otherwise('t')),
-                    "dimension 't' that are not labels of it: 999",
+                    "in 't' that are not 't' labels: 999",
                     id='a-label-outside-an-integer-dimension',
                 ),
             ],
@@ -378,12 +378,12 @@ class TestContract:
                     dense_sources_dense().with_columns(
                         g=pl.when(pl.int_range(pl.len()) == 7).then(pl.lit('gx')).otherwise('g')
                     ),
-                    "dimension 'g' that are not labels of it: 'gx'",
+                    "in 'g' that are not 'g' labels: 'gx'",
                     id='a-label-outside-its-dimension',
                 ),
                 pytest.param(
                     dense_sources_dense().with_columns(t=pl.when(pl.int_range(pl.len()) == 7).then(999).otherwise('t')),
-                    "dimension 't' that are not labels of it: 999",
+                    "in 't' that are not 't' labels: 999",
                     id='a-label-outside-an-integer-dimension',
                 ),
                 pytest.param(
@@ -427,7 +427,7 @@ class TestContract:
             ('spec', 'sources', 'refusal', 'named'),
             [
                 pytest.param(
-                    DATA_PARITY_RELATION_SPEC,
+                    DATA_PARITY_MAPPING_SPEC,
                     {
                         **DATA_PARITY_P_MAX,
                         **DATA_PARITY_MAP,
@@ -439,7 +439,7 @@ class TestContract:
                     id='labels-as-a-table-under-the-dimensions-own-key',
                 ),
                 pytest.param(
-                    DATA_PARITY_RELATION_SPEC,
+                    DATA_PARITY_MAPPING_SPEC,
                     lambda pd: {
                         'p_max': pd.Series(
                             [5.0, 5.0], index=pd.MultiIndex.from_tuples([('w', 0), ('s', 0)], names=['g', 'k'])
@@ -886,14 +886,14 @@ class TestContract:
             """One wording, not two, from the reader both lanes take data through."""
             from tests.differential import both_lanes_refuse
 
-            both_lanes_refuse(DATA_PARITY_RELATION_SPEC, {**DATA_PARITY_P_MAX, **sources}, match=re.escape(says))
+            both_lanes_refuse(DATA_PARITY_MAPPING_SPEC, {**DATA_PARITY_P_MAX, **sources}, match=re.escape(says))
 
         def test_and_where_the_labels_are_clean_the_bus_caps_both_generators(self):
             """Both generators are on the one bus, whose cap of 3 both lanes reach."""
             from tests.differential import differential
 
             spec = override(
-                DATA_PARITY_RELATION_SPEC,
+                DATA_PARITY_MAPPING_SPEC,
                 [{'constraints': {'k': {'expression': 'sum(x, over=g, by=g[b]) <= 3'}}}],
             )
             sources = {**DATA_PARITY_P_MAX, **LABELLED, 'g.b': data_parity_tidy(g=['w', 's'], b=['n', 'n'])}
@@ -928,7 +928,7 @@ class TestContract:
     class TestAnEntityTable:
         def test_an_entity_table_is_a_dimensions_labels_columns_and_all(self):
             """An undeclared column of a labels table is ignored where an undeclared key is not."""
-            with sps.solve(DATA_PARITY_RELATION_SPEC, entity_sources()) as result:
+            with sps.solve(DATA_PARITY_MAPPING_SPEC, entity_sources()) as result:
                 assert result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), (
                     'both generators at their caps of 4 and 6'
                 )
@@ -937,7 +937,7 @@ class TestContract:
             """A parameter whose dimension column is misspelled is refused for the column it lacks."""
             sources = entity_sources(p_max=data_parity_tidy(gg=['w', 's'], value=[4.0, 6.0]))
             with pytest.raises(DataError, match=re.escape("missing columns ['g']")):
-                sps.build(DATA_PARITY_RELATION_SPEC, sources).close()
+                sps.build(DATA_PARITY_MAPPING_SPEC, sources).close()
 
         def test_and_a_column_named_after_a_mapping_names_the_key_it_belongs_under(self):
             """A labels table carrying a column named after a mapping of its dimension is refused, with the key it belongs under."""
@@ -945,7 +945,7 @@ class TestContract:
             with pytest.raises(
                 DataError, match=re.escape("the labels table of dimension 'g' carries a 'b' column")
             ) as refused:
-                sps.build(DATA_PARITY_RELATION_SPEC, sources).close()
+                sps.build(DATA_PARITY_MAPPING_SPEC, sources).close()
             assert "sources['g.b']" in str(refused.value), 'the refusal names the key the column belongs under'
 
 
@@ -986,7 +986,7 @@ class TestRefusals:
             from tests.differential import both_lanes_refuse
 
             sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, **labels, 'g': data_parity_tidy(gg=['w', 's'])}
-            both_lanes_refuse(DATA_PARITY_RELATION_SPEC, sources, match="without a 'g' column")
+            both_lanes_refuse(DATA_PARITY_MAPPING_SPEC, sources, match="without a 'g' column")
 
         def test_a_stray_mapping_value_reads_the_same_over_an_int_labelled_target(self):
             """One sentence, with the label spelled as the caller wrote it and not as numpy holds it."""
@@ -1006,7 +1006,7 @@ class TestRefusals:
             from tests.differential import both_lanes_refuse
 
             spec = override(
-                DATA_PARITY_RELATION_SPEC,
+                DATA_PARITY_MAPPING_SPEC,
                 [{'constraints': {'k': {'expression': 'sum(x, over=g, by=g[b]) <= 3'}}}],
             )
             sources = {

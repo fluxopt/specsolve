@@ -67,6 +67,22 @@ def table_sources(program: Program) -> dict[str, tuple[tuple[str, str], ...]]:
     }
 
 
+def labels_of(program: Program, tidy: Mapping[str, pl.DataFrame], dim: str) -> pl.Series:
+    """The labels of *dim* as they arrived: its own, its aliased dimension's, or one struct of its members per tuple.
+
+    A tuple's struct holds one field per member, named after it, in the order
+    of ``over`` and in the type of that member's labels, so two structs of one
+    dimension always compare.
+    """
+    declared = program.dimensions[dim]
+    if declared.alias is not None:
+        return labels_of(program, tidy, declared.alias).rename(dim)
+    if not declared.over:
+        return tidy[dim][dim]
+    fields = (pl.col(m).cast(labels_of(program, tidy, m).dtype) for m in declared.over)
+    return tidy[dim].select(pl.struct(*fields).alias(dim)).to_series()
+
+
 def refuse_unknown_sources(program: Program, data: Mapping[str, object]) -> None:
     """Refuse a key of *data* that names nothing *program* declares data for."""
     known = attachable(program)
@@ -108,18 +124,20 @@ def tidy_sources(
             lap('tidy', 'shape', dim)
     for dim, declared in program.dimensions.items():
         if declared.alias is not None and declared.alias in labels_by_dimension:
-            labels_by_dimension[dim] = labels_by_dimension[declared.alias].rename(dim)
+            labels_by_dimension[dim] = labels_of(program, sources, dim)
     for dim, declared in program.dimensions.items():
         if dim in data and declared.over:
             columns = tuple((m, m) for m in declared.over)
-            sources[dim] = _read_rows(data[dim], f"dimension '{dim}'", columns, labels_by_dimension)
-            _refuse_repeated_tuples(dim, declared.over, sources[dim])
+            sources[dim] = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+            if set(declared.over) <= labels_by_dimension.keys():
+                labels_by_dimension[dim] = labels_of(program, sources, dim)
             lap('tidy', 'shape', dim)
     for subject, source, mapping in mapping_sources(program):
         columns = mapping_columns(program, subject, mapping)
-        sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, labels_by_dimension)
+        key = subject_key(program, subject)
+        sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
         lap('tidy', 'shape', source)
-    shaped = _shaped_parameters(program, data, sources, kept)
+    shaped = _shaped_parameters(program, data, labels_by_dimension, kept)
     for name, p in program.parameters.items():
         if name in kept:
             sources[name] = (last or {})[name]
@@ -177,7 +195,7 @@ def _refuse_unsupplied_or_misplaced_mappings(program: Program, data: Mapping[str
 
 
 def _shaped_parameters(
-    program: Program, data: Mapping[str, Source], sources: Mapping[str, pl.DataFrame], kept: Collection[str]
+    program: Program, data: Mapping[str, Source], labels: Mapping[str, pl.Series], kept: Collection[str]
 ) -> dict[str, pl.LazyFrame]:
     """Every parameter not in *kept* as its lazy table, so a parameter with no source is refused before any is checked."""
     shaped: dict[str, pl.LazyFrame] = {}
@@ -186,7 +204,7 @@ def _shaped_parameters(
             continue
         if name not in data:
             raise DataError(f"no data provided for parameter '{name}'")
-        shaped[name] = parameter_table(name, p, data[name], sources)
+        shaped[name] = parameter_table(name, p, data[name], labels)
     return shaped
 
 
@@ -287,18 +305,6 @@ def _of_declared_dtype(dim: str, labels: pl.DataFrame, dtype: str) -> pl.DataFra
         f"the labels of dimension '{dim}' are {given}, and the spec declares `dtype: {dtype}`"
         f'{" (`str` unless it says otherwise)" if dtype == "str" else ""}. {instead} the labels to '
         f'{_DECLARED[dtype]} before attaching.'
-    )
-
-
-def _refuse_repeated_tuples(dim: str, over: tuple[str, ...], rows: pl.DataFrame) -> None:
-    """Refuse tuples given twice: a tuple is one label of *dim*, and a label is listed once."""
-    twice = rows.filter(rows.is_duplicated()).unique(maintain_order=True)
-    if not twice.height:
-        return
-    shown = coordinates_text(over, twice.head(5).rows())
-    raise DataError(
-        f"dimension '{dim}' holds {twice.height} tuple(s) more than once: {shown}. Each tuple of {list(over)} is one "
-        f'label, listed once: table.unique(maintain_order=True) keeps the first.'
     )
 
 
@@ -405,16 +411,21 @@ def _refuse_another_label_dtype(owner: str, column: str, dim: str, given: pl.Dat
 
 
 def _read_rows(
-    source: Source, owner: str, columns: tuple[tuple[str, str], ...], labels_by_dimension: Mapping[str, pl.Series]
+    source: Source,
+    owner: str,
+    columns: tuple[tuple[str, str], ...],
+    key: tuple[str, ...],
+    labels_by_dimension: Mapping[str, pl.Series],
 ) -> pl.DataFrame:
     """The tuples of a dimension with members, or a mapping, as the table both lanes read: one column per label column.
 
-    *columns* are ``(column, dimension)``. A column is read in its
-    dimension's label type, from *labels_by_dimension*.
+    *columns* are ``(column, dimension)``, and *key* the columns a row is
+    identified by. A column is read in its dimension's label type, from
+    *labels_by_dimension*.
 
     Raises:
-        DataError: A source no reader accepts, a table short of a column, or
-            one carrying a null.
+        DataError: A source no reader accepts, a table short of a column, one
+            carrying a null, or one holding a key twice.
     """
     names = [c for c, _ in columns]
     table = as_table(source, tuple(names))
@@ -436,11 +447,15 @@ def _read_rows(
             f'{owner} carries {nulls.height} row(s) with a null in {where}: {shown}. A gap is a row left out, '
             f'not a row holding a null: drop the row.'
         )
+    if (repeated := rows.select(key).is_duplicated()).any():
+        twice = rows.filter(repeated).select(key).unique(maintain_order=True)
+        shown = coordinates_text(key, twice.head(5).rows())
+        raise DataError(f'{owner} holds {twice.height} key(s) more than once: {shown}. Each takes one row at most.')
     return rows
 
 
 def parameter_table(
-    name: str, p: Parameter, obj: Source, sources: Mapping[str, pl.DataFrame], kind: str = 'parameter'
+    name: str, p: Parameter, obj: Source, labels: Mapping[str, pl.Series], kind: str = 'parameter'
 ) -> pl.LazyFrame:
     """The caller's object for one parameter as a lazy table, whatever shape it took.
 
@@ -463,15 +478,13 @@ def parameter_table(
             f'series.reset_index() is the whole change.'
         )
     table = as_table(obj, p.dims)
-    return table if table is not None else _spread(name, obj, p.dims, sources, kind)
+    return table if table is not None else _spread(name, obj, p.dims, labels, kind)
 
 
-def _spread(
-    name: str, obj: Source, dims: Sequence[str], sources: Mapping[str, pl.DataFrame], kind: str
-) -> pl.LazyFrame:
+def _spread(name: str, obj: Source, dims: Sequence[str], labels: Mapping[str, pl.Series], kind: str) -> pl.LazyFrame:
     """A parameter written as plain Python, spread over *dims*: a ``{label: value}`` map, a sequence, or one number."""
     if isinstance(obj, (bool, int, float)):
-        return _broadcast(name, obj, dims, sources, kind)
+        return _broadcast(name, obj, dims, labels, kind)
     if isinstance(obj, Collection) and not isinstance(obj, (str, bytes)):
         if len(dims) != 1:
             said = (
@@ -483,15 +496,16 @@ def _spread(
                 f"{kind} '{name}': {said}, and '{name}' is over {dims}. Pass a table with columns {[*dims, PublicColumn.VALUE]} instead."
             )
         if isinstance(obj, Mapping):
-            return pl.LazyFrame({dims[0]: list(obj.keys()), PublicColumn.VALUE: list(obj.values())})
-        labels, values = _labels(name, dims[0], sources, kind), list(obj)
-        if len(values) != len(labels):
+            keys = _keys(name, list(obj), labels.get(dims[0]), kind)
+            return pl.LazyFrame({dims[0]: keys, PublicColumn.VALUE: list(obj.values())})
+        listed, values = _labels(name, dims[0], labels, kind), list(obj)
+        if len(values) != len(listed):
             raise DataError(
-                f"{kind} '{name}': {len(values)} values against {len(labels)} "
+                f"{kind} '{name}': {len(values)} values against {len(listed)} "
                 f"'{dims[0]}' labels. A sequence is positional, so it must have "
                 f'one value per label, in label order.'
             )
-        return pl.LazyFrame({dims[0]: labels, PublicColumn.VALUE: values})
+        return pl.LazyFrame({dims[0]: listed, PublicColumn.VALUE: values})
     raise DataError(
         f"{kind} '{name}': cannot adapt {type(obj).__name__} to a tidy "
         f'table — pass any table polars can read with columns '
@@ -501,27 +515,50 @@ def _spread(
 
 
 def _broadcast(
-    name: str, value: bool | float, dims: Sequence[str], sources: Mapping[str, pl.DataFrame], kind: str
+    name: str, value: bool | float, dims: Sequence[str], labels: Mapping[str, pl.Series], kind: str
 ) -> pl.LazyFrame:
     """One number over every coordinate of *dims*, in the column type of its Python type."""
     dtype = pl.Boolean if isinstance(value, bool) else pl.Int64 if isinstance(value, int) else pl.Float64
     spread = pl.LazyFrame({InternalColumn.UNIT: [0]})
     for dim in dims:
-        spread = spread.join(_labels(name, dim, sources, kind).to_frame().lazy(), how='cross')
+        spread = spread.join(_labels(name, dim, labels, kind).to_frame().lazy(), how='cross')
     return spread.drop(InternalColumn.UNIT).with_columns(pl.lit(value, dtype=dtype).alias(PublicColumn.VALUE))
 
 
-def _labels(name: str, dim: str, sources: Mapping[str, pl.DataFrame], kind: str) -> pl.Series:
+def _labels(name: str, dim: str, labels: Mapping[str, pl.Series], kind: str) -> pl.Series:
     """*dim*'s labels, in label order, for a shape that has none of its own."""
-    source = sources.get(dim)
-    if source is None:
+    listed = labels.get(dim)
+    if listed is None:
         raise DataError(
             f"{kind} '{name}' is written positionally over '{dim}', so it says what the "
             f'values are but not what they are labelled — and nothing else supplies the labels '
             f"of '{dim}'. Pass '{dim}': [...] in sources, or pass '{name}' as a table "
             f"carrying its own '{dim}' column."
         )
-    return source[dim]
+    return listed
+
+
+def _keys(name: str, keys: Sequence[object], listed: pl.Series | None, kind: str) -> list[object]:
+    """The keys of a ``{label: value}`` map, a tuple turned into the struct of a dimension with members.
+
+    A tuple names the members in the order of the struct's fields, the order
+    [`tidy_to_pandas`][specsolve._answer.result.tidy_to_pandas] gives them back in.
+
+    Raises:
+        DataError: A key of a dimension with members that is no tuple of one label per member.
+    """
+    if listed is None or not isinstance(listed.dtype, pl.Struct):
+        return list(keys)
+    fields = [field.name for field in listed.dtype.fields]
+    structs: list[object] = []
+    for key in keys:
+        if not isinstance(key, tuple) or len(key) != len(fields):
+            raise DataError(
+                f"{kind} '{name}' has the key {key!r}, and a label of '{listed.name}' is one label of each of "
+                f'its members {fields}. Key it by a tuple of them, in that order.'
+            )
+        structs.append(dict(zip(fields, key, strict=True)))
+    return structs
 
 
 def least_value(program: Program, sources: Mapping[str, Source], name: str) -> int:
@@ -563,14 +600,62 @@ def checked_parameter(
             f"source for {kind} '{name}' is missing columns {sorted(missing)} "
             f'(need dimensions {list(p.dims)} plus {PublicColumn.VALUE!r}; has {available}). Rename them to '
             f'the declared dimensions, or drop the index names to attach positionally.'
+            + _struct_hint(sorted(missing), labels_by_dimension)
         )
-    over = [(d, d) for d in p.dims]
-    checked = _as_labels(f"{kind} '{name}'", table.select(wanted).pipe(collected), over, labels_by_dimension)
+    owner = f"{kind} '{name}'"
+    checked = _members_typed(owner, table.select(wanted).pipe(collected), p.dims, labels_by_dimension)
+    checked = _as_labels(owner, checked, [(d, d) for d in p.dims], labels_by_dimension)
     _refuse_rows_over_no_dimension(name, p, checked, kind)
     _refuse_absent_values(name, p, checked, kind)
     _refuse_infinite_values(name, p, checked, kind)
     _refuse_another_value_dtype(name, p, checked, kind)
     return checked
+
+
+def _struct_hint(missing: Sequence[str], labels_by_dimension: Mapping[str, pl.Series]) -> str:
+    """The rewrite that packs a missing column over a dimension with members out of its member columns."""
+    for dim in missing:
+        listed = labels_by_dimension.get(dim)
+        if listed is not None and isinstance(listed.dtype, pl.Struct):
+            members = ', '.join(repr(field.name) for field in listed.dtype.fields)
+            return f" A label of '{dim}' is a struct of its members: pl.struct({members}).alias('{dim}') packs them."
+    return ''
+
+
+def _members_typed(
+    owner: str, table: pl.DataFrame, dims: Sequence[str], labels_by_dimension: Mapping[str, pl.Series]
+) -> pl.DataFrame:
+    """*table* with each column over a dimension with members in the type of that dimension's labels.
+
+    Such a column is a struct of the members. Each field is typed as a column
+    over its member would be, and the fields come back in the labels' order,
+    so the column compares with the labels whichever order it was written in.
+
+    Raises:
+        DataError: A column that is no struct of exactly the dimension's
+            members, or a field [`_as_labels`][] refuses.
+    """
+    for dim in dims:
+        listed = labels_by_dimension.get(dim)
+        if listed is None or not isinstance(listed.dtype, pl.Struct):
+            continue
+        given = table.schema[dim]
+        if table.height == 0 or given == pl.Null:
+            table = table.with_columns(pl.col(dim).cast(listed.dtype))
+            continue
+        members = [field.name for field in listed.dtype.fields]
+        if not isinstance(given, pl.Struct) or sorted(field.name for field in given.fields) != sorted(members):
+            raise DataError(
+                f"{owner} holds '{dim}' as {given}, and a label of '{dim}' is a struct of its members {members}. "
+                f"Pack them into one column: pl.struct({', '.join(map(repr, members))}).alias('{dim}')."
+            )
+        pairs = [(m, m) for m in members]
+        fields = _as_labels(
+            f"{owner}, in '{dim}',", table.select(pl.col(dim).struct.unnest()), pairs, labels_by_dimension
+        )
+        packed = pl.struct(pl.col(m).cast(labels_by_dimension[m].dtype) for m in members).alias(dim)
+        table = table.with_columns(fields.select(packed).to_series())
+    return table
 
 
 def _refuse_rows_over_no_dimension(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
