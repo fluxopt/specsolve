@@ -1,0 +1,13 @@
+# Each of three units capped by the limit of its kind read with ``missing=2``, through a mapping that may leave one out.
+dimensions:
+  f: {dtype: str}
+  kind: {dtype: str}
+mappings:
+  f: {kind: {dim: kind, missing: absent}}
+parameters:
+  limit: {dims: [kind]}
+variables:
+  x: {dims: [f], bounds: {lower: 0, upper: 10}}
+constraints:
+  c: {dims: [f], expression: 'x <= at(limit, by=f[kind], missing=2)'}
+objective: {sense: maximize, expression: sum(x)}

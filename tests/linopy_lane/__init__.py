@@ -105,7 +105,7 @@ def _context(
     refuse_tables_the_lane_does_not_build(program)
     tidy, _ = attach_sources(program, sources)
     coords, tables = dimension_coords(program, tidy)
-    dataset = load_parameters(program, tidy, coords)
+    dataset = load_parameters(program, tidy, coords, tables)
     given = given_rows(program, tidy, coords)
     return EvaluationContext(dataset, coords, built, tables, program, solved=solved, given=given)
 

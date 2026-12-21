@@ -9,7 +9,7 @@ import pytest
 from mathspec import override
 
 import specsolve as sps
-from tests.helpers import named_spec
+from tests.helpers import by_coordinate, in_coordinate_order, named_spec
 
 #: Two entries capped by a parameter, each at most 10.
 CAPPED = named_spec(
@@ -25,6 +25,60 @@ CAPPED = named_spec(
 def capped_sources(cap: float | bool = 4.0) -> dict[str, object]:
     """Entries a and b, with a row of cap for a alone."""
     return {'g': ['a', 'b'], 'cap': pl.DataFrame({'g': ['a'], 'value': [cap]})}
+
+
+#: ``CAPPED`` with each entry given a kind, main or spare, by a mapping.
+KINDED = override(
+    CAPPED,
+    [
+        {
+            'dimensions': {'kind': {'dtype': 'str', 'one_of': ['main', 'spare']}},
+            'mappings': {'g': {'kind': {'dim': 'kind'}}},
+        }
+    ],
+)
+
+#: A cap over the members of ``connection``, whose missing row reads the kind its connection is given.
+OVER_THE_MEMBERS = named_spec('missing_over_the_members')
+
+#: A unit's missing capacity read by the label its kind is given: 3 for main, and 0 for spare.
+BY_KIND = named_spec('missing_by_kind')
+
+#: ``BY_KIND`` with spare read as absent and x built only where the data gave cap a row and ``on`` holds.
+BY_KIND_GIVEN = override(
+    BY_KIND,
+    [
+        {
+            'parameters': {
+                'cap': {'missing': {'by': 'f[kind]', 'fill': {'spare': 'absent'}, 'otherwise': 3}},
+                'on': {'dims': ['f'], 'dtype': 'bool'},
+            },
+            'variables': {'x': {'where': 'cap AND on'}},
+        }
+    ],
+)
+
+
+def kinded_sources(kinds: dict[str, str]) -> dict[str, object]:
+    """Entries a, b and any other *kinds* names, each it names of its kind, with a row of cap for a alone."""
+    return {
+        'g': sorted({'a', 'b', *kinds}),
+        'kind': ['main', 'spare'],
+        'g.kind': pl.DataFrame({'g': list(kinds), 'kind': list(kinds.values())}),
+        'cap': pl.DataFrame({'g': ['a'], 'value': [4.0]}),
+    }
+
+
+def by_kind_sources(**more: pl.DataFrame) -> dict[str, object]:
+    """Every unit main, so each missing capacity reads 3, and cap given at a alone."""
+    return {
+        'f': ['a', 'b', 'c'],
+        'kind': ['main', 'spare'],
+        'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'main', 'main']}),
+        'cap': pl.DataFrame({'f': ['a'], 'value': [4.0]}),
+        'w': pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [1.0, 1.0, 1.0]}),
+        **more,
+    }
 
 
 class TestContract:
@@ -155,64 +209,182 @@ class TestContract:
                 assert result.metrics.rows == 2, 'a row at a and a row at b'
                 assert result.termination_condition == 'infeasible'
 
-
-class TestRefusals:
-    class TestWhatAMissingRowMeans:
-        def test_a_missing_row_read_by_a_mapping_is_refused_until_it_is_built(self) -> None:
-            """A missing row read by the label a mapping gives its coordinate is language the engine does not build yet, so it is refused by name."""
-            spec = override(
-                CAPPED,
-                [
+    class TestAMissingRowReadByALabel:
+        @pytest.mark.parametrize(
+            ('patch', 'kinds', 'objective', 'x', 'why'),
+            [
+                pytest.param(
                     {
-                        'dimensions': {'kind': {'dtype': 'str', 'one_of': ['main', 'spare']}},
-                        'mappings': {'g': {'kind': {'dim': 'kind'}}},
                         'parameters': {
                             'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 0}, 'otherwise': 'refused'}}
-                        },
-                    }
-                ],
-            )
-            with pytest.raises(
-                sps.errors.LanguageError, match=re.escape("parameter 'cap' reads a missing row by a mapping")
-            ) as refused:
-                sps.check(spec)
-            assert 'plain missing:' in str(refused.value), 'the refusal names the entry that is built'
-
-        def test_a_bound_read_through_a_mapping_is_refused_until_it_is_built(self) -> None:
-            """A bound that reads a parameter through a mapping is language the engine does not build yet, so it is refused by name."""
-            spec = override(
-                CAPPED,
-                [
+                        }
+                    },
+                    {'a': 'main', 'b': 'spare'},
+                    4.0,
+                    [4.0, 0.0],
+                    "b's kind is spare, and fill reads spare as 0, so cap[b] is 0 and holds x[b] there",
+                    id='one-label-filled',
+                ),
+                pytest.param(
+                    {'parameters': {'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 1}, 'otherwise': 3}}}},
+                    {'a': 'main', 'b': 'spare', 'c': 'main'},
+                    8.0,
+                    [4.0, 1.0, 3.0],
+                    "b is spare and reads 1, c is main, which fill does not name, and reads otherwise's 3",
+                    id='a-value-per-label-and-one-for-the-rest',
+                ),
+                pytest.param(
                     {
-                        'dimensions': {'kind': {'dtype': 'str'}},
-                        'mappings': {'g': {'kind': {'dim': 'kind'}}},
-                        'parameters': {'cap': None, 'limit': {'dims': ['kind']}},
-                        'variables': {'x': {'bounds': {'lower': 0, 'upper': 'at(limit, by=g[kind])'}}},
-                        'constraints': {'c': None},
-                    }
-                ],
-            )
-            with pytest.raises(
-                sps.errors.LanguageError, match=re.escape("variable 'x' reads its upper bound through a table")
-            ) as refused:
-                sps.check(spec)
-            assert 'write it as a constraint' in str(refused.value), 'the refusal names the rewrite'
-
-        def test_a_lookup_that_fills_where_it_reads_nothing_is_refused_until_it_is_built(self) -> None:
-            """A lookup that fills where it reads nothing is language the engine does not build yet, so it is refused by name."""
-            spec = override(
-                CAPPED,
-                [
+                        'parameters': {
+                            'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 'absent'}, 'otherwise': 'refused'}}
+                        }
+                    },
+                    {'a': 'main', 'b': 'spare'},
+                    14.0,
+                    [4.0, 10.0],
+                    'spare reads absent, so cap[b] is absent, the row of c at b drops, and x[b] runs to its bound of 10',
+                    id='a-label-that-reads-absent',
+                ),
+                pytest.param(
                     {
-                        'dimensions': {'kind': {'dtype': 'str'}},
                         'mappings': {'g': {'kind': {'dim': 'kind', 'missing': 'absent'}}},
-                        'parameters': {'limit': {'dims': ['kind']}},
-                        'constraints': {'c': {'expression': 'x <= at(limit, by=g[kind], missing=0)'}},
+                        'parameters': {'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 0}, 'otherwise': 2}}},
+                    },
+                    {'a': 'main'},
+                    6.0,
+                    [4.0, 2.0],
+                    "the mapping gives b no kind, so its missing row reads otherwise's 2",
+                    id='a-key-with-no-label-reads-otherwise',
+                ),
+            ],
+        )
+        def test_a_missing_row_reads_the_value_its_label_is_given(
+            self, patch: dict, kinds: dict[str, str], objective: float, x: list[float], why: str
+        ) -> None:
+            """A missing row reads what fill gives the label a mapping gives its coordinate, and otherwise's value past it."""
+            from tests.differential import differential
+
+            spec = override(KINDED, [patch])
+            with differential(spec, kinded_sources(kinds)) as run:
+                assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), why
+                assert in_coordinate_order(run.result.primal('x')) == pytest.approx(x, rel=1e-9, abs=1e-9), why
+
+        def test_a_missing_flag_reads_the_value_its_label_is_given(self) -> None:
+            """b's kind is spare, which reads false, so the condition on b is false and x[b] is not built."""
+            from tests.differential import differential
+
+            spec = override(
+                KINDED,
+                [
+                    {
+                        'parameters': {
+                            'cap': None,
+                            'open': {
+                                'dims': ['g'],
+                                'dtype': 'bool',
+                                'missing': {'by': 'g[kind]', 'fill': {'spare': False}, 'otherwise': True},
+                            },
+                        },
+                        'variables': {'x': {'where': 'open'}},
+                        'constraints': {'c': {'expression': 'x <= 7'}},
                     }
                 ],
             )
-            with pytest.raises(
-                sps.errors.LanguageError, match=re.escape("a lookup through 'g' fills where it reads nothing")
-            ) as refused:
-                sps.check(spec)
-            assert 'missing:' in str(refused.value), 'the refusal names the entry that fills'
+            sources = kinded_sources({'a': 'main', 'b': 'spare'})
+            sources['open'] = pl.DataFrame({'g': ['a'], 'value': [True]})
+            del sources['cap']
+            with differential(spec, sources) as run:
+                assert run.result.objective == pytest.approx(7.0, rel=1e-9, abs=1e-9), 'x[a] alone, at 7'
+                assert run.relational.metrics().columns == 1, 'x is built at a and not at b'
+
+    class TestAMissingRowReadByALabelAfterAnUpdate:
+        @pytest.mark.parametrize(
+            ('spec', 'given', 'change'),
+            [
+                pytest.param(
+                    BY_KIND,
+                    by_kind_sources(),
+                    {'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'spare']})},
+                    id='the-mapping-it-reads-the-label-from',
+                ),
+                pytest.param(
+                    BY_KIND_GIVEN,
+                    by_kind_sources(
+                        **{'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'main']})},
+                        on=pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [True, True, True]}),
+                    ),
+                    {'on': pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [True, False, True]})},
+                    id='another-parameter-while-it-is-kept',
+                ),
+            ],
+        )
+        def test_an_update_answers_what_a_fresh_build_answers(
+            self, spec: dict, given: dict[str, object], change: dict[str, object]
+        ) -> None:
+            """A missing row follows the mapping it reads a label from, and a bare name the rows the data gave, as at a build."""
+            with sps.solve(spec, {**given, **change}) as reference, sps.build(spec, given) as model:
+                model.solve()
+                updated = model.update(change).solve()
+                assert updated.objective == pytest.approx(reference.objective), 'the update reached a different optimum'
+
+
+class TestRefusals:
+    class TestAMissingRowReadByALabel:
+        @pytest.mark.parametrize(
+            ('patch', 'kinds', 'says'),
+            [
+                pytest.param(
+                    {},
+                    {'a': 'main', 'b': 'main'},
+                    ["parameter 'cap' has no row at g=b", "its kind is 'main'", 'Give fill'],
+                    id='a-label-fill-does-not-name',
+                ),
+                pytest.param(
+                    {'mappings': {'g': {'kind': {'dim': 'kind', 'missing': 'absent'}}}},
+                    {'a': 'main'},
+                    ["parameter 'cap' has no row at g=b", 'g gives no kind there'],
+                    id='a-key-with-no-label',
+                ),
+            ],
+        )
+        def test_a_missing_row_whose_label_reads_refused_is_refused_with_its_label(
+            self, patch: dict, kinds: dict[str, str], says: list[str]
+        ) -> None:
+            """A missing row whose label reads otherwise's refused is refused on both lanes, naming the coordinate and its label."""
+            from tests.differential import both_lanes_refuse
+
+            spec = override(
+                KINDED,
+                [
+                    {
+                        'parameters': {
+                            'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 0}, 'otherwise': 'refused'}}
+                        }
+                    },
+                    patch,
+                ],
+            )
+            message = both_lanes_refuse(spec, kinded_sources(kinds), re.escape(says[0]))
+            for words in says[1:]:
+                assert words in message, f'the refusal does not say {words!r}: {message}'
+
+
+class TestEdgeCases:
+    class TestAMissingRowReadByALabel:
+        def test_a_missing_row_of_a_parameter_over_the_members_reads_the_label_of_its_tuple(self) -> None:
+            """cap is over the members of connection, and the pair (b, g1) reads its connection's kind, spare, as 0."""
+            sources = {
+                'generator': ['g1'],
+                'bus': ['a', 'b', 'c'],
+                'kind': ['main', 'spare'],
+                'connection': pl.DataFrame({'bus': ['a', 'b'], 'generator': ['g1', 'g1']}),
+                'connection.kind': pl.DataFrame(
+                    {'bus': ['a', 'b'], 'generator': ['g1', 'g1'], 'kind': ['main', 'spare']}
+                ),
+                'cap': pl.DataFrame({'bus': ['a'], 'generator': ['g1'], 'value': [4.0]}),
+            }
+            with sps.solve(OVER_THE_MEMBERS, sources) as result:
+                assert result.objective == pytest.approx(9.0, rel=1e-9, abs=1e-9), 'a at its row, b at 0, c at 5'
+                assert by_coordinate(result.primal('x')) == pytest.approx(
+                    {('a', 'g1'): 4.0, ('b', 'g1'): 0.0, ('c', 'g1'): 5.0}, rel=1e-9, abs=1e-9
+                ), "a reads its row, b its connection's spare as 0, and c, on no connection, otherwise's 5"

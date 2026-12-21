@@ -9,7 +9,7 @@ import pytest
 from mathspec import override
 
 import specsolve as sps
-from tests.helpers import EXAMPLES_DIR, by_coordinate, mapping_table, named_spec
+from tests.helpers import EXAMPLES_DIR, by_coordinate, in_coordinate_order, mapping_table, named_spec
 
 MULTI_PERIOD = EXAMPLES_DIR / 'multi_period.yaml'
 
@@ -55,12 +55,50 @@ THROUGH_A_REDUCTION = named_spec(
 PAIRED = named_spec('at_paired')
 
 
+#: Each of three units bounded above by the limit of the kind a mapping gives it, and capped at 7.
+KINDS = named_spec('at_kinds')
+
+#: Each of three units capped by the limit of its kind read with ``missing=2``, through a mapping that may leave one out.
+KINDS_CAPPED = named_spec('at_kinds_capped')
+
+#: A flow's take capped by its component's level plus a boost that is built only where ``gate`` holds.
+BOOSTED = named_spec('at_boosted')
+
+#: A flow per generator and bus bounded by the rating of the connection that lists the pair.
+RATED = named_spec('at_rated')
+
+#: What each connection sends, read onto every unit and port with ``missing=0``.
+SENT = named_spec('at_sent')
+
+
 def _dangling_sources() -> dict:
     """Three flows, of which ``flow.component`` maps ``f1`` and ``f2`` to ``c1`` and leaves ``f3`` out."""
     return {
         'flow': pl.DataFrame({'flow': ['f1', 'f2', 'f3']}),
         'flow.component': pl.DataFrame({'flow': ['f1', 'f2'], 'component': ['c1', 'c1']}),
         'component': ['c1', 'c2'],
+    }
+
+
+def _three_on_two(**more: object) -> dict:
+    """Units a, b and c of kinds main, spare and main, with a limit of 4 for main and 1 for spare."""
+    return {
+        'f': ['a', 'b', 'c'],
+        'kind': ['main', 'spare'],
+        'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'main']}),
+        'limit': pl.DataFrame({'kind': ['main', 'spare'], 'value': [4.0, 1.0]}),
+        **more,
+    }
+
+
+def _b_has_no_kind(**more: object) -> dict:
+    """Units a, b and c, of which the mapping gives a and c the kind main and b none, with a limit of 4 for main."""
+    return {
+        'f': ['a', 'b', 'c'],
+        'kind': ['main'],
+        'f.kind': pl.DataFrame({'f': ['a', 'c'], 'kind': ['main', 'main']}),
+        'limit': pl.DataFrame({'kind': ['main'], 'value': [4.0]}),
+        **more,
     }
 
 
@@ -177,6 +215,251 @@ class TestContract:
                 assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), (
                     'take[f3] is limited by its own bound alone'
                 )
+
+    class TestABoundLookedUpThroughAMapping:
+        @pytest.mark.parametrize(
+            ('patch', 'sources', 'objective', 'x', 'why'),
+            [
+                pytest.param(
+                    {},
+                    _three_on_two(),
+                    9.0,
+                    [4.0, 1.0, 4.0],
+                    "each unit takes the limit of its kind, so a and c run to main's 4 and b to spare's 1",
+                    id='upper',
+                ),
+                pytest.param(
+                    {
+                        'variables': {'x': {'bounds': {'lower': 'at(limit, by=f[kind])', 'upper': 10}}},
+                        'objective': {'sense': 'minimize'},
+                    },
+                    _three_on_two(),
+                    9.0,
+                    [4.0, 1.0, 4.0],
+                    "each unit takes the limit of its kind, so a and c sit at main's 4 and b at spare's 1",
+                    id='lower',
+                ),
+                pytest.param(
+                    {'mappings': {'f': {'kind': {'missing': 'absent'}}}},
+                    _three_on_two(**{'f.kind': pl.DataFrame({'f': ['a', 'c'], 'kind': ['main', 'main']})}),
+                    15.0,
+                    [4.0, 7.0, 4.0],
+                    "under missing absent on the mapping, b has no kind and so no upper bound, and runs to the constraint's 7",
+                    id='a-mapping-short-of-a-key-leaves-the-side-open',
+                ),
+                pytest.param(
+                    {'parameters': {'limit': {'missing': 0}}},
+                    _three_on_two(limit=pl.DataFrame({'kind': ['main'], 'value': [4.0]})),
+                    8.0,
+                    [4.0, 0.0, 4.0],
+                    'spare has no limit row and missing 0 stands in for it, so b is capped at 0 rather than left open',
+                    id='a-parameter-short-of-a-label-reads-its-missing-value',
+                ),
+                pytest.param(
+                    {'parameters': {'limit': {'missing': 'absent'}}},
+                    _three_on_two(limit=pl.DataFrame({'kind': ['main'], 'value': [4.0]})),
+                    15.0,
+                    [4.0, 7.0, 4.0],
+                    "spare has no limit row under missing absent, so b has no upper bound and runs to the constraint's 7",
+                    id='an-absent-parameter-leaves-the-side-open',
+                ),
+                pytest.param(
+                    {
+                        'dimensions': {'t': {'dtype': 'int'}},
+                        'parameters': {'limit': {'dims': ['kind', 't']}},
+                        'variables': {'x': {'dims': ['f', 't']}},
+                        'constraints': {'c': {'dims': ['f', 't']}},
+                    },
+                    _three_on_two(
+                        t=[0, 1],
+                        limit=pl.DataFrame(
+                            {
+                                'kind': ['main', 'main', 'spare', 'spare'],
+                                't': [0, 1, 0, 1],
+                                'value': [4.0, 2.0, 1.0, 3.0],
+                            }
+                        ),
+                    ),
+                    16.0,
+                    [4.0, 2.0, 1.0, 3.0, 4.0, 2.0],
+                    "the limit varies by hour as well as kind, so each unit takes its kind's limit at each hour",
+                    id='a-parameter-over-a-dimension-the-lookup-keeps',
+                ),
+            ],
+        )
+        def test_a_bound_looked_up_through_a_mapping_caps_each_key_at_its_label(
+            self, patch: dict, sources: dict, objective: float, x: list[float], why: str
+        ) -> None:
+            """A bound read through a mapping holds each key at the value of the label it is given, and is open where none is read."""
+            from tests.differential import differential
+
+            with differential(override(KINDS, [patch]), sources) as run:
+                assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), why
+                assert in_coordinate_order(run.result.primal('x')) == pytest.approx(x, rel=1e-9, abs=1e-9), why
+
+        def test_a_bound_spread_onto_the_members_of_a_dimension_is_open_at_a_pair_it_does_not_list(self) -> None:
+            """A rating per connection bounds the flow at each pair it lists, and g2 at a has no connection and runs to the constraint's 7."""
+            listed = {'generator': ['g1', 'g1', 'g2'], 'bus': ['a', 'b', 'b']}
+            sources = {
+                'generator': ['g1', 'g2'],
+                'bus': ['a', 'b'],
+                'connection': pl.DataFrame(listed),
+                'rating': pl.DataFrame(
+                    {
+                        'connection': [{'bus': bus, 'generator': g} for g, bus in zip(*listed.values(), strict=True)],
+                        'value': [1.0, 2.0, 3.0],
+                    }
+                ),
+            }
+            with sps.solve(RATED, sources) as result:
+                assert result.objective == pytest.approx(13.0, rel=1e-9, abs=1e-9), (
+                    'the three ratings and the 7 at (a, g2)'
+                )
+                assert by_coordinate(result.primal('p')) == pytest.approx(
+                    {('a', 'g1'): 1.0, ('a', 'g2'): 7.0, ('b', 'g1'): 2.0, ('b', 'g2'): 3.0}, rel=1e-9, abs=1e-9
+                ), 'each listed pair at its rating, and (a, g2), which no connection lists, at the constraint'
+
+        def test_a_sweep_over_the_looked_up_parameter_moves_the_bound(self) -> None:
+            """Each scenario's limit reaches the bound it is looked up into, so the two solves cap the units differently."""
+            sources = _three_on_two(
+                limit=pl.DataFrame(
+                    {
+                        'scenario': ['low', 'low', 'high', 'high'],
+                        'kind': ['main', 'spare', 'main', 'spare'],
+                        'value': [1.0, 1.0, 4.0, 2.0],
+                    }
+                )
+            )
+            runs = sps.solve_over(KINDS, sources, sps.EachLabel('scenario'))
+            assert runs.keys == ['high', 'low'], 'the keys of the sweep, in the order it holds them'
+            assert runs.records['objective'].to_list() == pytest.approx([10.0, 3.0], rel=1e-9, abs=1e-9), (
+                'high caps the units at 4, 2 and 4, and low at 1 each'
+            )
+
+    class TestALookupWithAMissingValue:
+        @pytest.mark.parametrize(
+            ('expression', 'rows', 'objective', 'why'),
+            [
+                pytest.param(
+                    'take <= at(level, by=flow[component], missing=0)',
+                    3,
+                    0.0,
+                    'f3 maps to no component, so at(level, missing=0) is 0 there and caps take[f3] at 0 rather than dropping its row',
+                    id='over-a-variable',
+                ),
+                pytest.param(
+                    'take <= at(level, by=flow[component])',
+                    2,
+                    10.0,
+                    "without missing=, f3's lookup is absent and its row with it, so take[f3] runs to its bound of 10",
+                    id='without-it-the-row-is-absent',
+                ),
+            ],
+        )
+        def test_a_lookup_with_a_missing_value_keeps_the_row_where_it_reads_nothing(
+            self, expression: str, rows: int, objective: float, why: str
+        ) -> None:
+            """A lookup with a missing value reads it where the mapping gives no label, so the row it stands in stays."""
+            from tests.differential import differential
+
+            spec = override(DANGLING, [{'constraints': {'link': {'expression': expression}}}])
+            with differential(spec, _dangling_sources()) as run:
+                assert run.relational.metrics().rows == rows, why
+                assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), why
+
+        @pytest.mark.parametrize(
+            ('patch', 'sources', 'objective', 'x', 'why'),
+            [
+                pytest.param(
+                    {},
+                    _b_has_no_kind(),
+                    10.0,
+                    [4.0, 2.0, 4.0],
+                    'b has no kind, so at(limit, missing=2) reads 2 there and caps x[b] at 2 instead of leaving it to its bound of 10',
+                    id='a-key-the-mapping-gives-no-label',
+                ),
+                pytest.param(
+                    {
+                        'mappings': {'f': {'kind': {'missing': 'refused'}}},
+                        'parameters': {'limit': {'missing': 'absent'}},
+                    },
+                    _three_on_two(limit=pl.DataFrame({'kind': ['main'], 'value': [4.0]})),
+                    10.0,
+                    [4.0, 2.0, 4.0],
+                    "spare has no limit under missing absent, so b's lookup reads 2 rather than dropping its row",
+                    id='an-absent-parameter',
+                ),
+                pytest.param(
+                    {
+                        'mappings': {'f': {'kind': {'missing': 'refused'}}},
+                        'parameters': {'bonus': {'dims': ['kind'], 'missing': 'absent'}},
+                        'constraints': {'c': {'expression': 'x <= at(limit + bonus, by=f[kind], missing=2)'}},
+                    },
+                    _three_on_two(
+                        limit=pl.DataFrame({'kind': ['main', 'spare'], 'value': [4.0, 6.0]}),
+                        bonus=pl.DataFrame({'kind': ['main'], 'value': [1.0]}),
+                    ),
+                    12.0,
+                    [5.0, 2.0, 5.0],
+                    "spare's bonus is absent, so the whole sum is and b reads 2 rather than its limit, while a and c read 4 + 1",
+                    id='a-sum-one-part-of-which-is-absent',
+                ),
+                pytest.param(
+                    {'constraints': {'c': {'expression': 'x <= 8 / at(limit, by=f[kind], missing=2)'}}},
+                    _b_has_no_kind(),
+                    8.0,
+                    [2.0, 4.0, 2.0],
+                    'the 2 is written at b rather than left sparse, so 8 divided by it caps x[b] at 4 and is not refused as a missing divisor',
+                    id='a-divisor',
+                ),
+                pytest.param(
+                    {'constraints': {'c': {'expression': 'x <= 3 ** at(limit, by=f[kind], missing=0)'}}},
+                    _b_has_no_kind(),
+                    21.0,
+                    [10.0, 1.0, 10.0],
+                    'a fill of 0 is written too, so 3 to its power is 1 at b rather than 0, and a and c run to their bound of 10 under 81',
+                    id='a-zero-under-a-power',
+                ),
+                pytest.param(
+                    {
+                        'variables': {'x': {'bounds': {'lower': 0, 'upper': 'at(limit, by=f[kind], missing=2)'}}},
+                        'constraints': {'c': {'expression': 'x <= 7'}},
+                    },
+                    _b_has_no_kind(),
+                    10.0,
+                    [4.0, 2.0, 4.0],
+                    'b has no kind, so its upper bound reads 2 rather than being left open',
+                    id='a-bound',
+                ),
+            ],
+        )
+        def test_a_lookup_with_a_missing_value_reads_that_value_where_it_reads_nothing(
+            self, patch: dict, sources: dict, objective: float, x: list[float], why: str
+        ) -> None:
+            """Where a lookup reads nothing, a missing label or an absent operand, it reads its missing value in every position."""
+            from tests.differential import differential
+
+            with differential(override(KINDS_CAPPED, [patch]), sources) as run:
+                assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), why
+                assert in_coordinate_order(run.result.primal('x')) == pytest.approx(x, rel=1e-9, abs=1e-9), why
+
+        def test_a_read_of_a_lookup_with_a_missing_value_has_a_value_at_every_key(self) -> None:
+            """A read of the lookup has a value at every key, the fill where the mapping gives none."""
+            read = sps.evaluate(named_spec('at_kinds_read'), _b_has_no_kind(), 'at(limit, by=f[kind], missing=2)')
+            assert by_coordinate(read) == {('a',): 4.0, ('b',): 2.0, ('c',): 4.0}, (
+                "a and c read main's 4, and b, which has no kind, the fill"
+            )
+
+        def test_a_spread_with_a_missing_value_has_a_row_at_every_pair_of_members(self) -> None:
+            """connection lists no pair of u3, so with missing=0 its row reads 0 <= 1 and stays, one row per unit and port."""
+            sources = {
+                'unit': ['u1', 'u2', 'u3'],
+                'port': ['p1'],
+                'connection': pl.DataFrame({'unit': ['u1', 'u2'], 'port': ['p1', 'p1']}),
+            }
+            with sps.solve(SENT, sources) as result:
+                assert result.metrics.rows == 3, 'a row of send_limit at each unit and port, u3 included'
+                assert result.objective == pytest.approx(2.0, rel=1e-9, abs=1e-9), 'u1 and u2 each send 1'
 
 
 class TestRefusals:
@@ -311,3 +594,20 @@ class TestEdgeCases:
                 assert run.result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), (
                     'take[f3] is limited by its own bound alone'
                 )
+
+    class TestALookupWithAMissingValue:
+        def test_a_lookup_with_a_missing_value_reads_it_where_one_variable_of_its_operand_is_absent(self) -> None:
+            """boost is not built at c2, so level + boost is absent there and f2's lookup reads 0 rather than level[c2] alone."""
+            from tests.differential import differential
+
+            sources = {
+                'flow': ['f1', 'f2'],
+                'component': ['c1', 'c2'],
+                'flow.component': pl.DataFrame({'flow': ['f1', 'f2'], 'component': ['c1', 'c2']}),
+                'gate': pl.DataFrame({'component': ['c1', 'c2'], 'value': [True, False]}),
+            }
+            with differential(BOOSTED, sources) as run:
+                assert run.result.objective == pytest.approx(5.0, rel=1e-9, abs=1e-9), 'f1 takes 10 for a level of 10'
+                assert in_coordinate_order(run.result.primal('take')) == pytest.approx(
+                    [10.0, 0.0], rel=1e-9, abs=1e-9
+                ), 'f1 runs to 10 and f2 reads the fill of 0'
