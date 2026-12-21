@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
@@ -10,6 +11,9 @@ from mathspec import override
 
 import specsolve as sps
 from tests.helpers import by_coordinate, in_coordinate_order, named_spec
+
+if TYPE_CHECKING:
+    from mathspec.spec import Spec
 
 #: Two entries capped by a parameter, each at most 10.
 CAPPED = named_spec(
@@ -41,8 +45,10 @@ KINDED = override(
 #: A cap over the members of ``connection``, whose missing row reads the kind its connection is given.
 OVER_THE_MEMBERS = named_spec('missing_over_the_members')
 
-#: A unit's missing capacity read by the label its kind is given: 3 for main, and 0 for spare.
-BY_KIND = named_spec('missing_by_kind')
+#: ``KINDED`` with a missing cap read by the label its kind is given: 0 for spare, and 3 for the rest.
+BY_KIND = override(
+    KINDED, [{'parameters': {'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 0}, 'otherwise': 3}}}}]
+)
 
 #: ``BY_KIND`` with spare read as absent and x built only where the data gave cap a row and ``on`` holds.
 BY_KIND_GIVEN = override(
@@ -50,24 +56,22 @@ BY_KIND_GIVEN = override(
     [
         {
             'parameters': {
-                'cap': {'missing': {'by': 'f[kind]', 'fill': {'spare': 'absent'}, 'otherwise': 3}},
-                'on': {'dims': ['f'], 'dtype': 'bool'},
+                'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 'absent'}, 'otherwise': 3}},
+                'on': {'dims': ['g'], 'dtype': 'bool'},
             },
             'variables': {'x': {'where': 'cap AND on'}},
         }
     ],
 )
 
-
-#: ``BY_KIND`` over ``peer``, an alias of ``f``, so its missing row reads the kind ``f.kind`` gives.
+#: ``BY_KIND`` over ``peer``, an alias of ``g``, so its missing row reads the kind ``g.kind`` gives.
 BY_KIND_OF_AN_ALIAS = override(
     BY_KIND,
     [
         {
-            'dimensions': {'peer': {'alias': 'f'}},
+            'dimensions': {'peer': {'alias': 'g'}},
             'parameters': {
-                'cap': {'dims': ['peer'], 'missing': {'by': 'peer[kind]', 'fill': {'spare': 0}, 'otherwise': 3}},
-                'w': {'dims': ['peer']},
+                'cap': {'dims': ['peer'], 'missing': {'by': 'peer[kind]', 'fill': {'spare': 0}, 'otherwise': 3}}
             },
             'variables': {'x': {'dims': ['peer']}},
             'constraints': {'c': {'dims': ['peer']}},
@@ -76,26 +80,23 @@ BY_KIND_OF_AN_ALIAS = override(
 )
 
 
-def kinded_sources(kinds: dict[str, str]) -> dict[str, object]:
-    """Entries a, b and any other *kinds* names, each it names of its kind, with a row of cap for a alone."""
-    return {
+def kinded_sources(kinds: dict[str, str], **more: object) -> dict[str, object]:
+    """Entries a, b and any other *kinds* names, each it names of its kind, with a row of cap for a alone.
+
+    A source in *more* replaces the one of its name, and ``None`` drops it.
+    """
+    sources = {
         'g': sorted({'a', 'b', *kinds}),
         'kind': ['main', 'spare'],
         'g.kind': pl.DataFrame({'g': list(kinds), 'kind': list(kinds.values())}),
         'cap': pl.DataFrame({'g': ['a'], 'value': [4.0]}),
-    }
-
-
-def by_kind_sources(**more: pl.DataFrame) -> dict[str, object]:
-    """Every unit main, so each missing capacity reads 3, and cap given at a alone."""
-    return {
-        'f': ['a', 'b', 'c'],
-        'kind': ['main', 'spare'],
-        'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'main', 'main']}),
-        'cap': pl.DataFrame({'f': ['a'], 'value': [4.0]}),
-        'w': pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [1.0, 1.0, 1.0]}),
         **more,
     }
+    return {name: source for name, source in sources.items() if source is not None}
+
+
+#: Three entries, each main, so each missing cap reads otherwise's value.
+ALL_MAIN = {'a': 'main', 'b': 'main', 'c': 'main'}
 
 
 class TestContract:
@@ -307,9 +308,9 @@ class TestContract:
                     }
                 ],
             )
-            sources = kinded_sources({'a': 'main', 'b': 'spare'})
-            sources['open'] = pl.DataFrame({'g': ['a'], 'value': [True]})
-            del sources['cap']
+            sources = kinded_sources(
+                {'a': 'main', 'b': 'spare'}, cap=None, open=pl.DataFrame({'g': ['a'], 'value': [True]})
+            )
             with differential(spec, sources) as run:
                 assert run.result.objective == pytest.approx(7.0, rel=1e-9, abs=1e-9), 'x[a] alone, at 7'
                 assert run.relational.metrics().columns == 1, 'x is built at a and not at b'
@@ -320,32 +321,29 @@ class TestContract:
             [
                 pytest.param(
                     BY_KIND,
-                    by_kind_sources(),
-                    {'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'spare']})},
+                    kinded_sources(ALL_MAIN),
+                    {'g.kind': pl.DataFrame({'g': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'spare']})},
                     id='the-mapping-it-reads-the-label-from',
                 ),
                 pytest.param(
                     BY_KIND_GIVEN,
-                    by_kind_sources(
-                        **{'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'main']})},
-                        on=pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [True, True, True]}),
+                    kinded_sources(
+                        {'a': 'main', 'b': 'spare', 'c': 'main'},
+                        on=pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [True, True, True]}),
                     ),
-                    {'on': pl.DataFrame({'f': ['a', 'b', 'c'], 'value': [True, False, True]})},
+                    {'on': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': [True, False, True]})},
                     id='another-parameter-while-it-is-kept',
                 ),
                 pytest.param(
                     BY_KIND_OF_AN_ALIAS,
-                    by_kind_sources(
-                        cap=pl.DataFrame({'peer': ['a'], 'value': [4.0]}),
-                        w=pl.DataFrame({'peer': ['a', 'b', 'c'], 'value': [1.0, 1.0, 1.0]}),
-                    ),
-                    {'f.kind': pl.DataFrame({'f': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'spare']})},
+                    kinded_sources(ALL_MAIN, cap=pl.DataFrame({'peer': ['a'], 'value': [4.0]})),
+                    {'g.kind': pl.DataFrame({'g': ['a', 'b', 'c'], 'kind': ['main', 'spare', 'spare']})},
                     id='the-mapping-of-the-dimension-its-alias-reads',
                 ),
             ],
         )
         def test_an_update_answers_what_a_fresh_build_answers(
-            self, spec: dict, given: dict[str, object], change: dict[str, object]
+            self, spec: Spec, given: dict[str, object], change: dict[str, object]
         ) -> None:
             """A missing row follows the mapping it reads a label from, and a bare name the rows the data gave, as at a build."""
             with sps.solve(spec, {**given, **change}) as reference, sps.build(spec, given) as model:
