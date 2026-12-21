@@ -131,20 +131,9 @@ def refuse_unknown_statuses(kind: str, name: str, table: pl.DataFrame | pl.LazyF
 def _in_dimension_types(
     table: pl.DataFrame, columns: Sequence[tuple[str, str]], dimensions: Mapping[str, Dimension]
 ) -> pl.DataFrame:
-    """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its.
-
-    A tuple becomes its position by a join on its struct, which hashes each
-    struct once where a ``replace_strict`` costs several times that.
-    """
+    """*table* with each of *columns*, ``(column, dimension)``, cast to its dimension's type; null where a label is none of its."""
     for column, dim in columns:
-        if (tuples := dimensions[dim].tuples) is not None:
-            positions = pl.DataFrame({column: tuples, InternalColumn.POSITION: dimensions[dim].labels})
-            table = table.with_columns(
-                table.select(column)
-                .join(positions, on=column, how='left', maintain_order='left')
-                .get_column(InternalColumn.POSITION)
-                .alias(column)
-            )
+        table = dimensions[dim].with_positions(table, column)
     casts = [cast for column, dim in columns if (cast := dimensions[dim].encoded(column)) is not None]
     return table.with_columns(casts) if casts else table
 
