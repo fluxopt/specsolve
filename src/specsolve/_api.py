@@ -133,7 +133,7 @@ def attach_sources(
 
     A parameter that the sources named *changed* leave alone, with its
     dimensions' labels, is taken from *last* unread and unchecked, and so is a
-    dimension or a mapping held in memory ([`_steady`][]). One read from a path
+    dimension or a mapping passed in memory ([`_steady`][]). One read from a path
     is read every time, and a dimension whose labels differ from *last*'s, as
     a file rewritten in place, counts as changed. Assumptions are read every time.
     """
@@ -302,7 +302,7 @@ class Model:
                 self._built = Assembly(attached, measured, lap).splice(standing, changed)
                 return
             self._measured = Measured()
-            self._built = Assembly(attached, self._measured, lap).run()
+            self._built = Assembly(attached, self._measured, lap).run(standing, measured)
         except BaseException:
             self.close()
             raise
@@ -750,7 +750,10 @@ class Model:
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
         entries build in another order. An update that gives only new numbers
-        logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
+        logs ``splice``, the entries it reads again and ``sink_tables``. A
+        rebuild whose variables read nothing the update changed logs one
+        ``kept`` row in place of their rows, and the objective's row too where
+        it reads nothing changed either. The tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, mapping and
         parameter, each shaped to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
@@ -767,8 +770,8 @@ class Model:
         handoff's steps are ``digest``, the loaded solver's fingerprint of its
         model, read before a rebuild;
         ``match``, the ``start=`` matched to this build; ``capability``, the
-        solver checked to take the model; ``push``, the loaded solver kept and the new
-        numbers pushed onto it, or ``solver_instance``, a new solver instance
+        solver checked to take the model; ``push``, the loaded solver kept, any rows after
+        its last added to it, and the new numbers pushed onto it, or ``solver_instance``, a new solver instance
         given the model, the loaded one closed, as
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances]
         counts them; and ``start``, the start given to the solver, or its last

@@ -254,7 +254,7 @@ class TestContract:
                 'attach: once each, in order'
             )
             assert again == ([('read', None), ('shape', 'load'), ('shape', None)], [*checked[2:], *settled]), (
-                'a kept parameter, p_max, and the dimensions and the mapping held in memory are not read again'
+                'a kept parameter, p_max, and the dimensions and the mapping passed in memory are not read again'
             )
             assert refused == [('encode', 'p_max')], (
                 'the rows up to the refused content check, none for it or after it, and none for the kept load or dimensions'

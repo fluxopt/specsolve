@@ -64,8 +64,9 @@ tuesday = sps.solve_over('dispatch.yaml', tuesday_sources, axis, start=monday)
 
 ## Start from an earlier answer
 
-A model that gains a row, such as a cutting-plane master that gains a cut,
-loads again. Start it from an earlier answer that carries its basis:
+A model that gains a row before its last, such as a cutting-plane master whose
+cuts are not its last constraint by name, loads again. Start it from an earlier
+answer that carries its basis:
 
 ```python
 previous = master.solve(outputs={'basis'})

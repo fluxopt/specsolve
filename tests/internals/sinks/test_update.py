@@ -728,7 +728,9 @@ class TestContract:
                 model.solve()
                 grown = model.update({'invest': invest} | cuts(labels)).solve()
 
-                assert grown.objective == pytest.approx(reference.objective, rel=1e-9)
+                assert grown.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the grown model costs what a fresh build costs'
+                )
                 assert grown.primal('cap').sort('generator').equals(reference.primal('cap').sort('generator'))
                 assert grown.dual('optimality_cut').sort('cut')['value'].to_list() == pytest.approx(
                     reference.dual('optimality_cut').sort('cut')['value'].to_list(), abs=1e-9
@@ -763,8 +765,68 @@ class TestContract:
                 model.solve()
                 grown = model.update(cuts(3)).solve()
 
-                assert grown.objective == pytest.approx(reference.objective, rel=1e-9)
+                assert grown.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the grown model costs what a fresh build costs'
+                )
                 assert model.metrics().solver_instances == 2, 'rows added before the last loaded row are a load'
+
+        @pytest.mark.parametrize(
+            ('kinds', 'kept'),
+            [
+                pytest.param(['cheap', 'dear'], 2, id='cuts-alone-keep-the-columns-and-the-objective'),
+                pytest.param(['dear', 'cheap'], 0, id='a-new-mapping-builds-what-spans-its-dimension-again'),
+            ],
+        )
+        def test_a_master_given_cuts_answers_as_a_fresh_build(self, kinds: list[str], kept: int):
+            """The objective prices each generator through the mapping to its kind, so a new mapping is a new objective."""
+            master = named_spec(
+                'update_benders_master',
+                {
+                    'dimensions': {'kind': {'dtype': 'str'}},
+                    'mappings': {'generator': {'kind': {'dim': 'kind'}}},
+                    'parameters': {'price': {'dims': ['kind']}},
+                    'objective': {'expression': 'sum(cap * at(price, by=generator[kind])) + theta'},
+                },
+            )
+
+            def cuts(n: int) -> dict[str, object]:
+                return {
+                    'cut': list(range(n)),
+                    'cut_const': pl.DataFrame({'cut': list(range(n)), 'value': [400.0 + 150.0 * i for i in range(n)]}),
+                    'cut_slope': pl.DataFrame(
+                        {
+                            'cut': [i for i in range(n) for _ in range(2)],
+                            'generator': ['wind', 'gas'] * n,
+                            'value': [-100.0 + i for i in range(n) for _ in range(2)],
+                        }
+                    ),
+                }
+
+            def mapped(of: list[str]) -> dict[str, object]:
+                return {'generator.kind': pl.DataFrame({'generator': ['wind', 'gas'], 'kind': of})}
+
+            first = {
+                'price': pl.DataFrame({'kind': ['cheap', 'dear'], 'value': [30.0, 90.0]}),
+                'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [0.0, 0.0]}),
+                'kind': ['cheap', 'dear'],
+                'generator': ['wind', 'gas'],
+            } | mapped(['cheap', 'dear'])
+            changed = cuts(3) | (mapped(kinds) if kinds != ['cheap', 'dear'] else {})
+            with (
+                sps.solve(master, first | cuts(3) | mapped(kinds)) as reference,
+                sps.build(master, first | cuts(2)) as model,
+            ):
+                model.solve()
+                grown = model.update(changed).solve()
+                laps = model.timings().filter(pl.col('run') == 1)
+
+                assert grown.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the grown model costs what a fresh build costs'
+                )
+                assert grown.primal('cap').sort('generator')['value'].to_list() == pytest.approx(
+                    reference.primal('cap').sort('generator')['value'].to_list(), abs=1e-9
+                ), 'each generator is bought as in a fresh build'
+                assert laps.filter(pl.col('step') == 'kept').height == kept, 'only what read no new source is kept'
 
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
             """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
