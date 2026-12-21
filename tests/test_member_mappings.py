@@ -11,9 +11,9 @@ from mathspec import override
 import specsolve as sps
 from tests.helpers import by_coordinate, named_spec
 
-ZONAL = named_spec('conditioned_zonal')
+ZONAL = named_spec('member_mappings_zonal')
 
-SEASONAL = named_spec('conditioned_seasons')
+SEASONAL = named_spec('member_mappings_seasons')
 
 
 def _zone_of(generator: list[str], period: list[int], zone: list[str]) -> pl.DataFrame:

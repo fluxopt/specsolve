@@ -25,6 +25,7 @@ from specsolve._inputs import (
     is_dense_array,
     is_multi_indexed,
     is_pandas_series,
+    mapping_source,
     read_column,
     series_to_table,
 )
@@ -54,7 +55,7 @@ def attachable(program: Program) -> frozenset[str]:
 def mapping_sources(program: Program) -> tuple[tuple[str, str, str], ...]:
     """Each mapping of *program* as ``(subject, source, mapping)``, its source named ``subject.mapping``."""
     return tuple(
-        (subject, f'{subject}.{mapping}', mapping)
+        (subject, mapping_source(subject, mapping), mapping)
         for subject in program.dimension_tables
         for mapping in program.mappings_of(subject)
     )
@@ -65,6 +66,11 @@ def subject_key(program: Program, subject: str) -> tuple[str, ...]:
     return program.dimensions[subject].over or (subject,)
 
 
+def member_columns(program: Program, dim: str) -> tuple[tuple[str, str], ...]:
+    """The columns of the tuples of *dim*, a dimension with members, ``(column, dimension)``: one per member, named after it."""
+    return tuple((m, m) for m in program.dimensions[dim].over)
+
+
 def mapping_columns(program: Program, subject: str, mapping: str) -> tuple[tuple[str, str], ...]:
     """The columns of the source of *subject*'s *mapping*, ``(column, dimension)``: the subject's key, then the mapping."""
     return (*((c, c) for c in subject_key(program, subject)), (mapping, program.dimension_tables[subject].dim(mapping)))
@@ -72,7 +78,7 @@ def mapping_columns(program: Program, subject: str, mapping: str) -> tuple[tuple
 
 def table_sources(program: Program) -> dict[str, tuple[tuple[str, str], ...]]:
     """Each source of rows over labels, by name: a dimension's tuples and each mapping, as ``(column, dimension)``."""
-    return {name: tuple((m, m) for m in d.over) for name, d in program.dimensions.items() if d.over} | {
+    return {name: member_columns(program, name) for name, d in program.dimensions.items() if d.over} | {
         source: mapping_columns(program, subject, mapping) for subject, source, mapping in mapping_sources(program)
     }
 
@@ -265,7 +271,7 @@ def tidy_sources(
             labels_by_dimension[dim] = labels_of(program, sources, dim)
     for dim, declared in program.dimensions.items():
         if dim in data and declared.over:
-            columns = tuple((m, m) for m in declared.over)
+            columns = member_columns(program, dim)
             sources[dim] = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
             if set(declared.over) <= labels_by_dimension.keys():
                 labels_by_dimension[dim] = labels_of(program, sources, dim)
@@ -467,7 +473,7 @@ def _refuse_a_mapping_on_the_labels(program: Program, dim: str, source: ReadSour
             raise DataError(
                 f"the labels table of dimension '{dim}' carries a '{mapping}' column, and '{mapping}' is a "
                 f"mapping of '{dim}'. A mapping is supplied under its own key, not beside the labels of its "
-                f"subject: pass sources['{dim}.{mapping}'], a table of '{dim}' and '{mapping}'."
+                f"subject: pass sources['{mapping_source(dim, mapping)}'], a table of '{dim}' and '{mapping}'."
             )
 
 

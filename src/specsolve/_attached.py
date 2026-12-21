@@ -116,6 +116,18 @@ class Dimension:
             return None
         return self.encoding if column == self.name else pl.col(column).cast(self.labels.dtype, strict=False)
 
+    def with_positions(self, table: pl.DataFrame, column: str) -> pl.DataFrame:
+        """*table* with the structs in *column* as the positions of their tuples, null off them; as it is for a dimension without members.
+
+        A join on the struct hashes each struct once where a ``replace_strict``
+        costs several times that.
+        """
+        if self.tuples is None:
+            return table
+        positions = pl.DataFrame({column: self.tuples, InternalColumn.POSITION: self.labels})
+        matched = table.select(column).join(positions, on=column, how='left', maintain_order='left')
+        return table.with_columns(matched.get_column(InternalColumn.POSITION).alias(column))
+
     def decoded(self, column: str) -> pl.Expr | None:
         """An encoded *column* back in the type a caller joins against, or ``None`` where it already is.
 

@@ -1,4 +1,0 @@
-# Units and their kinds through a mapping that may leave one out, and a limit per kind, with nothing to decide.
-dimensions: {f: {dtype: str}, kind: {dtype: str}}
-mappings: {f: {kind: {dim: kind, missing: absent}}}
-parameters: {limit: {dims: [kind]}}

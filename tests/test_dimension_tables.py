@@ -67,7 +67,7 @@ NARROWED_SUM_SOURCES = {
 
 
 #: A cap per bus over the generators a dimension with members connects to it.
-MEMBERS = named_spec('relation_shapes_bare')
+MEMBERS = named_spec('dimension_tables_members')
 
 
 def _members_sources() -> dict[str, Any]:
@@ -173,7 +173,7 @@ class TestContract:
             self, tmp_path
         ):
             """The neighbour is the period before in this generator's season, so each season ramps from its own edge."""
-            spec = named_spec('conditioned_seasons')
+            spec = named_spec('member_mappings_seasons')
             objective, primals = _solved(spec, _member_partition_sources(), tmp_path)
             assert objective == pytest.approx(13.0, rel=RTOL), "g1's 1 + 2 twice, and g2's 1 beside 1 + 2 + 3"
             assert primals['p'][('g2', 4)] == pytest.approx(3.0), "the third period of g2's winter ramps to 3"
@@ -184,7 +184,7 @@ class TestContract:
         ):
             """A window of two stays inside each (generator, season) group; across the axis it reaches 6 a generator."""
             spec = named_spec(
-                'conditioned_seasons',
+                'member_mappings_seasons',
                 {
                     'constraints': {
                         'rule': {
@@ -202,7 +202,7 @@ class TestContract:
         ):
             """`position(period, within=gen_period[season]) == 0` is the first period of each (generator, season) group."""
             spec = named_spec(
-                'conditioned_seasons',
+                'member_mappings_seasons',
                 {
                     'constraints': {
                         'rule': {
@@ -222,7 +222,7 @@ class TestContract:
             """`g2` in period 4 is in no season, so it has no neighbour, its row is not built and it runs to its bound."""
             sources = _member_partition_sources()
             sources['gen_period.season'] = SEASON_OF.filter(~((pl.col('generator') == 'g2') & (pl.col('period') == 4)))
-            spec = named_spec('conditioned_seasons')
+            spec = named_spec('member_mappings_seasons')
             objective, primals = _solved(spec, sources, tmp_path)
             assert primals['p'][('g2', 4)] == pytest.approx(5.0), 'in no group, so no rule reaches it'
             assert objective == pytest.approx(6.0 + (1.0 + 3.0) + 5.0, rel=RTOL), (
@@ -234,7 +234,7 @@ class TestContract:
 
         def test_one_table_walked_to_each_of_its_two_ends_is_the_nodal_balance(self, tmp_path):
             """Flow enters at `bus1` and leaves at `bus0`, so the cheap generator at `a` serves the load at `c`."""
-            objective, primals = _solved(named_spec('relation_shapes_ends'), _ends_sources(), tmp_path)
+            objective, primals = _solved(named_spec('dimension_tables_ends'), _ends_sources(), tmp_path)
             assert objective == pytest.approx(5.0, rel=RTOL), 'the load at c served from a at cost 1'
             assert primals['gen'] == pytest.approx({'a': 5.0, 'b': 0.0, 'c': 0.0}), 'the cheapest bus generates it all'
             assert primals['f'] == pytest.approx({'l1': 5.0, 'l2': 5.0}), (
@@ -243,7 +243,7 @@ class TestContract:
 
         def test_a_where_compares_two_mappings_of_one_subject_row_by_row(self):
             """line[bus0] != line[bus1] excludes the self-loop l3 and nothing else."""
-            with sps.solve(named_spec('relation_shapes_ends'), _ends_sources()) as result:
+            with sps.solve(named_spec('dimension_tables_ends'), _ends_sources()) as result:
                 assert primal_by_coordinate(result, 'f', 'line') == pytest.approx(
                     {'l1': 5.0, 'l2': 5.0}, rel=1e-9, abs=1e-9
                 ), 'l1 and l2 carry the load, and l3 has no column'
@@ -257,7 +257,7 @@ class TestContract:
                 'cover': pl.DataFrame({'start': [0, 0, 1, 1, 2, 2, 3], 'snapshot': [0, 1, 1, 2, 2, 3, 3]}),
                 'cost': pl.DataFrame({'snapshot': [0, 1, 2, 3], 'value': [5.0, 1.0, 1.0, 5.0]}),
             }
-            with differential(named_spec('relation_shapes_two_roles'), sources) as run:
+            with differential(named_spec('dimension_tables_two_roles'), sources) as run:
                 assert run.result.objective == pytest.approx(2.0, rel=1e-9, abs=1e-9), 'the window over 1 and 2'
 
     class TestAnAlias:
@@ -273,7 +273,7 @@ class TestContract:
                 'bus.zone': pl.DataFrame({'bus': ['a', 'b', 'c'], 'zone': ['n', 'n', 's']}),
                 'cap': pl.DataFrame({'zone': ['n', 's'], 'value': [3.0, 4.0]}),
             }
-            with differential(named_spec('relation_shapes_peers_in_a_zone'), sources) as run:
+            with differential(named_spec('dimension_tables_peers_in_a_zone'), sources) as run:
                 assert run.result.objective == pytest.approx(6.0, rel=1e-9, abs=1e-9), 'a and b at 3 each'
                 assert primal_by_coordinate(run.result, 'g', 'peer') == pytest.approx(
                     {'a': 3.0, 'b': 3.0}, rel=1e-9, abs=1e-9
