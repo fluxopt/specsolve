@@ -224,9 +224,9 @@ def _matched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     calls: list[str] = []
     original = readback._place
 
-    def spied(value: Any, *targets: Any) -> None:
+    def spied(attached: Any, value: Any, *targets: Any) -> None:
         calls.append('matched_basis' if len(targets) == 2 else 'matched_values')
-        return original(value, *targets)
+        return original(attached, value, *targets)
 
     monkeypatch.setattr(readback, '_place', spied)
     return calls
