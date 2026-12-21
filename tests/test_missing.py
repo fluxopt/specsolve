@@ -6,87 +6,66 @@ import re
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import by_coordinate, in_coordinate_order, override, spec_mapping
+from tests.helpers import by_coordinate, in_coordinate_order, named_spec
 
 #: Two entries capped by a parameter, each at most 10.
-CAPPED = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-parameters:
-  cap: {dims: [f]}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 10}}
-constraints:
-  c: {dims: [f], expression: x <= cap}
-objective: {sense: maximize, expression: sum(x)}
-""")
+CAPPED = named_spec(
+    'over_g',
+    {
+        'parameters': {'cap': {'dims': ['g']}},
+        'constraints': {'c': {'dims': ['g'], 'expression': 'x <= cap'}},
+        'objective': {'sense': 'maximize'},
+    },
+)
 
 
 def capped_sources(cap: float | bool = 4.0) -> dict[str, object]:
     """Entries a and b, with a row of cap for a alone."""
-    return {'f': ['a', 'b'], 'cap': pl.DataFrame({'f': ['a'], 'value': [cap]})}
+    return {'g': ['a', 'b'], 'cap': pl.DataFrame({'g': ['a'], 'value': [cap]})}
 
 
 #: ``CAPPED`` with each entry given a kind, main or spare, by a mapping.
 KINDED = override(
-    CAPPED, **{'dimensions.kind': {'dtype': 'str', 'one_of': ['main', 'spare']}, 'mappings.f.kind': {'dim': 'kind'}}
+    CAPPED,
+    [
+        {
+            'dimensions': {'kind': {'dtype': 'str', 'one_of': ['main', 'spare']}},
+            'mappings': {'g': {'kind': {'dim': 'kind'}}},
+        }
+    ],
 )
 
 #: A cap over the members of ``connection``, whose missing row reads the kind its connection is given.
-OVER_THE_MEMBERS = spec_mapping("""
-dimensions:
-  generator: {dtype: str}
-  bus: {dtype: str}
-  kind: {dtype: str, one_of: [main, spare]}
-  connection: {over: [bus, generator], missing: absent}
-mappings:
-  connection: {kind: {dim: kind}}
-parameters:
-  cap: {dims: [bus, generator], missing: {by: 'connection[kind]', fill: {spare: 0}, otherwise: 5}}
-variables:
-  x: {dims: [bus, generator], bounds: {lower: 0, upper: 10}}
-constraints:
-  c: {dims: [bus, generator], expression: x <= cap}
-objective: {sense: maximize, expression: sum(x)}
-""")
+OVER_THE_MEMBERS = named_spec('missing_over_the_members')
 
 #: A unit's missing capacity read by the label its kind is given: 3 for main, and 0 for spare.
-BY_KIND = spec_mapping("""
-dimensions:
-  f: {dtype: str}
-  kind: {dtype: str, one_of: [main, spare]}
-mappings:
-  f: {kind: {dim: kind}}
-parameters:
-  cap: {dims: [f], missing: {by: 'f[kind]', fill: {spare: 0}, otherwise: 3}}
-  w: {dims: [f]}
-variables:
-  x: {dims: [f], bounds: {lower: 0, upper: 10}}
-constraints:
-  c: {dims: [f], expression: x <= cap}
-objective: {sense: maximize, expression: sum(x * w)}
-""")
+BY_KIND = named_spec('missing_by_kind')
 
 #: ``BY_KIND`` with spare read as absent and x built only where the data gave cap a row and ``on`` holds.
 BY_KIND_GIVEN = override(
     BY_KIND,
-    **{
-        'parameters.cap.missing': {'by': 'f[kind]', 'fill': {'spare': 'absent'}, 'otherwise': 3},
-        'parameters.on': {'dims': ['f'], 'dtype': 'bool'},
-        'variables.x.where': 'cap AND on',
-    },
+    [
+        {
+            'parameters': {
+                'cap': {'missing': {'by': 'f[kind]', 'fill': {'spare': 'absent'}, 'otherwise': 3}},
+                'on': {'dims': ['f'], 'dtype': 'bool'},
+            },
+            'variables': {'x': {'where': 'cap AND on'}},
+        }
+    ],
 )
 
 
 def kinded_sources(kinds: dict[str, str]) -> dict[str, object]:
     """Entries a, b and any other *kinds* names, each it names of its kind, with a row of cap for a alone."""
     return {
-        'f': sorted({'a', 'b', *kinds}),
+        'g': sorted({'a', 'b', *kinds}),
         'kind': ['main', 'spare'],
-        'f.kind': pl.DataFrame({'f': list(kinds), 'kind': list(kinds.values())}),
-        'cap': pl.DataFrame({'f': ['a'], 'value': [4.0]}),
+        'g.kind': pl.DataFrame({'g': list(kinds), 'kind': list(kinds.values())}),
+        'cap': pl.DataFrame({'g': ['a'], 'value': [4.0]}),
     }
 
 
@@ -108,7 +87,7 @@ class TestContract:
             """With no missing value every coordinate needs a row, and the refusal names the declarations that accept the gap."""
             from tests.differential import both_lanes_refuse
 
-            message = both_lanes_refuse(CAPPED, capped_sources(), re.escape("parameter 'cap' has no row at f=b"))
+            message = both_lanes_refuse(CAPPED, capped_sources(), re.escape("parameter 'cap' has no row at g=b"))
             assert 'missing: absent' in message, (
                 f'the refusal names `missing: absent`, which accepts the gap: {message}'
             )
@@ -118,22 +97,28 @@ class TestContract:
             [
                 pytest.param({}, 4.0, 14.0, id='absent-constant-side-drops-the-row'),
                 pytest.param(
-                    {'variables.x.bounds': {'lower': 0, 'upper': 'cap'}, 'constraints.c.expression': 'x <= 7'},
+                    {
+                        'variables': {'x': {'bounds': {'lower': 0, 'upper': 'cap'}}},
+                        'constraints': {'c': {'expression': 'x <= 7'}},
+                    },
                     4.0,
                     11.0,
                     id='absent-bound-leaves-that-side-open',
                 ),
                 pytest.param(
-                    {'constraints.c.expression': 'x <= 12 / cap'}, 3.0, 14.0, id='absent-divisor-drops-the-row'
+                    {'constraints': {'c': {'expression': 'x <= 12 / cap'}}},
+                    3.0,
+                    14.0,
+                    id='absent-divisor-drops-the-row',
                 ),
                 pytest.param(
-                    {'constraints.c': {'dims': [], 'expression': 'sum(cap * x, over=f) <= 6'}},
+                    {'constraints': {'c': {'dims': [], 'expression': 'sum(cap * x, over=g) <= 6'}}},
                     2.0,
                     13.0,
                     id='absent-coefficient-is-one-term-fewer',
                 ),
                 pytest.param(
-                    {'constraints.c': {'dims': [], 'expression': 'sum(x, over=f) <= sum(cap, over=f)'}},
+                    {'constraints': {'c': {'dims': [], 'expression': 'sum(x, over=g) <= sum(cap, over=g)'}}},
                     4.0,
                     4.0,
                     id='absent-term-on-a-constant-side-is-not-owed',
@@ -144,19 +129,23 @@ class TestContract:
             """Declared absent, b's missing row is absence whatever position reads it, so b runs to whatever is left."""
             from tests.differential import differential
 
-            spec = override(CAPPED, **{'parameters.cap.missing': 'absent', **patch})
+            spec = override(CAPPED, [{'parameters': {'cap': {'missing': 'absent'}}}, patch])
             with differential(spec, capped_sources(cap)) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'b takes what is left'
 
         @pytest.mark.parametrize(
             ('patch', 'objective'),
             [
-                pytest.param({'parameters.cap.missing': 2.5}, 6.5, id='a-value-on-a-constant-side'),
+                pytest.param({'parameters': {'cap': {'missing': 2.5}}}, 6.5, id='a-value-on-a-constant-side'),
                 pytest.param(
-                    {'parameters.cap.missing': 5.0, 'variables.x.where': 'cap > 3'}, 9.0, id='a-comparison-reads-it'
+                    {'parameters': {'cap': {'missing': 5.0}}, 'variables': {'x': {'where': 'cap > 3'}}},
+                    9.0,
+                    id='a-comparison-reads-it',
                 ),
                 pytest.param(
-                    {'parameters.cap.missing': 5.0, 'variables.x.where': 'cap'}, 4.0, id='a-bare-name-asks-for-a-row'
+                    {'parameters': {'cap': {'missing': 5.0}}, 'variables': {'x': {'where': 'cap'}}},
+                    4.0,
+                    id='a-bare-name-asks-for-a-row',
                 ),
             ],
         )
@@ -166,7 +155,7 @@ class TestContract:
             """A declared value stands in for b's row, but a bare name in a where still asks whether the data has one."""
             from tests.differential import differential
 
-            with differential(override(CAPPED, **patch), capped_sources()) as run:
+            with differential(override(CAPPED, [patch]), capped_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'b reads the declared value'
                 )
@@ -177,20 +166,22 @@ class TestContract:
 
             spec = override(
                 CAPPED,
-                **{
-                    'dimensions.bus': {'dtype': 'str'},
-                    'mappings.f.bus': {'dim': 'bus'},
-                    'parameters': {'load': {'dims': ['bus']}},
-                    'constraints.c': {'dims': ['bus'], 'expression': 'sum(x, over=f, by=f[bus]) <= load'},
-                },
+                [
+                    {
+                        'dimensions': {'bus': {'dtype': 'str'}},
+                        'mappings': {'g': {'bus': {'dim': 'bus'}}},
+                        'parameters': {'cap': None, 'load': {'dims': ['bus']}},
+                        'constraints': {'c': {'dims': ['bus'], 'expression': 'sum(x, over=g, by=g[bus]) <= load'}},
+                    }
+                ],
             )
             sources = {
-                'f': ['a', 'b'],
+                'g': ['a', 'b'],
                 'bus': ['n'],
-                'f.bus': pl.DataFrame({'f': ['a'], 'bus': ['n']}),
+                'g.bus': pl.DataFrame({'g': ['a'], 'bus': ['n']}),
                 'load': pl.DataFrame({'bus': ['n'], 'value': [4.0]}),
             }
-            both_lanes_refuse(spec, sources, re.escape("mapping 'f.bus' has no row at f=b"))
+            both_lanes_refuse(spec, sources, re.escape("mapping 'g.bus' has no row at g=b"))
 
         def test_a_bool_that_declares_true_admits_where_the_data_has_no_row(self) -> None:
             """A bare bool name reads its value, so a missing value of true keeps b and the data's false drops a."""
@@ -198,18 +189,22 @@ class TestContract:
 
             spec = override(
                 CAPPED,
-                **{
-                    'parameters.cap': {'dims': ['f'], 'dtype': 'bool', 'missing': True},
-                    'variables.x.where': 'cap',
-                    'constraints.c.expression': 'x <= 7',
-                },
+                [
+                    {
+                        'parameters': {'cap': {'dims': ['g'], 'dtype': 'bool', 'missing': True}},
+                        'variables': {'x': {'where': 'cap'}},
+                        'constraints': {'c': {'expression': 'x <= 7'}},
+                    }
+                ],
             )
             with differential(spec, capped_sources(False)) as run:
                 assert run.result.objective == pytest.approx(7.0, rel=1e-9, abs=1e-9), 'b alone, at 7'
 
         def test_a_missing_zero_that_leaves_a_row_no_variable_still_binds_its_constant_side(self) -> None:
             """At b the term x * cap reads 0 * x, so the row is 0 == 3 and the model is infeasible rather than a row short (#2314)."""
-            spec = override(CAPPED, **{'parameters.cap.missing': 0, 'constraints.c.expression': 'x * cap == 3'})
+            spec = override(
+                CAPPED, [{'parameters': {'cap': {'missing': 0}}, 'constraints': {'c': {'expression': 'x * cap == 3'}}}]
+            )
             with sps.solve(spec, capped_sources(1.0)) as result:
                 assert result.metrics.rows == 2, 'a row at a and a row at b'
                 assert result.termination_condition == 'infeasible'
@@ -219,7 +214,11 @@ class TestContract:
             ('patch', 'kinds', 'objective', 'x', 'why'),
             [
                 pytest.param(
-                    {'parameters.cap.missing': {'by': 'f[kind]', 'fill': {'spare': 0}, 'otherwise': 'refused'}},
+                    {
+                        'parameters': {
+                            'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 0}, 'otherwise': 'refused'}}
+                        }
+                    },
                     {'a': 'main', 'b': 'spare'},
                     4.0,
                     [4.0, 0.0],
@@ -227,7 +226,7 @@ class TestContract:
                     id='one-label-filled',
                 ),
                 pytest.param(
-                    {'parameters.cap.missing': {'by': 'f[kind]', 'fill': {'spare': 1}, 'otherwise': 3}},
+                    {'parameters': {'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 1}, 'otherwise': 3}}}},
                     {'a': 'main', 'b': 'spare', 'c': 'main'},
                     8.0,
                     [4.0, 1.0, 3.0],
@@ -235,7 +234,11 @@ class TestContract:
                     id='a-value-per-label-and-one-for-the-rest',
                 ),
                 pytest.param(
-                    {'parameters.cap.missing': {'by': 'f[kind]', 'fill': {'spare': 'absent'}, 'otherwise': 'refused'}},
+                    {
+                        'parameters': {
+                            'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 'absent'}, 'otherwise': 'refused'}}
+                        }
+                    },
                     {'a': 'main', 'b': 'spare'},
                     14.0,
                     [4.0, 10.0],
@@ -244,8 +247,8 @@ class TestContract:
                 ),
                 pytest.param(
                     {
-                        'mappings.f.kind': {'dim': 'kind', 'missing': 'absent'},
-                        'parameters.cap.missing': {'by': 'f[kind]', 'fill': {'spare': 0}, 'otherwise': 2},
+                        'mappings': {'g': {'kind': {'dim': 'kind', 'missing': 'absent'}}},
+                        'parameters': {'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 0}, 'otherwise': 2}}},
                     },
                     {'a': 'main'},
                     6.0,
@@ -261,7 +264,7 @@ class TestContract:
             """A missing row reads what fill gives the label a mapping gives its coordinate, and otherwise's value past it."""
             from tests.differential import differential
 
-            spec = override(KINDED, **patch)
+            spec = override(KINDED, [patch])
             with differential(spec, kinded_sources(kinds)) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), why
                 assert in_coordinate_order(run.result.primal('x')) == pytest.approx(x, rel=1e-9, abs=1e-9), why
@@ -272,20 +275,23 @@ class TestContract:
 
             spec = override(
                 KINDED,
-                **{
-                    'parameters': {
-                        'open': {
-                            'dims': ['f'],
-                            'dtype': 'bool',
-                            'missing': {'by': 'f[kind]', 'fill': {'spare': False}, 'otherwise': True},
-                        }
-                    },
-                    'variables.x.where': 'open',
-                    'constraints.c.expression': 'x <= 7',
-                },
+                [
+                    {
+                        'parameters': {
+                            'cap': None,
+                            'open': {
+                                'dims': ['g'],
+                                'dtype': 'bool',
+                                'missing': {'by': 'g[kind]', 'fill': {'spare': False}, 'otherwise': True},
+                            },
+                        },
+                        'variables': {'x': {'where': 'open'}},
+                        'constraints': {'c': {'expression': 'x <= 7'}},
+                    }
+                ],
             )
             sources = kinded_sources({'a': 'main', 'b': 'spare'})
-            sources['open'] = pl.DataFrame({'f': ['a'], 'value': [True]})
+            sources['open'] = pl.DataFrame({'g': ['a'], 'value': [True]})
             del sources['cap']
             with differential(spec, sources) as run:
                 assert run.result.objective == pytest.approx(7.0, rel=1e-9, abs=1e-9), 'x[a] alone, at 7'
@@ -330,13 +336,13 @@ class TestRefusals:
                 pytest.param(
                     {},
                     {'a': 'main', 'b': 'main'},
-                    ["parameter 'cap' has no row at f=b", "its kind is 'main'", 'Give fill'],
+                    ["parameter 'cap' has no row at g=b", "its kind is 'main'", 'Give fill'],
                     id='a-label-fill-does-not-name',
                 ),
                 pytest.param(
-                    {'mappings.f.kind': {'dim': 'kind', 'missing': 'absent'}},
+                    {'mappings': {'g': {'kind': {'dim': 'kind', 'missing': 'absent'}}}},
                     {'a': 'main'},
-                    ["parameter 'cap' has no row at f=b", 'f gives no kind there'],
+                    ["parameter 'cap' has no row at g=b", 'g gives no kind there'],
                     id='a-key-with-no-label',
                 ),
             ],
@@ -349,10 +355,14 @@ class TestRefusals:
 
             spec = override(
                 KINDED,
-                **{
-                    'parameters.cap.missing': {'by': 'f[kind]', 'fill': {'spare': 0}, 'otherwise': 'refused'},
-                    **patch,
-                },
+                [
+                    {
+                        'parameters': {
+                            'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 0}, 'otherwise': 'refused'}}
+                        }
+                    },
+                    patch,
+                ],
             )
             message = both_lanes_refuse(spec, kinded_sources(kinds), re.escape(says[0]))
             for words in says[1:]:

@@ -3,72 +3,47 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
 import polars as pl
 import pytest
+from mathspec import override
 
 from tests.differential import both_lanes_refuse, differential
-from tests.helpers import in_coordinate_order, override, spec_mapping
+from tests.helpers import in_coordinate_order, named_spec
 
-#: Dispatch whose cost is bounded below by the segment lines of a curve.
-LP_LINES = Path(__file__).parent / 'specs' / 'piecewise_lp_lines.yaml'
+LP_LINES = named_spec('piecewise_lp_lines')
 
-#: A cost curve per unit, bounded below by its segment lines.
-PER_UNIT = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  unit: {dtype: str}
-  bp: {dtype: int, ordered: true}
-parameters:
-  load: {dims: [snapshot]}
-  bp_x: {dims: [unit, bp]}
-  bp_y: {dims: [unit, bp]}
-variables:
-  p: {dims: [snapshot, unit], bounds: {lower: 0, upper: 100}}
-  op_cost: {dims: [snapshot, unit], bounds: {lower: 0}}
-piecewise:
-  cost_curve: {along: bp, dims: [snapshot, unit], links: {p: [p, bp_x], op_cost: [op_cost, bp_y, '>=']}, method: lp}
-constraints:
-  balance: {dims: [snapshot], expression: 'sum(p, over=unit) == load'}
-objective: {sense: minimize, expression: sum(op_cost)}
-""")
+#: A cost curve per generator, bounded below by its segment lines.
+PER_UNIT = named_spec(
+    'piecewise_per_generator',
+    {
+        'piecewise': {
+            'cost_curve': {'method': 'lp', 'links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y', '>=']}}
+        }
+    },
+)
 
 #: [`PER_UNIT`][] whose curves run as far as their values do.
 RAGGED_BY_VALUES = override(
     PER_UNIT,
-    **{
-        'parameters.bp_x.missing': 'absent',
-        'parameters.bp_y.missing': 'absent',
-        'piecewise.cost_curve.where': 'bp_x',
-    },
+    [
+        {
+            'parameters': {'bp_x': {'missing': 'absent'}, 'bp_y': {'missing': 'absent'}},
+            'piecewise': {'cost_curve': {'where': 'bp_x'}},
+        }
+    ],
 )
 
-#: A cost curve per unit that runs as far as the condition `runs_to` marks.
-RAGGED_BY_MASK = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  unit: {dtype: str}
-  bp: {dtype: int, ordered: true}
-parameters:
-  load: {dims: [snapshot]}
-  bp_x: {dims: [unit, bp], missing: absent}
-  bp_y: {dims: [unit, bp], missing: absent}
-  runs_to: {dims: [unit, bp], dtype: bool, missing: false}
-variables:
-  p: {dims: [snapshot, unit], bounds: {lower: 0, upper: 100}}
-  op_cost: {dims: [snapshot, unit], bounds: {lower: 0}}
-piecewise:
-  cost_curve:
-    along: bp
-    dims: [snapshot, unit]
-    where: runs_to
-    links: {p: [p, bp_x], op_cost: [op_cost, bp_y, '>=']}
-    method: lp
-constraints:
-  balance: {dims: [snapshot], expression: 'sum(p, over=unit) == load'}
-objective: {sense: minimize, expression: sum(op_cost)}
-""")
+#: A cost curve per generator that runs as far as the condition `runs_to` marks.
+RAGGED_BY_MASK = override(
+    RAGGED_BY_VALUES,
+    [
+        {
+            'parameters': {'runs_to': {'dims': ['generator', 'bp'], 'dtype': 'bool', 'missing': False}},
+            'piecewise': {'cost_curve': {'where': 'runs_to'}},
+        }
+    ],
+)
 
 
 def _three_loads() -> dict:
@@ -91,7 +66,7 @@ def _by_unit(**values: list) -> pl.DataFrame:
     """One curve per unit, each from the first breakpoint: ``_by_unit(a=[0.0, 10.0], b=[5.0])``."""
     return pl.DataFrame(
         {
-            'unit': [unit for unit, run in values.items() for _ in run],
+            'generator': [unit for unit, run in values.items() for _ in run],
             'bp': [k for run in values.values() for k in range(len(run))],
             'value': [value for run in values.values() for value in run],
         }
@@ -102,7 +77,7 @@ def _per_unit_loads(bp_y_of_b: list[float]) -> dict:
     """[`PER_UNIT`][]'s three loads, a's curve that of [`_three_loads`][] and b's run through *bp_y_of_b*."""
     return {
         'snapshot': [0, 1, 2],
-        'unit': ['a', 'b'],
+        'generator': ['a', 'b'],
         'bp': [0, 1, 2, 3],
         'load': [5.0, 15.0, 25.0],
         'bp_x': _by_unit(a=[0.0, 10.0, 20.0, 30.0], b=[0.0, 10.0, 20.0, 30.0]),
@@ -112,7 +87,7 @@ def _per_unit_loads(bp_y_of_b: list[float]) -> dict:
 
 def _one_load(**tables: pl.DataFrame) -> dict:
     """One snapshot at a load of 5, over two units and three breakpoints, with *tables*."""
-    return {'snapshot': [0], 'unit': ['a', 'b'], 'bp': [0, 1, 2], 'load': [5.0], **tables}
+    return {'snapshot': [0], 'generator': ['a', 'b'], 'bp': [0, 1, 2], 'load': [5.0], **tables}
 
 
 #: b's three points, whose third runs backwards and bends the wrong way.
@@ -153,8 +128,10 @@ class TestContract:
                 ),
                 pytest.param(
                     {
-                        'piecewise.cost_curve.links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y', '<=']},
-                        'objective.sense': 'maximize',
+                        'piecewise': {
+                            'cost_curve': {'links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y', '<=']}}
+                        },
+                        'objective': {'sense': 'maximize'},
                     },
                     {},
                     'exact only for a concave curve',
@@ -164,7 +141,7 @@ class TestContract:
         )
         def test_the_curvature_the_sign_states_is_required(self, patch, sources, says):
             """Lines through the breakpoints of a curve bent against its sign lie on the wrong side of it, so a cost bounded below by a concave curve, or a yield bounded above by a convex one, is refused rather than cut silently."""
-            both_lanes_refuse(override(spec_mapping(LP_LINES), **patch), _three_loads() | sources, says)
+            both_lanes_refuse(override(LP_LINES, [patch]), _three_loads() | sources, says)
 
         def test_breakpoints_that_do_not_increase_are_refused(self):
             """The repeated breakpoint repeats its cost, so it bends neither way and only the check on the run refuses it."""
@@ -174,8 +151,8 @@ class TestContract:
         def test_the_bounded_link_may_be_written_first(self):
             """Which link is the x of the curve is the sign, not the position in `links:`, so the chords still run against `bp_x`."""
             spec = override(
-                spec_mapping(LP_LINES),
-                **{'piecewise.cost_curve.links': {'op_cost': ['op_cost', 'bp_y', '>='], 'p': ['p', 'bp_x']}},
+                LP_LINES,
+                [{'piecewise': {'cost_curve': {'links': {'op_cost': ['op_cost', 'bp_y', '>='], 'p': ['p', 'bp_x']}}}}],
             )
             with differential(spec, _three_loads()) as run:
                 assert run.result.objective == pytest.approx(70.0, rel=1e-9, abs=1e-9), 'the curve as written x first'
@@ -194,7 +171,7 @@ class TestContract:
             refused = both_lanes_refuse(
                 PER_UNIT, _per_unit_loads([0.0, 30.0, 50.0, 60.0]), 'exact only for a convex curve'
             )
-            assert 'unit=b' in refused
+            assert 'generator=b' in refused
 
         def test_a_block_of_convex_curves_has_nothing_to_refuse(self):
             """A block of convex curves, one per unit, has nothing to refuse."""
@@ -248,7 +225,7 @@ class TestContract:
         def test_a_ragged_curve_down_to_one_point_is_refused(self, spec, sources):
             """The count that decides is the curve's, not the dimension's, and a condition marks it in a table that may be dense; the refusal names the curve that is short."""
             refused = both_lanes_refuse(spec, sources, 'needs at least two breakpoints')
-            assert 'unit=b' in refused
+            assert 'generator=b' in refused
 
         def test_values_past_the_condition_are_not_part_of_the_curve(self):
             """The third point of `b` runs backwards and bends the wrong way, and the condition leaves it unread."""
@@ -263,7 +240,7 @@ class TestRefusals:
     class TestACostBoundedBelowByTheSegmentLines:
         def test_a_curve_that_bends_the_wrong_way_twice_is_named_at_its_first_bend(self):
             """Of two wrong bends, at bp=1 and bp=2, the refusal names bp=1, on every build (#1124, #2296)."""
-            spec = override(spec_mapping(LP_LINES), **{'variables.p.bounds.upper': 3000000.0})
+            spec = override(LP_LINES, [{'variables': {'p': {'bounds': {'upper': 3000000.0}}}}])
             sources = {
                 'snapshot': [0, 1, 2],
                 'bp': [0, 1, 2, 3],
@@ -299,11 +276,17 @@ class TestEdgeCases:
         def test_a_one_breakpoint_curve_is_that_point_under_the_weight_methods(self, method):
             """One weight, forced to 1, puts both links on the only breakpoint there is, the number `lp` refuses to give rather than leave the cost on its bound."""
             spec = override(
-                spec_mapping(LP_LINES),
-                **{
-                    'piecewise.cost_curve.method': method,
-                    'piecewise.cost_curve.links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y']},
-                },
+                LP_LINES,
+                [
+                    {
+                        'piecewise': {
+                            'cost_curve': {
+                                'method': method,
+                                'links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y']},
+                            }
+                        }
+                    }
+                ],
             )
             with differential(spec, _one_point()) as run:
                 assert run.result.objective == pytest.approx(75.0, rel=1e-9, abs=1e-9), '25 at each of three snapshots'

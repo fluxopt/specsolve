@@ -6,15 +6,16 @@ import re
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import by_coordinate, override
+from tests.helpers import by_coordinate
 from tests.models import DISPATCHED, dispatched_sources
 
 #: What `served` reads at each snapshot: the two generators' dispatch added.
 SERVED = {('0',): 12.0, ('1',): 23.0, ('2',): 12.0}
 
-WEIGHTED = override(DISPATCHED, **{'parameters.weight': {'dims': ['generator']}})
+WEIGHTED = override(DISPATCHED, [{'parameters': {'weight': {'dims': ['generator']}}}])
 
 
 def weighted_sources(cost: list[float], weight: list[float]) -> dict[str, object]:
@@ -88,7 +89,7 @@ class TestContract:
             """A spec with a decision belongs to solve, and the refusal names the decision it found."""
             decided = {'variables': {'x': {'dims': ['generator'], 'bounds': {'lower': 0, 'upper': 'cost'}}}} | patch
             with pytest.raises(sps.errors.SpecsolveError, match=re.escape('sps.solve')) as refused:
-                sps.evaluate(override(DISPATCHED, **decided), dispatched_sources(), 'total_cost')
+                sps.evaluate(override(DISPATCHED, [decided]), dispatched_sources(), 'total_cost')
             assert found in str(refused.value), 'the refusal names the decision it found'
 
 

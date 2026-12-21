@@ -9,8 +9,7 @@ from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
-import yaml as pyyaml
-from mathspec import to_spec
+from mathspec import override, to_spec
 from mathspec.spec import Spec
 
 import specsolve as sps
@@ -21,7 +20,7 @@ from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
 from specsolve._inputs import as_program
 from specsolve._names import InternalColumn
 from specsolve._sources import attachable, tidy_sources
-from tests.helpers import PORT_REFERENCES, expanded, override, port_sources, port_spec, rolling_archive, spec_mapping
+from tests.helpers import PORT_REFERENCES, named_spec, port_sources, port_spec, rolling_archive
 from tests.models import (
     ARCHIVE_CATALOGED,
     ARCHIVE_IN_ANOTHER_LAYOUT,
@@ -48,15 +47,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
 
-#: An integer variable, which leaves the duals undefined, and an expression that reads one, which cannot be evaluated.
-INTEGER = {
-    'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
-    'parameters': {'load': {'dims': ['t']}},
-    'variables': {'p': {'dims': ['t'], 'bounds': {'lower': 0}, 'domain': 'integer'}},
-    'constraints': {'meet': {'dims': ['t'], 'expression': 'p >= load'}},
-    'expressions': {'twice': '2 * p', 'price': 'dual(meet)'},
-    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-}
+INTEGER = named_spec('archive_integer')
 
 
 def archive_question(archive: sps.types.Result | sps.types.Sweep) -> tuple[Spec, Mapping[str, object]]:
@@ -65,6 +56,9 @@ def archive_question(archive: sps.types.Result | sps.types.Sweep) -> tuple[Spec,
 
 
 INTEGER_SOURCES = {'t': range(2), 'load': [1.5, 2.5]}
+
+#: ``ARCHIVE_CATALOGED`` with an integer dispatch.
+INTEGER_DISPATCH = {'variables': {'p': {'domain': 'integer'}}}
 
 
 @pytest.fixture
@@ -284,9 +278,9 @@ class TestContract:
         def test_what_attaches_from_the_archive_is_what_attached_from_the_tables(
             self, name: str, tmp_path: Path
         ) -> None:
-            program = expanded(port_spec(name)).program
+            program = to_spec(port_spec(name)).expand().program
             sources = port_sources(name)
-            archive = archive_written(expanded(port_spec(name)), sources, tmp_path / 'model.zip')
+            archive = archive_written(to_spec(port_spec(name)).expand(), sources, tmp_path / 'model.zip')
             spec, unpacked = archive_question(sps.read_archive(archive, tmp_path / 'out'))
 
             assert set(unpacked) == set(attachable(program)), (
@@ -294,12 +288,12 @@ class TestContract:
                 'and nothing a piecewise block derives'
             )
             before = tidy_sources(program, sources)
-            after = tidy_sources(to_spec(spec).program, unpacked)
+            after = tidy_sources(spec.program, unpacked)
             differing = [key for key in before if not before[key].equals(after[key])]
             assert not differing, (
                 f'tables that came back changed: {differing} — the archive carries the labels, values and dtypes'
             )
-            tidied = sps.tidy(expanded(port_spec(name)), sources)
+            tidied = sps.tidy(to_spec(port_spec(name)).expand(), sources)
             unlike = [key for key, table in tidied.items() if not unpacked[key].equals(table)]
             assert not unlike, f'members that are not the table tidy() returns: {unlike}'
 
@@ -327,7 +321,7 @@ class TestContract:
                 assert set(members.values()) == {zipfile.ZIP_STORED}, (
                     'members are stored — parquet is already compressed'
                 )
-                assert to_spec(pyyaml.safe_load(zipped.read('spec.yaml'))) == to_spec(DISPATCH_YAML), (
+                assert to_spec(zipped.read('spec.yaml').decode()) == to_spec(DISPATCH_YAML), (
                     'spec.yaml is the spec the source file declares'
                 )
 
@@ -593,7 +587,7 @@ class TestContract:
         def test_the_catalog_says_what_each_file_holds_and_which_column_holds_each_dimension(self, tmp_path):
             """``name`` was the only key, so a constraint named as a parameter was a second ``load``, no path or run."""
             archive_written(
-                to_spec(ARCHIVE_CATALOGED), archive_cataloged_sources(50.0), tmp_path / 'base', frozenset({'activity'})
+                ARCHIVE_CATALOGED, archive_cataloged_sources(50.0), tmp_path / 'base', frozenset({'activity'})
             )
             assert pl.read_parquet(tmp_path / 'base' / 'catalog.parquet').rows() == [
                 ('base', 'answer/activity/load.parquet', 'load', 'constraint', None, None, 'bus', 'bus'),
@@ -616,22 +610,19 @@ class TestContract:
         @pytest.mark.parametrize('sweep', [pytest.param(False, id='solve'), pytest.param(True, id='sweep')])
         def test_every_parquet_file_an_archive_holds_carries_the_run(self, sweep: bool, tmp_path: Path) -> None:
             """Every writer adds the run itself, so ``reasons.parquet`` and an activity, off the catalog, are checked."""
-            integer = {
-                **ARCHIVE_CATALOGED,
-                'variables': {'p': {**ARCHIVE_CATALOGED['variables']['p'], 'domain': 'integer'}},
-            }
+            integer = override(ARCHIVE_CATALOGED, [INTEGER_DISPATCH])
             out, sources = tmp_path / 'case', archive_cataloged_sources(50.0)
             if sweep:
                 load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
                 sps.solve_over(
-                    to_spec(integer),
+                    integer,
                     {**sources, 'load': load},
                     sps.EachLabel('scenario'),
                     archive=out,
                     outputs={'activity'},
                 )
             else:
-                archive_written(to_spec(integer), sources, out, frozenset({'activity'}))
+                archive_written(integer, sources, out, frozenset({'activity'}))
             held = {path.relative_to(out).as_posix() for path in out.rglob('*.parquet')}
 
             activity = 'activity/load/000000.parquet' if sweep else 'activity/load.parquet'
@@ -660,7 +651,7 @@ class TestContract:
 
         def test_archived_cases_say_whether_they_are_comparable(self, tmp_path) -> None:
             """An archived answer carries the spec it answered, so two cases are like with like only where it matches."""
-            other = override(spec_mapping(DISPATCH_YAML), **{'variables.p.bounds.upper': 1000.0})
+            other = override(to_spec(DISPATCH_YAML), [{'variables': {'p': {'bounds': {'upper': 1000.0}}}}])
             for name, spec in (('base', DISPATCH_YAML), ('capped', other)):
                 sps.solve(spec, dispatch_table_inputs(), archive=tmp_path / name)
 
@@ -924,7 +915,7 @@ class TestEdgeCases:
 
         def test_an_archive_reads_back_an_undeclared_expression_however_its_rebuild_sums(self, tmp_path):
             """``osemosys_utopia`` sums in no fixed order, so builds differ in the last bit, which a digest once refused."""
-            spec = expanded(port_spec('osemosys_utopia'))
+            spec = to_spec(port_spec('osemosys_utopia')).expand()
             sps.solve(spec, port_sources('osemosys_utopia'), archive=tmp_path / 'run.zip').close()
             variable = next(iter(sps.check(spec).variables))
             assert sps.read_archive(tmp_path / 'run.zip').evaluate(f'sum({variable})').height == 1
@@ -1020,17 +1011,12 @@ class TestEdgeCases:
             """The catalog listed what the spec declares, so an infeasible solve's named tables it has no file for."""
             out, sources = tmp_path / 'case', archive_cataloged_sources(north)
             if sweep:
-                spec = {
-                    **ARCHIVE_CATALOGED,
-                    'variables': {'p': {**ARCHIVE_CATALOGED['variables']['p'], 'domain': 'integer'}},
-                }
+                spec = override(ARCHIVE_CATALOGED, [INTEGER_DISPATCH])
                 load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
                 axis = sps.EachLabel('scenario')
-                sps.solve_over(
-                    to_spec(spec), {**sources, 'load': load}, axis, archive=out, outputs=frozenset({'activity'})
-                )
+                sps.solve_over(spec, {**sources, 'load': load}, axis, archive=out, outputs=frozenset({'activity'}))
             else:
-                archive_written(to_spec(ARCHIVE_CATALOGED), sources, out)
+                archive_written(ARCHIVE_CATALOGED, sources, out)
                 with pytest.raises(sps.errors.NoSolutionError, match='infeasible'):
                     sps.read_archive(out).primal('p')
             catalog = pl.read_parquet(out / 'catalog.parquet')
@@ -1069,34 +1055,23 @@ class TestEdgeCases:
             self, tmp_path: Path
         ) -> None:
             """A parameter passed as a path in another column order is archived as its tidy table, in the spec's order."""
-            spec = to_spec(
-                {
-                    'dimensions': {'generator': {'dtype': 'str'}, 'snapshot': {'dtype': 'int', 'ordered': True}},
-                    'parameters': {'p_max': {'dims': ['generator', 'snapshot']}},
-                    'variables': {'p': {'dims': ['generator', 'snapshot'], 'bounds': {'lower': 0, 'upper': 'p_max'}}},
-                    'objective': {'sense': 'minimize', 'expression': 'sum(p)'},
-                }
+            spec = named_spec(
+                'over_g_t',
+                {'parameters': {'p_max': {'dims': ['g', 't']}}, 'variables': {'x': {'bounds': {'upper': 'p_max'}}}},
             )
             path = tmp_path / 'p_max.parquet'
             pl.DataFrame(
-                {
-                    'value': [100.0, 90.0],
-                    'snapshot': [0, 0],
-                    'note': ['a stray column'] * 2,
-                    'generator': ['wind', 'gas'],
-                }
+                {'value': [100.0, 90.0], 't': [0, 0], 'note': ['a stray column'] * 2, 'g': ['wind', 'gas']}
             ).write_parquet(path)
-            archive_written(
-                spec, {'generator': ['wind', 'gas'], 'snapshot': [0], 'p_max': str(path)}, tmp_path / 'case'
-            )
+            archive_written(spec, {'g': ['wind', 'gas'], 't': [0], 'p_max': str(path)}, tmp_path / 'case')
             held = pl.read_parquet_schema(tmp_path / 'case' / 'sources' / 'p_max.parquet')
             catalog = pl.read_parquet(tmp_path / 'case' / 'catalog.parquet')
             places = catalog.filter(pl.col('path') == 'sources/p_max.parquet').select('column', 'dim').rows()
 
-            assert list(held) == ['generator', 'snapshot', 'value', InternalColumn.RUN], (
+            assert list(held) == ['g', 't', 'value', InternalColumn.RUN], (
                 "the archived file is the tidy table: the declared order rather than the caller's, the stray column gone"
             )
-            assert places == [('generator', 'generator'), ('snapshot', 'snapshot')], (
+            assert places == [('g', 'g'), ('t', 't')], (
                 'the catalog lists the columns of the archived file, and not the stray one the caller wrote'
             )
 
@@ -1115,11 +1090,9 @@ class TestEdgeCases:
             out, sources = tmp_path / 'case', archive_cataloged_sources(north)
             if sweep:
                 load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
-                sps.solve_over(
-                    to_spec(ARCHIVE_CATALOGED), {**sources, 'load': load}, sps.EachLabel('scenario'), archive=out
-                )
+                sps.solve_over(ARCHIVE_CATALOGED, {**sources, 'load': load}, sps.EachLabel('scenario'), archive=out)
             else:
-                archive_written(to_spec(ARCHIVE_CATALOGED), sources, out)
+                archive_written(ARCHIVE_CATALOGED, sources, out)
             catalog = pl.read_parquet(out / 'catalog.parquet')
             held = _held_files(out)
 

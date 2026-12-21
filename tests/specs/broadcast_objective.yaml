@@ -1,0 +1,6 @@
+# A floor per bus, priced by a weight per snapshot the objective sums away, so the objective merges rows that share a column.
+dimensions: {snapshot: {dtype: int, ordered: true}, bus: {dtype: str}}
+parameters: {w: {dims: [snapshot]}, floor: {dims: [bus]}}
+variables: {y: {dims: [bus], bounds: {lower: 0, upper: 100}}}
+constraints: {atleast: {dims: [bus], expression: y >= floor}}
+objective: {sense: minimize, expression: sum(y * w)}

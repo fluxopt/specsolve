@@ -1,0 +1,7 @@
+# A generator per peer of a bus in zone n, capped at its zone's capacity, where `peer` aliases `bus`.
+dimensions: {bus: {dtype: str}, peer: {alias: bus}, zone: {dtype: str}}
+mappings: {bus: {zone: {dim: zone}}}
+parameters: {cap: {dims: [zone]}}
+variables: {g: {dims: [peer], where: "peer[zone] == 'n'", bounds: {lower: 0, upper: 10}}}
+constraints: {capped: {dims: [peer], where: "peer[zone] == 'n'", expression: 'g <= at(cap, by=peer[zone])'}}
+objective: {sense: maximize, expression: sum(g)}

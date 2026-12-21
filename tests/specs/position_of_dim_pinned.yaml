@@ -1,4 +1,4 @@
-# `soc` is pinned to 5 where the condition a case writes in place of WHERE holds, and a positive price holds it at 0 elsewhere.
+# `soc` is pinned to 5 where the `where` of `pin` holds, which each case writes, and a positive price holds it at 0 elsewhere.
 dimensions:
   snapshot: {dtype: int, ordered: true}
   period: {dtype: int, ordered: true}
@@ -16,7 +16,7 @@ variables:
 constraints:
   pin:
     dims: [snapshot]
-    where: "WHERE"
+    where: price > 0
     expression: soc == 5
 
 objective:
