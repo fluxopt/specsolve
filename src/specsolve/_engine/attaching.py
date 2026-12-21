@@ -34,11 +34,9 @@ if TYPE_CHECKING:
 def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) -> AttachedSources:
     """*data* as *program* reads it: missing rows filled, the program specialized to the data, the assumptions checked.
 
-    A parameter that reads a missing row by a mapping has each such row
-    written in at the value its label reads ([`_filled_by`][]). A missing value
-    is written in, in label order, so a sum adds its terms in
-    one order at every build; a ``missing: 0`` parameter stays sparse unless
-    a divisor or a power reads it ([`filled_parameters`][]). Each atom of a
+    A missing value is written in, in label order, so a sum adds its terms in
+    one order at every build ([`_whole`][]); a ``missing: 0`` parameter stays
+    sparse unless a divisor or a power reads it ([`filled_parameters`][]). Each atom of a
     ``where`` is read once ([`settle`][specsolve._engine.conditions.settle])
     for the assumptions and the build both, and the result holds the program
     [`specialized`][] to it. The assumptions are checked against *program*
@@ -50,29 +48,14 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
             missing row that a ``missing: {by: ...}`` reads as ``refused``.
     """
     parameters, rows, given = dict(data.parameters), dict(data.parameter_rows), dict(data.given)
-    for name, p in program.parameters.items():
-        if isinstance(p.missing, MissingBy) and name not in given and rows[name] < data.product_size(p.dims):
-            table = parameters[name].pipe(collected)
-            given[name] = table.select(*p.dims).lazy()
-            whole = _filled_by(name, table, p, p.missing, data)
-            parameters[name], rows[name] = whole.lazy(), whole.height
     filled = filled_parameters(program)
     for name, p in program.parameters.items():
-        if isinstance(p.missing, (str, MissingBy)) or p.missing is None or (p.missing == 0 and name not in filled):
+        if name in given or not _written_in(p, name in filled) or rows[name] >= data.product_size(p.dims):
             continue
-        if rows[name] < data.product_size(p.dims):
-            table = parameters[name].pipe(collected)
-            given[name] = table.select(*p.dims).lazy()
-            if p.dims:
-                product = label_product({d: data.dimensions[d] for d in p.dims})
-                whole = product.join(table.lazy(), on=list(p.dims), how='left', maintain_order='left')
-                value = pl.col(PublicColumn.VALUE).fill_null(p.missing).cast(table.schema[PublicColumn.VALUE])
-                table = whole.select(*p.dims, value).pipe(collected)
-            elif not table.height:
-                table = pl.DataFrame(
-                    {PublicColumn.VALUE: [p.missing]}, schema={PublicColumn.VALUE: table.schema[PublicColumn.VALUE]}
-                )
-            parameters[name], rows[name] = table.lazy(), table.height
+        table = parameters[name].pipe(collected)
+        given[name] = table.select(*p.dims).lazy()
+        whole = _whole(name, table, p, data)
+        parameters[name], rows[name] = whole.lazy(), whole.height
     lap('attach', 'fill', None)
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
     attached = replace(attached, settled=settle(_conditions(program), Scope(program, attached, {})))
@@ -225,21 +208,54 @@ def _regions_specialized(e: program.Expression, settled: Mapping[program.Conditi
     return replace(e, **children) if children else e  # pyrefly: ignore[bad-argument-type] each field keeps its node type
 
 
-def _filled_by(
-    name: str, table: pl.DataFrame, p: program.Parameter, m: MissingBy, data: AttachedSources
-) -> pl.DataFrame:
-    """*table* with each coordinate it has no row at read by the label the mapping ``column`` gives it.
+def _written_in(p: program.Parameter, read_as_a_number: bool) -> bool:
+    """Whether attaching writes in a missing row of *p*: under a value, or ``missing: {by: ...}``.
 
-    A label that reads a number, ``true`` or ``false`` gets a row of that
-    value. One that reads ``absent`` gets none, so the parameter is absent
-    there as under ``missing: absent``
-    ([`Scope.absent`][specsolve._engine.scope.Scope.absent]). A coordinate
-    the dimension table gives no label reads ``otherwise``.
-    The rows it writes follow the data's, a label at a time, in the order the
-    product of the parameter's dimensions first reaches each.
+    A ``0`` is written in only where *read_as_a_number*, as a divisor or a power
+    reads it; elsewhere a sparse ``0`` reads as the same model.
+    """
+    if isinstance(p.missing, MissingBy):
+        return True
+    if isinstance(p.missing, str) or p.missing is None:
+        return False
+    return p.missing != 0 or read_as_a_number
+
+
+def _whole(name: str, table: pl.DataFrame, p: program.Parameter, data: AttachedSources) -> pl.DataFrame:
+    """*table* with a row at every coordinate a value stands in for, in label order.
+
+    Under ``missing: {by: ...}`` a coordinate reads the value its label is
+    given ([`_by_label`][]), and one that reads ``absent`` keeps no row, so
+    the parameter is absent there as under ``missing: absent``
+    ([`Scope.absent`][specsolve._engine.scope.Scope.absent]).
 
     Raises:
-        DataError: A coordinate that reads ``refused``, naming it and its label.
+        DataError: A coordinate that a ``missing: {by: ...}`` reads as
+            ``refused``, naming it and its label.
+    """
+    dtype = table.schema[PublicColumn.VALUE]
+    if not p.dims:
+        return pl.DataFrame({PublicColumn.VALUE: [p.missing]}, schema={PublicColumn.VALUE: dtype})
+    product = label_product({d: data.dimensions[d] for d in p.dims})
+    whole = product.join(table.lazy(), on=list(p.dims), how='left', maintain_order='left').pipe(collected)
+    if isinstance(p.missing, MissingBy):
+        whole, fill = _by_label(name, whole, p, p.missing, data)
+    else:
+        fill = pl.lit(p.missing)
+    return whole.select(*p.dims, pl.col(PublicColumn.VALUE).fill_null(fill).cast(dtype))
+
+
+def _by_label(
+    name: str, whole: pl.DataFrame, p: program.Parameter, m: MissingBy, data: AttachedSources
+) -> tuple[pl.DataFrame, pl.Expr]:
+    """*whole* less the missing rows that read ``absent``, and what each other missing row reads.
+
+    A missing row reads what ``fill`` gives the label the mapping ``column``
+    gives its coordinate, and ``otherwise`` at a label ``fill`` does not name
+    or at a coordinate the dimension table gives no label.
+
+    Raises:
+        DataError: A missing row that reads ``refused``, naming the first and its label.
     """
     view = data.program.dimension_tables[m.by].view(p.dims)
     keys = [view.dim(role) for role in view.key]
@@ -247,22 +263,20 @@ def _filled_by(
         *(pl.col(role).alias(dim) for role, dim in zip(view.key, keys, strict=True)),
         pl.col(m.column).cast(pl.String).alias(InternalColumn.LABEL),
     )
-    gaps = (
-        label_product({d: data.dimensions[d] for d in p.dims})
-        .join(table.lazy().select(*p.dims), on=list(p.dims), how='anti', maintain_order='left')
-        .join(labels, on=keys, how='left', maintain_order='left')
-        .pipe(collected)
-    )
-    label = pl.col(InternalColumn.LABEL)
-    parts = [table]
-    for at in gaps.partition_by(InternalColumn.LABEL, maintain_order=True):
-        label_of = at.get_column(InternalColumn.LABEL)[0]
-        reading = m.fill.get(label_of, m.otherwise)
-        if reading == 'refused':
-            refused = gaps.filter(label.is_null() if label_of is None else label == label_of)
-            first = coordinate_text(refused.select(*p.dims).row(0, named=True))
-            raise DataError(refused_by_message(name, m.by, m.column, first, label_of, refused.height))
-        if reading != 'absent':
-            value = pl.lit(reading, dtype=table.schema[PublicColumn.VALUE]).alias(PublicColumn.VALUE)
-            parts.append(at.select(*p.dims, value))
-    return pl.concat(parts)
+    whole = whole.join(labels.pipe(collected), on=keys, how='left', maintain_order='left')
+    label, missing = pl.col(InternalColumn.LABEL), pl.col(PublicColumn.VALUE).is_null()
+
+    def reads(reading: str) -> pl.Expr:
+        named = label.is_in([of for of, r in m.fill.items() if r == reading]).fill_null(value=False)
+        return named | ~label.is_in(list(m.fill)).fill_null(value=False) if m.otherwise == reading else named
+
+    if (refused := whole.filter(missing & reads('refused'))).height:
+        first = refused.row(0, named=True)
+        count = refused.filter(label.eq_missing(first[InternalColumn.LABEL])).height
+        at = coordinate_text({d: first[d] for d in p.dims})
+        raise DataError(refused_by_message(name, m.by, m.column, at, first[InternalColumn.LABEL], count))
+    values = {of: r for of, r in m.fill.items() if r not in {'absent', 'refused'}}
+    otherwise = None if m.otherwise in {'absent', 'refused'} else m.otherwise
+    dtype = whole.schema[PublicColumn.VALUE]
+    fill = label.replace_strict(values, default=pl.lit(otherwise, dtype=dtype), return_dtype=dtype)
+    return whole.filter(~(missing & reads('absent'))), fill
