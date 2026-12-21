@@ -364,6 +364,12 @@ class TestRefusals:
                     id='a-label-fill-does-not-name',
                 ),
                 pytest.param(
+                    {},
+                    ALL_MAIN,
+                    ["parameter 'cap' has no row at g=b, and 1 more with the same label", "its kind is 'main'"],
+                    id='two-rows-with-one-label',
+                ),
+                pytest.param(
                     {'mappings': {'g': {'kind': {'dim': 'kind', 'missing': 'absent'}}}},
                     {'a': 'main'},
                     ["parameter 'cap' has no row at g=b", 'g gives no kind there'],
