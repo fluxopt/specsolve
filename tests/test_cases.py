@@ -2,107 +2,51 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import polars as pl
 import pytest
-import yaml
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import RTOL, by_coordinate, override, spec_mapping
+from tests.helpers import RTOL, SPECS, by_coordinate, named_spec
 
-FROZEN_MODELS = Path(__file__).parent / 'specs'
-CAPPED_BY_REGION = yaml.safe_load((FROZEN_MODELS / 'cases_capped_by_region.yaml').read_text())
-CARRIED_IN = yaml.safe_load((FROZEN_MODELS / 'cases_carried_in.yaml').read_text())
+CAPPED_BY_REGION = named_spec('cases_capped_by_region')
+CARRIED_IN = named_spec('cases_carried_in')
 
 #: ``CAPPED_BY_REGION`` with ``hi`` over a second dimension, summed over it inside the flagged region.
-SUMMED = override(
-    CAPPED_BY_REGION,
-    **{
-        'dimensions.g': {'dtype': 'str'},
-        'parameters.hi': {'dims': ['t', 'g'], 'missing': 0},
-        'expressions.cap.cases.flagged.expression': 'sum(hi, over=g)',
+SUMMED = named_spec(
+    'cases_capped_by_region',
+    {
+        'dimensions': {'g': {'dtype': 'str'}},
+        'parameters': {'hi': {'dims': ['t', 'g'], 'missing': 0}},
+        'expressions': {'cap': {'cases': {'flagged': {'expression': 'sum(hi, over=g)'}}}},
     },
 )
 
-#: A region over one ``k`` whose value, summed over ``t``, caps a variable over ``k`` alone.
-SUMMED_ONTO_A_CONSTANT_SIDE = spec_mapping("""
-dimensions:
-  k: {dtype: str}
-  t: {dtype: int, ordered: true}
-parameters:
-  hi: {dims: [k, t]}
-  lo: {dims: [k, t]}
-variables:
-  x: {dims: [k], bounds: {lower: 0, upper: 100}}
-expressions:
-  bound:
-    dims: [k, t]
-    cases: {a: {when: k == 'a', expression: hi}}
-    otherwise: lo
-constraints:
-  cap: {dims: [k], expression: 'x <= sum(bound, over=t)'}
-objective: {sense: maximize, expression: 'sum(x, over=k)'}
-""")
+SUMMED_ONTO_A_CONSTANT_SIDE = named_spec('cases_summed_onto_a_constant_side')
 
-#: A line's flow, monitored where it is active, plus its share of the flow an outage moves onto it.
-OUTAGE_FLOW = spec_mapping("""
-dimensions:
-  line: {dtype: str}
-  outage: {dtype: str}
-mappings:
-  outage: {line: {dim: line}}
-parameters:
-  active: {dims: [line], dtype: bool, missing: false}
-  share: {dims: [line, outage], missing: 0}
-  cap: {dims: [line]}
-variables:
-  s: {dims: [line], bounds: {lower: 0, upper: 100}}
-expressions:
-  monitored:
-    dims: [line]
-    cases: {standing: {when: active, expression: s}}
-    otherwise: 0
-  outage_s: {dims: [outage], expression: 'at(monitored, by=outage[line])'}
-constraints:
-  after: {dims: [line, outage], expression: monitored + share * outage_s <= cap}
-objective: {sense: maximize, expression: 'sum(s, over=line)'}
-""")
+OUTAGE_FLOW = named_spec('cases_outage_flow')
 
 #: A variable that exists where ``has_p`` holds, read both by a late region and outside it.
-READ_INSIDE_AND_OUTSIDE = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-parameters:
-  has_p: {dims: [t], dtype: bool, missing: false}
-variables:
-  p: {dims: [t], where: has_p, bounds: {lower: 0, upper: 10}}
-expressions:
-  e:
-    dims: [t]
-    cases: {late: {when: t >= 2, expression: p}}
-    otherwise: 0
-constraints:
-  floor: {dims: [t], expression: e + p >= 1}
-objective: {sense: minimize, expression: 'sum(p, over=t)'}
-""")
+READ_INSIDE_AND_OUTSIDE = named_spec(
+    'over_t',
+    {
+        'parameters': {'has_p': {'dims': ['t'], 'dtype': 'bool', 'missing': False}},
+        'variables': {'x': {'where': 'has_p'}},
+        'expressions': {'e': {'dims': ['t'], 'cases': {'late': {'when': 't >= 2', 'expression': 'x'}}, 'otherwise': 0}},
+        'constraints': {'floor': {'dims': ['t'], 'expression': 'e + x >= 1'}},
+    },
+)
 
 #: A region whose ``otherwise`` reads ``b``, which is ``missing: 0``.
-OTHERWISE_MISSING_ZERO = spec_mapping("""
-dimensions:
-  h: {dtype: int}
-parameters:
-  a: {dims: [h]}
-  b: {dims: [h], missing: 0}
-variables:
-  v: {dims: [h], bounds: {lower: 0, upper: 1}}
-expressions:
-  e:
-    dims: [h]
-    cases: {flagged: {when: a > 0, expression: a}}
-    otherwise: b
-objective: {sense: maximize, expression: sum(v)}
-""")
+OTHERWISE_MISSING_ZERO = named_spec(
+    'over_t',
+    {
+        'parameters': {'a': {'dims': ['t']}, 'b': {'dims': ['t'], 'missing': 0}},
+        'expressions': {
+            'e': {'dims': ['t'], 'cases': {'flagged': {'when': 'a > 0', 'expression': 'a'}}, 'otherwise': 'b'}
+        },
+    },
+)
 
 
 def cases_tables(sources):
@@ -140,24 +84,26 @@ def _summed_sources(**replaced) -> dict:
 
 def _divided_by_rate(missing: float) -> dict:
     """``CAPPED_BY_REGION`` with the flagged region's ``hi`` divided by ``rate``, which reads *missing* where it has no row."""
-    return override(
-        CAPPED_BY_REGION,
-        **{
-            'parameters.rate': {'dims': ['t'], 'missing': missing},
-            'expressions.cap.cases.flagged.expression': 'hi / rate',
+    return named_spec(
+        'cases_capped_by_region',
+        {
+            'parameters': {'rate': {'dims': ['t'], 'missing': missing}},
+            'expressions': {'cap': {'cases': {'flagged': {'expression': 'hi / rate'}}}},
         },
     )
 
 
 #: A cap that is ``hi`` where ``flag_all`` holds and 5 elsewhere, ``flag_all`` reading no dimension.
-EVERYWHERE_OR_NOWHERE = override(
-    CAPPED_BY_REGION,
-    **{
-        'parameters.flag_all': {'dims': [], 'dtype': 'bool'},
-        'expressions.cap': {
-            'dims': ['t'],
-            'cases': {'flagged': {'when': 'flag_all', 'expression': 'hi'}},
-            'otherwise': 5,
+EVERYWHERE_OR_NOWHERE = named_spec(
+    'cases_capped_by_region',
+    {
+        'parameters': {'flag_all': {'dims': [], 'dtype': 'bool'}},
+        'expressions': {
+            'cap': {
+                'dims': ['t'],
+                'cases': {'flagged': {'when': 'flag_all', 'expression': 'hi'}},
+                'otherwise': 5,
+            }
         },
     },
 )
@@ -240,16 +186,20 @@ class TestContract:
 
             spec = override(
                 CAPPED_BY_REGION,
-                **{
-                    'expressions.cap': {
-                        'dims': ['t'],
-                        'cases': {
-                            'flagged': {'when': 'flag', 'expression': 'hi'},
-                            'unflagged': {'when': 'not flag', 'expression': 'hi * 2'},
-                        },
-                        'otherwise': 0,
+                [
+                    {
+                        'expressions': {
+                            'cap': {
+                                'dims': ['t'],
+                                'cases': {
+                                    'flagged': {'when': 'flag', 'expression': 'hi'},
+                                    'unflagged': {'when': 'not flag', 'expression': 'hi * 2'},
+                                },
+                                'otherwise': 0,
+                            }
+                        }
                     }
-                },
+                ],
             )
             hi = pl.DataFrame({'t': [0, 1, 2, 3], 'value': [40.0, 10.0, 60.0, 20.0]})
             with differential(spec, _capped_sources(hi=hi)) as run:
@@ -286,17 +236,17 @@ class TestRefusals:
         """A region is asked for data only at the coordinates it claims."""
 
         def test_a_read_through_a_cased_divisor_whose_otherwise_is_missing_zero_is_refused_at_load(self):
-            """`b` answers where `a` is not positive and is `missing: 0`, so a read of `v / e` is refused at load."""
+            """`b` answers where `a` is not positive and is `missing: 0`, so a read of `x / e` is refused at load."""
             sources = {
-                'h': [1, 2, 3],
-                'a': pl.DataFrame({'h': [1, 2, 3], 'value': [2.0, -1.0, -1.0]}),
-                'b': pl.DataFrame({'h': [2], 'value': [4.0]}),
+                't': [1, 2, 3],
+                'a': pl.DataFrame({'t': [1, 2, 3], 'value': [2.0, -1.0, -1.0]}),
+                'b': pl.DataFrame({'t': [2], 'value': [4.0]}),
             }
             with (
                 sps.solve(OTHERWISE_MISSING_ZERO, sources) as result,
                 pytest.raises(sps.errors.SchemaError, match="the divisor contains 'b', which is declared missing: 0"),
             ):
-                result.evaluate('v / e')
+                result.evaluate('x / e')
 
 
 class TestEdgeCases:
@@ -308,7 +258,7 @@ class TestEdgeCases:
             from tests.oracle import specsolve_linopy
 
             sources = _carried_sources([False, True], [1.0, 1.0])
-            path = FROZEN_MODELS / 'cases_carried_in.yaml'
+            path = SPECS / 'cases_carried_in.yaml'
 
             relational = sps.solve(path, sources, solver_name='highs').objective
             linopy_lane = specsolve_linopy.build(path, dict(sources))
@@ -323,16 +273,21 @@ class TestEdgeCases:
             """Under a true scalar condition the `otherwise` claims nothing, so its bare `shift` may restrict nothing."""
             from tests.differential import differential
 
-            spec = CARRIED_IN | {
-                'parameters': CARRIED_IN['parameters'] | {'everywhere': {'dims': [], 'dtype': 'bool'}},
-                'expressions': {
-                    'carried': {
-                        'dims': ['t', 'g'],
-                        'cases': {'always': {'when': 'everywhere', 'expression': 1}},
-                        'otherwise': 'shift(on, along=t, offset=1)',
-                    }
+            spec = named_spec(
+                'cases_carried_in',
+                {
+                    'parameters': {'everywhere': {'dims': [], 'dtype': 'bool'}},
+                    'expressions': {
+                        'carried': {
+                            'cases': {
+                                'never_off': None,
+                                'boundary': None,
+                                'always': {'when': 'everywhere', 'expression': 1},
+                            }
+                        }
+                    },
                 },
-            }
+            )
             sources = _carried_sources([False, True], [1.0, 0.0]) | cases_tables({'everywhere': {'value': [True]}})
             sources['load'] = cases_tables({'load': {'t': [0, 1, 2, 3], 'value': [70.0, 60.0, 60.0, 60.0]}})['load']
             with differential(spec, sources, outputs=frozenset({'activity'})) as run:
@@ -439,7 +394,7 @@ class TestEdgeCases:
                 assert run.result.objective == pytest.approx(15.0, rel=1e-9, abs=1e-9), 's_a at 10 leaves s_b 5'
 
         def test_a_variable_read_inside_a_region_and_outside_it_is_absent_where_it_is(self):
-            """At t=0 p is absent, so the row p + p >= 1 is too; the region's p admits t=0 only because the region does not claim it (#2323)."""
+            """At t=0 x is absent, so the row x + x >= 1 is too; the region's x admits t=0 only because the region does not claim it (#2323)."""
             from tests.differential import differential
 
             sources = {
@@ -448,7 +403,7 @@ class TestEdgeCases:
             }
             with differential(READ_INSIDE_AND_OUTSIDE, sources) as run:
                 assert run.result.objective == pytest.approx(2.0, rel=1e-9, abs=1e-9), (
-                    'p is 1 at t=1 and 0.5 at t=2 and t=3'
+                    'x is 1 at t=1 and 0.5 at t=2 and t=3'
                 )
 
     class TestWhatABuildSkips:
@@ -463,31 +418,23 @@ class TestEdgeCases:
         )
         def test_a_read_keeps_the_dimension_only_a_region_that_claims_nothing_spans(self, solved):
             """`flat` claims every step, so `otherwise`, the one region over `g`, claims none, and a read still has `g`."""
-            spec = {
-                'dimensions': {'g': {}, 'h': {'dtype': 'int', 'ordered': True}},
-                'parameters': {'on': {'dims': ['h'], 'dtype': 'bool'}, 'w': {'dims': ['h', 'g']}},
-                'expressions': {
-                    'e': {
-                        'dims': ['g', 'h'],
-                        'cases': {'flat': {'when': 'on', 'expression': '0.5'}},
-                        'otherwise': 'v' if solved else 'w',
-                    }
-                },
+            solve = {
+                'variables': {'x': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}}},
+                'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+                'expressions': {'e': {'otherwise': 'x'}},
             }
-            if solved:
-                spec['variables'] = {'v': {'dims': ['h', 'g'], 'bounds': {'lower': 0, 'upper': 5}}}
-                spec['objective'] = {'sense': 'maximize', 'expression': 'sum(v)'}
+            spec = named_spec('cases_claims_nothing', solve if solved else {})
             sources = cases_tables(
                 {
                     'g': ['a', 'b'],
-                    'h': [7],
-                    'on': {'h': [7], 'value': [True]},
-                    'w': {'h': [7, 7], 'g': ['a', 'b'], 'value': [1.0, 2.0]},
+                    't': [7],
+                    'on': {'t': [7], 'value': [True]},
+                    'w': {'t': [7, 7], 'g': ['a', 'b'], 'value': [1.0, 2.0]},
                 }
             )
             read = sps.solve(spec, sources).evaluate('e') if solved else sps.evaluate(spec, sources, 'e')
-            assert read.columns == ['g', 'h', 'value'], (
-                '`e` is declared over `g` and `h`, whichever region claims a coordinate'
+            assert read.columns == ['g', 't', 'value'], (
+                '`e` is declared over `g` and `t`, whichever region claims a coordinate'
             )
             assert by_coordinate(read) == pytest.approx({('a', '7'): 0.5, ('b', '7'): 0.5}, rel=1e-9, abs=1e-9), (
                 '`flat` is worth 0.5 at each of the two units'

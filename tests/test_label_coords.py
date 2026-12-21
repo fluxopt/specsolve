@@ -6,157 +6,73 @@ import re
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
-from tests.helpers import by_coordinate, override, spec_mapping
+from tests.helpers import by_coordinate, named_spec
 
-#: Snapshots grouped into periods by a mapping nothing reads yet, each snapshot covering its load.
-PERIODS = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  period: {dtype: int, ordered: true}
-mappings:
-  snapshot:
-    period: {dim: period}
-parameters:
-  load: {dims: [snapshot]}
-variables:
-  x: {dims: [snapshot], bounds: {lower: 0, upper: 10}}
-constraints:
-  c: {dims: [snapshot], expression: x >= load}
-objective: {sense: minimize, expression: 'sum(x, over=snapshot)'}
-""")
+#: Steps grouped into periods by a mapping nothing reads yet, each step covering its load.
+PERIODS = named_spec(
+    'over_t',
+    {
+        'dimensions': {'period': {'dtype': 'int', 'ordered': True}},
+        'mappings': {'t': {'period': {'dim': 'period'}}},
+        'parameters': {'load': {'dims': ['t']}},
+        'constraints': {'c': {'dims': ['t'], 'expression': 'x >= load'}},
+    },
+)
 
-#: A budget per period over snapshots, beside a mapping into months that no constraint groups by.
-UNUSED_TARGET = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  period: {dtype: int, ordered: true}
-  month: {dtype: str, ordered: true}
-mappings:
-  snapshot:
-    period: {dim: period}
-    month: {dim: month}
-parameters:
-  cap: {dims: [period]}
-variables:
-  p: {dims: [snapshot], bounds: {lower: 0, upper: 10}}
-constraints:
-  budget: {dims: [period], expression: 'sum(p, over=snapshot, by=snapshot[period]) <= cap'}
-objective: {sense: maximize, expression: 'sum(p, over=snapshot)'}
-""")
+#: ``PERIODS`` beside a mapping into months that no constraint groups by.
+UNUSED_TARGET = override(
+    PERIODS,
+    [
+        {
+            'dimensions': {'month': {'dtype': 'str', 'ordered': True}},
+            'mappings': {'t': {'month': {'dim': 'month'}}},
+        }
+    ],
+)
 
-#: Four lines, each sent from a bus, received at one unless it is the spur, and run at a voltage, each flow to its cap.
-NETWORK = spec_mapping("""
-dimensions:
-  bus: {dtype: str}
-  line: {dtype: str}
-  kv: {dtype: int}
-mappings:
-  line:
-    send: {dim: bus}
-    recv: {dim: bus, missing: absent}
-    kv: {dim: kv}
-parameters:
-  cap: {dims: [line]}
-  price: {dims: [line]}
-variables:
-  f: {dims: [line], bounds: {lower: 0, upper: cap}}
-constraints:
-  ceiling: {dims: [line], expression: f <= cap}
-objective: {sense: maximize, expression: sum(f * price)}
-""")
+NETWORK = named_spec('label_coords_network')
 
-#: Generators on buses through a partial mapping, each bus meeting its load at least cost.
-GENERATORS = spec_mapping("""
-dimensions:
-  generator: {dtype: str}
-  bus: {dtype: str}
-mappings:
-  generator:
-    bus: {dim: bus, missing: absent}
-parameters:
-  cost: {dims: [generator]}
-  load: {dims: [bus]}
-variables:
-  p: {dims: [generator], bounds: {lower: 0, upper: 10}}
-constraints:
-  balance: {dims: [bus], expression: 'sum(p, over=generator, by=generator[bus]) >= load'}
-objective: {sense: minimize, expression: sum(p * cost)}
-""")
+GENERATORS = named_spec('label_coords_generators')
 
-#: Lines between buses through two mappings into one dimension, the flow into each bus meeting its load.
-TWO_MAPS = spec_mapping("""
-dimensions:
-  line: {}
-  bus: {dtype: str}
-mappings:
-  line:
-    line_from: {dim: bus}
-    line_to: {dim: bus}
-parameters:
-  flow_max: {dims: [line]}
-  load: {dims: [bus]}
-variables:
-  f: {dims: [line], bounds: {lower: 0, upper: flow_max}}
-constraints:
-  served: {dims: [bus], expression: 'sum(f, over=line, by=line[line_to]) >= load'}
-objective: {sense: minimize, expression: 'sum(f, over=line)'}
-""")
+TWO_MAPS = named_spec('label_coords_two_maps')
 
-#: A mapping from periods into groups, beside a positional cost and a cap each period must reach.
-GROUPED_PERIODS = spec_mapping("""
-dimensions:
-  t: {dtype: int, ordered: true}
-  g: {dtype: str}
-mappings:
-  t:
-    g: {dim: g}
-parameters:
-  cost: {dims: [t]}
-  cap: {dims: [t]}
-variables:
-  x: {dims: [t], bounds: {lower: 0, upper: cap}}
-constraints:
-  c: {dims: [t], expression: x >= cap}
-objective: {sense: minimize, expression: 'sum(x * cost, over=t)'}
-""")
+#: A mapping from steps into periods, beside a positional cost and a load each step must reach.
+GROUPED_PERIODS = override(
+    PERIODS, [{'parameters': {'cost': {'dims': ['t']}}, 'objective': {'expression': 'sum(x * cost)'}}]
+)
 
-#: An objective that groups generators onto buses, with no entry declared over buses.
-GROUPED_INTO_DRAWS = spec_mapping("""
-dimensions:
-  bus: {}
-  generator: {}
-mappings:
-  generator:
-    bus: {dim: bus}
-parameters:
-  cost: {dims: [generator]}
-variables:
-  p: {dims: [generator], bounds: {lower: 0, upper: 1}}
-constraints:
-  c: {dims: [generator], expression: p <= 1}
-objective: {sense: minimize, expression: 'sum(sum(p * cost, over=generator, by=generator[bus]), over=bus)'}
-""")
+#: An objective that groups ``g`` onto buses, with no entry declared over buses.
+GROUPED_INTO_DRAWS = named_spec(
+    'over_g',
+    {
+        'dimensions': {'bus': {}},
+        'mappings': {'g': {'bus': {'dim': 'bus'}}},
+        'parameters': {'cost': {'dims': ['g']}},
+        'objective': {'expression': 'sum(sum(x * cost, over=g, by=g[bus]), over=bus)'},
+    },
+)
 
 
 def periods_sources() -> dict[str, object]:
-    """Three snapshots and two periods as tables, a load of 1, 2 and 3, and no mapping."""
+    """Three steps and two periods as tables, a load of 1, 2 and 3, and no mapping."""
     return {
-        'load': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [1.0, 2.0, 3.0]}),
-        'snapshot': pl.DataFrame({'snapshot': [0, 1, 2]}),
+        'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]}),
+        't': pl.DataFrame({'t': [0, 1, 2]}),
         'period': pl.DataFrame({'period': [1, 2]}),
     }
 
 
 def unused_target_sources() -> dict[str, object]:
-    """Three snapshots in two periods, each capped at 5, and in months whose labels are not given."""
+    """Three steps in two periods, with a load of 1, 2 and 3, and in months whose labels are not given."""
     return {
-        'snapshot': pl.DataFrame({'snapshot': [0, 1, 2]}),
-        'snapshot.period': pl.DataFrame({'snapshot': [0, 1, 2], 'period': [2030, 2030, 2050]}),
-        'snapshot.month': pl.DataFrame({'snapshot': [0, 1, 2], 'month': ['jan', 'feb', 'jan']}),
+        't': pl.DataFrame({'t': [0, 1, 2]}),
+        't.period': pl.DataFrame({'t': [0, 1, 2], 'period': [2030, 2030, 2050]}),
+        't.month': pl.DataFrame({'t': [0, 1, 2], 'month': ['jan', 'feb', 'jan']}),
         'period': pl.DataFrame({'period': [2030, 2050]}),
-        'cap': pl.DataFrame({'period': [2030, 2050], 'value': [5.0, 5.0]}),
+        'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]}),
     }
 
 
@@ -208,30 +124,24 @@ class TestContract:
     class TestWhatAMappingMayBeNamed:
         def test_a_mapping_cannot_take_the_name_of_a_dimension_it_is_not_into(self) -> None:
             """A mapping named after a dimension holds labels of that dimension, so one named after another is refused."""
-            spec = override(
-                PERIODS, **{'dimensions.zone': {'dtype': 'str'}, 'mappings.snapshot.zone': {'dim': 'period'}}
-            )
+            misnamed = {'dimensions': {'zone': {'dtype': 'str'}}, 'mappings': {'t': {'zone': {'dim': 'period'}}}}
             with pytest.raises(
                 sps.errors.SpecsolveError,
-                match=re.escape("Mapping 'snapshot[zone]' is named after dimension 'zone', but its dim: is 'period'"),
+                match=re.escape("Mapping 't[zone]' is named after dimension 'zone', but its dim: is 'period'"),
             ):
-                sps.check(spec)
+                sps.check(override(PERIODS, [misnamed]))
 
         def test_a_by_typo_is_offered_the_mappings_it_could_have_meant(self) -> None:
             """A misspelt by= names the mappings on offer rather than only refusing."""
-            spec = override(
-                PERIODS,
-                **{
-                    'dimensions.bus': {'dtype': 'str'},
-                    'mappings.snapshot.bus': {'dim': 'bus'},
-                    'constraints.c': {'dims': ['bus'], 'expression': 'sum(x, over=snapshot, by=snapshot[bsu]) >= load'},
-                },
-            )
+            misspelt = {
+                'dimensions': {'bus': {'dtype': 'str'}},
+                'mappings': {'t': {'bus': {'dim': 'bus'}}},
+                'constraints': {'c': {'dims': ['bus'], 'expression': 'sum(x, over=t, by=t[bsu]) >= load'}},
+            }
             with pytest.raises(
-                sps.errors.SpecsolveError,
-                match=re.escape("sum(by=snapshot[bsu]) names ['bsu'], which is no column of 'snapshot'"),
+                sps.errors.SpecsolveError, match=re.escape("sum(by=t[bsu]) names ['bsu'], which is no column of 't'")
             ) as refused:
-                sps.check(spec)
+                sps.check(override(PERIODS, [misspelt]))
             assert "'bus'" in str(refused.value), f'the refusal offers the mapping on offer: {refused.value}'
 
     class TestTheAdviceCheckGivesOnADimension:
@@ -242,7 +152,7 @@ class TestContract:
         def test_check_advises_an_unused_dimension(self) -> None:
             """A dimension nothing spans and no mapping targets is advised against."""
             with pytest.warns(sps.errors.SpecsolveWarning, match="'scenario' is never used"):
-                sps.check(override(PERIODS, **{'dimensions.scenario': {'dtype': 'str'}}))
+                sps.check(override(PERIODS, [{'dimensions': {'scenario': {'dtype': 'str'}}}]))
 
         def test_a_dimension_grouped_into_draws_no_advice(self) -> None:
             """by= lands terms on its target, so the target is an axis with nothing declared over it and no warning fires."""
@@ -251,28 +161,28 @@ class TestContract:
     class TestWhatAMappingIsAndWhereItArrives:
         def test_a_mapping_arrives_under_its_own_key(self) -> None:
             """A mapping is data under its subject and its name, joined by a dot."""
-            period = pl.DataFrame({'snapshot': [0, 1, 2], 'period': [1, 1, 2]})
-            with sps.solve(PERIODS, periods_sources() | {'snapshot.period': period}) as result:
-                assert result.objective == pytest.approx(6.0, rel=1e-9, abs=1e-9), 'each snapshot covers its load'
+            period = pl.DataFrame({'t': [0, 1, 2], 'period': [1, 1, 2]})
+            with sps.solve(PERIODS, periods_sources() | {'t.period': period}) as result:
+                assert result.objective == pytest.approx(6.0, rel=1e-9, abs=1e-9), 'each step covers its load'
 
         def test_a_mapping_that_does_not_arrive_under_its_own_key_is_refused(self) -> None:
             """A mapping is data under its subject and its name, joined by a dot, so a build without it is refused."""
-            with pytest.raises(sps.errors.DataError, match=re.escape("no data provided for mapping 'snapshot.period'")):
+            with pytest.raises(sps.errors.DataError, match=re.escape("no data provided for mapping 't.period'")):
                 sps.build(PERIODS, periods_sources()).close()
 
         def test_a_mapping_is_single_valued_per_label(self) -> None:
             """A key the mapping sends to two values is refused."""
-            period = pl.DataFrame({'snapshot': [0, 0, 1, 2], 'period': [1, 2, 1, 2]})
+            period = pl.DataFrame({'t': [0, 0, 1, 2], 'period': [1, 2, 1, 2]})
             with pytest.raises(sps.errors.DataError, match='more than once'):
-                sps.build(PERIODS, periods_sources() | {'snapshot.period': period}).close()
+                sps.build(PERIODS, periods_sources() | {'t.period': period}).close()
 
         def test_both_lanes_read_the_same_labels(self) -> None:
-            """The linopy lane reads the snapshot[period] mapping as the relational lane does."""
+            """The linopy lane reads the t[period] mapping as the relational lane does."""
             from tests.differential import differential
 
-            period = pl.DataFrame({'snapshot': [0, 1, 2], 'period': [1, 1, 2]})
-            with differential(PERIODS, periods_sources() | {'snapshot.period': period}) as run:
-                assert run.result.objective == pytest.approx(6.0, rel=1e-9, abs=1e-9), 'each snapshot covers its load'
+            period = pl.DataFrame({'t': [0, 1, 2], 'period': [1, 1, 2]})
+            with differential(PERIODS, periods_sources() | {'t.period': period}) as run:
+                assert run.result.objective == pytest.approx(6.0, rel=1e-9, abs=1e-9), 'each step covers its load'
 
         def test_an_unused_target_still_checks_containment(self) -> None:
             """A mapping into a dimension no constraint groups by is checked all the same, on both lanes."""
@@ -390,32 +300,37 @@ class TestContract:
             """A positional parameter is placed against the labels after the mapping is joined on, and the join may not move them."""
             sources = {
                 't': pl.DataFrame({'t': [0, 1, 2]}),
-                'g': ['n', 's'],
-                't.g': pl.DataFrame({'t': [0, 1, 2], 'g': ['n', 'n', 's']}),
+                'period': [1, 2],
+                't.period': pl.DataFrame({'t': [0, 1, 2], 'period': [1, 1, 2]}),
                 'cost': [1.0, 10.0, 100.0],
-                'cap': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 0.0, 0.0]}),
+                'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 0.0, 0.0]}),
             }
             with sps.solve(GROUPED_PERIODS, sources) as result:
                 assert result.objective == pytest.approx(1.0, rel=1e-9, abs=1e-9), 'the one unit at t=0 costs 1'
 
     class TestAWhereThatReadsAMapping:
         def test_a_where_reads_a_mapping_that_leaves_a_label_out(self) -> None:
-            """A label the mapping has no row for satisfies no comparison over it, so nothing constrains snapshot 2."""
+            """A label the mapping has no row for satisfies no comparison over it, so nothing constrains step 2."""
             spec = override(
                 PERIODS,
-                **{'mappings.snapshot.period.missing': 'absent', 'constraints.c.where': 'snapshot[period] == 1'},
+                [
+                    {
+                        'mappings': {'t': {'period': {'missing': 'absent'}}},
+                        'constraints': {'c': {'where': 't[period] == 1'}},
+                    }
+                ],
             )
             sources = {
-                'snapshot': [0, 1, 2],
+                't': [0, 1, 2],
                 'period': pl.DataFrame({'period': [1, 2]}),
-                'load': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [1.0, 2.0, 3.0]}),
-                'snapshot.period': pl.DataFrame({'snapshot': [0, 1], 'period': [1, 1]}),
+                'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]}),
+                't.period': pl.DataFrame({'t': [0, 1], 'period': [1, 1]}),
             }
             with sps.solve(spec, sources) as result:
-                assert result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'only snapshots 0 and 1 cover a load'
+                assert result.objective == pytest.approx(3.0, rel=1e-9, abs=1e-9), 'only steps 0 and 1 cover a load'
                 assert by_coordinate(result.primal('x')) == pytest.approx(
                     {('0',): 1.0, ('1',): 2.0, ('2',): 0.0}, rel=1e-9, abs=1e-9
-                ), 'no row reaches x at snapshot 2'
+                ), 'no row reaches x at step 2'
 
         @pytest.mark.parametrize(
             ('where', 'primal'),
@@ -452,7 +367,7 @@ class TestContract:
         )
         def test_a_where_reads_a_mapping(self, where: str, primal: dict[str, float]) -> None:
             """A where reads a mapping as a comparison, a bare name or at(), and a line the mapping leaves out satisfies none (#553)."""
-            with sps.solve(override(NETWORK, **{'variables.f.where': where}), network_sources()) as result:
+            with sps.solve(override(NETWORK, [{'variables': {'f': {'where': where}}}]), network_sources()) as result:
                 assert by_coordinate(result.primal('f')) == pytest.approx(
                     {(line,): flow for line, flow in primal.items()}, rel=1e-9, abs=1e-9
                 ), 'f is built at the lines the where admits, each at its cap'
@@ -473,7 +388,7 @@ class TestContract:
             """A wrong condition still solves, so the lanes must reach one objective on which rows survive, and the linopy lane has to exclude a null itself, as numpy answers None != 'north' with True (#553)."""
             from tests.differential import differential
 
-            with differential(override(NETWORK, **{'variables.f.where': where}), network_sources()) as run:
+            with differential(override(NETWORK, [{'variables': {'f': {'where': where}}}]), network_sources()) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the caps of the lines the where admits'
                 )
@@ -489,30 +404,27 @@ class TestContract:
                 sps.errors.SpecsolveError,
                 match=re.escape("the dimension table of 'line' reads dims ['line'] outside the declared dims"),
             ):
-                sps.check(override(NETWORK, **{'constraints.ceiling': ceiling}))
+                sps.check(override(NETWORK, [{'constraints': {'ceiling': ceiling}}]))
 
         def test_two_mappings_of_different_dims_cannot_be_compared(self) -> None:
             """No row carries both mappings, so the comparison has nothing to test."""
-            spec = override(
-                NETWORK,
-                **{
-                    'dimensions.zone': {'dtype': 'str'},
-                    'mappings.bus.zone': {'dim': 'zone'},
-                    'variables.f.where': 'line[send] != bus[zone]',
-                },
-            )
+            compared = {
+                'dimensions': {'zone': {'dtype': 'str'}},
+                'mappings': {'bus': {'zone': {'dim': 'zone'}}},
+                'variables': {'f': {'where': 'line[send] != bus[zone]'}},
+            }
             with pytest.raises(sps.errors.SpecsolveError, match='over different dimensions'):
-                sps.check(spec)
+                sps.check(override(NETWORK, [compared]))
 
         def test_a_mapping_comparison_is_checked_against_its_dtype(self) -> None:
             """line[kv] is an int, so a quoted label on the right is refused rather than matching nothing (#460)."""
             with pytest.raises(sps.errors.SpecsolveError, match="has dtype 'int'"):
-                sps.check(override(NETWORK, **{'variables.f.where': "line[kv] == 'high'"}))
+                sps.check(override(NETWORK, [{'variables': {'f': {'where': "line[kv] == 'high'"}}}]))
 
         def test_a_mapping_compares_against_a_label_the_target_lacks(self) -> None:
             """A label no bus carries matches nothing and does not raise, so no f is built."""
             with sps.build(
-                override(NETWORK, **{'variables.f.where': "line[send] == 'atlantis'"}), network_sources()
+                override(NETWORK, [{'variables': {'f': {'where': "line[send] == 'atlantis'"}}}]), network_sources()
             ) as model:
                 assert model.metrics().columns == 0
 
@@ -520,16 +432,21 @@ class TestContract:
             'patch',
             [
                 pytest.param(
-                    {'mappings.line.zone': {'dim': 'zone'}, 'variables.f.where': 'line[send] != line[zone]'},
+                    {
+                        'mappings': {'line': {'zone': {'dim': 'zone'}}},
+                        'variables': {'f': {'where': 'line[send] != line[zone]'}},
+                    },
                     id='two-targets-of-the-same-dtype',
                 ),
-                pytest.param({'variables.f.where': 'line[send] != line[kv]'}, id='two-targets-of-different-dtypes'),
+                pytest.param(
+                    {'variables': {'f': {'where': 'line[send] != line[kv]'}}}, id='two-targets-of-different-dtypes'
+                ),
             ],
         )
         def test_two_mappings_into_different_label_sets_cannot_be_compared(self, patch: dict) -> None:
             """One dimension is necessary but not sufficient, since a bus label is never a zone label."""
             with pytest.raises(sps.errors.SpecsolveError, match='over the same dimension'):
-                sps.check(override(NETWORK, **{'dimensions.zone': {'dtype': 'str'}, **patch}))
+                sps.check(override(NETWORK, [{'dimensions': {'zone': {'dtype': 'str'}}}, patch]))
 
 
 class TestEdgeCases:
@@ -544,4 +461,4 @@ class TestEdgeCases:
         def test_a_mapping_may_target_a_dimension_nothing_spans_yet(self, month: object) -> None:
             """The first build after declaring a mapping, before a constraint groups into its target (#488)."""
             with sps.solve(UNUSED_TARGET, unused_target_sources() | {'month': month}) as result:
-                assert result.objective == pytest.approx(10.0, rel=1e-9, abs=1e-9), 'each period up to its cap of 5'
+                assert result.objective == pytest.approx(6.0, rel=1e-9, abs=1e-9), 'each step covers its load'

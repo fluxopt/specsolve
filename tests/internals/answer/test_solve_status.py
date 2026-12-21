@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve._answer import STATUS_TO_TERMINATION_CONDITIONS, SolveStatus
@@ -24,10 +25,13 @@ from specsolve._sinks.solver import Loaded, SolutionVectors, SolveAnswer, Solver
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
 from specsolve.types import Metrics, Record
+from tests.helpers import named_spec
 from tests.models import HARD_KNAPSACK, INFEASIBLE, INFEASIBLE_MIP, INTEGER_NO_ROWS, KNAPSACK, LP, MIP
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from mathspec import Spec
 
     from specsolve._sinks.tables import SinkTables
     from tests.models import Model
@@ -35,18 +39,12 @@ if TYPE_CHECKING:
 LIBRARY = {'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}
 
 
-def _market_split() -> tuple[dict[str, Any], dict[str, Any]]:
+def _market_split() -> tuple[Spec, dict[str, Any]]:
     """Three equalities over thirty binaries: a solution is rare, so a solve stopped at its root has none yet."""
     random.seed(1)
     m, n = 3, 30
     a = pl.DataFrame([{'k': k, 'i': i, 'value': float(random.randint(0, 99))} for k in range(m) for i in range(n)])
-    spec = {
-        'dimensions': {'i': {'dtype': 'int'}, 'k': {'dtype': 'int'}},
-        'parameters': {'a': {'dims': ['k', 'i']}, 'rhs': {'dims': ['k']}, 'c': {'dims': ['i']}},
-        'variables': {'x': {'dims': ['i'], 'domain': 'binary'}},
-        'constraints': {'split': {'dims': ['k'], 'expression': 'sum(a * x, over=i) == rhs'}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(c * x, over=i)'},
-    }
+    spec = named_spec('solve_status_market_split')
     rhs = a.group_by('k', maintain_order=True).agg(pl.col('value').sum() // 2)
     c = pl.DataFrame({'i': list(range(n)), 'value': [float(random.randint(1, 50)) for _ in range(n)]})
     return spec, {'i': list(range(n)), 'k': list(range(m)), 'a': a, 'rhs': rhs, 'c': c}
@@ -136,34 +134,25 @@ _SOLUTION = {'solution', 'primal', 'activity'}
 _NO_PRIMAL = {'has_primal': False}
 
 
-def _toll_market() -> tuple[dict[str, Any], dict[str, Any]]:
+def _toll_market() -> tuple[Spec, dict[str, Any]]:
     """Forty labels, each a nonconvex quadratic where `toll < 0.25`, and one linear row: no column is an integer."""
     import random
 
     random.seed(0)
     labels = list(range(40))
-    spec = {
-        'dimensions': {'g': {'dtype': 'int'}},
-        'parameters': {'toll': {'dims': ['g']}},
-        'variables': {
-            'p': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-            'q': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}},
-        },
-        'constraints': {'cap': {'dims': [], 'expression': f'sum(p + q, over=g) <= {8 * len(labels)}'}},
-        'objective': {'sense': 'maximize', 'expression': 'sum(p * q - toll * p * p - q * q, over=g)'},
-    }
+    spec = named_spec('solve_status_toll_market')
     toll = pl.DataFrame({'g': labels, 'value': [random.uniform(0.05, 0.5) for _ in labels]})
     return spec, {'g': labels, 'toll': toll}
 
 
-def _knapsack_with_a_constant(knapsack, sense: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _knapsack_with_a_constant(knapsack, sense: str) -> tuple[Spec, dict[str, Any]]:
     """The knapsack with `+ 1e9` in its objective, which one sink adds outside the solver and two inside.
 
     Larger than the objective itself, so a bound that left the constant out misses by more than any tolerance.
     """
     spec, sources = knapsack
     objective = {'sense': sense, 'expression': f'{"" if sense == "maximize" else "-"}sum(x * w, over=i) + 1000000000'}
-    return {**spec, 'objective': objective}, sources
+    return override(spec, [{'objective': objective}]), sources
 
 
 def knapsack():
@@ -268,7 +257,7 @@ class TestContract:
             """The bound is the solver's own, on the objective the record holds, its `+ 1e9` constant included."""
             sign = '' if sense == 'maximize' else '-'
             objective = {'sense': sense, 'expression': f'{sign}sum(take * worth) + 1000000000'}
-            with sps.solve({**KNAPSACK.spec, 'objective': objective}, HARD_KNAPSACK) as result:
+            with sps.solve(override(KNAPSACK.spec, [{'objective': objective}]), HARD_KNAPSACK) as result:
                 record = result.record
             assert record.termination_condition == 'optimal'
             assert record.objective is not None
@@ -540,13 +529,14 @@ class TestEdgeCases:
         def test_an_infeasible_mixed_integer_solve_records_no_bound(self, solver_name: str):
             """Read anyway, HiGHS reports 0.0 and Xpress -1e40 here: finite numbers that bound nothing."""
             pytest.importorskip({'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
-            spec = {
-                'dimensions': {'i': {'dtype': 'int'}},
-                'variables': {'x': {'dims': ['i'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 10}}},
-                'constraints': {'odd': {'dims': [], 'expression': '2 * sum(x) == 3'}},
-                'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-            }
-            with sps.solve(spec, {'i': [0, 1]}, solver_name=solver_name) as result:
+            spec = named_spec(
+                'over_g',
+                {
+                    'variables': {'x': {'domain': 'integer'}},
+                    'constraints': {'odd': {'dims': [], 'expression': '2 * sum(x) == 3'}},
+                },
+            )
+            with sps.solve(spec, {'g': ['a', 'b']}, solver_name=solver_name) as result:
                 record = result.record
             assert (record.termination_condition, record.dual_bound) == ('infeasible', None), (
                 'no bound on what has no optimum'

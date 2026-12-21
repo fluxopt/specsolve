@@ -1,0 +1,4 @@
+# `flat` claims every step `on` holds, so `otherwise`, the one region over `g`, may claim none.
+dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
+parameters: {'on': {dims: [t], dtype: bool}, w: {dims: [t, g]}}
+expressions: {e: {dims: [g, t], cases: {flat: {when: 'on', expression: 0.5}}, otherwise: w}}

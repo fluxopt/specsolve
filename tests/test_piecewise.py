@@ -5,34 +5,21 @@ The `lp` method's own cases are in ``test_piecewise_lp.py``.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import polars as pl
 import pytest
-import yaml as pyyaml
+from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve.errors import DataError, SpecsolveError
-from tests.helpers import (
-    EXAMPLES_DIR,
-    RTOL,
-    by_coordinate,
-    expanded,
-    override,
-    primal_by_coordinate,
-    schema_of,
-    spec_mapping,
-)
+from tests.helpers import EXAMPLES_DIR, RTOL, by_coordinate, named_spec, primal_by_coordinate
 from tests.models import CHP_YAML, GATED_YAML, NONCONVEX_YAML, SOS2_SPEC, curve_table
 
-CONVEX = override(spec_mapping(NONCONVEX_YAML), **{'piecewise.cost_curve.method': 'convex'})
+CONVEX = override(to_spec(NONCONVEX_YAML), [{'piecewise': {'cost_curve': {'method': 'convex'}}}])
 
-#: A curve per generator whose `where:` says how far it runs.
-SHORT_CURVE = Path(__file__).parent / 'specs' / 'piecewise_short_curve.yaml'
+SHORT_CURVE = named_spec('piecewise_short_curve')
 
-#: Dispatch whose cost is bounded below by the segment lines of a convex curve.
-LP_LINES = Path(__file__).parent / 'specs' / 'piecewise_lp_lines.yaml'
+LP_LINES = named_spec('piecewise_lp_lines')
 
 #: Slopes 1, 2 then 3 — convex, and strictly increasing in x.
 BREAKPOINTS_X = [0.0, 10.0, 20.0, 30.0]
@@ -103,25 +90,7 @@ def _written_out_of_order() -> dict:
     }
 
 
-#: A curve per generator along `bp`, with no `where:` to say how far each one runs.
-TWO_DIM = spec_mapping("""
-dimensions:
-  snapshot: {dtype: int, ordered: true}
-  generator: {dtype: str}
-  bp: {dtype: int, ordered: true}
-parameters:
-  load: {dims: [snapshot]}
-  bp_x: {dims: [generator, bp]}
-  bp_y: {dims: [generator, bp]}
-variables:
-  p: {dims: [snapshot, generator], bounds: {lower: 0, upper: 100}}
-  op_cost: {dims: [snapshot, generator], bounds: {lower: 0}}
-piecewise:
-  cost_curve: {along: bp, dims: [snapshot, generator], links: {p: [p, bp_x], op_cost: [op_cost, bp_y]}}
-constraints:
-  balance: {dims: [snapshot], expression: 'sum(p, over=generator) == load'}
-objective: {sense: minimize, expression: 'sum(sum(op_cost, over=generator), over=snapshot)'}
-""")
+TWO_DIM = named_spec('piecewise_per_generator')
 
 #: [`A_AND_SHORT_B`][] with B carried on to (30, 200), so neither curve stops short.
 WHOLE = {
@@ -138,6 +107,15 @@ def _one_snapshot(**curve) -> dict:
 def _present(*marked: tuple[str, int]) -> pl.DataFrame:
     """A condition over both generators' three breakpoints, true at *marked*."""
     return curve_table({(g, k): (g, k) in marked for g in ('A', 'B') for k in range(3)})
+
+
+def _gapped_inputs():
+    """Both curves whole, and a condition that leaves out B's middle breakpoint."""
+    return short_curve_inputs() | {
+        'bp_x': curve_table(WHOLE['x']),
+        'bp_y': curve_table(WHOLE['y']),
+        'bp_present': _present(('A', 0), ('A', 1), ('A', 2), ('B', 0), ('B', 2)),
+    }
 
 
 def _relational(load=None, xs=None, ys=None):
@@ -176,7 +154,7 @@ class TestContract:
 
             data = nonconvex_inputs()
 
-            program = expanded(CONVEX, 'piecewise').program
+            program = to_spec(CONVEX).expand('piecewise').program
             assert all(v.domain == 'continuous' for v in program.variables.values()), 'method: convex is a pure LP'
 
             on_curve = sum(curve(v, data['bp_x'], data['bp_y']) for v in data['load'])
@@ -262,7 +240,7 @@ class TestContract:
                 'bp': bps,
             }
 
-            expanded(example, 'piecewise')
+            to_spec(example).expand('piecewise')
 
             with differential(example, data) as run:
                 p = primal_by_coordinate(run.result, 'p', 'snapshot', 'generator')
@@ -276,7 +254,7 @@ class TestContract:
     class TestWhatTheExpansionEmitsAndRefuses:
         def test_the_sos2_method_states_the_restriction_instead_of_building_it(self):
             """The segment variable and its two rows are gone, replaced by a set over the weights the block emits."""
-            program = expanded(SOS2_SPEC, 'piecewise').program
+            program = to_spec(SOS2_SPEC).expand('piecewise').program
 
             assert list(program.variables) == ['cost_curve_lam', 'op_cost', 'p'], (
                 'the weights are emitted and the segment binaries a method with none would need are not'
@@ -311,21 +289,18 @@ class TestContract:
             pytest.importorskip('gurobipy', reason='the native SOS path needs the [gurobi] extra')
             data = nonconvex_inputs()
             on_curve = sum(curve(v, data['bp_x'], data['bp_y']) for v in data['load'])
-            assert sps.solve(expanded(SOS2_SPEC, 'piecewise'), data, solver_name='gurobi').objective == pytest.approx(
-                on_curve, rel=1e-6
-            ), 'gurobi branches on the set and reaches the curve'
+            assert sps.solve(
+                to_spec(SOS2_SPEC).expand('piecewise'), data, solver_name='gurobi'
+            ).objective == pytest.approx(on_curve, rel=1e-6), 'gurobi branches on the set and reaches the curve'
 
         def test_both_lanes_check_the_entries_a_formulation_emits(self):
             """A values parameter over a dimension its link's row is not is refused by name of the link, not of a generated row."""
-            spec = override(
-                spec_mapping(NONCONVEX_YAML),
-                **{'dimensions.zone': {'dtype': 'str'}, 'parameters.bp_y': {'dims': ['zone', 'bp']}},
-            )
+            zoned = {'dimensions': {'zone': {'dtype': 'str'}}, 'parameters': {'bp_y': {'dims': ['zone', 'bp']}}}
             with pytest.raises(
                 sps.errors.DimensionError,
                 match=r"link 'op_cost' values parameter 'bp_y' is over \['zone'\], and its row \['snapshot'\] is not",
             ):
-                sps.check(spec)
+                sps.check(override(to_spec(NONCONVEX_YAML), [zoned]))
 
     class TestWhatTheBreakpointsOfACurveMustBe:
         """Increasing, bent one way under `method: convex`, and ordered by the labels of `bp` rather than by row."""
@@ -379,12 +354,12 @@ class TestContract:
             )
 
             convex = tmp_path / 'convex.yaml'
-            convex.write_text(pyyaml.safe_dump(CONVEX))
+            convex.write_text(CONVEX.to_yaml())
             backwards = nonconvex_inputs() | {'bp': pd.Index([2, 1, 0], name='bp')}
             with pytest.raises(DataError, match='strictly increasing'):
-                specsolve_linopy.build(expanded(convex), backwards)
+                specsolve_linopy.build(to_spec(convex).expand(), backwards)
             with pytest.raises(DataError, match='strictly increasing'):
-                sps.tidy(schema_of(CONVEX).expand('piecewise'), backwards)
+                sps.tidy(CONVEX.expand('piecewise'), backwards)
 
             short = {
                 'snapshot': [0],
@@ -394,7 +369,7 @@ class TestContract:
                 'bp_y': {0: 0.0, 1: 50.0},
             }
             with pytest.raises(DataError, match=r"parameter 'bp_x' has no row at bp=2"):
-                specsolve_linopy.build(expanded(written), short)
+                specsolve_linopy.build(to_spec(written).expand(), short)
 
         def test_a_curve_short_of_a_breakpoint_is_refused(self):
             """A missing breakpoint row read as zero is a vertex at the origin, so both lanes refuse it and name the row."""
@@ -415,7 +390,7 @@ class TestContract:
 
         def test_a_load_past_the_last_breakpoint_is_outside_an_lp_curve(self):
             """The domain rows hold the output inside the curve rather than reading it off the last slope extended."""
-            lines = expanded(spec_mapping(Path(__file__).parent / 'specs' / 'piecewise_lp_lines.yaml'))
+            lines = to_spec(LP_LINES).expand()
             sources = {'snapshot': [0, 1, 2], 'bp': [0, 1, 2, 3], 'load': [5.0, 15.0, 45.0]}
             sources |= {'bp_x': [0.0, 10.0, 20.0, 30.0], 'bp_y': [0.0, 10.0, 30.0, 60.0]}
             with sps.solve(lines, sources) as result:
@@ -424,64 +399,57 @@ class TestContract:
     class TestACurveShorterThanItsBreakpointDimension:
         """A `where:` on the block narrows the curve, alike on both lanes."""
 
-        def test_the_condition_is_smaller_than_padding_the_curve_out(self):
-            """The padded breakpoint costs a weight and a binary that the condition does not declare."""
-            padded = {k: v for k, v in short_curve_inputs().items() if k != 'bp_present'}
-            padded['bp_x'] = curve_table({**A_AND_SHORT_B['x'], ('B', 2): 20.0})
-            padded['bp_y'] = curve_table({**A_AND_SHORT_B['y'], ('B', 2): 130.0})
-            unmasked = spec_mapping(SHORT_CURVE)
-            del unmasked['piecewise']['cost_curve']['where']
-            del unmasked['parameters']['bp_present']
-
-            with sps.build(expanded(spec_mapping(SHORT_CURVE)), short_curve_inputs()) as masked_model:
-                masked = masked_model.metrics()
-                assert masked_model.solve(solver_name='highs').objective == pytest.approx(155.0), (
-                    'B runs at 20 on its own two points and A at 5'
-                )
-            with sps.build(expanded(unmasked), padded) as padded_model:
-                grown = padded_model.metrics()
-                assert padded_model.solve(solver_name='highs').objective == pytest.approx(155.0), (
-                    'the same answer, larger'
-                )
-
-            assert masked.columns < grown.columns, 'an absent breakpoint declares no weight and no segment binary'
-
         @pytest.mark.parametrize(
             'patch',
             [
-                pytest.param({'piecewise.cost_curve.method': 'adjacency'}, id='adjacency'),
+                pytest.param({'piecewise': {'cost_curve': {'method': 'adjacency'}}}, id='adjacency'),
                 pytest.param(
-                    {
-                        'piecewise.cost_curve.method': 'lp',
-                        'piecewise.cost_curve.links.op_cost': ['op_cost', 'bp_y', '>='],
-                    },
+                    {'piecewise': {'cost_curve': {'method': 'lp', 'links': {'op_cost': ['op_cost', 'bp_y', '>=']}}}},
                     id='lp',
                 ),
-                pytest.param({'piecewise.cost_curve.method': 'sos2'}, id='sos2'),
-                pytest.param({'piecewise.cost_curve.method': 'convex'}, id='convex'),
+                pytest.param({'piecewise': {'cost_curve': {'method': 'sos2'}}}, id='sos2'),
+                pytest.param({'piecewise': {'cost_curve': {'method': 'convex'}}}, id='convex'),
             ],
         )
         def test_a_narrowed_curve_reaches_the_optimum_its_own_points_put_it_at(self, patch):
             """Every method reads the condition on both lanes; B runs at 20 on its own two points and A at 5."""
             from tests.differential import differential
 
-            with differential(override(spec_mapping(SHORT_CURVE), **patch), short_curve_inputs()) as run:
+            with differential(override(SHORT_CURVE, [patch]), short_curve_inputs()) as run:
                 assert run.result.objective == pytest.approx(155.0, rel=1e-9, abs=1e-9), 'B at 20 and A at 5'
 
         @pytest.mark.parametrize(
-            'bp_present',
-            [pytest.param(_present(('A', 0), ('A', 1), ('A', 2), ('B', 0), ('B', 2)), id='a-gap-in-the-condition')],
+            'patch',
+            [
+                pytest.param({'piecewise': {'cost_curve': {'method': 'convex'}}}, id='convex'),
+                pytest.param({'piecewise': {'cost_curve': {'method': 'incremental'}}}, id='incremental'),
+                pytest.param(
+                    {'piecewise': {'cost_curve': {'method': 'lp', 'links': {'op_cost': ['op_cost', 'bp_y', '>=']}}}},
+                    id='lp',
+                ),
+            ],
         )
-        def test_a_condition_with_a_gap_in_it_is_refused(self, bp_present):
-            """The rows read the condition as a length, so a gap in it would build another curve; both curves are whole here."""
+        def test_a_condition_with_a_gap_in_it_is_refused_where_a_breakpoint_is_read_against_the_one_before(self, patch):
+            """These methods read the condition as a length, so a gap in it would build another curve; both curves are whole here."""
             from tests.differential import both_lanes_refuse
 
-            sources = short_curve_inputs() | {
-                'bp_x': curve_table(WHOLE['x']),
-                'bp_y': curve_table(WHOLE['y']),
-                'bp_present': bp_present,
-            }
-            both_lanes_refuse(SHORT_CURVE, sources, 'must mark a consecutive run')
+            both_lanes_refuse(override(SHORT_CURVE, [patch]), _gapped_inputs(), 'must mark a consecutive run')
+
+        @pytest.mark.parametrize(
+            'patch',
+            [
+                pytest.param({}, id='adjacency'),
+                pytest.param({'piecewise': {'cost_curve': {'method': 'sos2'}}}, id='sos2'),
+            ],
+        )
+        def test_a_curve_under_a_set_runs_straight_across_a_gap_in_its_condition(self, patch):
+            """A set makes the breakpoints either side of a left-out one neighbours, so B runs from (10, 100) to (30, 200)."""
+            from tests.differential import differential
+
+            with differential(override(SHORT_CURVE, [patch]), _gapped_inputs()) as run:
+                assert run.result.objective == pytest.approx(175.0, rel=1e-6, abs=1e-9), (
+                    'B on its chord of slope 5 rather than through (20, 130), which would cost 155'
+                )
 
         def test_a_condition_that_marks_no_breakpoint_leaves_no_curve(self):
             """A condition false at every breakpoint of B is no curve; B declares no weight and runs at its bound for nothing."""
@@ -534,15 +502,21 @@ class TestContract:
                 {'missing': 0} if missing_zero else {}
             )
             raw = override(
-                spec_mapping(NONCONVEX_YAML),
-                **{
-                    'parameters.on_flag': {'dims': ['snapshot']},
-                    'parameters.gate_rows': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False},
-                    'variables.u': gate,
-                    'piecewise.cost_curve.activity': 'u',
-                    'constraints.commit': {'dims': ['snapshot'], 'expression': 'u == on_flag'},
-                    'constraints.balance.expression': 'p == load * on_flag',
-                },
+                to_spec(NONCONVEX_YAML),
+                [
+                    {
+                        'parameters': {
+                            'on_flag': {'dims': ['snapshot']},
+                            'gate_rows': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False},
+                        },
+                        'variables': {'u': gate},
+                        'piecewise': {'cost_curve': {'activity': 'u'}},
+                        'constraints': {
+                            'commit': {'dims': ['snapshot'], 'expression': 'u == on_flag'},
+                            'balance': {'expression': 'p == load * on_flag'},
+                        },
+                    }
+                ],
             )
             exists = [True, False] * 6
             on = [float(g) if missing_zero else float(not g) for g in exists]
@@ -551,7 +525,7 @@ class TestContract:
                 'on_flag': pd.Series(on, index=index),
                 'gate_rows': pd.Series(exists, index=index),
             }
-            model = sps.build(expanded(raw), data)
+            model = sps.build(to_spec(raw).expand(), data)
             omitted = [c for c in model.diagnostics().omissions['constraint'] if c.startswith('cost_curve')]
             assert not omitted, 'every coordinate gets a convexity row, gated by the variable or ungated'
             cost = primal_by_coordinate(model.solve(), 'op_cost', 'snapshot')
@@ -563,10 +537,16 @@ class TestContract:
             """Where the gate does not exist the weights sum to 1, as in a block with no `activity:` at all (#1158)."""
             from tests.oracle import pd
 
-            raw = spec_mapping(GATED_YAML)
-            raw['piecewise']['cost_curve']['method'] = method
-            raw['parameters']['gate_rows'] = {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}
-            raw['variables']['u'] = {'dims': ['snapshot'], 'domain': 'binary', 'where': 'gate_rows'}
+            raw = override(
+                to_spec(GATED_YAML),
+                [
+                    {
+                        'piecewise': {'cost_curve': {'method': method}},
+                        'parameters': {'gate_rows': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}},
+                        'variables': {'u': {'dims': ['snapshot'], 'domain': 'binary', 'where': 'gate_rows'}},
+                    }
+                ],
+            )
 
             gated = [True, False] * 6
             data = {
@@ -574,7 +554,7 @@ class TestContract:
                 'on_flag': pd.Series([0.0 if g else 1.0 for g in gated], index=pd.RangeIndex(12, name='snapshot')),
                 'gate_rows': pd.Series(gated, index=pd.RangeIndex(12, name='snapshot')),
             }
-            model = sps.build(expanded(raw), data)
+            model = sps.build(to_spec(raw).expand(), data)
             omitted = {c for c in model.diagnostics().omissions['constraint'] if c.startswith('cost_curve')}
             assert not omitted, 'every coordinate gets a convexity row — gated by the variable, or ungated at 1'
 
@@ -590,16 +570,19 @@ class TestContract:
             """`missing: 0` on the gate builds the convexity row everywhere, ``sum(lam) == 0`` where the gate is absent."""
             from tests.oracle import pd
 
-            raw = spec_mapping(GATED_YAML)
-            raw['parameters']['gate_rows'] = {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}
-            raw['variables']['u'] = {
-                'dims': ['snapshot'],
-                'domain': 'binary',
-                'where': 'gate_rows',
-                'missing': 0,
-            }
+            raw = override(
+                to_spec(GATED_YAML),
+                [
+                    {
+                        'parameters': {'gate_rows': {'dims': ['snapshot'], 'dtype': 'bool', 'missing': False}},
+                        'variables': {
+                            'u': {'dims': ['snapshot'], 'domain': 'binary', 'where': 'gate_rows', 'missing': 0}
+                        },
+                    }
+                ],
+            )
 
-            rows = dict(expanded(raw, 'piecewise').program.constraints)
+            rows = dict(to_spec(raw).expand('piecewise').program.constraints)
             assert 'cost_curve_convexity_ungated' not in rows, (
                 'a gate that says its absence is zero wants one row, not the ungated half of a pair'
             )
@@ -613,7 +596,7 @@ class TestContract:
                 'on_flag': pd.Series([float(g) for g in gated], index=pd.RangeIndex(12, name='snapshot')),
                 'gate_rows': pd.Series(gated, index=pd.RangeIndex(12, name='snapshot')),
             }
-            model = sps.build(expanded(raw), data)
+            model = sps.build(to_spec(raw).expand(), data)
             omitted = set(model.diagnostics().omissions['constraint'])
             assert not [c for c in omitted if c.startswith('cost_curve')], (
                 'a gate that says what its absence means leaves every row the block emits standing'
@@ -629,16 +612,22 @@ class TestContract:
         def test_lp_and_convex_reach_one_optimum(self):
             """Under minimisation both formulations of one convex curve are exact, so their objectives are one number."""
             hull = override(
-                spec_mapping(LP_LINES),
-                **{
-                    'piecewise.cost_curve.method': 'convex',
-                    'piecewise.cost_curve.links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y']},
-                },
+                LP_LINES,
+                [
+                    {
+                        'piecewise': {
+                            'cost_curve': {
+                                'method': 'convex',
+                                'links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y']},
+                            }
+                        }
+                    }
+                ],
             )
 
             with (
-                sps.solve(expanded(spec_mapping(LP_LINES)), _relational()) as lines,
-                sps.solve(expanded(hull), _relational()) as weights,
+                sps.solve(to_spec(LP_LINES).expand(), _relational()) as lines,
+                sps.solve(to_spec(hull).expand(), _relational()) as weights,
             ):
                 assert lines.objective == pytest.approx(weights.objective, rel=RTOL), (
                     'the segment lines and the weights reach one optimum'
@@ -652,11 +641,8 @@ class TestContract:
                 ('convex', {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y']}),
                 ('lp', {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y', '>=']}),
             ):
-                spec = override(
-                    spec_mapping(LP_LINES),
-                    **{'piecewise.cost_curve.method': method, 'piecewise.cost_curve.links': links},
-                )
-                built = sps.build(expanded(spec), _relational())
+                spec = override(LP_LINES, [{'piecewise': {'cost_curve': {'method': method, 'links': links}}}])
+                built = sps.build(to_spec(spec).expand(), _relational())
                 sizes[method] = built.metrics()
                 built.close()
 
@@ -681,7 +667,7 @@ class TestContract:
 
             for lane in (sps.build, specsolve_linopy.build):
                 with pytest.raises(DataError, match='exact only for a convex curve'):
-                    lane(expanded(spec_mapping(LP_LINES)), sources)
+                    lane(to_spec(LP_LINES).expand(), sources)
 
 
 class TestRefusals:
@@ -710,20 +696,7 @@ class TestRefusals:
             from tests.differential import both_lanes_refuse
 
             spec = override(
-                spec_mapping(SHORT_CURVE),
-                parameters={
-                    'p_max': {'dims': ['generator']},
-                    'load': {'dims': []},
-                    'bp_x': {'dims': ['generator', 'bp'], 'missing': 'absent'},
-                    'bp_y': {'dims': ['generator', 'bp'], 'missing': 'absent'},
-                },
-                **{
-                    'piecewise.cost_curve': {
-                        'along': 'bp',
-                        'dims': ['generator'],
-                        'links': {'p': ['p', 'bp_x'], 'op_cost': ['op_cost', 'bp_y']},
-                    }
-                },
+                SHORT_CURVE, [{'parameters': {'bp_present': None}, 'piecewise': {'cost_curve': {'where': None}}}]
             )
             sources = {name: table for name, table in short_curve_inputs().items() if name != 'bp_present'}
             both_lanes_refuse(spec, sources, 'declare a where: that sets how far the curve runs')
@@ -733,7 +706,7 @@ class TestRefusals:
             """Twenty builds on each lane name `bp=1`; the refusal named `bp=1` on one build and `bp=2` on another (#2296)."""
             from tests.differential import both_lanes_refuse
 
-            stretched = override(spec_mapping(LP_LINES), **{'variables.p.bounds.upper': 3e6})
+            stretched = override(LP_LINES, [{'variables': {'p': {'bounds': {'upper': 3e6}}}}])
             sources = _relational(
                 load=[5e5, 1.5e6, 2.5e6], xs=[0.0, 1e6, 2e6, 3e6], ys=[0.0, 1e6, 2e6 - 1000.0, 3e6 - 3000.0]
             )
@@ -752,7 +725,9 @@ class TestEdgeCases:
         def test_a_model_whose_only_discrete_part_is_a_set_records_the_bound_it_proved(self, solver_name):
             """No column is integral, so only the set makes the solve branch, and the record reads a bound for it."""
             pytest.importorskip({'gurobi': 'gurobipy', 'xpress': 'xpress'}[solver_name])
-            with sps.solve(expanded(SOS2_SPEC, 'piecewise'), nonconvex_inputs(), solver_name=solver_name) as result:
+            with sps.solve(
+                to_spec(SOS2_SPEC).expand('piecewise'), nonconvex_inputs(), solver_name=solver_name
+            ) as result:
                 record = result.record
             assert record.dual_bound == pytest.approx(record.objective, rel=1e-3), 'a set alone is a branched solve'
 
@@ -762,7 +737,7 @@ class TestEdgeCases:
             from tests.oracle import pd
 
             data = nonconvex_inputs()
-            gated = override(spec_mapping(GATED_YAML), **{'piecewise.cost_curve.method': 'sos2'})
+            gated = override(to_spec(GATED_YAML), [{'piecewise': {'cost_curve': {'method': 'sos2'}}}])
             on_flag = pd.Series([1.0, 0.0] * 6, index=pd.RangeIndex(12, name='snapshot'))
 
             with differential(gated, {**data, 'on_flag': on_flag}) as run:
@@ -787,9 +762,9 @@ class TestEdgeCases:
 
         def test_an_absent_breakpoint_declares_no_segment_binary(self):
             """A binary kept where no weight reaches is slack the objective cannot see, so the columns are read."""
-            result = sps.solve(expanded(spec_mapping(SHORT_CURVE)), short_curve_inputs())
+            result = sps.solve(to_spec(SHORT_CURVE).expand(), short_curve_inputs())
 
-            built = {(row['generator'], row['bp']) for row in result.primal('cost_curve_seg').to_dicts()}
+            built = {(row['generator'], row['bp']) for row in result.primal('cost_curve_segment').to_dicts()}
 
             assert ('B', 2) not in built, "B's curve stops at bp 1, so bp 2 has no segment to pick"
             assert ('A', 2) in built, 'A runs the whole axis'

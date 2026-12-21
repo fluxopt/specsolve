@@ -7,16 +7,16 @@ from __future__ import annotations
 
 import re
 import warnings
-from typing import Any
+from typing import TYPE_CHECKING
 
 import polars as pl
 import pytest
-from mathspec import to_spec
+from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import SpecsolveWarning
-from tests.helpers import EXAMPLES_DIR, expanded, override, solve_written_file
+from tests.helpers import EXAMPLES_DIR, solve_written_file
 from tests.models import (
     SOS_DATA,
     SOS_SITES,
@@ -25,12 +25,15 @@ from tests.models import (
     sos_spec,
 )
 
+if TYPE_CHECKING:
+    from mathspec.spec import Spec
+
 SOS_YAML = EXAMPLES_DIR / 'sos.yaml'
 
 
 #: A row that does not bind, beside the set, so the answer has rows to price.
 ROW = {'constraints': {'total': {'dims': [], 'expression': 'sum(take) <= 100'}}}
-WITH_A_ROW = sos_spec(2) | ROW
+WITH_A_ROW = override(sos_spec(2), [ROW])
 
 SET_SOLVERS = ['gurobi', 'xpress']
 
@@ -68,17 +71,25 @@ def _interpolated(generator: str, dispatched: float) -> float:
     raise AssertionError(f'{generator} dispatched {dispatched}, which is off its curve')
 
 
-def _without_the_set() -> dict[str, Any]:
+def _without_the_set() -> Spec:
     """``examples/sos.yaml`` written out as its weights, convexity and link rows, minus the set: the λ hull."""
-    raw = to_spec(SOS_YAML).to_dict()
-    raw.pop('piecewise')
-    raw['variables']['lam'] = {'dims': ['snapshot', 'generator', 'bp'], 'bounds': {'lower': 0, 'upper': 1}}
-    raw['constraints'] |= {
-        'convexity': {'dims': ['snapshot', 'generator'], 'expression': 'sum(lam, over=bp) == 1'},
-        'dispatch': {'dims': ['snapshot', 'generator'], 'expression': 'p == sum(lam * bp_x, over=bp)'},
-        'cost': {'dims': ['snapshot', 'generator'], 'expression': 'op_cost == sum(lam * bp_y, over=bp)'},
-    }
-    return raw
+    return override(
+        SOS_YAML,
+        [
+            {
+                'piecewise': {'cost_curve': None},
+                'variables': {'lam': {'dims': ['snapshot', 'generator', 'bp'], 'bounds': {'lower': 0, 'upper': 1}}},
+                'constraints': {
+                    'convexity': {'dims': ['snapshot', 'generator'], 'expression': 'sum(lam, over=bp) == 1'},
+                    'dispatch': {'dims': ['snapshot', 'generator'], 'expression': 'p == sum(lam * bp_x, over=bp)'},
+                    'cost': {
+                        'dims': ['snapshot', 'generator'],
+                        'expression': 'op_cost == sum(lam * bp_y, over=bp)',
+                    },
+                },
+            },
+        ],
+    )
 
 
 class TestContract:
@@ -110,7 +121,8 @@ class TestContract:
             from tests.differential import differential
 
             spec = override(
-                sos_spec(1), **{'variables.take': {'dims': ['site', 'size'], 'bounds': {'lower': -1, 'upper': 'cap'}}}
+                sos_spec(1),
+                [{'variables': {'take': {'dims': ['site', 'size'], 'bounds': {'lower': -1, 'upper': 'cap'}}}}],
             )
             with differential(spec, SOS_DATA) as run:
                 assert run.result.objective == pytest.approx(14.0, rel=1e-9, abs=1e-9), 'no member is taken below zero'
@@ -124,7 +136,7 @@ class TestContract:
         @pytest.mark.parametrize('sos_type', [1, 2], ids=['sos1', 'sos2'])
         def test_the_written_out_solution_is_a_member_of_the_set(self, sos_type):
             """An optimum can be right while the formulation admits shapes it should not, so the pattern is checked."""
-            result = sps.solve(expanded(sos_spec(sos_type)), SOS_DATA)
+            result = sps.solve(to_spec(sos_spec(sos_type)).expand(), SOS_DATA)
             taken = result.primal('take')
             for site in SOS_SITES:
                 nonzero = taken.filter((pl.col('site') == site) & (pl.col('value') > 1e-9))['size'].to_list()
@@ -164,7 +176,7 @@ class TestContract:
         def test_the_example_prices_on_the_curve_and_not_on_its_hull(self):
             """Each generator's cost sits on its own curve at its dispatch, above what the hull without the set costs."""
             sources = _curve_sources()
-            result = sps.solve(expanded(SOS_YAML), sources)
+            result = sps.solve(to_spec(SOS_YAML).expand(), sources)
             assert result.is_ok
 
             dispatched = result.primal('p')
@@ -211,7 +223,7 @@ class TestContract:
                 ),
                 pytest.param(
                     {
-                        'variables.take': {'dims': ['site', 'size'], 'bounds': {'upper': 'cap'}},
+                        'variables': {'take': {'bounds': {'lower': None}}},
                         'sos': {'pick': {'type': 1, 'variable': 'take', 'along': 'size'}},
                     },
                     'has no lower bound',
@@ -222,13 +234,15 @@ class TestContract:
                     "unknown key 'kind'",
                     id='unknown-key',
                 ),
-                pytest.param({'variables.take.bounds': {'lower': 0}}, 'has no upper bound', id='open-above'),
+                pytest.param(
+                    {'variables': {'take': {'bounds': {'upper': None}}}}, 'has no upper bound', id='open-above'
+                ),
             ],
         )
         def test_a_malformed_set_is_a_load_error_naming_it(self, patch: dict, says: str) -> None:
             """Everything about a set that is decidable without data is refused at load, in words that name it."""
             with pytest.raises(sps.errors.LanguageError, match=re.escape(says)):
-                sps.check(override(sos_spec(1), **patch))
+                sps.check(override(sos_spec(1), [patch]))
 
 
 class TestRefusals:
@@ -238,7 +252,7 @@ class TestRefusals:
             [
                 pytest.param(
                     {
-                        'dimensions.other': {'dtype': 'str'},
+                        'dimensions': {'other': {'dtype': 'str'}},
                         'sos': {'pick': {'type': 1, 'variable': 'take', 'along': 'other'}},
                     },
                     "along 'other' is not a dim of variable 'take'",
@@ -254,7 +268,7 @@ class TestRefusals:
         def test_a_malformed_set_is_a_load_error_naming_it(self, patch: dict, says: str) -> None:
             """Everything about a set that is decidable without data is refused at load, in words that name it."""
             with pytest.raises(sps.errors.LanguageError, match=re.escape(says)):
-                sps.check(override(sos_spec(1), **patch))
+                sps.check(override(sos_spec(1), [patch]))
 
 
 class TestEdgeCases:
@@ -266,7 +280,7 @@ class TestEdgeCases:
             """`cap > 2 OR cap <= 2` holds at every size though neither side does, so the sets are numbered as with no `where`."""
             from tests.differential import differential
 
-            spec = override(sos_spec(sos_type), **{'variables.take.where': 'cap > 2 OR cap <= 2'})
+            spec = override(sos_spec(sos_type), [{'variables': {'take': {'where': 'cap > 2 OR cap <= 2'}}}])
             with differential(spec, SOS_DATA, lp=True) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'the optimum with no where'
 
@@ -276,14 +290,18 @@ class TestEdgeCases:
 
             spec = override(
                 sos_spec(2),
-                **{
-                    'parameters.live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False},
-                    'variables.take': {
-                        'dims': ['site', 'size'],
-                        'bounds': {'lower': 0, 'upper': 'cap'},
-                        'where': 'live',
-                    },
-                },
+                [
+                    {
+                        'parameters': {'live': {'dims': ['site', 'size'], 'dtype': 'bool', 'missing': False}},
+                        'variables': {
+                            'take': {
+                                'dims': ['site', 'size'],
+                                'bounds': {'lower': 0, 'upper': 'cap'},
+                                'where': 'live',
+                            }
+                        },
+                    }
+                ],
             )
             live = pl.DataFrame(
                 {

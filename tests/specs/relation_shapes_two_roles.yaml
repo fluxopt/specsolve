@@ -1,0 +1,8 @@
+# One start among the snapshots, opening a window over the snapshots a dimension with members covers from it.
+dimensions: {snapshot: {dtype: int, ordered: true}, start: {alias: snapshot}, cover: {over: [start, snapshot], missing: absent}}
+parameters: {cost: {dims: [snapshot]}}
+variables: {s: {dims: [start], bounds: {lower: 0, upper: 1}}, m: {dims: [snapshot], bounds: {lower: 0, upper: 1}}}
+constraints:
+  window: {dims: [snapshot], expression: 'm == sum(s, over=start, by=cover[snapshot])'}
+  once: {dims: [], expression: sum(s) == 1}
+objective: {sense: minimize, expression: sum(m * cost)}
