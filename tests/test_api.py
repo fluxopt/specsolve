@@ -77,8 +77,8 @@ _MISREAD_LABELS = [
     pytest.param(
         'int', lambda pd: np.array([1, 'a'], dtype=object), 'more than one type', id='a-numpy-object-array-of-two-types'
     ),
-    pytest.param('float', lambda pd: np.array([1.0, np.nan]), 'hold a null', id='nan-in-a-numpy-array'),
-    pytest.param('float', lambda pd: pd.DataFrame({'d': [1.0, np.nan]}), 'hold a null', id='nan-in-a-pandas-column'),
+    pytest.param('int', lambda pd: np.array([1.0, np.nan]), 'hold a null', id='nan-in-a-numpy-array'),
+    pytest.param('int', lambda pd: pd.DataFrame({'d': [1.0, np.nan]}), 'hold a null', id='nan-in-a-pandas-column'),
     pytest.param(
         'int',
         lambda pd: pd.DataFrame({'d': pd.array([1, None], dtype='Int64')}),
@@ -867,12 +867,9 @@ class TestRefusals:
 
         def test_a_relation_given_as_a_sequence_is_refused_before_any_source_is_read(self):
             """Only a table carries a mapping's columns, which its kind alone says."""
-            spec = {
-                'dimensions': {'g': {'dtype': 'str'}, 'bus': {'dtype': 'str'}},
-                'mappings': {'g': {'bus': {'dim': 'bus'}}},
-                'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 1}}},
-                'objective': {'sense': 'maximize', 'expression': 'sum(x)'},
-            }
+            spec = named_spec(
+                'over_g', {'dimensions': {'bus': {'dtype': 'str'}}, 'mappings': {'g': {'bus': {'dim': 'bus'}}}}
+            )
             with pytest.raises(sps.errors.DataError, match=r"^mapping 'g.bus': cannot adapt list to a table"):
                 sps.build(spec, {'g': ['a'], 'bus': ['n'], 'g.bus': ['n']}).close()
 

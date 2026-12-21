@@ -891,15 +891,7 @@ class TestContract:
         def test_an_offset_given_as_a_numpy_array_is_read_as_the_list_it_holds(self):
             """A windowed sweep reads a numpy array of offsets as the list it holds, where it used to refuse it unlabelled."""
             numpy = pytest.importorskip('numpy')
-            spec = {
-                'dimensions': {'t': {'dtype': 'int', 'ordered': True}, 'g': {'dtype': 'str'}},
-                'parameters': {'delay': {'dims': ['g'], 'dtype': 'int'}},
-                'variables': {'x': {'dims': ['t', 'g'], 'bounds': {'lower': 0, 'upper': 10}}},
-                'constraints': {
-                    'c': {'dims': ['t', 'g'], 'expression': 'x >= shift(x, along=t, offset=delay, edge=0) - 1'}
-                },
-                'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
-            }
+            spec = named_spec('solve_over_delayed')
             sources = {'t': list(range(8)), 'g': ['a', 'b']}
             axis = sps.EachWindow('t', horizon=4, lookahead=0)
             listed = sps.solve_over(spec, sources | {'delay': [1, 2]}, axis)
