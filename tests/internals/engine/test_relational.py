@@ -11,11 +11,11 @@ import polars as pl
 import pytest
 from mathspec import override
 from mathspec.program import (
-    DimensionTable,
     Add,
     Axis,
     Constant,
     Constraint,
+    DimensionTable,
     Expression,
     Join,
     JoinColumns,

@@ -151,7 +151,9 @@ class TestContract:
                 pytest.param(
                     {
                         'constraints': {
-                            'rule': {'expression': 'sum_back(p, along=period, window=2, within=gen_period[season]) <= 3'}
+                            'rule': {
+                                'expression': 'sum_back(p, along=period, window=2, within=gen_period[season]) <= 3'
+                            }
                         }
                     },
                     15.0,

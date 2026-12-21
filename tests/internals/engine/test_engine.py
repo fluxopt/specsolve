@@ -879,7 +879,9 @@ class TestEdgeCases:
                 [
                     {
                         'variables': {'x': {'dims': ['snapshot', 'generator']}},
-                        'constraints': {'cap': {'expression': 'sum(x * w, over=generator, by=generator[bus]) <= limit'}},
+                        'constraints': {
+                            'cap': {'expression': 'sum(x * w, over=generator, by=generator[bus]) <= limit'}
+                        },
                     }
                 ],
             )

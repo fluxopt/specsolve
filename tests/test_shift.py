@@ -171,11 +171,7 @@ PER_GROUP_OFFSET_VARIABLE = named_spec('shift_per_group')
 #: ``take`` capped by ``cap`` a lead back given per period.
 PER_GROUP_OFFSET = named_spec(
     'shift_per_group',
-    {
-        'constraints': {
-            'link': {'expression': 'take <= shift(cap, along=t, offset=lead, within=t[period], edge=0)'}
-        }
-    },
+    {'constraints': {'link': {'expression': 'take <= shift(cap, along=t, offset=lead, within=t[period], edge=0)'}}},
 )
 
 #: Orders ``x`` that arrive a per-entity lead time later, under a row a test writes.

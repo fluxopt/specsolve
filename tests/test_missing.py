@@ -166,7 +166,9 @@ class TestRefusals:
                     {
                         'dimensions': {'kind': {'dtype': 'str', 'one_of': ['main', 'spare']}},
                         'mappings': {'g': {'kind': {'dim': 'kind'}}},
-                        'parameters': {'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 0}, 'otherwise': 'refused'}}},
+                        'parameters': {
+                            'cap': {'missing': {'by': 'g[kind]', 'fill': {'spare': 0}, 'otherwise': 'refused'}}
+                        },
                     }
                 ],
             )

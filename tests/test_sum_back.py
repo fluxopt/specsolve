@@ -23,9 +23,7 @@ DAY_WINDOW = named_spec(
     {
         'dimensions': {'day': {'dtype': 'str'}},
         'mappings': {'t': {'day': {'dim': 'day', 'missing': 'absent'}}},
-        'constraints': {
-            'stays_up': {'expression': 'sum_back(started, along=t, window=min_up, within=t[day]) <= on'}
-        },
+        'constraints': {'stays_up': {'expression': 'sum_back(started, along=t, window=min_up, within=t[day]) <= on'}},
     },
 )
 
