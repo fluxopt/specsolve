@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import math
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -38,7 +38,7 @@ from specsolve._engine.attaching import attach
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import refuse_unknown_sources, tidy_sources
+from specsolve._sources import as_sources, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
-    from specsolve._inputs import Label, Source, SpecLike
+    from specsolve._inputs import Label, ReadSource, Source, SpecLike
 
 
 def check(spec: SpecLike) -> Program:
@@ -118,12 +118,13 @@ def tidy(spec: SpecLike, sources: Mapping[str, Source]) -> dict[str, pl.DataFram
         LanguageError: A construct outside the language.
         DataError: As [`build`][] refuses the sources.
     """
-    return attach_sources(as_program(spec), sources)[0]
+    program = as_program(spec)
+    return attach_sources(program, as_sources(program, sources))[0]
 
 
 def attach_sources(
     program: Program,
-    sources: Mapping[str, Source],
+    sources: Mapping[str, ReadSource],
     lap: Lap = untimed,
     last: tuple[Mapping[str, pl.DataFrame], AttachedSources] | None = None,
     changed: Collection[str] = (),
@@ -223,7 +224,7 @@ def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Ma
             f'variable has no value until a solver picks one. Solve it with sps.solve(spec, sources), or '
             f'drop the decision to evaluate the arithmetic that remains.'
         )
-    _, attached = attach_sources(program, sources)
+    _, attached = attach_sources(program, as_sources(program, sources))
     return readback.expressions_of(attached, partial(expression_node, spec)).value(expression)
 
 
@@ -244,7 +245,7 @@ class Model:
         self._spec = as_spec(spec)
         self._program = as_program(self._spec)
         self._clock.lap('load')
-        self._sources = dict(sources)
+        self._sources = as_sources(self._program, sources)
         self._tidied: dict[str, pl.DataFrame] = {}
         #: ``None`` once closed, or released by an update that raised.
         self._built: BuiltModel | None = None
@@ -269,9 +270,8 @@ class Model:
     def _build(self, changed: Collection[str] = ()) -> None:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
-        What the build read is kept for an archive, and stands in for a spent
-        iterator among the sources, since a path may be rewritten and an
-        iterator is spent by then. A change of numbers alone is spliced into the
+        What the build read is kept for an archive, since a path may be
+        rewritten by then. A change of numbers alone is spliced into the
         standing build ([`Assembly.splice`][specsolve._engine.assembly.Assembly.splice]).
         The loaded solver reads its [`structure`][specsolve._sinks.solver.Solver.structure]
         before the previous build is released, since that read lets go of its tables.
@@ -281,9 +281,6 @@ class Model:
         last = None if standing is None else (self._tidied, standing.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
-            self._sources |= {
-                name: self._tidied[name] for name, given in self._sources.items() if isinstance(given, Iterator)
-            }
             if self._solver is not None:
                 self._solver.structure()
                 lap('handoff', 'digest')
@@ -335,8 +332,7 @@ class Model:
                 a build that raises does.
         """
         self._clock.start()
-        refuse_unknown_sources(self._program, sources)
-        self._sources.update(sources)
+        self._sources |= as_sources(self._program, sources)
         self._build(sources.keys())
         return self
 

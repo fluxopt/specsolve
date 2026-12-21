@@ -45,7 +45,7 @@ from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS, WRITERS
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.tables import ranges
-from specsolve._sources import tidy_sources
+from specsolve._sources import as_sources, tidy_sources
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 from tests.differential import RTOL, differential
 from tests.helpers import build_program, named_spec, primal_by_coordinate, solve_written_file
@@ -452,7 +452,7 @@ def _tidy_cap(names):
 
     wide = pd.DataFrame([(a, b, v) for (a, b), v in CAPS.items()], columns=[*names, 'value'])
     buses = {'from_bus': ['n1', 'n2'], 'to_bus': ['n1', 'n2']}
-    table = tidy_sources(BUS_PAIRS.program, {'cap': wide, **buses})['cap']
+    table = sps.tidy(BUS_PAIRS, {'cap': wide, **buses})['cap']
     columns = table.to_dict(as_series=False)
     return dict(zip(zip(columns['from_bus'], columns['to_bus'], strict=True), columns['value'], strict=True))
 
@@ -483,7 +483,7 @@ class TestContract:
             for key, path in paths.items():
                 pl.DataFrame(given[key]).write_parquet(path)
             with pytest.raises(DataError, match="without a 'g' column"):
-                tidy_sources(named_spec('over_g').program, paths)
+                sps.tidy(named_spec('over_g'), paths)
 
         @pytest.mark.parametrize(
             'dtype', [pytest.param(pl.Categorical, id='categorical'), pytest.param(pl.Enum(['c', 'b', 'a']), id='enum')]
@@ -520,7 +520,8 @@ class TestContract:
             sources = relational_dispatch_sources(gens, load)
             del sources['cost']
             with pytest.raises(DataError, match="no data provided for parameter 'cost'"):
-                tidy_sources(relational_dispatch_program(), sources)
+                program = relational_dispatch_program()
+                tidy_sources(program, as_sources(program, sources))
 
     class TestTheConstantSideOfAConstraint:
         def test_a_constant_term_with_no_value_at_a_row_it_is_owed_is_refused(self, monkeypatch):
@@ -691,7 +692,7 @@ class TestContract:
                 paths[key] = str(path)
 
             with pytest.raises(DataError, match=match):
-                tidy_sources(TIMINGS_GROUPED.program, paths)
+                sps.tidy(TIMINGS_GROUPED, paths)
 
 
 class TestRefusals:

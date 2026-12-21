@@ -38,14 +38,14 @@ if TYPE_CHECKING:
 
     from mathspec.program import Program, Separability
 
-    from specsolve._inputs import Label, Source
+    from specsolve._inputs import Label, ReadSource
 
 
 class Slice(NamedTuple):
     """One slice of a sweep: its key, its sources, how it cuts a table, and the last label of its horizon, if windowed."""
 
     key: Label
-    sources: Mapping[str, Source]
+    sources: Mapping[str, ReadSource]
     cut: Callable[[pl.LazyFrame], pl.LazyFrame]
     horizon_end: Label | None = None
 
@@ -120,7 +120,7 @@ class CarryRule:
         return cls(variable, dropped[0] if dropped else None)
 
     def refuse_unseeded_or_misshapen(
-        self, program: Program, sources: Mapping[str, Source], parameter: str, windowed: str | None
+        self, program: Program, sources: Mapping[str, object], parameter: str, windowed: str | None
     ) -> None:
         """Refuse this carry into *parameter* without a seed in *sources*, or shaped against an axis that windows *windowed*; reads no data."""
         if parameter not in sources:
@@ -197,7 +197,7 @@ class EachLabel:
         written = {'each': 'label', 'dim': self.dim, 'carry': dict(self.carry), 'key_name': self.key_name}
         return {key: value for key, value in written.items() if value not in ({}, None)}
 
-    def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, Source]) -> None:
+    def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, ReadSource]) -> None:
         """Refuse a *dim* the spec declares, which no slice would supply, and a labels table that carries it.
 
         Asked before the key name and before any other source is read.
@@ -221,7 +221,7 @@ class EachLabel:
                 f'row already reads as absent.'
             )
 
-    def _slice(self, program: Program, sources: Mapping[str, Source], key_name: str) -> tuple[list[Slice], None]:
+    def _slice(self, program: Program, sources: Mapping[str, ReadSource], key_name: str) -> tuple[list[Slice], None]:
         """One slice per label the sources carry, sorted by value and keyed by it; no horizon, the slices being the answer."""
         del program, key_name
         dim = self.dim
@@ -311,7 +311,7 @@ class EachWindow:
         written |= {'carry': dict(self.carry), 'key_name': self.key_name}
         return {key: value for key, value in written.items() if value not in ({}, None)}
 
-    def _slice(self, program: Program, sources: Mapping[str, Source], key_name: str) -> tuple[list[Slice], Stitch]:
+    def _slice(self, program: Program, sources: Mapping[str, ReadSource], key_name: str) -> tuple[list[Slice], Stitch]:
         """One slice per window, keyed by its first label, and the way back from the windows to one answer.
 
         An ``int`` horizon repeats, the last window taking what is left; a
@@ -339,14 +339,14 @@ class EachWindow:
                 break
             length = min(horizon, len(labels) - start)
             window = labels[start : start + length + self.lookahead]
-            cut: dict[str, Source] = {dim: window}
+            cut: dict[str, ReadSource] = {dim: pl.Series(dim, window)}
             cut.update({name: table.within(window) for name, table in tables.items()})
             out.append(Slice(window[0], {**sources, **cut}, partial(_cut, dim, window, False), window[length - 1]))
             kept.extend({key_name: window[0], dim: label} for label in window[:length])
             start += length
         return out, Stitch(dim, pl.DataFrame(kept))
 
-    def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, Source]) -> None:
+    def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, ReadSource]) -> None:
         """Refuse a *program* no window can hold whole: *dim* undeclared or unordered, or its rows tied along *dim*.
 
         Read off the program's separability; a reach the data decides is
@@ -433,7 +433,7 @@ class _WindowedTable:
 Axis = EachLabel | EachWindow
 
 
-def _resolved_separability(program: Program, sources: Mapping[str, Source], dim: str) -> Separability:
+def _resolved_separability(program: Program, sources: Mapping[str, ReadSource], dim: str) -> Separability:
     """What cutting *dim* into windows breaks, a reach the data decides resolved from the parameter's least value."""
     verdict = program.separability[dim]
     named = {reach.name for reach in verdict.undecided if reach.kind == 'offset'}
@@ -572,7 +572,7 @@ def _warn_of_missing_labels(dim: str, per_source: Mapping[str, set[Label]], labe
 
 
 def _tables_over(
-    program: Program, sources: Mapping[str, Source], dim: str, labels: Sequence[Label]
+    program: Program, sources: Mapping[str, ReadSource], dim: str, labels: Sequence[Label]
 ) -> dict[str, _WindowedTable]:
     """Each source a window cuts, by name.
 
@@ -593,7 +593,7 @@ def _tables_over(
 
 
 def _parameters_over(
-    program: Program, sources: Mapping[str, Source], dim: str, labels: Sequence[Label]
+    program: Program, sources: Mapping[str, ReadSource], dim: str, labels: Sequence[Label]
 ) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]]:
     """Each parameter over *dim*, or over a dimension with *dim* among its members, that *sources* gives as more than one number, as the table a single solve attaches."""
     listed = {dim: pl.Series(dim, labels)}
@@ -613,14 +613,13 @@ def _parameters_over(
 
 
 def _table_sources_over(
-    program: Program, sources: Mapping[str, Source], dim: str
+    program: Program, sources: Mapping[str, ReadSource], dim: str
 ) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]]:
     """Each dimension's tuples or mapping *sources* gives as a table, with its columns over *dim*, where it has one."""
     found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
     for name, declared in table_sources(program).items():
         columns = tuple(column for column, over in declared if over == dim)
-        roles = tuple(column for column, _ in declared)
-        if columns and name in sources and (table := as_table(sources[name], roles)) is not None:
+        if columns and name in sources and (table := as_table(sources[name])) is not None:
             found[name] = (table, columns, 'dimension' if name in program.dimensions else 'mapping')
     return found
 

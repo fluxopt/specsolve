@@ -22,6 +22,7 @@ from mathspec import override
 
 import specsolve as sps
 from specsolve._inputs import as_program
+from specsolve._sources import as_sources
 from specsolve._sweep import axes
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep import sweep as sweep_module
@@ -887,6 +888,16 @@ class TestContract:
                 pooled = sps.solve_over(spec, as_plain, axis, executor=pool)
             assert answer_of(pooled).equals(answer_of(runs)), 'the plain shapes cross a process as themselves'
 
+        def test_an_offset_given_as_a_numpy_array_is_read_as_the_list_it_holds(self):
+            """A windowed sweep reads a numpy array of offsets as the list it holds, where it used to refuse it unlabelled."""
+            numpy = pytest.importorskip('numpy')
+            spec = named_spec('solve_over_delayed')
+            sources = {'t': list(range(8)), 'g': ['a', 'b']}
+            axis = sps.EachWindow('t', horizon=4, lookahead=0)
+            listed = sps.solve_over(spec, sources | {'delay': [1, 2]}, axis)
+            arrayed = sps.solve_over(spec, sources | {'delay': numpy.array([1, 2])}, axis)
+            assert answer_of(arrayed).equals(answer_of(listed)), 'an array of offsets sweeps as the list it holds'
+
     class TestTheCarry:
         """The row at the horizon end is handed to the next window as a parameter."""
 
@@ -1284,7 +1295,8 @@ class TestEdgeCases:
         def test_the_horizons_partition_the_axis_and_each_window_is_solved_whole(self, horizon, lengths):
             """Only the last horizon can overshoot and it is trimmed to what is left, so the tail window is kept whole."""
             probe = sps.EachWindow('snapshot', horizon=horizon, lookahead=0)
-            slices, stitch = probe._slice(as_program(WINDOW), span_sources(12), 'snapshot_start')
+            program = as_program(WINDOW)
+            slices, stitch = probe._slice(program, as_sources(program, span_sources(12)), 'snapshot_start')
             recorded = stitch.horizon.group_by('snapshot_start', maintain_order=True).len()['len'].to_list()
             assert recorded == lengths, 'each horizon is trimmed to what the axis has left'
             for current in slices:
@@ -1318,7 +1330,8 @@ class TestEdgeCases:
             """A probe: only the last horizon can overshoot and its carry is never read, so no solved sweep shows it."""
             axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=0)
 
-            slices, stitch = axis._slice(as_program(WINDOW), span_sources(periods), 'snapshot_start')
+            program = as_program(WINDOW)
+            slices, stitch = axis._slice(program, as_sources(program, span_sources(periods)), 'snapshot_start')
             horizons = stitch.horizon.group_by('snapshot_start', maintain_order=True).len()['len'].to_list()
             assert horizons == expected, 'each horizon is trimmed to what the axis has left'
             assert sum(horizons) == periods, 'and together they cover it exactly once'

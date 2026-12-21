@@ -12,22 +12,33 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+import numpy as np
 import polars as pl
 import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
-from specsolve._inputs import as_table, is_dense_array, is_multi_indexed, mapping_source
+from specsolve._inputs import (
+    as_table,
+    from_pandas,
+    is_dense_array,
+    is_multi_indexed,
+    is_pandas_series,
+    mapping_source,
+    read_column,
+    series_to_table,
+)
 from specsolve._messages import coordinates_text
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
+    import pandas as pd
     from mathspec.program import Parameter, Program
 
     from specsolve._clock import Lap
-    from specsolve._inputs import Label, Source
+    from specsolve._inputs import Label, ReadSource, Source
 
 
 def attachable(program: Program) -> frozenset[str]:
@@ -101,10 +112,139 @@ def refuse_unknown_sources(program: Program, data: Mapping[str, object]) -> None
     )
 
 
+def as_sources(program: Program, sources: Mapping[str, Source]) -> dict[str, ReadSource]:
+    """Every source as the shape each reader after a verb's entry takes it in: the one place a source's shape is decided.
+
+    A table of any library becomes a polars one, and a sequence of any kind
+    one column, by [`read_column`][specsolve._inputs.read_column]'s rule, so each is
+    converted once however often it is read. A path stays one until
+    [`tidy_sources`][] reads it. What a source's kind alone refuses is refused
+    here, naming the type the caller passed; what needs a dimension's labels
+    is left to [`tidy_sources`][].
+
+    Raises:
+        DataError: A key the spec declares no data for, or a source no reader
+            of its kind takes.
+    """
+    refuse_unknown_sources(program, sources)
+    tables = table_sources(program)
+    read: dict[str, ReadSource] = {}
+    for name, obj in sources.items():
+        if name in tables:
+            kind = 'dimension' if name in program.dimensions else 'mapping'
+            read[name] = _as_table_source(f"{kind} '{name}'", obj, [c for c, _ in tables[name]])
+        elif name in program.dimensions:
+            read[name] = _as_labels_source(name, obj)
+        else:
+            read[name] = as_parameter_source(name, program.parameters[name].dims, obj)
+    return read
+
+
+def as_parameter_source(name: str, dims: Sequence[str], obj: Source, kind: str = 'parameter') -> ReadSource:
+    """One source of the values of *name*, over *dims*, as [`as_sources`][] reads it; *kind* names the entry in a refusal."""
+    owner = f"{kind} '{name}'"
+    if (table := _as_table_or_path(owner, obj, [*dims, PublicColumn.VALUE])) is not None:
+        return table
+    if isinstance(obj, (bool, int, float)):
+        return obj
+    if is_pandas_series(obj) and len(dims) == 1:
+        return from_pandas(series_to_table(cast('pd.Series', obj), dims[0]), owner)
+    if isinstance(obj, Mapping) or _is_sequence(obj):
+        if len(dims) != 1:
+            said = (
+                'a dict maps one label to one value'
+                if isinstance(obj, Mapping)
+                else 'a sequence runs along one dimension'
+            )
+            raise DataError(
+                f"{owner}: {said}, and '{name}' is over {list(dims)}. Pass a table with columns "
+                f'{[*dims, PublicColumn.VALUE]} instead.'
+            )
+        return cast('Mapping[Label, float]', obj) if isinstance(obj, Mapping) else _sequence(owner, obj)
+    raise DataError(
+        f'{owner}: cannot adapt {type(obj).__name__} to a tidy table — pass any table polars can read with columns '
+        f'{[*dims, PublicColumn.VALUE]} (polars, pyarrow, pandas), a parquet path, or the plain-Python shapes: a '
+        f'dict, a sequence, or one number.'
+    )
+
+
+def _as_labels_source(dim: str, obj: Source) -> ReadSource:
+    """The labels of *dim* as a table, a path or one column; a shape whose labels would be a guess is refused."""
+    owner = f"dimension '{dim}'"
+    if (table := _as_table_or_path(owner, obj, [dim])) is not None:
+        return table
+    if is_pandas_series(obj):
+        raise DataError(
+            f"the labels of dimension '{dim}' are a pandas Series, which holds labels twice over: in its index and in "
+            f'its values. Pass the ones you mean: series.to_numpy() for its values, series.index for its index.'
+        )
+    if isinstance(obj, Mapping):
+        raise DataError(
+            f"the labels of dimension '{dim}' are a dict, whose keys would be the labels and whose values nothing "
+            f'reads. Pass the labels alone: list(labels).'
+        )
+    if not _is_sequence(obj):
+        raise DataError(
+            f"dimension '{dim}': cannot read labels out of {type(obj).__name__} — pass a sequence of labels, a "
+            f'table polars can read with a {dim!r} column, or a parquet path'
+        )
+    return _sequence(owner, obj)
+
+
+def _as_table_source(owner: str, obj: Source, columns: Sequence[str]) -> ReadSource:
+    """The rows of a dimension with members, or of a mapping, as a table or a path: no other shape carries its columns."""
+    if (table := _as_table_or_path(owner, obj, columns)) is not None:
+        return table
+    raise DataError(
+        f'{owner}: cannot adapt {type(obj).__name__} to a table — pass any table polars can read with '
+        f'columns {list(columns)} (polars, pyarrow, pandas), or a parquet path.'
+    )
+
+
+def _as_table_or_path(owner: str, obj: Source, columns: Sequence[str]) -> pl.LazyFrame | str | Path | None:
+    """*obj* as a lazy table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's.
+
+    An xarray array and a pandas Series over two levels are refused here,
+    whatever their entry: each says what it is over in a way no table reads.
+    """
+    if isinstance(obj, (str, Path)):
+        return obj
+    if is_dense_array(obj):
+        raise DataError(
+            f'{owner}: an xarray.DataArray is not a source. specsolve reads tables — rows under named columns — and '
+            f'hands arrays back rather than taking them. Pass array.to_series().reset_index() for a tidy table, whose '
+            f'columns attach by name. Result.to_dataarray() is the way back out.'
+        )
+    if is_multi_indexed(obj):
+        raise DataError(
+            f'{owner}: a pandas Series with a MultiIndex is not a source. An index is a pandas idea with no '
+            f'counterpart in the tables a build reads, and its depth is a second claim about what it is over. Pass a '
+            f'tidy table carrying {list(columns)} — series.reset_index() is the whole change.'
+        )
+    return as_table(obj, owner)
+
+
+def _is_sequence(obj: object) -> bool:
+    """Whether *obj* is read as one column: a numpy array, a polars or pandas sequence, or any iterable but a string."""
+    return isinstance(obj, Iterable) and not isinstance(obj, (str, bytes, Mapping))
+
+
+def _sequence(owner: str, obj: Source) -> pl.Series:
+    """A sequence as one column: a polars Series as it is, a numpy array of one dimension by [`read_column`][specsolve._inputs.read_column]'s rule."""
+    if isinstance(obj, pl.Series):
+        return obj
+    if isinstance(obj, np.ndarray) and obj.ndim != 1:
+        raise DataError(
+            f'{owner}: a numpy array of shape {obj.shape} is not a source. A sequence runs along one dimension; '
+            f'pass a table to cover more.'
+        )
+    return read_column(obj, owner)
+
+
 @in_memory()
 def tidy_sources(
     program: Program,
-    data: Mapping[str, Source],
+    data: Mapping[str, ReadSource],
     lap: Lap = untimed,
     last: Mapping[str, pl.DataFrame] | None = None,
     kept: Collection[str] = (),
@@ -116,7 +256,6 @@ def tidy_sources(
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap.
     """
-    refuse_unknown_sources(program, data)
     _refuse_unsupplied_or_misplaced_mappings(program, data)
     data = _read_paths_at_once(program, {name: source for name, source in data.items() if name not in kept})
     lap('tidy', 'read', None)
@@ -155,7 +294,7 @@ def tidy_sources(
     return sources
 
 
-def _read_paths_at_once(program: Program, data: Mapping[str, Source]) -> dict[str, Source]:
+def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
     """*data* with every parquet path read in one concurrent pass, since a file costs a fixed time however small.
 
     A file short of a column its entry reads stays a path, so the reader that
@@ -180,7 +319,7 @@ def _read_paths_at_once(program: Program, data: Mapping[str, Source]) -> dict[st
     return {**data, **dict(zip(scans, collected_all(scans.values()), strict=True))}
 
 
-def _refuse_unsupplied_or_misplaced_mappings(program: Program, data: Mapping[str, Source]) -> None:
+def _refuse_unsupplied_or_misplaced_mappings(program: Program, data: Mapping[str, ReadSource]) -> None:
     """Refuse a mapping nothing supplies, a source for an alias, and a mapping carried beside its subject's labels."""
     for subject, source, mapping in mapping_sources(program):
         if source not in data:
@@ -200,7 +339,7 @@ def _refuse_unsupplied_or_misplaced_mappings(program: Program, data: Mapping[str
 
 
 def _shaped_parameters(
-    program: Program, data: Mapping[str, Source], labels: Mapping[str, pl.Series], kept: Collection[str]
+    program: Program, data: Mapping[str, ReadSource], labels: Mapping[str, pl.Series], kept: Collection[str]
 ) -> dict[str, pl.LazyFrame]:
     """Every parameter not in *kept* as its lazy table, so a parameter with no source is refused before any is checked."""
     shaped: dict[str, pl.LazyFrame] = {}
@@ -250,10 +389,10 @@ def _dtype_holding(column: pl.DataType) -> str | None:
     return next((name for name, holds in _HOLDS.items() if holds(column)), None)
 
 
-def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
+def _labels_table(source: ReadSource, dim: str, dtype: str) -> pl.DataFrame:
     """One dimension as ``(dim)``: its labels in the order they arrived, a label's row its position."""
-    given = as_table(source, (dim,))
-    table = given if given is not None else _labels_from_sequence(dim, source, dtype)
+    given = as_table(source)
+    table = cast('pl.Series', source).rename(dim).to_frame().lazy() if given is None else given
     available = table.collect_schema().names()
     if dim not in available:
         raise DataError(
@@ -269,19 +408,6 @@ def _labels_table(source: Source, dim: str, dtype: str) -> pl.DataFrame:
     labels = _of_declared_dtype(dim, labels, dtype)
     _refuse_repeated_labels(dim, labels[dim], given_as_table=given is not None)
     return labels
-
-
-def _labels_from_sequence(dim: str, source: Source, dtype: str) -> pl.LazyFrame:
-    """A one-column labels table from a plain sequence of labels; no labels take *dtype*, since a ``Null`` key joins nothing."""
-    try:
-        labels = list(cast('Iterable[Label]', source))
-        return pl.LazyFrame({dim: labels}) if labels else pl.LazyFrame(schema={dim: _DECLARED[dtype]})
-    except (TypeError, pl.exceptions.PolarsError) as exc:
-        raise DataError(
-            f"dimension '{dim}': cannot read labels out of "
-            f'{type(source).__name__} — pass a sequence of labels, a table '
-            f'polars can read with a {dim!r} column, or a parquet path'
-        ) from exc
 
 
 def _refuse_null_labels(dim: str, labels: pl.Series) -> None:
@@ -330,7 +456,7 @@ def _refuse_repeated_labels(dim: str, labels: pl.Series, *, given_as_table: bool
     )
 
 
-def dimension_labels(program: Program, data: Mapping[str, Source], dim: str) -> pl.Series:
+def dimension_labels(program: Program, data: Mapping[str, ReadSource], dim: str) -> pl.Series:
     """*dim*'s labels as [`tidy_sources`][] reads them out of *data*, in label order."""
     if dim not in data:
         raise DataError(_no_labels_message(dim))
@@ -338,9 +464,9 @@ def dimension_labels(program: Program, data: Mapping[str, Source], dim: str) -> 
     return _labels_table(data[dim], dim, program.dimensions[dim].dtype)[dim]
 
 
-def _refuse_a_mapping_on_the_labels(program: Program, dim: str, source: Source) -> None:
+def _refuse_a_mapping_on_the_labels(program: Program, dim: str, source: ReadSource) -> None:
     """Refuse labels of *dim* that carry a column named for a mapping of *dim*."""
-    table = as_table(source, (dim,))
+    table = as_table(source)
     carried = frozenset(table.collect_schema().names()) if table is not None else frozenset()
     for mapping in program.mappings_of(dim):
         if mapping in carried:
@@ -416,7 +542,7 @@ def _refuse_another_label_dtype(owner: str, column: str, dim: str, given: pl.Dat
 
 
 def _read_rows(
-    source: Source,
+    source: ReadSource,
     owner: str,
     columns: tuple[tuple[str, str], ...],
     key: tuple[str, ...],
@@ -426,19 +552,15 @@ def _read_rows(
 
     *columns* are ``(column, dimension)``, and *key* the columns a row is
     identified by. A column is read in its dimension's label type, from
-    *labels_by_dimension*.
+    *labels_by_dimension*. [`as_sources`][] leaves such a source only a table
+    or a path.
 
     Raises:
-        DataError: A source no reader accepts, a table short of a column, one
-            carrying a null, or one holding a key twice.
+        DataError: A table short of a column, one carrying a null, or one
+            holding a key twice.
     """
     names = [c for c, _ in columns]
-    table = as_table(source, tuple(names))
-    if table is None:
-        raise DataError(
-            f'{owner}: cannot adapt {type(source).__name__} to a table — pass any table polars can read with '
-            f'columns {names} (polars, pyarrow, pandas), or a parquet path.'
-        )
+    table = cast('pl.LazyFrame', as_table(source))
     available = table.collect_schema().names()
     if any(c not in available for c in names):
         raise DataError(f'{owner} must carry the columns {names} (has {list(available)}).')
@@ -460,63 +582,36 @@ def _read_rows(
 
 
 def parameter_table(
-    name: str, p: Parameter, obj: Source, labels: Mapping[str, pl.Series], kind: str = 'parameter'
+    name: str, p: Parameter, obj: ReadSource, labels: Mapping[str, pl.Series], kind: str = 'parameter'
 ) -> pl.LazyFrame:
-    """The caller's object for one parameter as a lazy table, whatever shape it took.
+    """One parameter's source, as [`as_sources`][] left it, as a lazy table.
 
     One number keeps its Python type, so an int attaches to an ``int`` entry
     and a bool stays boolean: a condition's truthiness is read off the column
     type.
     """
-    if is_dense_array(obj):
-        raise DataError(
-            f"{kind} '{name}': an xarray.DataArray is not a source. specsolve reads tables — "
-            f'rows under named columns — and hands arrays back rather than taking them. Pass '
-            f'array.to_series().reset_index() for a tidy table, whose columns attach by name. '
-            f'Result.to_dataarray() is the way back out.'
-        )
-    if is_multi_indexed(obj):
-        raise DataError(
-            f"{kind} '{name}': a pandas Series with a MultiIndex is not a source. An index is "
-            f'a pandas idea with no counterpart in the tables a build reads, and its depth is a '
-            f"second claim about what '{name}' is over. Pass a tidy table carrying {[*p.dims, PublicColumn.VALUE]} — "
-            f'series.reset_index() is the whole change.'
-        )
-    table = as_table(obj, p.dims)
+    table = as_table(obj)
     return table if table is not None else _spread(name, obj, p.dims, labels, kind)
 
 
-def _spread(name: str, obj: Source, dims: Sequence[str], labels: Mapping[str, pl.Series], kind: str) -> pl.LazyFrame:
-    """A parameter written as plain Python, spread over *dims*: a ``{label: value}`` map, a sequence, or one number."""
+def _spread(
+    name: str, obj: ReadSource, dims: Sequence[str], labels: Mapping[str, pl.Series], kind: str
+) -> pl.LazyFrame:
+    """A parameter written as plain Python, spread over *dims*: one number, a ``{label: value}`` map, or a column."""
     if isinstance(obj, (bool, int, float)):
         return _broadcast(name, obj, dims, labels, kind)
-    if isinstance(obj, Collection) and not isinstance(obj, (str, bytes)):
-        if len(dims) != 1:
-            said = (
-                'a dict maps one label to one value'
-                if isinstance(obj, Mapping)
-                else 'a sequence runs along one dimension'
-            )
-            raise DataError(
-                f"{kind} '{name}': {said}, and '{name}' is over {dims}. Pass a table with columns {[*dims, PublicColumn.VALUE]} instead."
-            )
-        if isinstance(obj, Mapping):
-            keys = _keys(name, list(obj), labels.get(dims[0]), kind)
-            return pl.LazyFrame({dims[0]: keys, PublicColumn.VALUE: list(obj.values())})
-        listed, values = _labels(name, dims[0], labels, kind), list(obj)
-        if len(values) != len(listed):
-            raise DataError(
-                f"{kind} '{name}': {len(values)} values against {len(listed)} "
-                f"'{dims[0]}' labels. A sequence is positional, so it must have "
-                f'one value per label, in label order.'
-            )
-        return pl.LazyFrame({dims[0]: listed, PublicColumn.VALUE: values})
-    raise DataError(
-        f"{kind} '{name}': cannot adapt {type(obj).__name__} to a tidy "
-        f'table — pass any table polars can read with columns '
-        f'{[*dims, PublicColumn.VALUE]} (polars, pyarrow, pandas), a parquet path, or the '
-        f'plain-Python shapes: a dict, a sequence, or one number.'
-    )
+    if isinstance(obj, Mapping):
+        keys = _keys(name, list(obj), labels.get(dims[0]), kind)
+        return pl.LazyFrame({dims[0]: keys, PublicColumn.VALUE: list(obj.values())})
+    values = cast('pl.Series', obj)
+    listed = _labels(name, dims[0], labels, kind)
+    if len(values) != len(listed):
+        raise DataError(
+            f"{kind} '{name}': {len(values)} values against {len(listed)} "
+            f"'{dims[0]}' labels. A sequence is positional, so it must have "
+            f'one value per label, in label order.'
+        )
+    return pl.DataFrame([listed, values.alias(PublicColumn.VALUE)]).lazy()
 
 
 def _broadcast(
@@ -566,15 +661,15 @@ def _keys(name: str, keys: Sequence[object], listed: pl.Series | None, kind: str
     return structs
 
 
-def least_value(program: Program, sources: Mapping[str, Source], name: str) -> int:
+def least_value(program: Program, sources: Mapping[str, ReadSource], name: str) -> int:
     """The least value parameter *name*'s source holds, read without any labels; ``0`` where it holds no rows."""
     if name not in sources:
         raise DataError(f"no data provided for parameter '{name}'")
     obj = sources[name]
     if isinstance(obj, (bool, int, float)):
         least = float(obj)
-    elif isinstance(obj, Sequence) and not isinstance(obj, (str, bytes)):
-        least = min(map(float, obj), default=None)  # pyrefly: ignore[bad-argument-type]  — a parameter's sequence holds numbers; a label sequence is a dimension's
+    elif isinstance(obj, pl.Series):
+        least = cast('float | None', obj.min())
     else:
         least = (
             parameter_table(name, program.parameters[name], obj, {})
