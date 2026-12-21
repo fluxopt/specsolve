@@ -685,7 +685,86 @@ class TestContract:
                     'the grown master answers as a fresh build'
                 )
                 assert grown.primal('cap').equals(reference.primal('cap'))
-                assert model.metrics().solver_instances == 2, 'more rows than the solver holds is a load, not a push'
+                assert model.metrics().solver_instances == 1, 'rows added after the last are added to the loaded solver'
+
+        @pytest.mark.parametrize(
+            ('grow', 'instances'),
+            [
+                pytest.param({'cut': [0, 1, 2]}, 1, id='rows-after-the-last-are-added'),
+                pytest.param({'cut': [0, 1, 2], 'invest': [80.0, 35.0]}, 1, id='with-new-costs-on-the-loaded-columns'),
+                pytest.param({'cut': [2, 0, 1]}, 1, id='a-new-first-row-of-the-same-pattern-moves-numbers-only'),
+                pytest.param({'cut': [0, 2]}, 1, id='a-row-swapped-for-one-of-the-same-pattern-is-a-push'),
+                pytest.param({'cut': [1]}, 2, id='a-row-gone-is-a-load'),
+            ],
+        )
+        def test_a_grown_master_answers_as_a_fresh_build(self, grow, instances):
+            """An update that adds cuts answers as a fresh build, whether the solver takes the rows or loads again."""
+            master = named_spec('update_benders_master')
+            labels = grow['cut']
+            invest = pl.DataFrame({'generator': ['wind', 'gas'], 'value': grow.get('invest', [90.0, 30.0])})
+            slopes = {0: (-5.0, -1.0), 1: (-2.0, -7.0), 2: (-4.0, -3.0)}
+
+            def cuts(at: list[int]) -> dict[str, pl.DataFrame]:
+                return {
+                    'cut': pl.DataFrame({'cut': at}),
+                    'cut_const': pl.DataFrame({'cut': at, 'value': [400.0 + 150.0 * i for i in at]}),
+                    'cut_slope': pl.DataFrame(
+                        {
+                            'cut': [i for i in at for _ in range(2)],
+                            'generator': ['wind', 'gas'] * len(at),
+                            'value': [v for i in at for v in slopes[i]],
+                        }
+                    ),
+                }
+
+            first = {
+                'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]}),
+                'generator': ['wind', 'gas'],
+            }
+            with (
+                sps.solve(master, first | {'invest': invest} | cuts(labels)) as reference,
+                sps.build(master, first | cuts([0, 1])) as model,
+            ):
+                model.solve()
+                grown = model.update({'invest': invest} | cuts(labels)).solve()
+
+                assert grown.objective == pytest.approx(reference.objective, rel=1e-9)
+                assert grown.primal('cap').sort('generator').equals(reference.primal('cap').sort('generator'))
+                assert grown.dual('optimality_cut').sort('cut')['value'].to_list() == pytest.approx(
+                    reference.dual('optimality_cut').sort('cut')['value'].to_list(), abs=1e-9
+                ), 'each cut is priced as in a fresh build'
+                assert model.metrics().solver_instances == instances, 'the solver is loaded again only where rows move'
+
+        def test_cuts_followed_by_another_constraint_load_again_and_answer_as_a_fresh_build(self):
+            """New cut rows land before `z_floor`'s, which no solver can add in place, so the solver is loaded again."""
+            master = named_spec(
+                'update_benders_master',
+                {'constraints': {'z_floor': {'dims': ['generator'], 'expression': 'cap + theta >= 1'}}},
+            )
+
+            def cuts(n: int) -> dict[str, object]:
+                return {
+                    'cut': list(range(n)),
+                    'cut_const': pl.DataFrame({'cut': list(range(n)), 'value': [400.0 + 150.0 * i for i in range(n)]}),
+                    'cut_slope': pl.DataFrame(
+                        {
+                            'cut': [i for i in range(n) for _ in range(2)],
+                            'generator': ['wind', 'gas'] * n,
+                            'value': [-5.0 + i for i in range(n) for _ in range(2)],
+                        }
+                    ),
+                }
+
+            first = {
+                'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]}),
+                'generator': ['wind', 'gas'],
+            }
+            with sps.solve(master, first | cuts(3)) as reference, sps.build(master, first | cuts(2)) as model:
+                model.solve()
+                grown = model.update(cuts(3)).solve()
+
+                assert grown.objective == pytest.approx(reference.objective, rel=1e-9)
+                assert model.metrics().solver_instances == 2, 'rows added before the last loaded row are a load'
 
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
             """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
@@ -770,8 +849,8 @@ class TestContract:
                     {'constraints': {'meet': {'where': 'demand > 10'}}},
                     {'demand': [15.0]},
                     False,
-                    2,
-                    id='a constraint where',
+                    1,
+                    id='a constraint where, whose new row is added to the loaded solver',
                 ),
                 pytest.param(
                     {'parameters': {'cap': {'missing': 'absent'}}},

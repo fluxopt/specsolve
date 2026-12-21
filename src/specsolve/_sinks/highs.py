@@ -28,13 +28,13 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.tables import SENSE_CODES, RowVectors
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from specsolve._sinks.tables import ColumnVectors, Ints, RowVectors, SinkTables
+    from specsolve._sinks.tables import ColumnVectors, Ints, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -174,6 +174,49 @@ class Highs(Solver):
         _accepted(h, h.changeRowsBounds(len(at), at, lower[at], upper[at]), 'new constants')
         self._columns, self._rows = columns, row_vectors
         _pass_hessian(h, tables)
+
+    def extends(self, tables: SinkTables, solver_options: Mapping[str, Any] | None) -> bool:
+        """``addRows`` takes rows after the last and keeps the basis, so a model with linear rows added extends this one."""
+        return (
+            self._options == dict(solver_options or {})
+            and tables.row_count > self._row_count
+            and not tables.qmatrix.height
+            and tables.structure_through(self._row_count) == self.structure()
+        )
+
+    def append(self, tables: SinkTables) -> None:
+        """``addRows`` for the rows after the last loaded, then [`push`][specsolve._sinks.solver.Solver.push] for every number that moved."""
+        import highspy
+
+        h, inf = self.handle, highspy.kHighsInf
+        first = self._row_count
+        coefficients, starts = tables.row_chunk(first, tables.row_count)
+        values = coefficients[InternalColumn.COEFFICIENT]
+        _warn_dropped(h, values, values, 'constraint')
+        every = tables.dense_rows(inf)
+        added = RowVectors(sense=every.sense[first:], constant=every.constant[first:])
+        lower, upper = _row_bounds(added, inf)
+        _accepted(
+            h,
+            h.addRows(
+                tables.row_count - first,
+                lower,
+                upper,
+                coefficients.height,
+                starts.astype(np.int32),
+                coefficients[InternalColumn.COL].to_numpy().astype(np.int32),
+                values.to_numpy(),
+            ),
+            'the new rows',
+        )
+        self._rows = RowVectors(
+            sense=np.concatenate([self._rows.sense, added.sense]),
+            constant=np.concatenate([self._rows.constant, added.constant]),
+        )
+        self._coefficients = np.concatenate([self._coefficients, values.to_numpy()])
+        self._row_count = tables.row_count
+        self._structure = tables
+        self.push(tables)
 
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.

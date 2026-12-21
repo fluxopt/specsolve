@@ -38,7 +38,7 @@ from specsolve._engine.attaching import attach
 from specsolve._inputs import as_program, as_spec, expression_node
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, tidy_sources
+from specsolve._sources import as_sources, mapping_sources, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -132,16 +132,28 @@ def attach_sources(
     """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
 
     A parameter that the sources named *changed* leave alone, with its
-    dimensions' labels, is taken from *last* unread and unchecked. Dimensions,
-    mappings and assumptions are read every time, and a dimension whose labels
-    differ from *last*'s, as a file rewritten in place, counts as changed.
+    dimensions' labels, is taken from *last* unread and unchecked, and so is a
+    dimension or a mapping held in memory ([`_steady`][]). One read from a path
+    is read every time, and a dimension whose labels differ from *last*'s, as
+    a file rewritten in place, counts as changed. Assumptions are read every time.
     """
     read, previous = last if last is not None else (None, None)
-    kept = frozenset() if read is None else _unchanged(program, changed)
+    kept = frozenset() if read is None else _unchanged(program, changed) | _steady(program, sources, changed)
     tables = tidy_sources(program, sources, lap, read, kept)
     if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
         return attach_sources(program, sources, lap, last, {*changed, *relabelled})
     return tables, attach(program, encoded(program, tables, lap, previous, kept), lap)
+
+
+def _steady(program: Program, sources: Mapping[str, ReadSource], changed: Collection[str]) -> frozenset[str]:
+    """The dimensions and mappings outside *changed* that no path stands behind, which the last read shaped as they are.
+
+    A file at a path can be rewritten in place, so a path is read every time.
+    """
+    names = {*program.dimensions, *(source for _, source, _ in mapping_sources(program))}
+    return frozenset(
+        name for name in names & sources.keys() if name not in changed and not isinstance(sources[name], str | Path)
+    )
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
@@ -174,7 +186,11 @@ def _relabelled(
     A dimension is read again on every update, so a file rewritten in place
     at its path brings new labels though its name is not in *changed*.
     """
-    return {d for d in tables.keys() & program.dimensions.keys() if d not in changed and not tables[d].equals(read[d])}
+    return {
+        d
+        for d in tables.keys() & program.dimensions.keys()
+        if d not in changed and tables[d] is not read[d] and not tables[d].equals(read[d])
+    }
 
 
 def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Mapping[str, object]) -> pl.DataFrame:

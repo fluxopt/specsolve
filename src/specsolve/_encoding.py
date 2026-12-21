@@ -50,14 +50,18 @@ def encoded(
 
     A parameter in *kept* is taken from *last* as it left it, filled, and is
     neither encoded nor checked again; its dimensions must hold the labels
-    they had in *last*.
+    they had in *last*. Where *kept* holds every dimension and mapping *tidy*
+    has, the dimensions and their tables are taken from *last* too.
     """
-    dimensions = {d: Dimension.of(d, labels_of(program, tidy, d)) for d in program.dimensions}
-    tables: dict[str, pl.LazyFrame] = {}
-    for name in program.dimension_tables:
-        tables[name] = _table(program, name, tidy, dimensions).lazy()
-        lap('attach', 'encode', name)
-        lap('attach', 'content', name)
+    if last is not None and all(name in kept for name in tidy.keys() - program.parameters.keys()):
+        dimensions, tables = dict(last.dimensions), dict(last.tables)
+    else:
+        dimensions = {d: Dimension.of(d, labels_of(program, tidy, d)) for d in program.dimensions}
+        tables = {}
+        for name in program.dimension_tables:
+            tables[name] = _table(program, name, tidy, dimensions).lazy()
+            lap('attach', 'encode', name)
+            lap('attach', 'content', name)
     parameters: dict[str, pl.LazyFrame] = {}
     rows_of: dict[str, int] = {}
     given: dict[str, pl.LazyFrame] = {}
