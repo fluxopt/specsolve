@@ -301,7 +301,8 @@ def _earlier(
     Specializing keeps every entry, under its name and over its dimensions.
     Over the same dimension objects in both, the encoded coordinates compare
     as they stand, and a run built at every coordinate, or at the same
-    coordinates, keeps its order, so it is matched without a join. Otherwise
+    coordinates, keeps its order, so it is matched without a join; a
+    placement the rebuild kept is that same run. Otherwise
     coordinates are compared as labels, since a dimension that gained a label
     may encode the ones it had at other positions.
     """
@@ -311,7 +312,7 @@ def _earlier(
         dims, before = list(placement.dims) or [InternalColumn.UNIT], InternalColumn.POSITION
         same = all(earlier.attached.dimensions[d] is model.attached.dimensions[d] for d in placement.dims)
         run = slice(placement.start, placement.start + placement.height)
-        if same and placement.dense and was.dense:
+        if same and (was is placement or (placement.dense and was.dense)):
             matched[run] = np.arange(was.start, was.start + was.height)
             continue
         old, new = collected_all([was.table.select(*dims, index), placement.table.select(*dims, index)])
