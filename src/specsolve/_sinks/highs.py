@@ -267,8 +267,8 @@ class Highs(Solver):
         return of[rows]
 
     def _from_solver(self, values: Any) -> Any:  # pyrefly: ignore[explicit-any] — highspy hands back lists or arrays
-        """A value per HiGHS row, in the order of the rows of the last tables taken."""
-        return values if self._solver_rows is None else np.asarray(values)[self._solver_rows]
+        """A value per HiGHS row, in the order of the rows of the last tables taken; ``None``, as a MIP's prices are, stays ``None``."""
+        return values if self._solver_rows is None or values is None else np.asarray(values)[self._solver_rows]
 
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.

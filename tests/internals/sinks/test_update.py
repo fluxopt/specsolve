@@ -822,6 +822,44 @@ class TestContract:
                     previous = grown
                 assert model.metrics().solver_instances == instances, 'the solver is loaded again only where a row goes'
 
+        def test_a_mixed_integer_model_that_gains_a_row_before_its_last_answers_as_a_fresh_build(self):
+            """A MIP that keeps HiGHS through a new cut row reads back with no prices to reorder (#2448)."""
+            master = named_spec(
+                'update_benders_master',
+                {
+                    'variables': {
+                        'cap': {'dims': ['generator'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 100}}
+                    },
+                    'constraints': {'z_floor': {'dims': ['generator'], 'expression': 'cap + theta >= 1'}},
+                },
+            )
+
+            def cuts(n: int) -> dict[str, object]:
+                return {
+                    'cut': list(range(n)),
+                    'cut_const': pl.DataFrame({'cut': list(range(n)), 'value': [400.0 + 150.0 * i for i in range(n)]}),
+                    'cut_slope': pl.DataFrame(
+                        {
+                            'cut': [i for i in range(n) for _ in range(2)],
+                            'generator': ['wind', 'gas'] * n,
+                            'value': [-5.0 + i for i in range(n) for _ in range(2)],
+                        }
+                    ),
+                }
+
+            first = {
+                'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]}),
+                'generator': ['wind', 'gas'],
+            }
+            with sps.build(master, first | cuts(2)) as model, sps.solve(master, first | cuts(3)) as reference:
+                model.solve()
+                grown = model.update(cuts(3)).solve()
+                assert grown.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the grown model costs what a fresh build costs'
+                )
+                assert grown.primal('cap').sort('generator').equals(reference.primal('cap').sort('generator'))
+                assert model.metrics().solver_instances == 1, 'a new row before the last keeps the loaded solver'
+
         @pytest.mark.parametrize(
             ('spec', 'first', 'then'),
             [
