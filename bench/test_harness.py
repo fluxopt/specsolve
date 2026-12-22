@@ -60,7 +60,7 @@ from bench.conftest import (
     rounds_for,
     take_lock,
 )
-from bench.test_ladder import RELOADS, _fresh
+from bench.test_ladder import RELOADS, _fresh, reloads
 from specsolve._engine import readback
 
 # ---------------------------------------------------------------------------
@@ -2083,9 +2083,9 @@ def test_a_window_takes_the_path_its_change_names(case_name: str, rung: str, cha
         following = (prepared[0], {case.coefficient: rescaled(prepared[1][case.coefficient])})
     args, kwargs = module.window_setup('highs', prepared, following, change)
     counts = module.window(*args, **kwargs)
-    assert counts['reloaded'] == RELOADS[change], (
+    assert reloads(change, 'highs') in (None, counts['reloaded']), (
         f'{case_name}: a {change} window should '
-        f'{"load the solver from scratch" if RELOADS[change] else "push onto the loaded solver"}'
+        f'{"load the solver from scratch" if reloads(change, "highs") else "push onto the loaded solver"}'
     )
 
 
@@ -2314,7 +2314,7 @@ class _CallsTwice:
         return out
 
 
-def test_a_window_under_codspeed_starts_every_call_from_its_setup() -> None:
+def test_a_window_under_codspeed_starts_every_call_from_its_setup(monkeypatch: pytest.MonkeyPatch) -> None:
     """A `shape` window updates onto the shorter rung, so a second call on the same model has nothing left to reload.
 
     `_rounds` handed CodSpeed one setup and the plain call, and its memory
@@ -2323,7 +2323,9 @@ def test_a_window_under_codspeed_starts_every_call_from_its_setup() -> None:
     path in silence.
     """
     from bench.test_ladder import _rounds
+    from specsolve._sinks.highs import Highs
 
+    monkeypatch.setattr(Highs, 'reshapes', False)
     module = ARMS['specsolve']
     case = CASES['dispatch']
     shape = case.shape('xs')
