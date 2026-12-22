@@ -16,7 +16,8 @@ from specsolve._answer.records import PHASES, Metrics
 #: [`PHASES`][specsolve._answer.records.PHASES] as a type, so the type checker refuses a lap under no phase.
 Phase = Literal['load', 'tidy', 'attach', 'build', 'handoff', 'solve', 'readback', 'write', 'archive']
 
-#: A step of ``tidy``, ``attach``, ``build`` or ``handoff``, as [`Model.timings`][specsolve._api.Model.timings] names them.
+#: A step of ``tidy``, ``attach``, ``build`` or ``handoff``, or ``solver``, the part of any lap spent
+#: inside the solver's library, as [`Model.timings`][specsolve._api.Model.timings] names them.
 Step = Literal[
     'read',
     'shape',
@@ -40,6 +41,7 @@ Step = Literal[
     'push',
     'solver_instance',
     'start',
+    'solver',
 ]
 
 Lap = Callable[[Phase, Step | None, str | None], None]
@@ -47,6 +49,13 @@ Lap = Callable[[Phase, Step | None, str | None], None]
 
 def untimed(phase: Phase, step: Step | None, entry: str | None) -> None:
     """A lap no clock takes, for a step run outside a model."""
+
+
+class Tally:
+    """Seconds spent inside a solver's library since a lap last took them, added by the solver's proxy."""
+
+    def __init__(self) -> None:
+        self.seconds = 0.0
 
 
 class Clock:
@@ -67,22 +76,36 @@ class Clock:
         self._solves = [0]
         self._instances = [0]
         self._mark = perf_counter()
+        self.library = Tally()
+        """What the solvers this model loads add their library's seconds to, which the next lap takes."""
 
     def start(self) -> None:
-        """Begin a call: the next [`lap`][] measures from now."""
+        """Begin a call: the next [`lap`][] measures from now, and the library's seconds before it are dropped."""
         self._mark = perf_counter()
+        self.library.seconds = 0.0
 
     def lap(self, phase: Phase, step: Step | None = None, entry: str | None = None) -> None:
-        """Log the wall time since the last lap, or since [`start`][]; a call that raises keeps the laps it finished."""
+        """Log the wall time since the last lap, or since [`start`][]; a call that raises keeps the laps it finished.
+
+        The part of it [`library`][] took is logged after it, as its own
+        ``solver`` row in the same phase, so the two rows still add up to the
+        lap.
+        """
         now = perf_counter()
+        inside, self.library.seconds = self.library.seconds, 0.0
+        self._log(phase, step, entry, now - self._mark - inside)
+        if inside:
+            self._log(phase, 'solver', None, inside)
         run = self.run
-        self._runs.append(run)
-        self._codes.append(self._steps.setdefault((phase, step, entry), len(self._steps)))
-        self._seconds.append(now - self._mark)
         while len(self._totals) <= run:
             self._totals.append(dict.fromkeys(PHASES, 0.0))
         self._totals[run][phase] += now - self._mark
         self._mark = now
+
+    def _log(self, phase: Phase, step: Step | None, entry: str | None, seconds: float) -> None:
+        self._runs.append(self.run)
+        self._codes.append(self._steps.setdefault((phase, step, entry), len(self._steps)))
+        self._seconds.append(seconds)
 
     def count_a_solve(self, *, reloaded: bool) -> None:
         """Count one solve toward this run, and one solver instance where it was *reloaded*."""

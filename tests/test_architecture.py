@@ -669,10 +669,16 @@ def _drawn_steps(diagram: str) -> dict[str, set[str]]:
 
 
 def _lapped_steps() -> dict[str, set[str]]:
-    """Each phase's steps, read off every ``lap(phase, step, …)`` in the package and every entry a build times."""
+    """Each phase's steps, read off every ``lap(phase, step, …)`` in the package and every entry a build times.
+
+    ``solver`` is no lap's literal: the clock splits it off any lap that called
+    a solver's library, which the handoff's and the solve's laps do.
+    """
     from specsolve._answer.records import PHASES
 
     steps: dict[str, set[str]] = {phase: set() for phase in PHASES}
+    steps['handoff'].add('solver')
+    steps['solve'].add('solver')
     for path in _all_modules():
         for node in ast.walk(ast.parse(path.read_text())):
             if not isinstance(node, ast.Call):

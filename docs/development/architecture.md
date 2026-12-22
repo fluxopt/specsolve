@@ -191,13 +191,17 @@ flowchart TB
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or rows it lacks added wherever they fall<br/>and the new numbers pushed onto the loaded one"]
         GIVEN["<b>start</b><br/>the start given to the solver"]
+        INSIDEHANDOFF["<b>solver</b> · after each lap that called the solver's library<br/>the time inside it, split off that lap<br/><i>Timed, _sinks/solver.py</i>"]
         MATCH --> CAPABILITY --> LOADS --> GIVEN
+        LOADS -.- INSIDEHANDOFF
     end
     BUILT --> MATCH
     GIVEN --> SOLVER(["the solver, holding the model"])
 
     subgraph SOLVE["solve · Model.solve"]
         RUN["Solver.run<br/><i>_sinks/: highs, gurobi, xpress</i>"]
+        INSIDESOLVE["<b>solver</b><br/>the run and the vectors read, inside the library"]
+        RUN -.- INSIDESOLVE
     end
     SOLVER --> RUN
     RUN --> VECTORS(["the solver's vectors and status"])
@@ -495,6 +499,14 @@ The names the code uses for its own parts. The names a caller meets are in
   a comparison or a defined test, that holds everywhere or nowhere becomes its
   literal, and an entry it empties holds no row (`attaching.specialized`). The
   attached sources hold the specialized program, and a build reads it.
+
+**Timed**
+: The proxy every solver reaches its library through (`Timed`,
+  `_sinks/solver.py`). Each attribute read or set on the native object it
+  wraps, and each method called on it, adds its wall time to the model's
+  tally (`Tally`, `_clock.py`), and the next lap logs that time as its own
+  `solver` row. A member wraps its library's module and each object it
+  creates in `_load`, before calling them.
 
 **Read source**
 : A source as `as_sources` leaves it for every reader after a verb's entry

@@ -6,11 +6,13 @@ import importlib.util
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import numpy as np
 import polars as pl
 
+from specsolve._clock import Tally
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
@@ -40,9 +42,57 @@ class Basis:
     rows: np.ndarray[tuple[int], np.dtype[np.int8]]
 
 
+class Timed:
+    """A solver library's object, each attribute read or set on it and each call of a method read off it added to a [`Tally`][].
+
+    A method is wrapped on its first read and kept on the proxy, so a loop of
+    calls pays two clock reads a call and no lookup. What a call returns is
+    not wrapped, since it may be handed back to the library, which reads only
+    its own types: a gurobipy ``Var`` from ``getVars()``, highspy's
+    ``HighsSolution`` and the lists its fields convert to on each read, and
+    an Xpress problem's ``controls`` and ``attributes`` are reached directly.
+    """
+
+    def __init__(self, native: Any, tally: Tally) -> None:  # pyrefly: ignore[explicit-any] — any library's object
+        object.__setattr__(self, '_native', native)
+        object.__setattr__(self, '_tally', tally)
+
+    def __getattr__(self, name: str) -> Any:  # pyrefly: ignore[explicit-any] — whatever the library's attribute is
+        began = perf_counter()
+        try:
+            value = getattr(self._native, name)
+        finally:
+            self._tally.seconds += perf_counter() - began
+        if not callable(value):
+            return value
+        timed = _timed(value, self._tally)
+        object.__setattr__(self, name, timed)
+        return timed
+
+    def __setattr__(self, name: str, value: object) -> None:
+        began = perf_counter()
+        try:
+            setattr(self._native, name, value)
+        finally:
+            self._tally.seconds += perf_counter() - began
+
+
+def _timed(method: Callable[..., Any], tally: Tally) -> Callable[..., Any]:  # pyrefly: ignore[explicit-any] — any library's method
+    """*method*, each call's wall time added to *tally*, the call that raised included."""
+
+    def timed(*args: object, **kwargs: object) -> Any:  # pyrefly: ignore[explicit-any] — whatever the method returns
+        began = perf_counter()
+        try:
+            return method(*args, **kwargs)
+        finally:
+            tally.seconds += perf_counter() - began
+
+    return timed
+
+
 @dataclass(frozen=True)
 class Loaded:
-    """What [`Solver._load`][] hands back: the native model, and what [`Solver.close`][] calls to release it."""
+    """What [`Solver._load`][] hands back: the native model behind [`Solver.timed`][], and what [`Solver.close`][] calls to release it."""
 
     handle: Any
     release: Callable[[], object]
@@ -132,10 +182,16 @@ class Solver(ABC):
     recorded_options: ClassVar[frozenset[str]]
 
     handle: Any
-    """The native object the load handed back, released by [`close`][] and ``None`` after it."""
+    """The native object the load handed back, behind [`timed`][], released by [`close`][] and ``None`` after it."""
 
-    def __init__(self, tables: SinkTables, solver_options: Mapping[str, Any] | None = None) -> None:
+    def __init__(
+        self, tables: SinkTables, solver_options: Mapping[str, Any] | None = None, tally: Tally | None = None
+    ) -> None:
+        """Load *tables*, the import of [`requires`][] and every call [`timed`][] added to *tally*, or to a tally of its own."""
         self._options = dict(solver_options or {})
+        self._tally = Tally() if tally is None else tally
+        for package in self.requires:
+            self.timed(importlib).import_module(package)
         loaded = self._load(tables)
         self.handle = loaded.handle
         self._release: Callable[[], object] | None = loaded.release
@@ -146,6 +202,15 @@ class Solver(ABC):
         self._row_starts = tables.row_starts
         #: Every rule that depends on it reads this, never the solver's own attribute.
         self._is_discrete = tables.is_discrete
+
+    def timed(self, native: Any) -> Timed:  # pyrefly: ignore[explicit-any] — any library's object
+        """*native* behind a [`Timed`][] proxy, its time added to the tally this solver was given.
+
+        A member reaches its library only through one: [`_load`][] wraps the
+        module and each object it creates before calling them, and hands its
+        model back wrapped as ``handle``.
+        """
+        return Timed(native, self._tally)
 
     def structure(self) -> bytes:
         """The loaded model's digest, read off its tables once, after which the tables are let go."""

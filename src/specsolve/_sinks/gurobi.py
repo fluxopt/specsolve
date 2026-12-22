@@ -101,9 +101,9 @@ class Gurobi(Solver):
         import gurobipy
         import scipy.sparse
 
-        grb = gurobipy.GRB
+        grb, library = gurobipy.GRB, self.timed(gurobipy)
         with contextlib.ExitStack() as started:
-            environment = gurobipy.Env(params={'OutputFlag': 0, **self._options})
+            environment = library.Env(params={'OutputFlag': 0, **self._options})
             started.callback(environment.dispose)
             cols, rows = tables.dense_columns(grb.INFINITY), tables.dense_rows(grb.INFINITY)
             spelling = np.array(
@@ -120,7 +120,7 @@ class Gurobi(Solver):
                 shape=(linear, tables.column_count),
             ).tocsc()
             quad = tables.quad
-            m = gurobipy.loadModel(
+            m = library.loadModel(
                 env=environment,
                 numvars=tables.column_count,
                 numconstrs=linear,
@@ -138,6 +138,7 @@ class Gurobi(Solver):
                     (quad[InternalColumn.SMALLER_COL].to_numpy(), quad[InternalColumn.LARGER_COL].to_numpy()),
                 ),
             )
+            m = self.timed(m)
             started.callback(m.dispose)
             m.update()
             if tables.sos.height or tables.qmatrix.height:

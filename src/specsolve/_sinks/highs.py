@@ -109,7 +109,7 @@ class Highs(Solver):
 
         _refuse_quadratic_rows(tables)
         inf = highspy.kHighsInf
-        h = _configured(self._options)
+        h = _configured(self.timed(self.timed(highspy).Highs()), self._options)
         _warn_dropped(
             h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint'
         )
@@ -390,8 +390,8 @@ def _refuse_quadratic_rows(tables: SinkTables) -> None:
         )
 
 
-def _configured(options: Mapping[str, Any]) -> Any:
-    """A new ``Highs`` with the options that lead the caller's set, then the caller's *options*.
+def _configured(h: Any, options: Mapping[str, Any]) -> Any:
+    """*h*, a new ``Highs``, with the options that lead the caller's set, then the caller's *options*.
 
     ``iis_strategy`` leads: the default checks bounds alone, and returns an
     empty subsystem on a conflict between rows. ``small_matrix_value`` leads
@@ -400,7 +400,6 @@ def _configured(options: Mapping[str, Any]) -> Any:
     """
     import highspy
 
-    h = highspy.Highs()
     strategy = int(highspy.IisStrategy.kIisStrategyFromLp) | int(highspy.IisStrategy.kIisStrategyIrreducible)
     leading = {'output_flag': False, 'iis_strategy': strategy, 'small_matrix_value': _SMALLEST_MATRIX_VALUE}
     for option, value in {**leading, **options}.items():

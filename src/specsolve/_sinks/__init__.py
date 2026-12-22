@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
 
+    from specsolve._clock import Tally
     from specsolve._sinks.capabilities import Capability
     from specsolve._sinks.tables import Ints
     from specsolve._sinks.writers import Names
@@ -80,6 +81,7 @@ def loaded(
     columns: Ints | None = None,
     *,
     carry: bool = False,
+    tally: Tally | None = None,
 ) -> Solver:
     """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
@@ -92,7 +94,8 @@ def loaded(
     Otherwise *current* is closed, after *name* is resolved, and it is closed
     too when the push raises. With *carry*, a new solver starts from the basis
     *current* had loaded, [`carried`][specsolve._sinks.solver.carried] onto
-    *tables*, where it had one.
+    *tables*, where it had one. A new solver adds its library's seconds to
+    *tally*.
     """
     wanted = solver(name)
     carried_basis = None
@@ -109,7 +112,7 @@ def loaded(
             carried_basis = _carried_basis(current, tables, previous, columns) if carry else None
         finally:
             current.close()
-    loaded = wanted(tables, solver_options)
+    loaded = wanted(tables, solver_options, tally)
     if carried_basis is not None:
         loaded.start(carried_basis)
     return loaded

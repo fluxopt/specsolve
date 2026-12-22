@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import time
 
 import polars as pl
@@ -12,9 +13,21 @@ import specsolve as sps
 from specsolve import _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
 from specsolve._engine import assembly, attaching, readback
+from specsolve._sinks import highs
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
-from tests.models import TIMINGS_BUILD, TIMINGS_DATA, TIMINGS_GROUPED, TIMINGS_GROUPED_DATA, TIMINGS_GROWN, TIMINGS_SPEC
+from tests.models import (
+    INFEASIBLE,
+    TIMINGS_BUILD,
+    TIMINGS_DATA,
+    TIMINGS_GROUPED,
+    TIMINGS_GROUPED_DATA,
+    TIMINGS_GROWN,
+    TIMINGS_SPEC,
+)
+
+#: The solver lifecycle module, which ``specsolve._sinks.solver``, the function, shadows as an attribute.
+solver = importlib.import_module('specsolve._sinks.solver')
 
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 
@@ -34,6 +47,27 @@ def _clocks(metrics: sps.types.Metrics) -> dict[str, float]:
 
 def _steps(model: sps.types.Model, phase: str) -> list[tuple[str, str | None]]:
     return model.timings().filter(phase=phase).select('step', 'entry').rows()
+
+
+def _slowed_clocks(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Seconds added to the clock and to the solver's proxy alike; the test adds to the one number this returns."""
+    added = [0.0]
+    monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
+    monkeypatch.setattr(solver, 'perf_counter', lambda: time.perf_counter() + added[0])
+    return added
+
+
+def _slow_highs(added: list[float], method: str) -> type:
+    """``highspy.Highs`` with ten seconds added to each call of *method*."""
+    import highspy
+
+    real = highspy.Highs
+
+    def slow(self, *args, **kwargs):
+        added[0] += 10.0
+        return getattr(real, method)(self, *args, **kwargs)
+
+    return type('SlowHighs', (real,), {method: slow})
 
 
 class TestContract:
@@ -78,9 +112,8 @@ class TestContract:
             assert timings.filter(run=2, phase='build', step='matrix').height == 3, 'three builds, every one logged'
             assert timings.filter(step='solver_instance').height == metrics.solver_instances == 2, 'the load and reload'
             solve = timings.filter(phase='solve')
-            assert solve.height == 3, 'one lap per solve'
-            assert solve.select(pl.col('step', 'entry').is_null().all()).row(0) == (True, True), (
-                'no step inside a solve'
+            assert solve.select('step', 'entry').rows() == [(None, None), ('solver', None)] * 3, (
+                'one lap per solve, its library time a row after it'
             )
 
         def test_an_archive_landing_is_in_its_run_and_not_in_the_result(self, tmp_path):
@@ -202,10 +235,14 @@ class TestContract:
         @pytest.mark.parametrize(
             ('update', 'expected'),
             [
-                pytest.param(None, ['match', 'capability', 'solver_instance', 'start'], id='a-first-load'),
-                pytest.param(NUMBERS, ['digest', 'match', 'capability', 'push', 'start'], id='new-numbers-pushed'),
+                pytest.param(None, ['match', 'capability', 'solver_instance', 'solver', 'start'], id='a-first-load'),
                 pytest.param(
-                    TIMINGS_GROWN, ['digest', 'rows', 'match', 'capability', 'solver_instance', 'start'], id='a-reload'
+                    NUMBERS, ['digest', 'match', 'capability', 'push', 'solver', 'start'], id='new-numbers-pushed'
+                ),
+                pytest.param(
+                    TIMINGS_GROWN,
+                    ['digest', 'rows', 'match', 'capability', 'solver_instance', 'solver', 'start'],
+                    id='a-reload',
                 ),
             ],
         )
@@ -285,6 +322,72 @@ class TestContract:
             took = dict(took.iter_rows())
             assert took[step] >= 10.0, f'the slowed step lands in {step}'
             assert max(s for name, s in took.items() if name != step) < 10.0, 'and in no other step'
+
+    class TestTheSolversLibrary:
+        def test_every_solver_logs_its_library_time_in_the_handoff_and_the_solve(self, solver_name: str) -> None:
+            """A load, a push and a reload each log a ``solver`` row, inside its phase, which still adds up."""
+            with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+                model.solve(solver_name=solver_name)
+                model.update(NUMBERS)
+                model.solve(solver_name=solver_name)
+                model.update(TIMINGS_GROWN)
+                model.solve(solver_name=solver_name)
+                timings, metrics = model.timings(), model.metrics()
+            inside = timings.filter(step='solver')
+            assert inside.select('run', 'phase').rows() == [
+                (run, phase) for run in range(3) for phase in ('handoff', 'solve')
+            ], 'one solver row in each handoff and each solve, none in a readback'
+            assert timings.get_column('seconds').min() >= 0.0, 'a lap with its library time taken out is never negative'
+            phases = _by_phase(timings)
+            for phase, seconds in inside.group_by('phase').agg(pl.col('seconds').sum()).iter_rows():
+                assert 0.0 < seconds <= phases[phase], f'the library spends some of the {phase}, and no more than it'
+            assert phases == pytest.approx(_clocks(metrics), rel=1e-12), 'the metrics are the log summed'
+
+        @pytest.mark.parametrize(
+            ('slowed', 'row'),
+            [
+                pytest.param('import', ('handoff', 'solver'), id='the-library-imported'),
+                pytest.param('passModel', ('handoff', 'solver'), id='the-library-loading'),
+                pytest.param('run', ('solve', 'solver'), id='the-library-solving'),
+                pytest.param('getSolution', ('solve', 'solver'), id='the-library-handing-back-the-vectors'),
+                pytest.param(highs._refuse_quadratic_rows, ('handoff', 'solver_instance'), id='our-own-load'),
+                pytest.param(solver._solver_vector, ('solve', None), id='our-own-vectors'),
+            ],
+        )
+        def test_a_slow_call_lands_in_the_library_row_or_in_its_lap_s_own(self, monkeypatch, slowed, row):
+            """Ten seconds inside highspy, its import included, land in the ``solver`` row of their phase, ten in our code in the lap's own."""
+            added = _slowed_clocks(monkeypatch)
+            if slowed == 'import':
+                real = importlib.import_module
+
+                def slow_import(name, *args, **kwargs):
+                    if name == 'highspy':
+                        added[0] += 10.0
+                    return real(name, *args, **kwargs)
+
+                monkeypatch.setattr(importlib, 'import_module', slow_import)
+            elif isinstance(slowed, str):
+                import highspy
+
+                monkeypatch.setattr(highspy, 'Highs', _slow_highs(added, slowed))
+            else:
+
+                def slow(*args, **kwargs):
+                    added[0] += 10.0
+                    return slowed(*args, **kwargs)
+
+                monkeypatch.setattr(highs if slowed is highs._refuse_quadratic_rows else solver, slowed.__name__, slow)
+            with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+                model.solve()
+                took = model.timings().filter(pl.col('phase').is_in(['handoff', 'solve']))
+                metrics = model.metrics()
+            slow_rows = took.filter(pl.col('seconds') >= 10.0).select('phase', 'step').rows()
+            assert slow_rows == [row], f'ten seconds land in {row} and in no other row'
+            assert took.get_column('seconds').min() >= 0.0, 'and take nothing from another row'
+            phases = _by_phase(took)
+            assert (phases['handoff'], phases['solve']) == pytest.approx(
+                (metrics.handoff_seconds, metrics.solve_seconds), rel=1e-12
+            ), 'the phases still add up'
 
     class TestTheStepsOfATidy:
         @pytest.mark.parametrize(
@@ -374,3 +477,32 @@ class TestEdgeCases:
             assert all(clock.metrics(0, 0, 0, run).build_seconds <= whole for run in laps), (
                 "each run's share is no more than the whole"
             )
+
+    class TestTheSolversLibrary:
+        def test_a_library_call_that_raises_still_counts(self, monkeypatch):
+            """Gurobi refuses an attribute it does not hold, ``VBasis`` with no basis, by raising; the time is still the library's."""
+            added = _slowed_clocks(monkeypatch)
+
+            class Refusing:
+                def refuse(self):
+                    added[0] += 10.0
+                    raise AttributeError('no basis')
+
+            tally = _clock.Tally()
+            with pytest.raises(AttributeError):
+                solver.Timed(Refusing(), tally).refuse()
+            assert tally.seconds >= 10.0, 'the refusing call counts'
+
+        def test_library_time_between_two_calls_lands_in_no_lap(self, monkeypatch):
+            """An infeasible subsystem asked between two solves runs in no lap, so the next call starts with none of it."""
+            added = _slowed_clocks(monkeypatch)
+            import highspy
+
+            monkeypatch.setattr(highspy, 'Highs', _slow_highs(added, 'getIis'))
+            with sps.build(*INFEASIBLE.inputs) as model:
+                model.solve()
+                model.infeasible_subsystem()
+                model.solve()
+                again = model.timings().filter(run=1)
+            assert again.get_column('seconds').max() < 10.0, 'the ten seconds of the search are in no lap'
+            assert again.get_column('seconds').min() >= 0.0, 'and are taken from none'
