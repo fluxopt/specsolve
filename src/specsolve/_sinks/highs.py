@@ -108,7 +108,7 @@ class Highs(Solver):
 
         _refuse_quadratic_rows(tables)
         inf = highspy.kHighsInf
-        h = _configured(self._options)
+        h = _configured(self.timed(self.timed(highspy).Highs()), self._options)
         _warn_dropped(
             h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint'
         )
@@ -193,9 +193,10 @@ class Highs(Solver):
         native = {BASIC: 1, AT_LOWER: 0, AT_UPPER: 2, FIXED: 0, SUPERBASIC: 3}
         members = np.array([highspy.HighsBasisStatus(native[code]) for code in range(len(native))], dtype=object)
         hint = highspy.HighsBasis()
-        hint.col_status = members[given.columns].tolist()
-        hint.row_status = members[given.rows].tolist()
-        hint.valid = True
+        filled = self.timed(hint, 'setBasis')
+        filled.col_status = members[given.columns].tolist()
+        filled.row_status = members[given.rows].tolist()
+        filled.valid = True
         _accepted(h, h.setBasis(hint), 'the basis')
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
@@ -238,7 +239,8 @@ class Highs(Solver):
         A basis status is ``kLower``, ``kBasic``, ``kUpper``, ``kZero`` or ``kNonbasic``.
         """
         h = self.handle
-        solution, read = h.getSolution(), h.getBasis() if basis else None
+        solution = self.timed(h.getSolution(), 'getSolution')
+        read = self.timed(h.getBasis(), 'getBasis') if basis else None
         objective = h.getInfo().objective_function_value + tables.objective_constant
         prices = solution.row_dual if dual and solution.dual_valid else None
         read_back = SolutionVectors(objective, solution.col_value, solution.row_value, prices)
@@ -290,8 +292,8 @@ def _refuse_quadratic_rows(tables: SinkTables) -> None:
         )
 
 
-def _configured(options: Mapping[str, Any]) -> Any:
-    """A new ``Highs`` with the options that lead the caller's set, then the caller's *options*.
+def _configured(h: Any, options: Mapping[str, Any]) -> Any:
+    """*h*, a new ``Highs``, with the options that lead the caller's set, then the caller's *options*.
 
     ``iis_strategy`` leads: the default checks bounds alone, and returns an
     empty subsystem on a conflict between rows. ``small_matrix_value`` leads
@@ -300,7 +302,6 @@ def _configured(options: Mapping[str, Any]) -> Any:
     """
     import highspy
 
-    h = highspy.Highs()
     strategy = int(highspy.IisStrategy.kIisStrategyFromLp) | int(highspy.IisStrategy.kIisStrategyIrreducible)
     leading = {'output_flag': False, 'iis_strategy': strategy, 'small_matrix_value': _SMALLEST_MATRIX_VALUE}
     for option, value in {**leading, **options}.items():

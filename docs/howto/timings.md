@@ -82,6 +82,9 @@ print(model.timings())
 - **`step` says what a lap did inside its phase, and `entry` names the entry
   it built.** The tidy, the attach, the build and the handoff have steps.
   Elsewhere both are null.
+- **A `solver` row is time spent inside the solver's library**, and its `entry`
+  is the function called. The lap above it keeps the rest, the time spent in
+  specsolve.
 - **The rows add up to the metrics.** A phase's rows sum to its clock in
   `model.metrics()`, and a run's rows to the `metrics` of the result that
   ends it.
@@ -147,6 +150,42 @@ them onto it; otherwise it closes it and takes a new `solver_instance`. A
 row comes only from an `update` that rebuilds the model while a solver is loaded:
 the loaded solver reads its fingerprint of its model before the rebuild. Two
 solves with no `update` between them log no `digest`.
+
+## The time inside the solver's library
+
+A lap that calls the solver's library, highspy, gurobipy or xpress, logs more
+than one row. The first is the lap's own step, the time spent in specsolve.
+A `solver` row follows for each function of the library it called, with the
+function's name as its `entry` and all its calls in that lap summed. Together
+they add up to the lap, so the phases still add up to the metrics:
+
+```python exec="true" source="material-block" result="text" session="timings"
+print(model.timings().filter(pl.col('phase').is_in(['handoff', 'solve'])).select('phase', 'step', 'entry', 'seconds'))
+```
+
+- **The handoff's `solver` rows are the library taking the model.** After
+  `solver_instance` it is the new solver instance taking it, with the import of
+  the solver's package, `import_module`, on the first in a process. After
+  `push` they are the new numbers.
+- **The solve's `solver` rows are the run and the vectors read back**, on HiGHS
+  `run` and `getSolution`. The solve's own row, with no step, is those vectors
+  checked and made into columns.
+- **A readback calls no library**, so it has no `solver` row.
+
+What an `update` costs apart from the solve is every row before the solve:
+
+```python exec="true" source="material-block" result="text" session="timings"
+model.update({'load': sources['load']}).solve()
+update = model.timings().filter(pl.col('run') == 1, pl.col('phase').is_in(['tidy', 'attach', 'build', 'handoff']))
+print(update.group_by(library=pl.col('step') == 'solver').agg(pl.col('seconds').sum()))
+```
+
+The library's time is measured on the native object the solver holds: each
+attribute read or set on it and each method called on it. A call on an
+object the library hands back is not measured, and stays in the lap's own
+row: a gurobipy `Var`, or an Xpress problem's `controls` and `attributes`.
+highspy's solution and basis are the exception. Their fields turn into lists
+when read, and that time counts toward `getSolution`, `getBasis` or `setBasis`.
 
 ## Each solve of a loop
 
@@ -221,6 +260,7 @@ model again. Write the report in five steps:
 5. **Name the machine.** Give its cores, its memory and its operating system,
    and say whether other work ran during the solve.
 
-A slow `solve` is the solver's own run. Try [the ways](faster.md#the-ways)
+A slow `solve` whose time is in its `solver` row is the solver's own run.
+Try [the ways](faster.md#the-ways)
 before you report it. Report it when another tool hands the same solver the
 same model and it solves faster.

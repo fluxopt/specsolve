@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
 
+    from specsolve._clock import Tally
     from specsolve._sinks.capabilities import Capability
     from specsolve._sinks.writers import Names
 
@@ -73,11 +74,14 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
+    *,
+    tally: Tally | None = None,
 ) -> Solver:
     """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
     Otherwise *current* is closed, after *name* is resolved, and it is closed
-    too when the push raises.
+    too when the push raises. A new solver adds its library's seconds to
+    *tally*.
     """
     wanted = solver(name)
     if current is not None:
@@ -89,7 +93,7 @@ def loaded(
                 raise
             return current
         current.close()
-    return wanted(tables, solver_options)
+    return wanted(tables, solver_options, tally)
 
 
 def writer(suffix: str) -> Writer:

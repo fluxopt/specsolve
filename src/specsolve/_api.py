@@ -510,7 +510,7 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options)
+        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, tally=self._clock.library)
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
@@ -761,7 +761,13 @@ class Model:
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances]
         counts them; and ``start``, the start given to the solver, or its last
         solve forgotten. The same steps for every
-        solver. Elsewhere both are null.
+        solver. Elsewhere both are null. A lap that called the solver's
+        library, in the handoff or the solve, is followed by one ``solver`` row
+        in its phase per function it called, named by ``entry``, such as
+        ``changeColsCost``: the time spent inside that function, which the
+        lap's own row leaves out, so they add up to the lap. A call on an
+        object the library hands back, such as a gurobipy ``Var``, stays in the
+        lap's own row.
         """
         return self._clock.timings()
 
