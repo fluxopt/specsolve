@@ -45,6 +45,19 @@ FRESH_SIZES = ('2xs', 'xs')
 RELOADS = {'values': False, 'shape': True, 'one': False, 'coefficient': False, 'cold': True}
 
 
+def reloads(change: str, sink: str) -> bool | None:
+    """Whether a *change* window loads *sink*'s solver from scratch, as [`RELOADS`][] says; ``None`` where either path can run.
+
+    A solver whose class `reshapes` the model it loaded takes a `shape` window
+    in place where the model lets it, and loads it again where not.
+    """
+    from specsolve._sinks import solver
+
+    if change == 'shape' and getattr(solver(sink), 'reshapes', False):
+        return None
+    return RELOADS[change]
+
+
 def _rounds(benchmark: Any, request: pytest.FixtureRequest, fn: Any, *args: Any, setup: Any = None) -> Any:
     """*fn* once per round, with a full garbage collection before each clock starts.
 
@@ -230,7 +243,7 @@ def test_window(
     setup = partial(module.window_setup, sink, prepared, following, change)
     counts = _rounds(benchmark, request, module.window, setup=setup)
     if 'reloaded' in counts:
-        assert counts['reloaded'] == RELOADS[change], (
+        assert reloads(change, sink) in (None, counts['reloaded']), (
             f'a {change} window {"reloaded" if counts["reloaded"] else "pushed onto"} the solver, '
             f'so this rung measured the other path'
         )
