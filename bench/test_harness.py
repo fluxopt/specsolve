@@ -2465,11 +2465,12 @@ def test_every_grid_shape_builds_and_solves_where_highs_can(name: str) -> None:
 
 
 def test_an_ab_of_a_checkout_against_itself_builds_one_model() -> None:
+    """The timing verdict is not asserted: at a 5% level one run in twenty calls one checkout faster or slower than itself."""
     [row] = compare(['grid-baseline-tiny'], AB_ROOT, AB_ROOT, rounds=2)
     assert row.error is None, row.error
     assert row.base[0]['fingerprint'] == row.head[0]['fingerprint'], 'one checkout built two different models'
     assert row.base[1]['fingerprint'] is None, 'only the first round digests the model, off the clock'
-    assert row.verdict == 'no change'
+    assert row.verdict != 'differs', 'one model on both sides was judged as two'
 
 
 def test_a_focus_times_one_function_and_says_where_it_is_not_reached() -> None:
