@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 #: What the whole update may take, as a multiple of the bare call: tidy, attach, build and handoff, without the solve.
 GOAL = 1.3
 
+#: The seconds any update may take, however fast the bare call: a few values go in 0.1 ms, and one polars query is 0.3 ms (#2422).
+SMALL_CHANGE = 0.001
+
 #: The phases that are the update; a solver takes the new numbers in the handoff.
 UPDATE_PHASES = ('tidy', 'attach', 'build', 'handoff')
 
@@ -32,6 +35,11 @@ WHOLE_MATRIX = 16
 
 #: The relative gap allowed between the twin's objective and specsolve's.
 OBJECTIVE_RTOL = 1e-6
+
+
+def goal(bare: float) -> float:
+    """The seconds an update may take whose bare call takes *bare*."""
+    return max(GOAL * bare, SMALL_CHANGE)
 
 
 class Twin:
