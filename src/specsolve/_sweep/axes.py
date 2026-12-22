@@ -611,14 +611,14 @@ def with_member_column(program: Program, table: pl.LazyFrame, dims: Sequence[str
 
     A sweep cuts on that column, and the check of a source does not select it.
     At most one of *dims* has *dim* as a member, since mathspec refuses two
-    that share one. A column that holds no such field is left for that check
+    that share one. A column without such a field is left for that check
     to refuse.
     """
     over = next((d for d in dims if dim in program.dimensions[d].over), None)
     if over is None:
         return table
-    held = table.collect_schema().get(over)
-    if not isinstance(held, pl.Struct) or dim not in {field.name for field in held.fields}:
+    dtype = table.collect_schema().get(over)
+    if not isinstance(dtype, pl.Struct) or dim not in {field.name for field in dtype.fields}:
         return table
     return table.with_columns(pl.col(over).struct.field(dim).alias(dim))
 
