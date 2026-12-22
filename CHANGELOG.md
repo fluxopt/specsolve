@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(sweep): a sweep windowed on a member of a dimension starts from an earlier answer over that dimension ([#2451](https://github.com/fluxopt/specsolve/pull/2451))
 - feat(data): a parameter over a dimension with members takes one column per member, a pandas MultiIndex with named levels, or pandas labels that are tuples ([#2446](https://github.com/fluxopt/specsolve/pull/2446))
 - fix(api): an update reads a missing row again when the mapping an alias takes its label from is replaced ([#2442](https://github.com/fluxopt/specsolve/pull/2442))
 - feat(data)!: numpy, pandas and plain Python sources are read once, where a verb receives them, by one rule that refuses a value it would have to guess at ([#2434](https://github.com/fluxopt/specsolve/pull/2434))
