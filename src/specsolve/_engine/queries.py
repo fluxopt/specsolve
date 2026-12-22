@@ -504,11 +504,27 @@ class _ExpressionQuery:
         over = tuple(axis.dimension for axis in e.over)
         return self._shaped(e, lambda p: self._sum_term(p, over), over, over)
 
+    def _read_elsewhere(self, operand: program.Expression) -> ExpressionTerms:
+        """The terms of a shift's or a lookup's *operand*, or one with no row where it builds none.
+
+        A ``cases:`` block worth zero wherever it applies builds no term
+        ([`_cases`][]), and the coordinates the operator leaves absent, or
+        writes a fill at, are written on a term.
+        """
+        terms = self.terms(operand)
+        if terms.every:
+            return terms
+        nowhere = self.scope.product(operand.dims).select(*operand.dims).clear()
+        worth = pl.lit(0.0, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
+        claim = Presence(nowhere, operand.dims)
+        return ExpressionTerms((Term(operand.dims, nowhere.with_columns(worth), 'constant', regions=(claim,)),))
+
     def _lookup(self, e: program.Join) -> ExpressionTerms:
         """``at(by=)``: each term read at the coordinates the table maps it to."""
         columns = e.columns
         assert not columns.axes, f'in {self.context}: a join that opens axes stands under the sum over them'
-        looked = self._shaped(e, lambda p: self._at_term(p, columns), columns.joined_dims, columns.dropped_dims)
+        inner = self._read_elsewhere(e.operand)
+        looked = self._shaped(e, lambda p: self._at_term(p, columns), columns.joined_dims, columns.dropped_dims, inner)
         return looked if e.fill is None else self._filled(looked, e.dims, e.fill)
 
     def _filled(self, terms: ExpressionTerms, dims: tuple[str, ...], fill: float) -> ExpressionTerms:
@@ -541,7 +557,7 @@ class _ExpressionQuery:
 
     def _translate(self, e: program.Translate) -> ExpressionTerms:
         """A shift along one dimension, its nonzero fill written by the first term alone: the terms are added, so each one's fill would be too."""
-        inner = self.terms(e.operand)
+        inner = self._read_elsewhere(e.operand)
         if not e.fill:
             return self._translated(e, inner)
         assert not (inner.linear or inner.quadratic), 'the program admits no nonzero fill over a variable'
