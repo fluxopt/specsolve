@@ -23,7 +23,6 @@ from tests.models import (
     BASIS_ONLY,
     DISPATCH,
     DISPATCH_SPEC,
-    NO_OUTPUTS,
     OUTPUTS_SCENARIO,
     VERTEX,
     WINDOW,
@@ -37,6 +36,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from specsolve.types import Output, Result, Sweep
+
+
+NO_OUTPUTS: frozenset[Output] = frozenset()
 
 EVERY: frozenset[Output] = frozenset(OUTPUTS)
 
@@ -119,6 +121,12 @@ def alone() -> dict[str, Result]:
         key: sps.build_slice(DISPATCH_SPEC, _clear_of_ties(), OUTPUTS_SCENARIO, key).solve(outputs=EVERY)
         for key in ('low', 'mid', 'high')
     }
+
+
+@pytest.fixture(scope='module', params=ANSWERED)
+def unasked(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Result | Sweep:
+    """Each shape of answer solved once with no outputs, for every refused read of it to share."""
+    return request.param(NO_OUTPUTS, tmp_path_factory.mktemp('unasked'))
 
 
 # --- warehouse ---
@@ -282,7 +290,6 @@ class TestContract:
             answered(NO_OUTPUTS, tmp_path)
             assert not list(tmp_path.rglob('activity')), 'no activity directory anywhere an answer was written'
 
-        @pytest.mark.parametrize('answered', ANSWERED)
         @pytest.mark.parametrize('kind', OUTPUT_KIND_PARAMS)
         @pytest.mark.parametrize(
             'read',
@@ -292,12 +299,11 @@ class TestContract:
                 pytest.param(lambda answer, kind: answer.to_dataset(kind=kind), id='to-dataset'),
             ],
         )
-        def test_an_output_not_asked_for_is_refused_by_name(self, answered, kind: str, read, tmp_path: Path) -> None:
+        def test_an_output_not_asked_for_is_refused_by_name(self, unasked, kind: str, read) -> None:
             """Every kind of table, read every way off every shape of answer, names the output that carries it."""
-            answer = answered(NO_OUTPUTS, tmp_path)
             asked = re.escape(f"Solve again with outputs={{'{OUTPUT_KINDS[kind].output}'}}")
             with pytest.raises(sps.errors.SpecsolveError, match=asked):
-                read(answer, kind)
+                read(unasked, kind)
 
     class TestOnDisk:
         def test_an_archive_resumes_only_with_the_outputs_it_was_solved_with(self, tmp_path: Path) -> None:

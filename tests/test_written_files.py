@@ -19,9 +19,6 @@ from tests.models import (
     MPS_TEXT_COMMITMENT,
     MPS_TEXT_COMMITMENT_DATA,
     MPS_TEXT_DISPATCH_DATA,
-    MPS_TEXT_FREE_DATA,
-    MPS_TEXT_FREE_SPEC,
-    MPS_TEXT_QUADRATIC_ROW_SPEC,
     QUADRATIC_COST,
     QUADRATIC_ROW,
     SOS_DATA,
@@ -33,6 +30,21 @@ from tests.models import (
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+#: The quadratic-objective fixture with its objective moved into a row — the
+#: other position degree 2 reaches, and the one whose rows would arrive empty.
+MPS_TEXT_QUADRATIC_ROW_SPEC = named_spec(
+    'quadratic_cost',
+    {
+        'constraints': {'coupled': {'dims': ['g'], 'expression': 'p * p <= 9'}},
+        'objective': {'expression': 'sum(p, over=g)'},
+    },
+)
+
+MPS_TEXT_FREE_SPEC = named_spec('mps_text_free')
+
+MPS_TEXT_FREE_DATA = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [30.0, 70.0]})}
 
 SUFFIXES = ['.lp', '.mps']
 

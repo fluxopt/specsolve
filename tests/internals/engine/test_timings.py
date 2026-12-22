@@ -14,8 +14,34 @@ from specsolve._answer.records import PHASES
 from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
-from tests.models import TIMINGS_BUILD, TIMINGS_DATA, TIMINGS_GROUPED, TIMINGS_GROUPED_DATA, TIMINGS_GROWN, TIMINGS_SPEC
+from tests.helpers import named_spec
+from tests.models import (
+    TIMINGS_GROUPED,
+)
 
+TIMINGS_SPEC = named_spec('timings')
+
+TIMINGS_DATA = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [5.0, 4.0, 6.0]})}
+
+TIMINGS_GROWN = {'t': [0, 1, 2, 3], 'load': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [5.0, 4.0, 6.0, 1.0]})}
+
+TIMINGS_BUILD = [
+    ('variables', 'p'),
+    ('variables', 'q'),
+    ('constraints', 'balance'),
+    ('constraints', 'cap'),
+    ('objective', None),
+    ('matrix', None),
+    ('sink_tables', None),
+]
+
+TIMINGS_GROUPED_DATA = {
+    'bus': ['north', 'south'],
+    'generator': ['g1', 'g2'],
+    'generator.bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
+    'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 10.0]}),
+    'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [4.0, 6.0]}),
+}
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 
 #: What a numbers-only update logs in the build: the splice, the one entry the numbers feed, then the sink tables.

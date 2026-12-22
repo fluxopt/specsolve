@@ -20,10 +20,8 @@ from tests.models import (
     DISPATCH_SPEC,
     DISPATCH_YAML,
     EXPRESSION_READER_SPEC,
-    UPDATE_COORDINATES,
     dispatch_table_inputs,
     expression_reader_sources,
-    update_sources,
 )
 
 if TYPE_CHECKING:
@@ -110,10 +108,3 @@ def expression_reader_archived(tmp_path):
     with sps.build(EXPRESSION_READER_SPEC, expression_reader_sources()) as model:
         model.solve(archive=tmp_path / 'run.zip')
     return tmp_path / 'run.zip'
-
-
-@pytest.fixture
-def update_model():
-    """The example dispatch on its own data, built and open for the test's duration."""
-    with sps.build(DISPATCH_YAML, update_sources() | UPDATE_COORDINATES) as model:
-        yield model

@@ -12,8 +12,13 @@ from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve.errors import DataError, SpecsolveError
-from tests.helpers import EXAMPLES_DIR, RTOL, by_coordinate, named_spec, primal_by_coordinate
-from tests.models import CHP_YAML, GATED_YAML, NONCONVEX_YAML, SOS2_SPEC, curve_table
+from tests.helpers import EXAMPLES_DIR, RTOL, SPECS, by_coordinate, named_spec, primal_by_coordinate
+from tests.models import NONCONVEX_YAML, curve_table
+
+#: The same restriction said as a set; it reaches the default's optimum on every sink.
+SOS2_SPEC = named_spec('piecewise_nonconvex', {'piecewise': {'cost_curve': {'method': 'sos2'}}})
+CHP_YAML = (SPECS / 'piecewise_chp.yaml').read_text()
+GATED_YAML = (SPECS / 'piecewise_gated.yaml').read_text()
 
 CONVEX = override(to_spec(NONCONVEX_YAML), [{'piecewise': {'cost_curve': {'method': 'convex'}}}])
 

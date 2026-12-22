@@ -8,10 +8,13 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.models import LAW_DIMS
+from tests.helpers import named_spec
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+#: The two dimensions every expression in the law and sweep tests is written over.
+LAW_DIMS = named_spec('laws_partly_absent').dimensions
 
 
 @dataclass(frozen=True)
