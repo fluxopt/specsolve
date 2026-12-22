@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -18,6 +18,7 @@ from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
+    from typing import Self
 
 
 #: A solver index array.
@@ -39,6 +40,9 @@ SENSE_LETTERS: Mapping[str, str] = {sense: {'<=': 'L', '>=': 'G', '==': 'E'}[sen
 
 #: Whether a ``cols`` row takes whole values: every domain but ``continuous`` does.
 IS_INTEGRAL = pl.col(InternalColumn.DOMAIN) != 'continuous'
+
+#: The fields of [`SinkTables`][] its digest reads, in its order; ``qmatrix`` and ``sos`` whole.
+_STRUCTURAL = ('cols', 'quad', 'qmatrix', 'rows', 'matrix', 'row_starts', 'sos')
 
 
 @dataclass(frozen=True)
@@ -125,16 +129,36 @@ class SinkTables:
 
     def dense_columns(self, infinity: float) -> ColumnVectors:
         """The column vectors over the column index, each fresh; a bound beyond *infinity* is absent."""
+        lb, ub = self.dense_bounds(infinity)
         return ColumnVectors(
-            lb=np.clip(self.cols[InternalColumn.LB].to_numpy(), -infinity, infinity),
-            ub=np.clip(self.cols[InternalColumn.UB].to_numpy(), -infinity, infinity),
-            cost=_scattered(
-                self.column_count,
-                self.obj[InternalColumn.COL].to_numpy(),
-                self.obj[InternalColumn.COEFFICIENT].to_numpy(),
-                0.0,
-            ),
+            lb=lb,
+            ub=ub,
+            cost=self.dense_cost(),
             integral=self.cols.select(IS_INTEGRAL).to_series().to_numpy(),
+        )
+
+    def dense_bounds(self, infinity: float) -> tuple[Floats, Floats]:
+        """Each column's lower and upper bound, one beyond *infinity* absent."""
+        return (
+            np.clip(self.cols[InternalColumn.LB].to_numpy(), -infinity, infinity),
+            np.clip(self.cols[InternalColumn.UB].to_numpy(), -infinity, infinity),
+        )
+
+    def dense_cost(self) -> Floats:
+        """Each column's linear cost, zero where the objective has none."""
+        return _scattered(
+            self.column_count,
+            self.obj[InternalColumn.COL].to_numpy(),
+            self.obj[InternalColumn.COEFFICIENT].to_numpy(),
+            0.0,
+        )
+
+    def entries_at(self, at: Ints) -> tuple[Ints, Ints, Floats]:
+        """The row, the column and the value of each matrix coefficient *at* names by its place in ``matrix``."""
+        return (
+            np.searchsorted(self.row_starts, at, side='right') - 1,
+            self.matrix[InternalColumn.COL].to_numpy()[at],
+            self.matrix[InternalColumn.COEFFICIENT].to_numpy()[at],
         )
 
     def dense_rows(self, infinity: float) -> RowVectors:
@@ -171,22 +195,49 @@ class SinkTables:
         digest = hashlib.blake2b(
             f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(), digest_size=16
         )
-        for vector in (
-            self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
-            self.quad[InternalColumn.SMALLER_COL].to_numpy(),
-            self.quad[InternalColumn.LARGER_COL].to_numpy(),
-            self.qmatrix[InternalColumn.ROW].to_numpy(),
-            self.qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
-            self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
-            self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
-            self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
-            self.rows[InternalColumn.SENSE].to_physical().to_numpy(),
-            self.matrix[InternalColumn.COL].to_numpy(),
-            self.row_starts,
-            *(self.sos[column].to_numpy() for column in self.sos.columns),
-        ):
-            digest.update(np.ascontiguousarray(vector).data)
+        for name in _STRUCTURAL:
+            for vector in self._structural_vectors(name):
+                digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
+
+    def _structural_vectors(self, name: str) -> tuple[np.ndarray, ...]:
+        """Every vector [`structure`][] digests of the field *name*, one of [`_STRUCTURAL`][]."""
+        match name:
+            case 'cols':
+                return (self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),)
+            case 'quad':
+                return tuple(self.quad[c].to_numpy() for c in (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL))
+            case 'rows':
+                senses = self.rows[InternalColumn.SENSE].to_physical().to_numpy()
+                if not self.qmatrix.height:
+                    return (senses,)
+                tail = self.rows[InternalColumn.ROW].search_sorted(self.linear_row_count, 'left')
+                return senses, self.rows[InternalColumn.CONSTANT].slice(tail).to_numpy()
+            case 'matrix':
+                return (self.matrix[InternalColumn.COL].to_numpy(),)
+            case 'row_starts':
+                return (self.row_starts,)
+            case _:
+                table = getattr(self, name)
+                return tuple(table[column].to_numpy() for column in table.columns)
+
+    def with_numbers(self, **numbers: Any) -> Self:  # pyrefly: ignore[explicit-any] — each field's own type
+        """These tables with *numbers*, by field, in place of their own, and the digest kept where it still holds.
+
+        A [`structure`][] read already is carried over where every vector it
+        digests of a new field is equal, so a run of updates hashes one model
+        once. The vectors are compared, never assumed: a coefficient that falls
+        to zero moves the pattern.
+        """
+        new = replace(self, **numbers)
+        if 'structure' in vars(self) and all(
+            np.array_equal(was, now)
+            for name in _STRUCTURAL
+            if getattr(new, name) is not getattr(self, name)
+            for was, now in zip(self._structural_vectors(name), new._structural_vectors(name), strict=True)
+        ):
+            vars(new)['structure'] = self.structure
+        return new
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.

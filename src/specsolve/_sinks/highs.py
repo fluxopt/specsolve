@@ -28,13 +28,13 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.tables import SENSE_CODES, RowVectors
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from specsolve._sinks.tables import ColumnVectors, Ints, RowVectors, SinkTables
+    from specsolve._sinks.tables import ColumnVectors, Ints, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -146,9 +146,7 @@ class Highs(Solver):
         _pass_hessian(h, tables)
         return Loaded(h, h.clear)
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
+    def _push(self, tables: SinkTables, changed: Ints) -> None:
         """Only the elements that moved: HiGHS spends its time per element sent, moved or not.
 
         ``changeCoeff`` drops a value at or below ``small_matrix_value`` as a
@@ -157,23 +155,31 @@ class Highs(Solver):
         import highspy
 
         h = self.handle
-        if len(values):
+        if changed.size:
+            rows, cols, values = tables.entries_at(changed)
             _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
-        for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
-            _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
+            for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
+                _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
 
         inf = highspy.kHighsInf
-        columns, was = tables.dense_columns(inf), self._columns
-        row_vectors, had = tables.dense_rows(inf), self._rows
-        at = np.flatnonzero(columns.cost != was.cost).astype(np.int32)
-        _accepted(h, h.changeColsCost(len(at), at, columns.cost[at]), 'new costs')
-        at = np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)).astype(np.int32)
-        _accepted(h, h.changeColsBounds(len(at), at, columns.lb[at], columns.ub[at]), 'new bounds')
-        at = np.flatnonzero((row_vectors.sense != had.sense) | (row_vectors.constant != had.constant)).astype(np.int32)
-        lower, upper = _row_bounds(row_vectors, inf)
-        _accepted(h, h.changeRowsBounds(len(at), at, lower[at], upper[at]), 'new constants')
-        self._columns, self._rows = columns, row_vectors
-        _pass_hessian(h, tables)
+        if not self._taken.holds(tables, 'obj'):
+            cost = tables.dense_cost()
+            at = np.flatnonzero(cost != self._columns.cost).astype(np.int32)
+            _accepted(h, h.changeColsCost(len(at), at, cost[at]), 'new costs')
+            self._columns = replace(self._columns, cost=cost)
+        if not self._taken.holds(tables, 'cols'):
+            lb, ub = tables.dense_bounds(inf)
+            at = np.flatnonzero((lb != self._columns.lb) | (ub != self._columns.ub)).astype(np.int32)
+            _accepted(h, h.changeColsBounds(len(at), at, lb[at], ub[at]), 'new bounds')
+            self._columns = replace(self._columns, lb=lb, ub=ub)
+        if not self._taken.holds(tables, 'rows'):
+            rows, had = tables.dense_rows(inf), self._rows
+            at = np.flatnonzero((rows.sense != had.sense) | (rows.constant != had.constant)).astype(np.int32)
+            lower, upper = _row_bounds(RowVectors(sense=rows.sense[at], constant=rows.constant[at]), inf)
+            _accepted(h, h.changeRowsBounds(len(at), at, lower, upper), 'new constants')
+            self._rows = rows
+        if not self._taken.holds(tables, 'quad'):
+            _pass_hessian(h, tables)
 
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.

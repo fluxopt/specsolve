@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import weakref
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from time import perf_counter
@@ -156,6 +157,21 @@ class InfeasibleSubsystemIndices:
     upper: Ints
 
 
+class Taken:
+    """Which tables of a build a solver took last, by weak reference, so it pins none of them.
+
+    A table is never written to once built and an update puts a new one in its
+    place, so the same object is the same numbers.
+    """
+
+    def __init__(self, tables: SinkTables) -> None:
+        self._tables = {name: weakref.ref(getattr(tables, name)) for name in ('cols', 'obj', 'quad', 'rows', 'matrix')}
+
+    def holds(self, tables: SinkTables, *names: Literal['cols', 'obj', 'quad', 'rows', 'matrix']) -> bool:
+        """Whether each of *names* in *tables* is the table the solver took."""
+        return all(self._tables[name]() is getattr(tables, name) for name in names)
+
+
 class Solver(ABC):
     """One solver holding one model, subclassed once per member of ``SOLVERS``.
 
@@ -202,6 +218,7 @@ class Solver(ABC):
         self._release: Callable[[], object] | None = loaded.release
         self._structure: SinkTables | bytes = tables
         self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
+        self._taken = Taken(tables)
         self._column_count = tables.column_count
         self._row_count = tables.row_count
         #: Every rule that depends on it reads this, never the solver's own attribute.
@@ -233,20 +250,27 @@ class Solver(ABC):
         """
         if self._options != dict(solver_options or {}) or self.structure() != tables.structure:
             return False
+        if self._taken.holds(tables, 'matrix'):
+            return True
         tail = int(tables.row_starts[tables.linear_row_count])
         return bool(
-            _unchanged(tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[tail:], self._coefficients[tail:]).all()
+            _moved(tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[tail:], self._coefficients[tail:]).size == 0
         )
 
     def push(self, tables: SinkTables) -> None:
-        """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes."""
-        new = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
-        unchanged = _unchanged(new, self._coefficients)
-        changed = np.flatnonzero(~unchanged)
-        rows = np.searchsorted(tables.row_starts, changed, side='right') - 1
-        self._push(tables, rows, tables.matrix[InternalColumn.COL].to_numpy()[changed], new[changed])
+        """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes.
+
+        A table [`Taken`][] at the last push is not read again.
+        """
+        same = self._taken.holds(tables, 'matrix')
+        new = self._coefficients if same else tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
+        changed = np.empty(0, dtype=np.int64) if same else _moved(new, self._coefficients)
+        self._push(tables, changed)
         if changed.size:
-            self._coefficients = np.where(unchanged, self._coefficients, new)
+            coefficients = self._coefficients.copy()
+            coefficients[changed] = new[changed]
+            self._coefficients = coefficients
+        self._taken = Taken(tables)
 
     @classmethod
     def is_available(cls) -> bool:
@@ -353,10 +377,12 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """*tables*' bounds, costs and constants onto the loaded model, and each existing ``(rows[i], cols[i])`` coefficient set to ``values[i]``."""
+    def _push(self, tables: SinkTables, changed: Ints) -> None:
+        """*tables*' bounds, costs and constants onto the loaded model, and each coefficient *changed* names, which [`entries_at`][specsolve._sinks.tables.SinkTables.entries_at] reads.
+
+        ``self._taken`` still names the tables the model holds, so a member
+        skips what they have in common with *tables*.
+        """
 
     @abstractmethod
     def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]] | None) -> None:
@@ -429,8 +455,9 @@ def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray
     return np.asarray([table[value] for value in range(len(table))], dtype=np.int64)[np.asarray(values, dtype=np.int64)]
 
 
-def _unchanged(
+def _moved(
     new: np.ndarray[tuple[int], np.dtype[np.float64]], previous: np.ndarray[tuple[int], np.dtype[np.float64]]
-) -> np.ndarray[tuple[int], np.dtype[np.bool_]]:
-    """Which of *new* is within 1e-12 relative of *previous*: a coefficient summed over rows in another order moves in its last bits."""
-    return np.isclose(new, previous, rtol=1e-12, atol=0.0)
+) -> Ints:
+    """Where *new* is more than 1e-12 relative from *previous*: a coefficient summed over rows in another order moves in its last bits."""
+    differs = np.flatnonzero(new != previous)
+    return differs[~np.isclose(new[differs], previous[differs], rtol=1e-12, atol=0.0)]

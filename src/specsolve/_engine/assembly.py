@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, get_args
 
 import numpy as np
@@ -295,8 +295,7 @@ class Assembly:
                 objective = self._timed('objective', None, self._build_objective, o)
 
         self.measured.nonzeros = matrix.height
-        spliced = replace(
-            tables,
+        spliced = tables.with_numbers(
             cols=cols,
             rows=rows,
             matrix=matrix,

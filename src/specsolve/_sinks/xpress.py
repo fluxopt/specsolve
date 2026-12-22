@@ -120,24 +120,25 @@ class Xpress(Solver):
             p.chgObj([-1], [-tables.objective_constant])
         return Loaded(p, p.reset)
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """``chgMCoef`` for every coefficient in one call, then whole vectors by index."""
+    def _push(self, tables: SinkTables, changed: Ints) -> None:
+        """``chgMCoef`` for every coefficient in one call, then each vector whose table is new, whole and by index."""
         import xpress
 
         p = self.handle
-        if len(rows):
-            p.chgMCoef(rows, cols, values)
-        vectors = tables.dense_columns(xpress.infinity)
+        if changed.size:
+            p.chgMCoef(*tables.entries_at(changed))
         every = np.arange(tables.column_count, dtype=np.int64)
-        p.chgBounds(
-            np.concatenate([every, every]),
-            ['L'] * tables.column_count + ['U'] * tables.column_count,
-            np.concatenate([vectors.lb, vectors.ub]),
-        )
-        p.chgObj(np.append(every, -1), np.append(vectors.cost, -tables.objective_constant))
-        p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).constant)
+        if not self._taken.holds(tables, 'cols'):
+            p.chgBounds(
+                np.concatenate([every, every]),
+                ['L'] * tables.column_count + ['U'] * tables.column_count,
+                np.concatenate(tables.dense_bounds(xpress.infinity)),
+            )
+        if not self._taken.holds(tables, 'obj'):
+            p.chgObj(every, tables.dense_cost())
+        p.chgObj([-1], [-tables.objective_constant])
+        if not self._taken.holds(tables, 'rows'):
+            p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).constant)
 
     def _start(self, given: Any) -> None:
         """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.
