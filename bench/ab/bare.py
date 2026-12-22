@@ -3,10 +3,10 @@
     pixi run -e bench python -m bench.ab.bare <ref> [--sizes tiny s] [--rounds 6] [-k <substring>] [--out bare.md]
 
 Every cell of `bench.ab.updates` on its own two models, ``plain`` and
-``linked``, is stepped two ways under one checkout, in two workers a round:
+``linked``, is stepped two ways in two workers a round:
 
 - **specsolve**: ``Model.update``, ``solve`` and the readback, as
-  ``--op update`` steps the cell;
+  ``--op update`` steps the cell, with the specsolve of ``<ref>``;
 - **the script**: a hand-written loop that holds the solver itself and changes
   the loaded model in place, then solves and reads the primal and the duals
   off it. On HiGHS it calls ``deleteRows``, ``deleteCols``, ``addCols``,
@@ -14,6 +14,9 @@ Every cell of `bench.ab.updates` on its own two models, ``plain`` and
   ``changeColsBounds`` and ``changeRowsBounds``; on Gurobi ``remove``,
   ``addMVar``, ``addMConstr``, ``chgCoeff`` per coefficient, ``setAttr`` on
   the variables and constraints it changes, and one ``update``.
+
+The script plans with the specsolve of this checkout, whatever ``<ref>`` is, so
+every ref is priced against the same script.
 
 The script is given its numbers: each step's arrays are computed off the clock,
 from the two builds specsolve makes of the step's data, before and after. So
@@ -25,8 +28,8 @@ step's laps without its ``solve`` phase, and for the script its calls before
 ``run`` or ``optimize``. The solve is the same on both: the solver's run and
 the primal and the duals read off it, which specsolve's ``solve`` phase holds.
 
-A cell is ``<update cell>:<solver>``: HiGHS at ``tiny`` and ``s``, Gurobi at
-``tiny`` alone, since its restricted licence stops at 2000 rows and columns.
+A cell is ``<update cell>:<solver>``: HiGHS at ``tiny`` and ``s``, and at
+``below`` and ``l`` where ``--sizes`` names them, Gurobi at ``tiny`` alone, since its restricted licence stops at 2000 rows and columns.
 The rounds, their ABBA order and the verdicts are `bench.ab.compare`'s, with
 the script as base and specsolve as head, so *slower* says specsolve's time
 outside the solve is more than the script's beyond chance. The first round
@@ -49,7 +52,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from bench.ab.compare import _discoveries, checkouts, compare, phase_table
+from bench.ab.compare import ROOT, _discoveries, _git, checkouts, compare, phase_table
 from bench.ab.updates import MODELS, UPDATE_SIZES, update_cell
 from bench.conftest import BENCH_LOCK, refuse_unless_idle, take_lock
 
@@ -60,7 +63,7 @@ if TYPE_CHECKING:
     type Floats = np.ndarray[tuple[int], np.dtype[np.float64]]
 
 #: The sizes each solver's cells are taken at: Gurobi's restricted licence stops at 2000 rows and columns.
-SOLVER_SIZES = {'highs': ('tiny', 's'), 'gurobi': ('tiny',)}
+SOLVER_SIZES = {'highs': ('tiny', 's', 'below', 'l'), 'gurobi': ('tiny',)}
 
 #: The tolerance within which the two sides' objectives are one: both solve to the solver's default tolerances.
 SAME_OBJECTIVE = 1e-7
@@ -538,7 +541,7 @@ def _run(args: argparse.Namespace) -> None:
     with checkouts(args.ref) as [(sha, tree)]:
         rows = compare(
             selected,
-            tree,
+            ROOT,
             tree,
             rounds=args.rounds,
             ops={'base': 'bare', 'head': 'update'},
@@ -547,7 +550,8 @@ def _run(args: argparse.Namespace) -> None:
         )
     after = os.getloadavg()
     header = [
-        f'specsolve against a script that changes the loaded solver in place, at `{args.ref}` (`{sha[:8]}`).',
+        f'specsolve at `{args.ref}` (`{sha[:8]}`) against a script that changes the loaded solver in place, '
+        f"planned at this checkout's `{_git('rev-parse', '--short=8', 'HEAD')}`.",
         "What is counted: one step of the update, per step, outside the solve: specsolve's laps of `Model.update` "
         "and `solve` without its `solve` phase, and the script's calls before `run` or `optimize`; one thread; "
         f'{args.rounds} rounds per side, ABBA, a fresh process per side per round. The values are medians; '

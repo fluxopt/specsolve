@@ -885,8 +885,9 @@ pixi run -e bench python -m bench.ab.bare claude/solver-keeps-shape --rounds 6 -
 ```
 
 It takes one ref, and runs the update cells of `plain` and `linked` two ways in
-two workers a round: through specsolve, as `--op update` does, and by a script
-that holds the solver and changes it in place. On HiGHS the script calls
+two workers a round: through specsolve at the ref, as `--op update` does, and by a
+script that holds the solver and changes it in place. The script plans with the
+specsolve of this checkout, so every ref is priced against the same script. On HiGHS the script calls
 `deleteRows`, `deleteCols`, `addCols`, `addRows`, `changeCoeff` per
 coefficient, and `changeColsCost`, `changeColsBounds` and `changeRowsBounds`
 for the ones that moved. On Gurobi it calls `remove`, `addMVar`, `addMConstr`,
@@ -896,7 +897,8 @@ given its numbers**: each step's arrays are computed off the clock from the two
 builds specsolve makes of the step's data, before and after. So it knows which
 rows and columns come and go and every new number before its step starts,
 which a real script has to work out itself. A cell is `<update cell>:<solver>`:
-HiGHS at `tiny` and `s`, and Gurobi at `tiny`, since its restricted licence
+HiGHS at `tiny` and `s`, and at `below` and `l` where `--sizes` names them, and
+Gurobi at `tiny`, since its restricted licence
 stops at 2000 rows and columns. The verdict is on the time outside the solve:
 specsolve's laps without its `solve` phase, and the script's calls before
 `run` or `optimize`. The rounds, their order and the verdicts are `compare`'s,
