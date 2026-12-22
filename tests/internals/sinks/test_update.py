@@ -142,6 +142,49 @@ RUNGS = [
 ]
 
 
+#: A Benders master whose cut rows come before `z_floor`'s, so a cut added lands before HiGHS's last row.
+FLOORED_MASTER = named_spec(
+    'update_benders_master', {'constraints': {'z_floor': {'dims': ['generator'], 'expression': 'cap + theta >= 1'}}}
+)
+FLOORED_MASTER_FIRST = {
+    'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]}),
+    'generator': ['wind', 'gas'],
+}
+
+
+def _floored_master_cuts(n: int, steeper: float = 0.0) -> dict[str, object]:
+    """*n* optimality cuts, each slope *steeper* below where it starts."""
+    return {
+        'cut': list(range(n)),
+        'cut_const': pl.DataFrame({'cut': list(range(n)), 'value': [400.0 + 150.0 * i for i in range(n)]}),
+        'cut_slope': pl.DataFrame(
+            {
+                'cut': [i for i in range(n) for _ in range(2)],
+                'generator': ['wind', 'gas'] * n,
+                'value': [-5.0 + i - steeper for i in range(n) for _ in range(2)],
+            }
+        ),
+    }
+
+
+def _every_reach(moved: int) -> dict[str, pl.DataFrame]:
+    """`update_reach` with five zones each reached by six plants, 30 coefficients, the first *moved* of them scaled."""
+    zones, plants = [f'z{i}' for i in range(5)], [f'p{j}' for j in range(6)]
+    served = [
+        (z, p, (0.5 + 0.1 * (i + j)) * (1.2 if 6 * i + j < moved else 1.0))
+        for i, z in enumerate(zones)
+        for j, p in enumerate(plants)
+    ]
+    return {
+        'zone': pl.DataFrame({'zone': zones}),
+        'plant': pl.DataFrame({'plant': plants}),
+        'reach': update_reaching(*served),
+        'cost': pl.DataFrame({'plant': plants, 'value': [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]}),
+        'demand': pl.DataFrame({'zone': zones, 'value': [60.0, 30.0, 45.0, 20.0, 50.0]}),
+        'levy': pl.DataFrame({'value': [5.0]}),
+    }
+
+
 def _answer(result: Any, variables: list[str]) -> tuple[float, list[list[tuple[Any, ...]]]]:
     return result.objective, [result.primal(name).rows() for name in variables]
 
@@ -921,28 +964,7 @@ class TestContract:
         )
         def test_cuts_followed_by_another_constraint_answer_as_a_fresh_build(self, steps: list[int]):
             """New cut rows land before `z_floor`'s, and HiGHS adds them after its own last; each answer is a fresh build's."""
-            master = named_spec(
-                'update_benders_master',
-                {'constraints': {'z_floor': {'dims': ['generator'], 'expression': 'cap + theta >= 1'}}},
-            )
-
-            def cuts(n: int) -> dict[str, object]:
-                return {
-                    'cut': list(range(n)),
-                    'cut_const': pl.DataFrame({'cut': list(range(n)), 'value': [400.0 + 150.0 * i for i in range(n)]}),
-                    'cut_slope': pl.DataFrame(
-                        {
-                            'cut': [i for i in range(n) for _ in range(2)],
-                            'generator': ['wind', 'gas'] * n,
-                            'value': [-5.0 + i for i in range(n) for _ in range(2)],
-                        }
-                    ),
-                }
-
-            first = {
-                'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]}),
-                'generator': ['wind', 'gas'],
-            }
+            master, first, cuts = FLOORED_MASTER, FLOORED_MASTER_FIRST, _floored_master_cuts
             with sps.build(master, first | cuts(2)) as model:
                 previous = model.solve(outputs={'basis'})
                 for n in steps:
@@ -1907,6 +1929,69 @@ class TestEdgeCases:
                 fresh.close()
 
     class TestWhenTheSolverIsLoadedAgain:
+        @pytest.mark.parametrize(
+            ('moved', 'set_in_place'),
+            [
+                pytest.param(1, 1, id='one coefficient, set in place'),
+                pytest.param(30, 0, id='every coefficient, passed with the model'),
+            ],
+        )
+        def test_new_coefficients_on_the_loaded_highs_answer_as_a_fresh_build(self, monkeypatch, moved, set_in_place):
+            """HiGHS takes a few new coefficients one call each, and many as the whole model again, and re-solves from the basis its last solve ended on."""
+            import highspy
+
+            set_one, run = highspy.Highs.changeCoeff, highspy.Highs.run
+            calls: list[tuple[Any, ...]] = []
+            started: list[bool] = []
+            monkeypatch.setattr(highspy.Highs, 'changeCoeff', lambda h, *a: (calls.append(a), set_one(h, *a))[1])
+            monkeypatch.setattr(highspy.Highs, 'run', lambda h: (started.append(h.getBasis().valid), run(h))[1])
+            given, changed = _every_reach(0), {'reach': _every_reach(moved)['reach']}
+            with sps.solve(UPDATE_REACH, given | changed) as reference, sps.build(UPDATE_REACH, given) as model:
+                model.solve().close()
+                updated = model.update(changed).solve()
+
+                assert len(calls) == set_in_place, f'{moved} moved coefficients took {len(calls)} changeCoeff calls'
+                assert started[-1], 'the re-solve started without the basis the last solve ended on'
+                assert model.metrics().solver_instances == 1, 'new coefficients alone loaded the model again'
+                assert updated.objective == pytest.approx(reference.objective, rel=1e-12), 'the optimum moved'
+                assert updated.primal('p')['value'].to_list() == pytest.approx(
+                    reference.primal('p')['value'].to_list(), rel=1e-12, abs=1e-12
+                ), 'the update reached another vertex than a fresh build'
+
+        def test_a_model_passed_again_after_rows_were_added_before_the_last_keeps_each_rows_basis_status(self):
+            """HiGHS holds an added cut after `z_floor`'s rows; passed again in the build's order, each row keeps its status."""
+            cuts = _floored_master_cuts
+            with sps.build(FLOORED_MASTER, FLOORED_MASTER_FIRST | cuts(2)) as model:
+                model.solve().close()
+                model.update(cuts(3)).solve().close()
+                before = model._solver.basis()
+                assert before is not None, 'an LP solved to optimality holds a basis'
+                model.update({'cut_slope': cuts(3, steeper=0.5)['cut_slope']})
+                model._handoff('highs', None)
+                kept = model._solver.basis()
+
+                assert model.metrics().solver_instances == 1, 'new slopes alone loaded the model again'
+                assert kept is not None, 'the model passed again dropped the basis'
+                assert kept.rows.tolist() == before.rows.tolist(), "a row took another row's basis status"
+                assert kept.columns.tolist() == before.columns.tolist(), "a column took another column's basis status"
+
+        def test_a_mixed_integer_model_passed_again_is_handed_no_basis(self, monkeypatch):
+            """A branch and bound holds no basis to set back, so the model passed again starts as a changeCoeff would."""
+            import highspy
+
+            run = highspy.Highs.run
+            started: list[bool] = []
+            monkeypatch.setattr(highspy.Highs, 'run', lambda h: (started.append(h.getBasis().valid), run(h))[1])
+            given = KNAPSACK.sources
+            heavier = {'weight': given['weight'].with_columns(pl.col('value') * 1.5)}
+            with sps.solve(KNAPSACK.spec, given | heavier) as reference, sps.build(KNAPSACK.spec, given) as model:
+                model.solve().close()
+                updated = model.update(heavier).solve()
+
+                assert not started[-1], 'a mixed-integer re-solve was handed a basis no solve left'
+                assert model.metrics().solver_instances == 1, 'new weights alone loaded the model again'
+                assert updated.objective == reference.objective, 'the optimum moved'
+
         def test_a_solve_on_each_solver_asking_for_other_options_loads_the_model_again(self, update_model, solver_name):
             """Options are recorded at the load, so they are part of what may be kept."""
             option = LIMITS[solver_name]
