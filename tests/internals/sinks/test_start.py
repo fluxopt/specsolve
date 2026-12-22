@@ -13,13 +13,13 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve import _sinks as sinks
-from specsolve._engine.readback import _counted
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, Basis, seated
+from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, Basis, counted, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import NoSolutionError, SpecsolveError, SpecsolveWarning
 from tests.helpers import named_spec
@@ -83,6 +83,10 @@ def solved(spec: dict, given: dict, solver_name: str, **solve: Any) -> tuple[Res
     with sps.build(spec, given) as model:
         answer = model.solve(solver_name=solver_name, **solve)
         return answer, SIMPLEX_ITERATIONS[solver_name](model._solver)
+
+
+#: Options that leave the model as it is, so a solve given them loads the solver again for that alone.
+SEEDS = {'highs': {'random_seed': 7}, 'gurobi': {'Seed': 7}, 'xpress': {'randomseed': 7}}
 
 
 def _tables(spec: dict[str, Any], given: dict[str, Any]) -> Any:
@@ -579,16 +583,71 @@ class TestContract:
                 model.solve(start=given)
             assert matched == ['matched_basis'], 'the answer starts the solve from its basis'
 
-        def test_the_default_begins_from_nothing_once_an_update_loads_the_solver_again(self, monkeypatch):
-            """A snapshot fewer changes the structure, so the solver to carry on in is gone, and nothing is matched."""
-            with sps.build(*BUSY_DISPATCH.inputs) as model:
-                model.solve()
-                model.update(busy_sources(BUSY_SNAPSHOTS[:-1]))
+        @pytest.mark.parametrize(
+            ('updates', 'options'),
+            [
+                pytest.param([36], False, id='snapshots-lost'),
+                pytest.param([44], False, id='snapshots-gained'),
+                pytest.param([36, 38], False, id='two-updates-before-a-solve'),
+                pytest.param([], True, id='other-options'),
+            ],
+        )
+        @pytest.mark.parametrize(
+            ('start', 'carried'), [pytest.param('previous', True, id='previous'), pytest.param(None, False, id='none')]
+        )
+        def test_a_solver_loaded_again_starts_from_the_basis_the_one_before_ended_on(
+            self, solver_name, monkeypatch, updates, options, start, carried
+        ):
+            """The default lays the basis onto the new build by index, matching nothing by coordinate; ``None`` begins from nothing."""
+            given = SEEDS[solver_name] if options else None
+            now = updates[-1] if updates else 40
+            cold_answer, cold = solved(BUSY_DISPATCH.spec, start_snapshots(now), solver_name, solver_options=given)
+            with sps.build(BUSY_DISPATCH.spec, start_snapshots(40)) as model:
+                model.solve(solver_name=solver_name)
+                for n in updates:
+                    model.update(start_snapshots(n))
                 matched = _matched(monkeypatch)
-                again = model.solve()
-                assert model.metrics().solver_instances == 2, 'the update loaded the solver again'
-            assert not matched, 'the default reads and matches nothing'
+                again = model.solve(solver_name=solver_name, solver_options=given, start=start)
+                warm = SIMPLEX_ITERATIONS[solver_name](model._solver)
+                assert model.metrics().solver_instances == 2, 'the change loads the solver again'
+            assert cold > 0, 'the model must make the simplex work, or warmth would be unobservable'
+            if carried:
+                assert warm < cold, 'the basis carries the work done on the coordinates both builds hold'
+            else:
+                assert warm == cold, 'start=None begins from nothing'
+            assert not matched, 'the basis crosses by index, so nothing is laid onto the build by coordinate'
+            assert again.objective == pytest.approx(cold_answer.objective), 'a start moves the route, never the optimum'
+
+        def test_a_model_an_update_made_discrete_starts_from_no_basis(self, monkeypatch):
+            """An integer variable its `where:` admitted nowhere is built once an update admits it, and a basis starts no MIP."""
+            spec = override(
+                BUSY_DISPATCH.spec,
+                [
+                    {
+                        'parameters': {'gate': {'dims': ['generator'], 'dtype': 'bool', 'missing': False}},
+                        'variables': {'on': {'dims': ['generator'], 'where': 'gate', 'domain': 'integer'}},
+                    }
+                ],
+            )
+            closed = pl.DataFrame({'generator': BUSY_GENERATORS, 'value': [False] * len(BUSY_GENERATORS)})
+            with sps.build(spec, BUSY_DISPATCH.sources | {'gate': closed}) as model:
+                model.solve()
+                started = _spied(monkeypatch, 'basis')
+                opened = closed.with_columns(value=pl.col('generator') == BUSY_GENERATORS[0])
+                again = model.update({'gate': opened}).solve()
+                assert model.metrics().solver_instances == 2, 'the integer column loads the solver again'
+            assert not started, 'a mixed-integer model starts from values, never from a basis'
             assert again.has_primal
+
+        def test_the_basis_one_sink_ended_on_starts_another(self, solver_name):
+            if solver_name == 'highs':
+                pytest.skip('the first solve is on highs')
+            _, cold = solved(*BUSY_DISPATCH.inputs, solver_name)
+            with sps.build(*BUSY_DISPATCH.inputs) as model:
+                first = model.solve(solver_name='highs')
+                again = model.solve(solver_name=solver_name)
+                assert SIMPLEX_ITERATIONS[solver_name](model._solver) < cold, 'the basis crosses in one vocabulary'
+            assert again.objective == pytest.approx(first.objective), 'a start moves the route, never the optimum'
 
     class TestTheMixedIntegerArm:
         """No valid basis survives one, and the incumbent crosses instead."""
@@ -996,7 +1055,7 @@ class TestEdgeCases:
             ],
         )
         def test_a_carried_basis_has_as_many_basic_statuses_as_rows(self, columns, rows, expected) -> None:
-            counted = _counted(np.asarray(columns, dtype=np.int8), np.asarray(rows, dtype=np.int8))
-            assert ([*counted.columns], [*counted.rows]) == expected, (
+            laid = counted(np.asarray(columns, dtype=np.int8), np.asarray(rows, dtype=np.int8))
+            assert ([*laid.columns], [*laid.rows]) == expected, (
                 'a surplus leaves from the columns, a shortfall enters as rows'
             )

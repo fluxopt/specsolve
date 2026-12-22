@@ -177,14 +177,12 @@ class Xpress(Solver):
             has_primal=solution in (xpress.SolStatus.OPTIMAL, xpress.SolStatus.FEASIBLE),
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
-        """``objval``, the solution, ``constant - slack`` per row, ``getDuals`` and ``getBasis``.
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+        """``objval``, the solution, ``constant - slack`` per row and ``getDuals``.
 
         ``getSlacks`` and ``getDuals`` raise on a problem with no rows rather
         than return an empty array. ``getDuals`` raises where Xpress has none,
-        and ``getBasis`` after a barrier run without crossover, which read as
-        ``None``. ``getBasis`` returns rows first, each status ``0`` at lower,
-        ``1`` basic, ``2`` at upper, ``3`` superbasic.
+        which reads as no dual.
         """
         import xpress
 
@@ -195,12 +193,22 @@ class Xpress(Solver):
         if dual:
             with contextlib.suppress(xpress.SolverError, xpress.ModelError):
                 read = replace(read, dual=p.getDuals() if some else np.empty(0))
-        if basis:
-            with contextlib.suppress(xpress.SolverError):
-                rows, columns = p.getBasis()
-                codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC)
-                read = replace(read, column_basis=recoded(columns, codes), row_basis=recoded(rows, codes))
         return read
+
+    def _basis(self) -> Basis | None:
+        """``getBasis``, which raises where Xpress holds none, as after a barrier run without crossover.
+
+        It returns rows first, each status ``0`` at lower, ``1`` basic, ``2`` at
+        upper, ``3`` superbasic.
+        """
+        import xpress
+
+        try:
+            rows, columns = self.handle.getBasis()
+        except xpress.SolverError:
+            return None
+        codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC)
+        return Basis(recoded(columns, codes), recoded(rows, codes))
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``bestbound``, where ``mipstatus`` from ``NO_SOL_FOUND`` up says a search ran; an LP's is its objective."""

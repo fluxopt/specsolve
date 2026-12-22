@@ -30,7 +30,8 @@ for numbers in steps:
 ```
 
 An `update` that changes which coordinates a `where:` keeps, or adds a label,
-builds and loads again. An `update` that gives a parameter new numbers at the
+builds and loads again; an LP then starts from the basis the last solve ended
+on. An `update` that gives a parameter new numbers at the
 coordinates it already has, where the parameter is only a bound, a right-hand
 side, a cost or a coefficient of a linear constraint, also skips most of the
 build: only the entries it feeds are read again. A new coefficient keeps the

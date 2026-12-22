@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
     from specsolve._inputs import Label, ReadSource, Source, SpecLike
+    from specsolve._sinks.tables import Ints
 
 
 def check(spec: SpecLike) -> Program:
@@ -269,6 +270,10 @@ class Model:
         self._measured = Measured()
         #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
+        #: Each row of ``_built``, its row in what ``_solver`` holds or ``-1``; ``None`` where each is its own.
+        self._solver_rows: Ints | None = None
+        #: Each column of ``_built``, its column in what ``_solver`` holds or ``-1``; ``None`` where each is its own.
+        self._solver_columns: Ints | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
         self._solved: SolveStatus | None = None
         self._build()
@@ -307,6 +312,10 @@ class Model:
                 return
             self._measured = Measured()
             self._built = Assembly(attached, self._measured, lap).run(standing, measured)
+            if self._solver is not None and standing is not None:
+                self._solver_rows = _through(self._solver_rows, readback.earlier_rows(standing, self._built))
+                self._solver_columns = _through(self._solver_columns, readback.earlier_columns(standing, self._built))
+                lap('handoff', 'rows')
         except BaseException:
             self.close()
             raise
@@ -408,8 +417,10 @@ class Model:
                 for refuses.
             start: What the solve begins from; it changes how the solver gets
                 to the optimum, never which one. ``'previous'``, the default,
-                carries on from the last solve while the solver stays loaded,
-                and begins from nothing after an update that loads it again.
+                carries on from the last solve: in the solver while it stays
+                loaded, and, for an LP, from the basis it ended on after an
+                update or new options load it again, each row and column the
+                two builds share keeping its status.
                 ``None`` begins from nothing. An earlier answer, live or read
                 from an archive, or a
                 [`Start`][specsolve.types.Start] of tables keyed by reader, is
@@ -526,7 +537,16 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options)
+        self._solver = sinks.loaded(
+            current,
+            solver_name,
+            model.tables,
+            solver_options,
+            self._solver_rows,
+            self._solver_columns,
+            carry=start == 'previous',
+        )
+        self._solver_rows = self._solver_columns = None
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
@@ -773,7 +793,8 @@ class Model:
         assumptions checked. An update logs a ``shape``, ``encode`` and
         ``content`` row only for a parameter it reads again. The
         handoff's steps are ``digest``, the loaded solver's fingerprint of its
-        model, read before a rebuild;
+        model, read before a rebuild; ``rows``, each row of the rebuilt model
+        matched to the loaded solver's;
         ``match``, the ``start=`` matched to this build; ``capability``, the
         solver checked to take the model; ``push``, the loaded solver kept and the new
         numbers pushed onto it, or ``solver_instance``, a new solver instance
@@ -1036,3 +1057,10 @@ def refuse_unknown_start(start: object, program: Program) -> None:
         declared = program.constraints if per == 'constraint' else program.variables
         if missing := next((name for name in tables if name not in declared), None):
             raise SpecsolveError(f'start= names under {reader!r} an {unknown_name_message(per, missing, declared)}')
+
+
+def _through(loaded: Ints | None, earlier: Ints) -> Ints:
+    """Each index of a build, its index in what the solver has loaded or ``-1``, given *earlier*, its index in the build before, which *loaded* places."""
+    if loaded is None:
+        return earlier
+    return np.where(earlier >= 0, loaded[np.maximum(earlier, 0)], -1)

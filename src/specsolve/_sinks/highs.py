@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import warnings
-from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -232,23 +231,23 @@ class Highs(Solver):
             has_primal=h.getInfo().primal_solution_status == int(highspy.SolutionStatus.kSolutionStatusFeasible),
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
-        """``getSolution``, its objective plus the constant HiGHS never stores, and ``getBasis``, each part where HiGHS says it is valid.
-
-        A basis status is ``kLower``, ``kBasic``, ``kUpper``, ``kZero`` or ``kNonbasic``.
-        """
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+        """``getSolution`` and its objective plus the constant HiGHS never stores, the dual where HiGHS says it is valid."""
         h = self.handle
-        solution, read = h.getSolution(), h.getBasis() if basis else None
+        solution = h.getSolution()
         objective = h.getInfo().objective_function_value + tables.objective_constant
         prices = solution.row_dual if dual and solution.dual_valid else None
-        read_back = SolutionVectors(objective, solution.col_value, solution.row_value, prices)
-        if read is None or not read.valid:
-            return read_back
+        return SolutionVectors(objective, solution.col_value, solution.row_value, prices)
+
+    def _basis(self) -> Basis | None:
+        """``getBasis``, where HiGHS says it is valid; a status is ``kLower``, ``kBasic``, ``kUpper``, ``kZero`` or ``kNonbasic``."""
+        read = self.handle.getBasis()
+        if not read.valid:
+            return None
         codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC)
-        return replace(
-            read_back,
-            column_basis=recoded([s.value for s in read.col_status], codes),
-            row_basis=recoded([s.value for s in read.row_status], codes),
+        return Basis(
+            recoded([s.value for s in read.col_status], codes),
+            recoded([s.value for s in read.row_status], codes),
         )
 
     def _dual_bound(self, tables: SinkTables) -> float | None:

@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import numpy as np
+
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Refusal, required
 from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.solver import Solver
+from specsolve._sinks.solver import Basis, Solver, carried
 from specsolve._sinks.tables import SinkTables
 from specsolve._sinks.writers import write_lp_file, write_mps_file
 from specsolve._sinks.xpress import Xpress
@@ -21,6 +23,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from specsolve._sinks.capabilities import Capability
+    from specsolve._sinks.tables import Ints
     from specsolve._sinks.writers import Names
 
 __all__ = ['SOLVERS', 'WRITERS', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
@@ -73,13 +76,22 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
+    rows: Ints | None = None,
+    columns: Ints | None = None,
+    *,
+    carry: bool = False,
 ) -> Solver:
     """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
     Otherwise *current* is closed, after *name* is resolved, and it is closed
-    too when the push raises.
+    too when the push raises. With *carry*, a new solver starts from the basis
+    *current* had loaded, [`carried`][specsolve._sinks.solver.carried] onto
+    *tables*, where it had one: *rows* gives each row of *tables* its row in
+    what *current* holds, or ``-1``, and *columns* each column its column.
+    ``None`` reads them as the same rows or columns.
     """
     wanted = solver(name)
+    carried_basis = None
     if current is not None:
         if type(current) is wanted and current.keeps(tables, solver_options):
             try:
@@ -88,8 +100,30 @@ def loaded(
                 current.close()
                 raise
             return current
-        current.close()
-    return wanted(tables, solver_options)
+        try:
+            carried_basis = _carried_basis(current, tables, rows, columns) if carry else None
+        finally:
+            current.close()
+    loaded = wanted(tables, solver_options)
+    if carried_basis is not None:
+        loaded.start(carried_basis)
+    return loaded
+
+
+def _carried_basis(current: Solver, tables: SinkTables, rows: Ints | None, columns: Ints | None) -> Basis | None:
+    """The basis *current* has loaded, laid onto *tables*, or ``None`` where it has none or *tables* is discrete.
+
+    A map that is ``None`` reads each index as its own: only a build since
+    the load moves an index, and a build gives both maps.
+    """
+    basis = current.basis()
+    if basis is None or tables.is_discrete:
+        return None
+    if columns is None:
+        columns = np.arange(tables.column_count, dtype=np.int64)
+    if rows is None:
+        rows = np.arange(tables.row_count, dtype=np.int64)
+    return carried(basis, tables, columns, rows)
 
 
 def writer(suffix: str) -> Writer:

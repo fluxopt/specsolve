@@ -186,6 +186,7 @@ flowchart TB
     subgraph HANDOFF["handoff · Model._handoff"]
         direction TB
         DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
+        ROWS["<b>rows</b> · in an update, after the build, where a solver is loaded<br/>each row and column of the build matched by coordinate to the loaded solver's"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
@@ -283,7 +284,7 @@ flowchart TB
         direction TB
         SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
         PUSHED["<b>push</b><br/>the new bounds, costs, constants<br/>and linear coefficients onto the loaded solver"]
-        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
+        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>an LP under start='previous' from the basis it had"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
     end
@@ -304,6 +305,11 @@ settled, and attached at exactly the coordinates it had.
 spliced into the matrix within its constraint's row. A changed coefficient
 takes the `instance` branch at the handoff.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`).
+Where it does not keep it, `readback.earlier_rows` matches each row of the
+build to the loaded solver's by constraint and coordinate, and
+`readback.earlier_columns` each column by variable and coordinate, and an LP
+under `start='previous'` starts from the basis the closed solver had, laid onto
+the build through both maps (`_sinks.solver.carried`).
 
 ## The public API
 
