@@ -23,6 +23,7 @@ from specsolve import _sinks as sinks
 from specsolve._engine import assembly
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
+from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import Basis, Solver
 from tests.helpers import named_spec, port_sources
 from tests.models import (
@@ -1974,6 +1975,33 @@ class TestEdgeCases:
                 assert kept is not None, 'the model passed again dropped the basis'
                 assert kept.rows.tolist() == before.rows.tolist(), "a row took another row's basis status"
                 assert kept.columns.tolist() == before.columns.tolist(), "a column took another column's basis status"
+
+        def test_a_model_passed_again_after_columns_were_added_in_place_keeps_each_columns_basis_status(
+            self, monkeypatch
+        ):
+            """HiGHS holds columns an update added after its last; passed again in the build's order, each column keeps its status."""
+            passes: list[int] = []
+            real_pass = Highs._pass
+            monkeypatch.setattr(
+                Highs, '_pass', lambda self, h, tables: (passes.append(1), real_pass(self, h, tables))[1]
+            )
+            with sps.build(RESHAPED, RESHAPED_NUMBERS | _reshaped()) as model:
+                model.solve().close()
+                model.update(_reshaped(off=frozenset(list(SHORT_OF_G0)[::2]))).solve().close()
+                assert model._solver._solver_columns is not None, 'the added columns stand after HiGHS last'
+                before = model._solver.basis()
+                assert before is not None, 'an LP solved to optimality holds a basis'
+                passes.clear()
+                share = RESHAPED_NUMBERS['share'].with_columns(pl.col('value') * 1.0001)
+                model.update({'share': share})
+                model._handoff('highs', None)
+                kept = model._solver.basis()
+
+                assert passes == [1], 'new shares on a third of the matrix pass the model again whole'
+                assert model.metrics().solver_instances == 1, 'new shares alone loaded the model again'
+                assert kept is not None, 'the model passed again dropped the basis'
+                assert kept.columns.tolist() == before.columns.tolist(), "a column took another column's basis status"
+                assert kept.rows.tolist() == before.rows.tolist(), "a row took another row's basis status"
 
         def test_a_mixed_integer_model_passed_again_is_handed_no_basis(self, monkeypatch):
             """A branch and bound holds no basis to set back, so the model passed again starts as a changeCoeff would."""
