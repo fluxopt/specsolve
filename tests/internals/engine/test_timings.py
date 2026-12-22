@@ -405,6 +405,24 @@ class TestContract:
                 (metrics.handoff_seconds, metrics.solve_seconds), rel=1e-12
             ), 'the phases still add up'
 
+        @pytest.mark.parametrize('slowed', ['Env', 'loadModel'])
+        def test_gurobi_s_environment_and_load_land_in_the_library_row(self, monkeypatch, slowed):
+            """Ten seconds in gurobipy's ``Env`` or ``loadModel``, module functions rather than the model's, land in ``solver``."""
+            gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs gurobipy')
+            added = _slowed_clocks(monkeypatch)
+            real = getattr(gurobipy, slowed)
+
+            def slow(*args, **kwargs):
+                added[0] += 10.0
+                return real(*args, **kwargs)
+
+            monkeypatch.setattr(gurobipy, slowed, slow)
+            with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+                model.solve(solver_name='gurobi')
+                took = model.timings().filter(phase='handoff')
+            slow_rows = took.filter(pl.col('seconds') >= 10.0).select('phase', 'step').rows()
+            assert slow_rows == [('handoff', 'solver')], 'ten seconds land in the handoff solver row and in no other'
+
     class TestTheStepsOfATidy:
         @pytest.mark.parametrize(
             ('owner', 'slowed', 'row'),
