@@ -7,7 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- fix(engine): a shift or a lookup of a named expression whose cases are all zero keeps the value given for what it cannot read ([#NNNN](https://github.com/fluxopt/specsolve/pull/NNNN))
+- fix(engine): a shift or a lookup of a named expression whose cases are all zero keeps the value given for what it cannot read ([#2462](https://github.com/fluxopt/specsolve/pull/2462))
 - fix(engine): a named expression with cases reads the right case when it is shifted, looked up or summed over a window ([#2457](https://github.com/fluxopt/specsolve/pull/2457))
 - fix(engine): a nonzero edge= of a shift over a sum of parameters is read once, rather than once per parameter ([#2457](https://github.com/fluxopt/specsolve/pull/2457))
 - fix(sweep): a sweep windowed on a member of a dimension starts from an earlier answer over that dimension ([#2451](https://github.com/fluxopt/specsolve/pull/2451))
