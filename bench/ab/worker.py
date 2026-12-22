@@ -1,13 +1,14 @@
 """A process that measures cells for one checkout, one request per line on stdin.
 
-    python -m bench.ab.worker --tree <checkout> [--op solve|update] [--focus module:Class.method] [--memory]
+    python -m bench.ab.worker --tree <checkout> [--op solve|update|native] [--focus module:Class.method] [--memory]
 
 Each request is a JSON line ``{"cell": <id>, "fingerprint": <path or null>}``, and each
 answer one JSON line: the seconds, the peak resident memory of the process, the
 model's size and, where asked, a digest of what the build or the solve
 produced. With ``--op update`` a measurement is one cell's steps on a model the
 worker keeps between measurements, and its seconds and phases are per step
-(`bench.ab.updates`). The numbers behind the digest are saved at the path, so that two
+(`bench.ab.updates`), and with ``--op native`` each step is followed, off its
+clock, by the bare highspy calls for the same change (`bench.ab.native`). The numbers behind the digest are saved at the path, so that two
 digests that differ can be compared number by number. The first request for a cell builds it once off the
 clock, so every timed build is a warm one. With ``--memory`` nothing runs off
 the clock, and the peak is that of a process asked once.
@@ -49,7 +50,7 @@ from bench.arms.specsolve import _tables
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--tree', type=Path, required=True)
-    parser.add_argument('--op', choices=('build', 'solve', 'update'), default='build')
+    parser.add_argument('--op', choices=('build', 'solve', 'update', 'native'), default='build')
     parser.add_argument('--focus')
     parser.add_argument('--memory', action='store_true')
     args = parser.parse_args()
@@ -58,8 +59,8 @@ def main() -> None:
     if not loaded.is_relative_to(args.tree.resolve()):
         raise SystemExit(f'specsolve was imported from {loaded}, not from the checkout under test {args.tree}')
 
-    run = {'build': _build, 'solve': _solve, 'update': _update}[args.op]
-    named = updates.update_cell if args.op == 'update' else cell
+    run = {'build': _build, 'solve': _solve, 'update': _update, 'native': _against_native}[args.op]
+    named = updates.update_cell if args.op in ('update', 'native') else cell
     clock = _Clock(args.focus) if args.focus else None
     warm: set[str] = set()
     for line in sys.stdin:
@@ -101,12 +102,16 @@ def _measure(
     start = time.perf_counter()
     out = run(target)
     seconds = time.perf_counter() - start
+    if (native := getattr(out, 'native', None)) is not None:
+        seconds = out.stepping
     steps = getattr(out, 'steps', 1)
     return {
         'seconds': (clock.seconds if clock else seconds) / steps,
         'calls': clock.calls if clock else None,
         'total_seconds': seconds / steps,
         'loads': getattr(out, 'loads', None),
+        'native': None if native is None else native / steps,
+        'library': getattr(out, 'library', None),
         'peak_mb': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
         'phases': out.phases,
         **out.sizes,
@@ -238,6 +243,7 @@ class _Standing:
         self.model = sps.build(target.model.spec, self.sources)
         self.model.solve(solver_name='highs', solver_options=ONE_THREAD).close()
         self.step = 0
+        self.twin: Any = None
 
 
 class _Updated:
@@ -257,13 +263,24 @@ class _Updated:
             for phase, seconds in laps.group_by('phase', maintain_order=True).agg(pl.col('seconds').sum()).iter_rows()
             if seconds
         }
+        handed = laps.filter(phase='handoff', step='solver').get_column('seconds')
+        #: Seconds a step's handoff spent inside the solver's library, or ``None`` on a checkout from before it was logged (#2472).
+        self.library = handed.sum() / steps if handed.len() else None
+        #: The bare calls' seconds over every step, and the steps' own without them, where they were asked for.
+        self.native: float | None = None
+        self.stepping = 0.0
         self._last = (status, objective)
 
     def numbers(self) -> dict[str, np.ndarray]:
         return {'status': np.array([self._last[0]]), 'objective': np.array([self._last[1]])}
 
 
-def _update(target: updates.UpdateCell) -> _Updated:
+def _against_native(target: updates.UpdateCell) -> _Updated:
+    """[`_update`][], each step followed by the bare highspy calls that make the same change to a twin of the model."""
+    return _update(target, native=True)
+
+
+def _update(target: updates.UpdateCell, *, native: bool = False) -> _Updated:
     """*target*'s steps on its standing model, each an update, a solve and the readback a loop takes before its next step."""
     if target.id not in _STANDING:
         for done in _STANDING.values():
@@ -273,15 +290,27 @@ def _update(target: updates.UpdateCell) -> _Updated:
     standing = _STANDING[target.id]
     model, change, read = standing.model, target.model.changes[target.change], target.model.read
     laps_before, loads_before = model.timings().height, model.metrics().solver_instances
-    status, objective = '', float('nan')
+    if native and standing.twin is None:
+        from bench.ab.native import Twin
+
+        standing.twin = Twin(_tables(model), ONE_THREAD)
+    status, objective, bare, stepping = '', float('nan'), 0.0, 0.0
     for _ in range(target.steps):
-        model.update(change(standing.sources, standing.step))
+        moved = change(standing.sources, standing.step)
+        start = time.perf_counter()
+        model.update(moved)
         with model.solve(solver_name='highs', solver_options=ONE_THREAD) as result:
             status, objective = result.status, result.objective
             result.primal(read)
+        stepping += time.perf_counter() - start
+        if native:
+            bare += standing.twin.step(_tables(model), objective)
         standing.step += 1
     loads = model.metrics().solver_instances - loads_before
-    return _Updated(standing, model.timings().slice(laps_before), target.steps, loads, status, objective)
+    updated = _Updated(standing, model.timings().slice(laps_before), target.steps, loads, status, objective)
+    if native:
+        updated.native, updated.stepping = bare, stepping
+    return updated
 
 
 def _clocked(metrics: Any) -> dict[str, float]:
