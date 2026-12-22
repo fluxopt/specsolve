@@ -321,7 +321,7 @@ class Highs(Solver):
             objective,
             tables_order(solution.col_value, self._solver_columns),
             tables_order(solution.row_value, self._solver_rows),
-            None if prices is None else tables_order(prices, self._solver_rows),
+            tables_order(prices, self._solver_rows),
         )
 
     def _basis(self) -> Basis | None:

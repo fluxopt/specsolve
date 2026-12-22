@@ -1299,6 +1299,26 @@ class TestContract:
             assert min(first.dual('capped')['value'].abs().to_list()[:2]) > 0, "g0's and g1's caps bind"
             assert warm < cold, 'the reshaped solver starts from the basis it ended on'
 
+        def test_a_mixed_integer_model_reshaped_with_a_row_before_its_last_answers_as_a_fresh_build(self, solver_name):
+            """A MIP whose new cap row stands before its integer row reads back with no prices to reorder (#2448)."""
+            first, then = _reshaped(opened=('g4',)), _reshaped(gates=('g0', 'g1', 'g2', 'g3'), opened=('g4',))
+            with (
+                sps.build(RESHAPED, RESHAPED_NUMBERS | first) as model,
+                sps.solve(RESHAPED, RESHAPED_NUMBERS | then, solver_name=solver_name) as reference,
+            ):
+                model.solve(solver_name=solver_name)
+                updated = model.update(then).solve(solver_name=solver_name)
+                assert model.metrics().solver_instances == (1 if solver_name in RESHAPING else 2), (
+                    'HiGHS and Gurobi reshape, and Xpress loads again'
+                )
+                assert updated.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the reshaped MIP costs what a fresh build costs'
+                )
+                for name in ('p', 'on'):
+                    _alike_by_coordinate(
+                        updated.primal(name), reference.primal(name), values=True, where=f'primal {name}'
+                    )
+
         def test_numbers_moved_with_a_reshape_and_after_it_land_where_the_solver_holds_them(self, solver_name):
             """New costs, bounds, constants and coefficients, in the update that reshapes and in one after it, answer as a fresh build.
 

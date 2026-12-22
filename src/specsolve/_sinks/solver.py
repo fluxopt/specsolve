@@ -590,8 +590,8 @@ def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray
 
 
 def tables_order(values: Any, solver: Ints | None) -> Any:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
-    """A value per solver index, read at each index of the tables, which *solver* places; *values* as given where ``None``."""
-    return values if solver is None else np.asarray(values)[solver]
+    """A value per solver index, read at each index of the tables, which *solver* places; *values* as given where *solver* is ``None``, and ``None``, as a MIP's prices are, stays ``None``."""
+    return values if solver is None or values is None else np.asarray(values)[solver]
 
 
 def solver_order(values: Any, solver: Ints | None) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the caller's
