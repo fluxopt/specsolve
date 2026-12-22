@@ -348,8 +348,7 @@ class Assembly:
         was = standing.constraints[name]
         lo, hi, moved = was.start, was.start + was.height, self.n_rows - was.start
         tables = standing.tables
-        at = tables.rows.get_column(InternalColumn.ROW)
-        first, last = at.search_sorted(lo, 'left'), at.search_sorted(hi, 'left')
+        first, last = np.searchsorted(tables.rows.get_column(InternalColumn.ROW).to_numpy(), (lo, hi)).tolist()
         rows = tables.rows.slice(first, last - first)
         matrix = tables.matrix_chunk(lo, hi).select(_SCHEMAS['matrix'])
         row = pl.col(InternalColumn.ROW) + moved
@@ -1164,10 +1163,9 @@ def _collapsed(
 
 
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> Ints:
-    """Each row's first coefficient in *ordered*, which ascends in ``InternalColumn.ROW``, searched as one chunk."""
-    rows = ordered.get_column(InternalColumn.ROW).cast(pl.Int64).rechunk()
-    wanted = pl.int_range(0, row_count + 1, dtype=pl.Int64, eager=True)
-    return rows.search_sorted(wanted, side='left').to_numpy().astype(np.int64)
+    """Each row's first coefficient in *ordered*, which ascends in ``InternalColumn.ROW``: how many coefficients the rows before it own."""
+    counts = np.bincount(ordered.get_column(InternalColumn.ROW).to_numpy(), minlength=row_count)
+    return np.concatenate(([0], np.cumsum(counts))).astype(np.int64)
 
 
 def _stacked_in_row_order(shares: Sequence[pl.DataFrame | None], kind: str) -> pl.DataFrame:
