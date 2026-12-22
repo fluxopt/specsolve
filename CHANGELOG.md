@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(solver): an update sends the solver its new numbers without hashing and comparing the whole model ([#2474](https://github.com/fluxopt/specsolve/pull/2474))
 - feat(timings): each call into the solver's library has its own time in the timings table, apart from specsolve's own time ([#2472](https://github.com/fluxopt/specsolve/pull/2472))
 - fix(data): a pandas table with a column whose name is not a string is read, and that column is ignored ([#2468](https://github.com/fluxopt/specsolve/pull/2468))
 - fix(engine): a shift or a lookup of a named expression whose cases are all zero keeps the value given for what it cannot read ([#2462](https://github.com/fluxopt/specsolve/pull/2462))
