@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(solver): an update that adds rows after the last keeps the loaded HiGHS solver and its basis ([#2445](https://github.com/fluxopt/specsolve/pull/2445))
 - fix(api): an update reads a missing row again when the mapping an alias takes its label from is replaced ([#2442](https://github.com/fluxopt/specsolve/pull/2442))
 - feat(data)!: numpy, pandas and plain Python sources are read once, where a verb receives them, by one rule that refuses a value it would have to guess at ([#2434](https://github.com/fluxopt/specsolve/pull/2434))
 - feat(engine): a parameter read through a mapping may bound a variable and takes a value where the mapping finds no row, as at(capacity, by=unit[technology]), at(limit, by=unit[kind], missing=0) and missing: {by: unit[kind], fill: {spare: 0}} ([#2399](https://github.com/fluxopt/specsolve/pull/2399))

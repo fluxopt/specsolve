@@ -187,7 +187,7 @@ flowchart TB
         DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
-        LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
+        LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or any rows after its last added<br/>and the new numbers pushed onto the loaded one"]
         GIVEN["<b>start</b><br/>the start given to the solver"]
         MATCH --> CAPABILITY --> LOADS --> GIVEN
     end
@@ -280,8 +280,8 @@ flowchart TB
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
-        SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
-        PUSHED["<b>push</b><br/>the new bounds, costs, constants<br/>and linear coefficients onto the loaded solver"]
+        SAME{{"where a solver is loaded:<br/>same structure, or the loaded rows followed by new ones,<br/>same options, every quadratic row's coefficient as it was loaded?"}}
+        PUSHED["<b>push</b><br/>the new rows added after the last,<br/>then the new bounds, costs, constants<br/>and linear coefficients onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
@@ -302,7 +302,11 @@ settled, and attached at exactly the coordinates it had.
 `Assembly.splice` then builds from the standing build, a coefficient
 spliced into the matrix within its constraint's row. A changed coefficient
 takes the `instance` branch at the handoff.
-**The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`).
+**The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`),
+or `Solver.extends` where the build holds the loaded rows and new ones after
+them: HiGHS adds those rows and keeps its basis. Rows come in the order of
+their constraints' names, so new rows land after the last only in the last
+constraint.
 
 ## The public API
 

@@ -148,6 +148,7 @@ class Solver(ABC):
         self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
         self._column_count = tables.column_count
         self._row_count = tables.row_count
+        self._row_starts = tables.row_starts
         #: Every rule that depends on it reads this, never the solver's own attribute.
         self._is_discrete = tables.is_discrete
 
@@ -170,6 +171,19 @@ class Solver(ABC):
         return bool(
             _unchanged(tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[tail:], self._coefficients[tail:]).all()
         )
+
+    def extends(self, tables: SinkTables, solver_options: Mapping[str, Any] | None) -> bool:
+        """Whether *tables* is the loaded model with linear rows added after its last, which [`append`][] takes in place.
+
+        The same options, the same columns and their types, and the loaded
+        rows' pattern and comparisons unchanged; their numbers may move. A
+        member that cannot add rows to what it holds answers no.
+        """
+        return False
+
+    def append(self, tables: SinkTables) -> None:
+        """*tables*' new rows added to the loaded model and every other number pushed, once [`extends`][] said yes."""
+        raise NotImplementedError(f'{self.name} adds no rows to a loaded model')
 
     def push(self, tables: SinkTables) -> None:
         """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes."""

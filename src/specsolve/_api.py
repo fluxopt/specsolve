@@ -755,8 +755,8 @@ class Model:
         handoff's steps are ``digest``, the loaded solver's fingerprint of its
         model, read before a rebuild;
         ``match``, the ``start=`` matched to this build; ``capability``, the
-        solver checked to take the model; ``push``, the loaded solver kept and the new
-        numbers pushed onto it, or ``solver_instance``, a new solver instance
+        solver checked to take the model; ``push``, the loaded solver kept, any rows after
+        its last added to it, and the new numbers pushed onto it, or ``solver_instance``, a new solver instance
         given the model, the loaded one closed, as
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances]
         counts them; and ``start``, the start given to the solver, or its last

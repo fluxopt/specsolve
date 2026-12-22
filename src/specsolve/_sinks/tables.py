@@ -166,11 +166,20 @@ class SinkTables:
         member and each quadratic constraint whole are digested. Every vector
         read has an order contract, so two builds of one model agree.
         """
+        return self.structure_through(self.row_count)
+
+    def structure_through(self, row_count: int) -> bytes:
+        """[`structure`][] of the model its first *row_count* rows make, so a model with rows added after them digests its old self.
+
+        A quadratic row is digested whole wherever it stands, so a model with
+        one is never the old model with rows added.
+        """
         import hashlib
 
-        digest = hashlib.blake2b(
-            f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(), digest_size=16
-        )
+        digest = hashlib.blake2b(f'{self.column_count} {row_count} {self.objective_sense}'.encode(), digest_size=16)
+        kept = self.rows
+        if row_count < self.row_count:
+            kept = self.rows.slice(0, int(np.searchsorted(self.rows[InternalColumn.ROW].to_numpy(), row_count)))
         for vector in (
             self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
             self.quad[InternalColumn.SMALLER_COL].to_numpy(),
@@ -179,10 +188,12 @@ class SinkTables:
             self.qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
             self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
             self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
-            self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
-            self.rows[InternalColumn.SENSE].to_physical().to_numpy(),
-            self.matrix[InternalColumn.COL].to_numpy(),
-            self.row_starts,
+            kept.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
+            kept[InternalColumn.SENSE].to_physical().to_numpy(),
+            self.matrix[InternalColumn.COL].to_numpy()[
+                : self.matrix.height if row_count >= self.row_count else int(self.row_starts[row_count])
+            ],
+            self.row_starts[: row_count + 1],
             *(self.sos[column].to_numpy() for column in self.sos.columns),
         ):
             digest.update(np.ascontiguousarray(vector).data)
