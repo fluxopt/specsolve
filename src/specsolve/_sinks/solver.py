@@ -99,6 +99,9 @@ class Entries:
     values: np.ndarray[tuple[int], np.dtype[np.float64]]
 
 
+_NO_ENTRIES = Entries(np.zeros(1, dtype=np.int64), np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64))
+
+
 @dataclass(frozen=True)
 class Reshape:
     """What [`Solver._reshape`][] does to the loaded model, in this order; every index but *added_columns*' and *added_rows*' is the solver's.
@@ -328,13 +331,6 @@ class Solver(ABC):
         rows_after = _solver_of(solver_rows, len(rows))
         columns_after = _solver_of(solver_columns, len(columns))
 
-        entry_rows = np.repeat(np.arange(tables.row_count, dtype=np.int64), np.diff(tables.row_starts))
-        entry_columns = tables.matrix[InternalColumn.COL].to_numpy()
-        values = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
-        added = np.flatnonzero((rows[entry_rows] >= 0) & (columns[entry_columns] < 0))
-        rank = np.cumsum(columns < 0) - 1
-        added = added[np.argsort(rank[entry_columns[added]], kind='stable')]
-        per_column = np.bincount(rank[entry_columns[added]], minlength=len(added_columns))
         coefficients, starts = tables.rows_of(added_rows)
         return Reshape(
             rows=rows,
@@ -342,11 +338,7 @@ class Solver(ABC):
             gone_rows=gone_rows,
             gone_columns=gone_columns,
             added_columns=added_columns,
-            column_entries=Entries(
-                np.concatenate([[0], np.cumsum(per_column)]).astype(np.int64),
-                rows_after[entry_rows[added]],
-                values[added],
-            ),
+            column_entries=_column_entries(tables, rows, columns, rows_after) if len(added_columns) else _NO_ENTRIES,
             added_rows=added_rows,
             row_entries=Entries(
                 starts.astype(np.int64),
@@ -673,6 +665,23 @@ def _ascending(keys: Ints) -> Ints:
 def _solver_of(solver: Ints | None, count: int) -> Ints:
     """Each of *count* indices' solver index, *solver* or each its own."""
     return np.arange(count, dtype=np.int64) if solver is None else solver
+
+
+def _column_entries(tables: SinkTables, rows: Ints, columns: Ints, rows_after: Ints) -> Entries:
+    """The coefficients each added column holds in a kept row, by column in order, each at the row's solver index *rows_after* gives.
+
+    An added row's coefficients go with the row, so they are left out here.
+    """
+    entry_rows = np.repeat(np.arange(tables.row_count, dtype=np.int64), np.diff(tables.row_starts))
+    entry_columns = tables.matrix[InternalColumn.COL].to_numpy()
+    values = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
+    added = np.flatnonzero((rows[entry_rows] >= 0) & (columns[entry_columns] < 0))
+    rank = np.cumsum(columns < 0) - 1
+    added = added[np.argsort(rank[entry_columns[added]], kind='stable')]
+    per_column = np.bincount(rank[entry_columns[added]], minlength=int(rank[-1]) + 1)
+    return Entries(
+        np.concatenate([[0], np.cumsum(per_column)]).astype(np.int64), rows_after[entry_rows[added]], values[added]
+    )
 
 
 def _placed(at: Ints, solver: Ints | None, loaded: int, gone: Ints, added: Ints) -> Ints | None:

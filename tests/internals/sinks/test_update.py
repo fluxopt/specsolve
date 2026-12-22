@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import gc
+import sys
 import weakref
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -1300,7 +1301,7 @@ class TestContract:
             assert warm < cold, 'the reshaped solver starts from the basis it ended on'
 
         def test_rows_gained_among_kept_rows_and_columns_are_matched_row_by_row(self, solver_name, monkeypatch):
-            """A cap row gained, every loaded row and column kept: the loaded rows are compared at their lengths, with no key sorted."""
+            """A cap row gained, every loaded row and column kept: the loaded rows are compared at their lengths, with no key sorted, and no column's coefficients are gathered."""
             if solver_name not in RESHAPING:
                 pytest.skip(f'{solver_name} never reshapes')
             answered: list[object] = []
@@ -1308,12 +1309,19 @@ class TestContract:
             monkeypatch.setattr(
                 Solver, '_appended', lambda self, *args: (answered.append(out := real(self, *args)), out)[1]
             )
+            gathered: list[object] = []
+            module = sys.modules[Solver.__module__]
+            real_entries = module._column_entries
+            monkeypatch.setattr(
+                module, '_column_entries', lambda *args: (gathered.append(args), real_entries(*args))[1]
+            )
             first, then = _reshaped(gates=('g0', 'g1', 'g2')), _reshaped(gates=('g0', 'g1', 'g2', 'g3'))
             with sps.build(RESHAPED, RESHAPED_NUMBERS | first) as model:
                 model.solve(solver_name=solver_name)
                 model.update(then).solve(solver_name=solver_name)
                 assert model.metrics().solver_instances == 1, 'the gained row is added in place'
             assert len(answered) == 1 and answered[0] is not None, 'the row-by-row match said yes, once'
+            assert not gathered, 'no column was added, so no column entries were gathered'
 
         def test_a_mixed_integer_model_reshaped_with_a_row_before_its_last_answers_as_a_fresh_build(self, solver_name):
             """A MIP whose new cap row stands before its integer row reads back with no prices to reorder (#2448)."""
