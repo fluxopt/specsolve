@@ -100,20 +100,25 @@ class Highs(Solver):
     )
 
     def _load(self, tables: SinkTables) -> Loaded:
-        """``passModel``, then ``passHessian``, keeping the vectors loaded so [`_push`][] sends only what moved.
-
-        The integrality vector spans every column even where none is integer:
-        HiGHS reads an empty one as whatever the memory contained (1.15.1).
-        """
-        import highspy
-
+        """A new ``Highs`` with the options, then [`_pass`][]."""
         _refuse_quadratic_rows(tables)
-        inf = highspy.kHighsInf
         h = _configured(self._options)
         _warn_dropped(
             h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint'
         )
+        self._pass(h, tables)
+        return Loaded(h, h.clear)
 
+    def _pass(self, h: Any, tables: SinkTables) -> None:
+        """``passModel``, then ``passHessian``, keeping the vectors loaded so [`_push`][] sends only what moved.
+
+        HiGHS then holds every row at its own index in *tables*. The
+        integrality vector spans every column even where none is integer:
+        HiGHS reads an empty one as whatever the memory contained (1.15.1).
+        """
+        import highspy
+
+        inf = highspy.kHighsInf
         self._columns, self._rows = tables.dense_columns(inf), tables.dense_rows(inf)
         self._solver_rows = None
         lower, upper = _row_bounds(self._rows, inf)
@@ -146,21 +151,32 @@ class Highs(Solver):
             'the model',
         )
         _pass_hessian(h, tables)
-        return Loaded(h, h.clear)
 
     def _push(
         self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
     ) -> None:
         """Only the elements that moved: HiGHS spends its time per element sent, moved or not.
 
-        ``changeCoeff`` drops a value at or below ``small_matrix_value`` as a
-        load does, silently, so the same warning goes first.
+        HiGHS finds each coefficient ``changeCoeff`` sets by scanning its
+        column, so where more than a sixteenth of the matrix moved, the model
+        goes again whole through [`_pass`][] and the basis HiGHS had is set
+        back, in the order of *tables*. ``changeCoeff`` and a load drop a value
+        at or below ``small_matrix_value`` silently, so the same warning goes
+        first.
         """
         import highspy
 
         h = self.handle
         if len(values):
             _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
+        if len(values) * 16 > tables.matrix.height:
+            basis = h.getBasis()
+            if self._solver_rows is not None:
+                basis.row_status = list(self._from_solver(basis.row_status))
+            self._pass(h, tables)
+            if basis.valid:
+                _accepted(h, h.setBasis(basis), 'the basis')
+            return
         for row, col, value in zip(self._in_solver(rows).tolist(), cols.tolist(), values.tolist(), strict=True):
             _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
 

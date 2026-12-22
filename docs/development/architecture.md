@@ -313,6 +313,9 @@ column by variable and coordinate, and the HiGHS sink keeps the map from the
 build's rows to its own. Where the solver is loaded again, an LP under
 `start='previous'` starts from the basis the closed one had, laid onto the
 build through both maps (`_sinks.solver.carried`).
+HiGHS finds each coefficient it changes by scanning that coefficient's column,
+so a push that moves more than a sixteenth of the matrix passes the whole model
+again and sets back the basis HiGHS had (`Highs._push`).
 
 ## The public API
 
