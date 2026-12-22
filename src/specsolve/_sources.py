@@ -302,7 +302,8 @@ def tidy_sources(
     """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-    A parameter in *kept* is taken from *last* unread, with no lap. The
+    A parameter, a dimension or a mapping in *kept* is taken from *last*
+    unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap.
     """
@@ -311,8 +312,12 @@ def tidy_sources(
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
+    taken = {name: (last or {})[name] for name in kept if name not in program.parameters}
     for dim, declared in program.dimensions.items():
-        if dim in data and not declared.over:
+        if dim in taken and not declared.over:
+            sources[dim] = taken[dim]
+            labels_by_dimension[dim] = sources[dim][dim]
+        elif dim in data and not declared.over:
             sources[dim] = _labels_table(data[dim], dim, declared.dtype)
             labels_by_dimension[dim] = sources[dim][dim]
             lap('tidy', 'shape', dim)
@@ -320,13 +325,19 @@ def tidy_sources(
         if declared.alias is not None and declared.alias in labels_by_dimension:
             labels_by_dimension[dim] = labels_of(program, sources, dim)
     for dim, declared in program.dimensions.items():
-        if dim in data and declared.over:
-            columns = member_columns(program, dim)
-            sources[dim] = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+        if (dim in data or dim in taken) and declared.over:
+            if dim in taken:
+                sources[dim] = taken[dim]
+            else:
+                columns = member_columns(program, dim)
+                sources[dim] = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+                lap('tidy', 'shape', dim)
             if set(declared.over) <= labels_by_dimension.keys():
                 labels_by_dimension[dim] = labels_of(program, sources, dim)
-            lap('tidy', 'shape', dim)
     for subject, source, mapping in mapping_sources(program):
+        if source in taken:
+            sources[source] = taken[source]
+            continue
         columns = mapping_columns(program, subject, mapping)
         key = subject_key(program, subject)
         sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)

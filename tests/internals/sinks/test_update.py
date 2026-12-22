@@ -723,6 +723,110 @@ class TestContract:
                 assert grown.primal('cap').equals(reference.primal('cap'))
                 assert model.metrics().solver_instances == 2, 'more rows than the solver holds is a load, not a push'
 
+        @pytest.mark.parametrize(
+            ('spec', 'first', 'then'),
+            [
+                pytest.param(
+                    'absence_scalar_slack',
+                    {'f': ['a', 'b'], 'cost': pl.DataFrame({'f': ['a', 'b'], 'value': [1.0, 2.0]}), 'budget': 500.0},
+                    {'budget': 1500.0},
+                    id='a-variable-its-condition-now-builds',
+                ),
+                pytest.param(
+                    'update_mapped_onto_a_bus',
+                    {
+                        'unit': ['u1', 'u2'],
+                        'unit.bus': pl.DataFrame({'unit': ['u1', 'u2'], 'bus': ['n', 's']}),
+                        'cost': pl.DataFrame({'unit': ['u1', 'u2'], 'value': [1.0, 2.0]}),
+                        'bus': ['n', 's'],
+                        'load': pl.DataFrame({'bus': ['n', 's'], 'value': [3.0, 4.0]}),
+                    },
+                    {'bus': ['a', 'n', 's'], 'load': pl.DataFrame({'bus': ['a', 'n', 's'], 'value': [0.0, 3.0, 4.0]})},
+                    id='a-mapping-onto-a-dimension-that-gained-a-label',
+                ),
+                pytest.param(
+                    'update_cased_charge',
+                    {
+                        'g': ['a', 'b'],
+                        'price': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 2.0]}),
+                        'on': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 0.0]}),
+                    },
+                    {'on': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 1.0]})},
+                    id='an-objective-its-cases-condition-moved',
+                ),
+            ],
+        )
+        def test_what_an_update_moves_beside_a_kept_part_answers_as_a_fresh_build(
+            self, spec: str, first: dict, then: dict
+        ):
+            """A rebuild keeps columns, an objective and a dimension's table only where nothing they read moved."""
+            with sps.build(named_spec(spec), first) as model, sps.solve(named_spec(spec), first | then) as reference:
+                model.solve()
+                updated = model.update(then).solve()
+                assert updated.termination_condition == reference.termination_condition == 'optimal'
+                assert updated.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the updated model costs what a fresh build costs'
+                )
+                assert model.metrics().columns == reference.metrics.columns, 'and holds the columns a fresh build holds'
+
+        @pytest.mark.parametrize(
+            ('kinds', 'kept'),
+            [
+                pytest.param(['cheap', 'dear'], 2, id='cuts-alone-keep-the-columns-and-the-objective'),
+                pytest.param(['dear', 'cheap'], 0, id='a-new-mapping-builds-what-spans-its-dimension-again'),
+            ],
+        )
+        def test_a_master_given_cuts_answers_as_a_fresh_build(self, kinds: list[str], kept: int):
+            """The objective prices each generator through the mapping to its kind, so a new mapping is a new objective."""
+            master = named_spec(
+                'update_benders_master',
+                {
+                    'dimensions': {'kind': {'dtype': 'str'}},
+                    'mappings': {'generator': {'kind': {'dim': 'kind'}}},
+                    'parameters': {'price': {'dims': ['kind']}},
+                    'objective': {'expression': 'sum(cap * at(price, by=generator[kind])) + theta'},
+                },
+            )
+
+            def cuts(n: int) -> dict[str, object]:
+                return {
+                    'cut': list(range(n)),
+                    'cut_const': pl.DataFrame({'cut': list(range(n)), 'value': [400.0 + 150.0 * i for i in range(n)]}),
+                    'cut_slope': pl.DataFrame(
+                        {
+                            'cut': [i for i in range(n) for _ in range(2)],
+                            'generator': ['wind', 'gas'] * n,
+                            'value': [-100.0 + i for i in range(n) for _ in range(2)],
+                        }
+                    ),
+                }
+
+            def mapped(of: list[str]) -> dict[str, object]:
+                return {'generator.kind': pl.DataFrame({'generator': ['wind', 'gas'], 'kind': of})}
+
+            first = {
+                'price': pl.DataFrame({'kind': ['cheap', 'dear'], 'value': [30.0, 90.0]}),
+                'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [0.0, 0.0]}),
+                'kind': ['cheap', 'dear'],
+                'generator': ['wind', 'gas'],
+            } | mapped(['cheap', 'dear'])
+            changed = cuts(3) | (mapped(kinds) if kinds != ['cheap', 'dear'] else {})
+            with (
+                sps.solve(master, first | cuts(3) | mapped(kinds)) as reference,
+                sps.build(master, first | cuts(2)) as model,
+            ):
+                model.solve()
+                grown = model.update(changed).solve()
+                laps = model.timings().filter(pl.col('run') == 1)
+
+                assert grown.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the grown model costs what a fresh build costs'
+                )
+                assert grown.primal('cap').sort('generator')['value'].to_list() == pytest.approx(
+                    reference.primal('cap').sort('generator')['value'].to_list(), abs=1e-9
+                ), 'each generator is bought as in a fresh build'
+                assert laps.filter(pl.col('step') == 'kept').height == kept, 'only what read no new source is kept'
+
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
             """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
             spec = named_spec(

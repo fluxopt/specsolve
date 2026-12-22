@@ -177,6 +177,7 @@ flowchart TB
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept"]
+        KEPTSTEP["<b>kept</b> · in a rebuild, in place of the variables' laps and the objective's<br/>those that read nothing the update passed, taken from the standing build"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -259,7 +260,7 @@ flowchart TB
         TOUCHED{{"for each parameter:<br/>was its own source replaced,<br/>or the labels of one of its dimensions?"}}
         AGAIN["read and checked again<br/>a <b>shape</b>, an <b>encode</b> and a <b>content</b> lap for it"]
         KEPT["taken as the standing build read it<br/>no lap"]
-        EVERY["every time: each dimension and mapping,<br/>then <b>fill</b>, <b>specialize</b> and <b>assumptions</b>"]
+        EVERY["each dimension and mapping passed again or read from a path,<br/>then every time <b>fill</b>, <b>specialize</b> and <b>assumptions</b>"]
         TOUCHED -->|yes| AGAIN
         TOUCHED -->|no| KEPT
         AGAIN --> EVERY
@@ -271,7 +272,7 @@ flowchart TB
         direction TB
         NUMBERS{{"do the changed sources change numbers alone,<br/>at the coordinates they had?"}}
         SPLICED["spliced into the standing build<br/>its indices kept, and only the bounds, constants, costs<br/>and linear coefficients those numbers feed read again<br/><b>splice</b>, those entries and <b>sink_tables</b>, with no <b>matrix</b>"]
-        WHOLE["built whole<br/>every step, as a first build takes them"]
+        WHOLE["built again<br/>the variables, and the objective, taken as they were<br/>where they read nothing that changed: <b>kept</b>;<br/>every other step as a first build takes it"]
         NUMBERS -->|yes| SPLICED
         NUMBERS -->|no| WHOLE
     end
