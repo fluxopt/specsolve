@@ -1502,7 +1502,7 @@ class TestEdgeCases:
             ],
         )
         def test_highs_takes_many_new_coefficients_in_one_call_and_few_one_by_one(self, entries, moved, sent, other):
-            """Past a sixteenth of the matrix the model goes again whole, with the basis and every other new number (#2474)."""
+            """Past a sixteenth of the matrix the model goes again whole, with the basis and every other new number (#2477)."""
             spec = override(UPDATE_REACH, entries) if entries else UPDATE_REACH
             first = _every_reach(0)
             demand = {'demand': first['demand'].with_columns(pl.col('value') * 1.1)}
