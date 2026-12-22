@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- docs(examples): an example expands a network under several weather years by multi-cut Benders and checks it against the whole model ([#2450](https://github.com/fluxopt/specsolve/pull/2450))
 - perf(engine): an update that adds rows rebuilds only the constraints that read what it changed ([#2449](https://github.com/fluxopt/specsolve/pull/2449))
 - perf(solver): an update that adds rows in any constraint keeps the loaded HiGHS solver and its basis ([#2448](https://github.com/fluxopt/specsolve/pull/2448))
 - perf(engine): an update that adds labels rebuilds only the parts of the model that read them ([#2447](https://github.com/fluxopt/specsolve/pull/2447))

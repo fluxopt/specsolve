@@ -1,0 +1,3 @@
+tiny: Size(buses=4, scenarios=2, snapshots=12)
+whole model: 446 columns, 552 rows, 1436 nonzeros
+benders and the whole model agree within 0.7%: True

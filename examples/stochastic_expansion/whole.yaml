@@ -1,0 +1,69 @@
+description: >-
+  Generation and transmission expansion under weather uncertainty, solved as
+  one model: build generators in whole modules and upgrade lines once, then
+  dispatch the network in every weather year. The oracle the decomposition
+  has to reach.
+dimensions:
+  bus: {dtype: str, description: "network nodes"}
+  to_bus: {alias: bus, description: "the far end of a line"}
+  carrier: {dtype: str, description: "generation technologies"}
+  scenario: {dtype: str, description: "weather years, each with a probability"}
+  snapshot: {dtype: int, ordered: true, description: "hours of the representative weeks"}
+  unit: {over: [bus, carrier], missing: absent, description: "a carrier that may be built at a bus"}
+  line: {over: [bus, to_bus], missing: absent, description: "a corridor from one bus to another"}
+parameters:
+  capex: {dims: [unit], description: "annualised cost of one module"}
+  module: {dims: [unit], description: "the capacity of one module"}
+  max_modules: {dims: [unit], description: "how many modules a site takes"}
+  opex: {dims: [unit], description: "marginal cost of output"}
+  avail: {dims: [scenario, snapshot, unit], description: "capacity factor in each weather year"}
+  load: {dims: [bus, scenario, snapshot], description: "demand"}
+  probability: {dims: [scenario], description: "how likely a weather year is"}
+  line_existing: {dims: [line], description: "capacity a corridor has today"}
+  line_capex: {dims: [line], description: "annualised cost of a unit of upgrade"}
+  line_max: {dims: [line], description: "the most a corridor can be upgraded"}
+  voll: {dims: [], description: "the cost of a unit of load left unserved"}
+  hours: {dims: [], description: "hours of the year a snapshot stands for"}
+variables:
+  modules:
+    description: modules built, the integer decision
+    dims: [unit]
+    domain: integer
+    bounds: {lower: 0, upper: max_modules}
+  upgrade:
+    description: capacity added to a corridor
+    dims: [line]
+    bounds: {lower: 0, upper: line_max}
+  p:
+    description: output of a unit
+    dims: [scenario, snapshot, unit]
+    bounds: {lower: 0}
+  flow:
+    description: power along a line, negative against its direction
+    dims: [line, scenario, snapshot]
+  shed:
+    description: load left unserved
+    dims: [bus, scenario, snapshot]
+    bounds: {lower: 0}
+constraints:
+  output:
+    description: output is capped by the modules built, derated by the weather
+    dims: [scenario, snapshot, unit]
+    expression: p <= modules * module * avail
+  forward:
+    dims: [line, scenario, snapshot]
+    expression: flow <= line_existing + upgrade
+  backward:
+    dims: [line, scenario, snapshot]
+    expression: -flow <= line_existing + upgrade
+  balance:
+    description: generation, imports and shedding meet the load at every bus
+    dims: [bus, scenario, snapshot]
+    expression: >-
+      sum(p, over=unit, by=unit[bus]) + at(sum(flow, over=line, by=line[to_bus]), by=bus[to_bus])
+      - sum(flow, over=line, by=line[bus]) + shed == load
+objective:
+  sense: minimize
+  expression: >-
+    sum(modules * module * capex) + sum(upgrade * line_capex)
+    + hours * sum(probability * (sum(p * opex, over=[snapshot, unit]) + voll * sum(shed, over=[bus, snapshot])))
