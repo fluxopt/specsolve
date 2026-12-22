@@ -60,6 +60,15 @@ THROUGH_A_MAPPING = {
     'objective': {'expression': 'sum(x) + sum(y)'},
 }
 
+#: The patch to ``cases_moved`` whose one nonzero case is a cost no step takes, read by one row per ``f`` or per ``t``.
+NO_STEP_TAKES_IT = {
+    'dimensions': {'f': {'dtype': 'str'}},
+    'mappings': {'f': {'t': {'dim': 't', 'missing': 'absent'}}},
+    'variables': {'y': {'dims': ['f'], 'bounds': {'lower': 0, 'upper': 100}}},
+    'expressions': {'e': {'cases': {'flagged': {'when': 't >= 9', 'expression': 'cost'}}, 'otherwise': 0}},
+    'objective': {'expression': 'sum(x) + sum(y)'},
+}
+
 
 def _row(expression: str) -> dict:
     """The patch to ``cases_moved`` whose one row reads *expression*."""
@@ -389,6 +398,51 @@ class TestEdgeCases:
             zero = {'expressions': {'e': {'cases': {'flagged': {'expression': 'cost'}}, 'otherwise': 0}}}
             row = _row("x >= 60 / shift(e, along=t, offset=1, edge='wrap')")
             both_lanes_refuse(named_spec('cases_moved', zero, row), _moved_sources(), match='not finite')
+
+        @pytest.mark.parametrize(
+            ('dims', 'expression', 'value', 'rows', 'objective'),
+            [
+                pytest.param('t', 'x >= shift(e, along=t, offset=1, edge=3)', 'cost', 3, 3.0, id='shift-filled'),
+                pytest.param(
+                    't',
+                    'x >= shift(shift(e, along=t, offset=1, edge=3), along=t, offset=1, edge=2)',
+                    'cost',
+                    3,
+                    5.0,
+                    id='shift-of-a-shift',
+                ),
+                pytest.param('f', 'y >= at(e, by=f[t], missing=3)', 'cost', 2, 3.0, id='lookup-filled'),
+                pytest.param('t', 'x >= 4 + shift(e, along=t, offset=1)', 'x', 2, 8.0, id='shift-that-drops-the-row'),
+                pytest.param('f', 'y >= 4 + at(e, by=f[t])', 'x', 1, 4.0, id='lookup-that-drops-the-row'),
+            ],
+        )
+        def test_an_expression_worth_zero_everywhere_still_has_an_edge(
+            self, dims: str, expression: str, value: str, rows: int, objective: float
+        ) -> None:
+            """With no term to write it on, the edge was read as 0 and a row with nothing to read was kept (#2461)."""
+            from tests.differential import differential
+
+            read = {
+                'expressions': {'e': {'cases': {'flagged': {'expression': value}}}},
+                'constraints': {'c': {'dims': [dims], 'expression': expression}},
+            }
+            spec = named_spec('cases_moved', NO_STEP_TAKES_IT, read)
+            sources = _moved_sources() | {'f': ['p', 'q'], 'f.t': pl.DataFrame({'f': ['p'], 't': [1]})}
+            with differential(spec, sources, lp=True) as run:
+                assert run.relational.metrics().rows == rows, (
+                    'a row that reads past the edge is built only under a fill'
+                )
+                assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
+                    'only the edge, or the 4 beside it, is asked for'
+                )
+
+        def test_a_shifted_divisor_that_is_zero_at_every_step_is_refused_on_both_lanes(self) -> None:
+            """No step takes the case, so the divisor is the `otherwise` of 0 at each and no row of `cost` is missing (#2461)."""
+            from tests.differential import both_lanes_refuse
+
+            row = _row("x >= 60 / shift(e, along=t, offset=1, edge='wrap')")
+            sources = _moved_sources() | {'f': ['p'], 'f.t': pl.DataFrame({'f': ['p'], 't': [1]})}
+            both_lanes_refuse(named_spec('cases_moved', NO_STEP_TAKES_IT, row), sources, match='not finite')
 
         def test_a_region_that_claims_nothing_does_not_unmake_the_row(self):
             """Under a true scalar condition the `otherwise` claims nothing, so its bare `shift` may restrict nothing."""
