@@ -224,7 +224,7 @@ cold = sps.solve_over('dispatch.yaml', sources, axis, start=None)
 | Rule | |
 |---|---|
 | **an earlier sweep starts each slice from the slice of its key** | Under an executor too. |
-| **`'previous'`, the default, starts each slice from the one before** | The first slice, a slice that loads the solver again, and every slice under an `executor` begin from nothing. |
+| **`'previous'`, the default, starts each slice from the one before** | An LP slice that loads the solver again starts from the basis the slice before ended on. The first slice, and every slice under an `executor`, begin from nothing. |
 | **a start is checked before a slice is built** | A slice its start leaves no row warns and starts from nothing. |
 
 ## Running slices in parallel

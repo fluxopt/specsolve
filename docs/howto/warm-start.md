@@ -20,8 +20,11 @@ for numbers in steps:
 Each solve carries on from the last while `update` keeps the loaded solver. An
 `update` that changes which coordinates a `where:` keeps, or which coordinates
 exist, loads the solver again
-([`Model.update`](../reference/api.md#specsolve.types.Model.update)).
-`start=None` begins from nothing every time. The answer is the same either way.
+([`Model.update`](../reference/api.md#specsolve.types.Model.update)). An LP
+then starts from the basis the last solve ended on: each row and column both
+builds hold keeps its status, a new column starts at a bound and a new row is
+not binding. `start=None` begins from nothing every time. The answer is the
+same either way.
 
 ## Check that it pays
 
@@ -64,14 +67,15 @@ tuesday = sps.solve_over('dispatch.yaml', tuesday_sources, axis, start=monday)
 
 ## Start from an earlier answer
 
-A model that loses a row loads again, and so does one that gains a row on a
-sink other than HiGHS, such as a cutting-plane master solved with Gurobi. Start
-it from an earlier answer that carries its basis:
+To start from a solve other than the last, such as one kept from another run,
+pass the answer. One solved with `outputs={'basis'}` carries its basis, and it is
+matched by coordinate, so another build of the spec, with rows or columns gained
+or lost, starts from it:
 
 ```python
-previous = master.solve(outputs={'basis'})
+kept = master.solve(outputs={'basis'})
 for cut in cuts:
-    previous = master.update(cut).solve(start=previous, outputs={'basis'})
+    master.update(cut).solve(start=kept)
 ```
 
 Over a Benders run with HiGHS, this saved 66% to 73% of the simplex iterations

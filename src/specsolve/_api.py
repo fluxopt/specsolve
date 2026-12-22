@@ -272,6 +272,8 @@ class Model:
         self._solver: sinks.Solver | None = None
         #: Each row of ``_built``, its row in what ``_solver`` holds or ``-1``; ``None`` where each is its own.
         self._solver_rows: Ints | None = None
+        #: Each column of ``_built``, its column in what ``_solver`` holds or ``-1``; ``None`` where each is its own.
+        self._solver_columns: Ints | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
         self._solved: SolveStatus | None = None
         self._build()
@@ -311,7 +313,8 @@ class Model:
             self._measured = Measured()
             self._built = Assembly(attached, self._measured, lap).run(standing, measured)
             if self._solver is not None and standing is not None:
-                self._solver_rows = _solver_rows_of(self._solver_rows, standing, self._built)
+                self._solver_rows = _through(self._solver_rows, readback.earlier_rows(standing, self._built))
+                self._solver_columns = _through(self._solver_columns, readback.earlier_columns(standing, self._built))
                 lap('handoff', 'rows')
         except BaseException:
             self.close()
@@ -414,8 +417,10 @@ class Model:
                 for refuses.
             start: What the solve begins from; it changes how the solver gets
                 to the optimum, never which one. ``'previous'``, the default,
-                carries on from the last solve while the solver stays loaded,
-                and begins from nothing after an update that loads it again.
+                carries on from the last solve: in the solver while it stays
+                loaded, and, for an LP, from the basis it ended on after an
+                update or new options load it again, each row and column the
+                two builds share keeping its status.
                 ``None`` begins from nothing. An earlier answer, live or read
                 from an archive, or a
                 [`Start`][specsolve.types.Start] of tables keyed by reader, is
@@ -532,8 +537,16 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, self._solver_rows)
-        self._solver_rows = None
+        self._solver = sinks.loaded(
+            current,
+            solver_name,
+            model.tables,
+            solver_options,
+            self._solver_rows,
+            self._solver_columns,
+            carry=start == 'previous',
+        )
+        self._solver_rows = self._solver_columns = None
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
@@ -1046,15 +1059,8 @@ def refuse_unknown_start(start: object, program: Program) -> None:
             raise SpecsolveError(f'start= names under {reader!r} an {unknown_name_message(per, missing, declared)}')
 
 
-def _solver_rows_of(solver_rows: Ints | None, standing: BuiltModel, built: BuiltModel) -> Ints:
-    """Each row of *built*, its row in what the solver holds or ``-1``, through *standing*, the build before it, which *solver_rows* places.
-
-    A build with fewer rows than *standing* lost one, and a solver takes rows
-    added but none taken away, so no row is matched.
-    """
-    if built.tables.row_count < standing.tables.row_count:
-        return np.full(built.tables.row_count, -1, dtype=np.int64)
-    earlier = readback.earlier_rows(standing, built)
-    if solver_rows is None:
+def _through(loaded: Ints | None, earlier: Ints) -> Ints:
+    """Each index of a build, its index in what the solver has loaded or ``-1``, given *earlier*, its index in the build before, which *loaded* places."""
+    if loaded is None:
         return earlier
-    return np.where(earlier >= 0, solver_rows[np.maximum(earlier, 0)], -1)
+    return np.where(earlier >= 0, loaded[np.maximum(earlier, 0)], -1)

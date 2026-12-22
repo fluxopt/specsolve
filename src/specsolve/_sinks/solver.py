@@ -52,10 +52,7 @@ class Loaded:
 class SolutionVectors:
     """What [`Solver._solution`][] reads off the model, each vector as the solver hands it back, in index order.
 
-    ``dual`` and the basis are ``None`` where not asked for or where the solve
-    left none. The basis is [`BASIS_STATUSES`][] codes, where a nonbasic row
-    may carry any nonbasic code and a column at equal bounds either bound's:
-    [`seated`][] reads both off the model.
+    ``dual`` is ``None`` where not asked for or where the solve left none.
     """
 
     #: With the model's constant in it.
@@ -64,8 +61,6 @@ class SolutionVectors:
     #: Each row's terms' value.
     activity: Any
     dual: Any = None
-    column_basis: np.ndarray | None = None
-    row_basis: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -232,7 +227,8 @@ class Solver(ABC):
             SpecsolveError: A solver vector that does not span the model.
         """
         status = self._solve(tables)
-        read = self._solution_if_readable(tables, status, basis=basis)
+        read = self._solution_if_readable(tables, status)
+        ended = self.basis() if basis and status.is_readable else None
         ray = self._dual_ray() if status.termination_condition == 'infeasible' else None
         bound = self._dual_bound(tables) if status.is_ok else None
         for what, values, expected in (
@@ -240,11 +236,10 @@ class Solver(ABC):
             ('dual', read.dual, tables.row_count),
             ('activity', read.activity, tables.row_count),
             ('dual ray', ray, tables.row_count),
-            ('column basis', read.column_basis, tables.column_count),
-            ('row basis', read.row_basis, tables.row_count),
+            ('column basis', None if ended is None else ended.columns, tables.column_count),
+            ('row basis', None if ended is None else ended.rows, tables.row_count),
         ):
             self._spans(what, values, expected)
-        columns, rows = read.column_basis, read.row_basis
         return SolveAnswer(
             status,
             read.objective,
@@ -252,20 +247,28 @@ class Solver(ABC):
             _solver_vector(read.dual),
             _solver_vector(read.activity),
             dual_ray=_solver_vector(ray),
-            basis=None if columns is None or rows is None else seated(tables, columns, rows),
+            basis=None if ended is None else seated(tables, ended.columns, ended.rows),
             dual_bound=_finite(bound),
         )
 
-    def _solution_if_readable(self, tables: SinkTables, status: SolveStatus, *, basis: bool) -> SolutionVectors:
+    def _solution_if_readable(self, tables: SinkTables, status: SolveStatus) -> SolutionVectors:
         """What [`_solution`][] reads, asked only where the solve left a primal: a ``nan`` objective and nothing else where not.
 
-        A discrete model is not asked for a dual or a basis, which
-        [`SolveAnswer`][] does not carry for one.
+        A discrete model is not asked for a dual, which [`SolveAnswer`][] does
+        not carry for one.
         """
         if not status.is_readable:
             return SolutionVectors(float('nan'), None, None)
-        continuous = not self._is_discrete
-        return self._solution(tables, dual=continuous, basis=basis and continuous)
+        return self._solution(tables, dual=not self._is_discrete)
+
+    def basis(self) -> Basis | None:
+        """The basis the solver holds, over the last tables taken, or ``None`` where it holds none.
+
+        A discrete model holds none, which [`SolveAnswer`][] does not carry for
+        one. A nonbasic row may carry any nonbasic code and a column at equal
+        bounds either bound's: [`seated`][] reads both off a model.
+        """
+        return None if self._is_discrete else self._basis()
 
     def _spans(self, what: str, values: Sized | None, expected: int) -> None:
         if values is not None and len(values) != expected:
@@ -316,8 +319,12 @@ class Solver(ABC):
         """Solve what is loaded and say how it ended, reading nothing back."""
 
     @abstractmethod
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
-        """What the solve left, read only after one that left a primal; the dual and the basis only where asked."""
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+        """What the solve left, read only after one that left a primal; the dual only where asked."""
+
+    @abstractmethod
+    def _basis(self) -> Basis | None:
+        """The [`BASIS_STATUSES`][] code of each column and row, in index order, or ``None`` where the solver says it holds no basis."""
 
     @abstractmethod
     def _dual_bound(self, tables: SinkTables) -> float | None:
@@ -371,6 +378,42 @@ def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:
     bound = np.asarray([{'<=': AT_UPPER, '>=': AT_LOWER, '==': FIXED}[sense] for sense in SENSE_CODES])
     rows = np.where(np.isin(rows, (BASIC, SUPERBASIC)), rows, bound[tables.dense_rows(np.inf).sense])
     return Basis(columns.astype(np.int8), rows.astype(np.int8))
+
+
+def counted(columns: np.ndarray, rows: np.ndarray) -> Basis:
+    """*columns* and *rows* with exactly as many basic statuses as rows, the count every solver's simplex needs.
+
+    The surplus leaves from the last basic columns, the shortfall from the
+    last nonbasic rows; a basis that makes singular, each solver repairs.
+    """
+    columns, rows = columns.copy(), rows.copy()
+    surplus = int((columns == BASIC).sum() + (rows == BASIC).sum()) - len(rows)
+    if surplus > 0:
+        leaving = np.flatnonzero(columns == BASIC)[-surplus:]
+        columns[leaving] = AT_LOWER
+    elif surplus < 0:
+        entering = np.flatnonzero(rows != BASIC)[surplus:]
+        rows[entering] = BASIC
+    return Basis(columns, rows)
+
+
+def carried(basis: Basis, tables: SinkTables, columns: Ints, rows: Ints) -> Basis:
+    """*basis*, over the model a solver had loaded, laid onto *tables*: *columns* and *rows* give each of *tables*' its index in that model, or ``-1``.
+
+    A column only *tables* holds starts at a bound, and a row only it holds
+    basic, so a row gained enters without moving the vertex; the basis is
+    [`counted`][] and [`seated`][].
+    """
+    laid = counted(_taken(basis.columns, columns, AT_LOWER), _taken(basis.rows, rows, BASIC))
+    return seated(tables, laid.columns, laid.rows)
+
+
+def _taken(statuses: np.ndarray, at: Ints, absent: int) -> np.ndarray[tuple[int], np.dtype[np.int8]]:
+    """*statuses* at *at*, *absent* where *at* is ``-1``; *statuses* may be empty where every *at* is."""
+    taken = np.full(len(at), absent, dtype=np.int8)
+    hit = at >= 0
+    taken[hit] = statuses[at[hit]]
+    return taken
 
 
 def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type

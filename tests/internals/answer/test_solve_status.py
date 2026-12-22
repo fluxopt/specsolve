@@ -5,7 +5,6 @@ from __future__ import annotations
 import inspect
 import random
 import re
-from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -21,7 +20,7 @@ from specsolve._sinks import SOLVERS
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS
 from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
-from specsolve._sinks.solver import Loaded, SolutionVectors, SolveAnswer, Solver
+from specsolve._sinks.solver import Basis, Loaded, SolutionVectors, SolveAnswer, Solver
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
 from specsolve.types import Metrics, Record
@@ -92,22 +91,18 @@ class _Answering(Solver):
     def _solve(self, tables: SinkTables) -> SolveStatus:
         return self._status
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
         self.asked.append('solution')
-        read = SolutionVectors(
+        return SolutionVectors(
             0.0,
             self._zeros('primal', self._column_count),
             self._zeros('activity', self._row_count),
             self._zeros('dual', self._row_count) if dual else None,
         )
-        if not basis:
-            return read
+
+    def _basis(self) -> Basis:
         self.asked.append('basis')
-        return replace(
-            read,
-            column_basis=np.zeros(self._column_count, dtype=np.int8),
-            row_basis=np.zeros(self._row_count, dtype=np.int8),
-        )
+        return Basis(np.zeros(self._column_count, dtype=np.int8), np.zeros(self._row_count, dtype=np.int8))
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         self.asked.append('dual_bound')

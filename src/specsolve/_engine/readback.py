@@ -29,7 +29,7 @@ from specsolve._engine.scope import Scope
 from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, seated
+from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, counted, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve._sinks.writers import Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -279,25 +279,42 @@ def _as_labels[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSour
 
 
 def earlier_rows(earlier: BuiltModel, model: BuiltModel) -> Ints:
-    """Each row of *model*, its row in *earlier* at the same constraint and coordinate, or ``-1`` where *earlier* has none.
+    """Each row of *model*, its row in *earlier* at the same constraint and coordinate, or ``-1`` where *earlier* has none."""
+    return _earlier(earlier, model, earlier.constraints, model.constraints, model.tables.row_count, InternalColumn.ROW)
 
-    Specializing keeps every constraint, under its name and over its
-    dimensions. Over the same dimension objects in both, the encoded
-    coordinates compare as they stand, and a run built at every coordinate,
-    or at the same coordinates, keeps its order, so it is matched without a
-    join. Otherwise coordinates are compared as labels, since a dimension that
-    gained a label may encode the ones it had at other positions.
+
+def earlier_columns(earlier: BuiltModel, model: BuiltModel) -> Ints:
+    """Each column of *model*, its column in *earlier* at the same variable and coordinate, or ``-1`` where *earlier* has none."""
+    return _earlier(earlier, model, earlier.variables, model.variables, model.tables.column_count, InternalColumn.COL)
+
+
+def _earlier(
+    earlier: BuiltModel,
+    model: BuiltModel,
+    was_placed: Mapping[str, conditions.Placement],
+    placed: Mapping[str, conditions.Placement],
+    count: int,
+    index: InternalColumn,
+) -> Ints:
+    """Each of *model*'s *count* indices, its index in *earlier* at the same entry and coordinate, or ``-1``.
+
+    Specializing keeps every entry, under its name and over its dimensions.
+    Over the same dimension objects in both, the encoded coordinates compare
+    as they stand, and a run built at every coordinate, or at the same
+    coordinates, keeps its order, so it is matched without a join. Otherwise
+    coordinates are compared as labels, since a dimension that gained a label
+    may encode the ones it had at other positions.
     """
-    matched = np.full(model.tables.row_count, -1, dtype=np.int64)
-    for name, placement in model.constraints.items():
-        was = earlier.constraints[name]
-        dims, row, before = list(placement.dims) or [InternalColumn.UNIT], InternalColumn.ROW, InternalColumn.POSITION
+    matched = np.full(count, -1, dtype=np.int64)
+    for name, placement in placed.items():
+        was = was_placed[name]
+        dims, before = list(placement.dims) or [InternalColumn.UNIT], InternalColumn.POSITION
         same = all(earlier.attached.dimensions[d] is model.attached.dimensions[d] for d in placement.dims)
         run = slice(placement.start, placement.start + placement.height)
         if same and placement.dense and was.dense:
             matched[run] = np.arange(was.start, was.start + was.height)
             continue
-        old, new = collected_all([was.table.select(*dims, row), placement.table.select(*dims, row)])
+        old, new = collected_all([was.table.select(*dims, index), placement.table.select(*dims, index)])
         if same and old.height == new.height and old.select(dims).equals(new.select(dims)):
             matched[run] = np.arange(was.start, was.start + was.height)
             continue
@@ -306,8 +323,8 @@ def earlier_rows(earlier: BuiltModel, model: BuiltModel) -> Ints:
                 _as_labels(old, earlier.attached, placement.dims),
                 _as_labels(new, model.attached, placement.dims),
             )
-        joined = new.join(old.rename({row: before}), on=dims, how='left', nulls_equal=True)
-        matched[joined[row].to_numpy()] = joined[before].fill_null(-1).to_numpy()
+        joined = new.join(old.rename({index: before}), on=dims, how='left', nulls_equal=True)
+        matched[joined[index].to_numpy()] = joined[before].fill_null(-1).to_numpy()
     return matched
 
 
@@ -463,23 +480,6 @@ def _place(attached: AttachedSources, value: pl.Expr, *targets: _StartTarget) ->
             'start= gives no value at any coordinate this model holds, so it would start nothing. Name the '
             'entries as the spec declares them, and their coordinates as the readers return them.'
         )
-
-
-def _counted(columns: np.ndarray, rows: np.ndarray) -> Basis:
-    """*columns* and *rows* with exactly as many basic statuses as rows, the count every solver's simplex needs.
-
-    The surplus leaves from the last basic columns, the shortfall from the
-    last nonbasic rows; a basis that makes singular, each solver repairs.
-    """
-    columns, rows = columns.copy(), rows.copy()
-    surplus = int((columns == BASIC).sum() + (rows == BASIC).sum()) - len(rows)
-    if surplus > 0:
-        leaving = np.flatnonzero(columns == BASIC)[-surplus:]
-        columns[leaving] = AT_LOWER
-    elif surplus < 0:
-        entering = np.flatnonzero(rows != BASIC)[surplus:]
-        rows[entering] = BASIC
-    return Basis(columns, rows)
 
 
 def result(
@@ -690,8 +690,9 @@ def matched_start(
 def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]) -> Basis:
     """A basis given by coordinate laid onto *model*: a column only this build holds starts at a bound, a row basic.
 
-    A row gained enters without moving the vertex; the basis is [`_counted`][]
-    and [`seated`][specsolve._sinks.solver.seated].
+    A row gained enters without moving the vertex; the basis is
+    [`counted`][specsolve._sinks.solver.counted] and
+    [`seated`][specsolve._sinks.solver.seated].
     """
     tables = model.tables
     column_statuses = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
@@ -702,8 +703,8 @@ def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows:
         _StartTarget(column_statuses, model.variables, columns),
         _StartTarget(row_statuses, model.constraints, rows),
     )
-    counted = _counted(column_statuses, row_statuses)
-    return seated(tables, counted.columns, counted.rows)
+    laid = counted(column_statuses, row_statuses)
+    return seated(tables, laid.columns, laid.rows)
 
 
 def _nothing_to_start_message(discrete: bool) -> str:

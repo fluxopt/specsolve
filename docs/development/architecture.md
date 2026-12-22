@@ -186,7 +186,7 @@ flowchart TB
     subgraph HANDOFF["handoff · Model._handoff"]
         direction TB
         DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
-        ROWS["<b>rows</b> · in an update, after the build, where a solver is loaded<br/>each row of the build matched by coordinate to the loaded solver's"]
+        ROWS["<b>rows</b> · in an update, after the build, where a solver is loaded<br/>each row and column of the build matched by coordinate to the loaded solver's"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or rows it lacks added wherever they fall<br/>and the new numbers pushed onto the loaded one"]
@@ -284,7 +284,7 @@ flowchart TB
         direction TB
         SAME{{"where a solver is loaded:<br/>same structure, or the loaded rows beside new ones,<br/>same options, every quadratic row's coefficient as it was loaded?"}}
         PUSHED["<b>push</b><br/>the rows the solver lacks added after its last,<br/>then the new bounds, costs, constants<br/>and linear coefficients onto the loaded solver"]
-        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
+        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>an LP under start='previous' from the basis it had"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
     end
@@ -308,8 +308,11 @@ takes the `instance` branch at the handoff.
 or `Solver.extends` where the build holds the loaded rows and new ones
 anywhere among them: HiGHS adds the new rows after its own last and keeps its
 basis. `readback.earlier_rows` matches each row of the build to the loaded
-solver's by constraint and coordinate, and the HiGHS sink keeps the map from
-the build's rows to its own.
+solver's by constraint and coordinate, and `readback.earlier_columns` each
+column by variable and coordinate, and the HiGHS sink keeps the map from the
+build's rows to its own. Where the solver is loaded again, an LP under
+`start='previous'` starts from the basis the closed one had, laid onto the
+build through both maps (`_sinks.solver.carried`).
 
 ## The public API
 
