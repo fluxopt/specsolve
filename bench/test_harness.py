@@ -49,7 +49,7 @@ from bench.ab.compare import (
     verdict,
 )
 from bench.ab.grid import PYPSA, SHAPES, SIZES, cell, ids, spec, tables
-from bench.ab.native import GOAL
+from bench.ab.native import goal
 from bench.ab.updates import NUMBERS_ONLY, update_cell, update_ids
 from bench.arms import ARMS, solved, unmeasurable
 from bench.arms.specsolve import TIMED_THROUGH, _laps, _tables, checked_sources, unsupported
@@ -2670,7 +2670,7 @@ def test_a_native_ab_holds_each_side_s_update_to_the_bare_highspy_call() -> None
     assert run['native'] > 0, 'the bare call takes some time'
     assert 0 < run['library'] < sum(run['phases'].values()), 'the library takes part of the step'
     [line] = [x for x in native_table([row]) if x.startswith('| `update-')]
-    said = 'met' if _update_seconds(run) <= GOAL * run['native'] else 'missed'
+    said = 'met' if _update_seconds(run) <= goal(run['native']) else 'missed'
     assert line.endswith(f'| {said} |'), 'one round, so the medians are its numbers'
 
 
@@ -2690,6 +2690,18 @@ def test_the_goal_leaves_out_the_solve_and_the_readback(update: float, head: flo
     assert cells[6] == f'{head:.3g}', "head's update over the bare call"
     assert cells[7:9] == ['100', f'{(update - 1.1) * 1e3:.3g}'], 'extra library time, then our own'
     assert cells[9].startswith(said), 'and the verdict'
+
+
+@pytest.mark.parametrize(
+    ('bare', 'limit'),
+    [
+        pytest.param(0.00006, 0.001, id='a-few-values-get-one-ms'),
+        pytest.param(0.0015, 0.00195, id='a-whole-vector-gets-1.3-times'),
+    ],
+)
+def test_the_goal_is_the_larger_of_a_multiple_and_one_ms(bare: float, limit: float) -> None:
+    """One polars query takes longer than 0.3 times a call that sends three bounds (#2422)."""
+    assert goal(bare) == pytest.approx(limit), 'seconds in, seconds out'
 
 
 @pytest.mark.parametrize('change', NUMBERS_ONLY)

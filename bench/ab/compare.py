@@ -54,7 +54,7 @@ import polars as pl
 import pytest
 
 from bench.ab.grid import SIZES, cell, ids
-from bench.ab.native import GOAL, UPDATE_PHASES
+from bench.ab.native import GOAL, SMALL_CHANGE, UPDATE_PHASES, goal
 from bench.ab.updates import UPDATE_SIZES, native_ids, update_cell, update_ids
 from bench.conftest import BENCH_LOCK, refuse_unless_idle, take_lock
 
@@ -428,7 +428,7 @@ def native_table(rows: list[Row]) -> list[str]:
         return []
     lines = [
         '',
-        f'The update without solve and readback, against the bare highspy call with its arrays ready. The goal is {GOAL:g} times that call. '
+        f'The update without solve and readback, against the bare highspy call with its arrays ready. The goal is {GOAL:g} times that call, or {_ms(SMALL_CHANGE)} ms where that is more. '
         "*Extra library* is head's time inside highspy beyond the bare call, *own* the rest of head's update.",
         '',
         '| cell | bare call ms | goal ms | base ms | head ms | base, times bare | head, times bare | extra library ms | own ms | goal |',
@@ -440,9 +440,9 @@ def native_table(rows: list[Row]) -> list[str]:
         inside = [x['library'] for x in r.head if x['library'] is not None]
         library = statistics.median(inside) if inside else None
         lines.append(
-            f'| `{r.cell}` | {_ms(bare)} | {_ms(GOAL * bare)} | {_ms(base)} | {_ms(head)} '
+            f'| `{r.cell}` | {_ms(bare)} | {_ms(goal(bare))} | {_ms(base)} | {_ms(head)} '
             f'| {base / bare:.3g} | {head / bare:.3g} | {_ms(None if library is None else library - bare)} '
-            f'| {_ms(None if library is None else head - library)} | {"met" if head <= GOAL * bare else "missed"} |'
+            f'| {_ms(None if library is None else head - library)} | {"met" if head <= goal(bare) else "missed"} |'
         )
     return lines
 
