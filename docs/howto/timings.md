@@ -134,7 +134,7 @@ into the matrix within its constraint's row.
 The handoff's rows name its steps, the same for every solver:
 
 ```python exec="true" source="material-block" result="text" session="timings"
-print(model.timings().filter(phase='handoff').select('step', 'seconds'))
+print(model.timings().filter(phase='handoff').select('step', 'entry', 'seconds'))
 ```
 
 A first solve runs `match`, `capability`, `solver_instance` and `start`.
@@ -260,7 +260,7 @@ model again. Write the report in five steps:
 5. **Name the machine.** Give its cores, its memory and its operating system,
    and say whether other work ran during the solve.
 
-A slow `solve` whose time is in its `solver` row is the solver's own run.
+A slow `solve` whose time is in its `run` or `optimize` row is the solver's own run.
 Try [the ways](faster.md#the-ways)
 before you report it. Report it when another tool hands the same solver the
 same model and it solves faster.
