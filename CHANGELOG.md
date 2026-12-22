@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(solver): an update that drops rows or adds columns keeps the loaded HiGHS or Gurobi solver and its basis ([#PRNUM](https://github.com/fluxopt/specsolve/pull/PRNUM))
 - perf(solver): a solver loaded again after an update starts an LP from the basis the last solve ended on ([#2456](https://github.com/fluxopt/specsolve/pull/2456))
 - docs(examples): an example expands a network under several weather years by multi-cut Benders and checks it against the whole model ([#2450](https://github.com/fluxopt/specsolve/pull/2450))
 - perf(engine): an update that adds rows rebuilds only the constraints that read what it changed ([#2449](https://github.com/fluxopt/specsolve/pull/2449))

@@ -166,26 +166,11 @@ class SinkTables:
         member and each quadratic constraint whole are digested. Every vector
         read has an order contract, so two builds of one model agree.
         """
-        return self.structure_of(None)
-
-    def structure_of(self, rows: Ints | None) -> bytes:
-        """[`structure`][] of the model *rows* make, in that order, or every row where ``None``.
-
-        The rows a solver loaded, read off a build that holds them in another
-        order or beside new ones, digest as the loaded build did. A quadratic
-        row is digested whole wherever it stands, so a model with one is never
-        another with rows added.
-        """
         import hashlib
 
-        sense = self.dense_rows(0.0).sense
-        columns, starts = self.matrix[InternalColumn.COL].to_numpy(), self.row_starts
-        if rows is not None:
-            lengths = np.diff(starts)[rows]
-            columns, sense = columns[_spans(starts[rows], lengths)], sense[rows]
-            starts = np.concatenate([[0], np.cumsum(lengths)]).astype(self.row_starts.dtype)
-        count = self.row_count if rows is None else len(rows)
-        digest = hashlib.blake2b(f'{self.column_count} {count} {self.objective_sense}'.encode(), digest_size=16)
+        digest = hashlib.blake2b(
+            f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(), digest_size=16
+        )
         for vector in (
             self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
             self.quad[InternalColumn.SMALLER_COL].to_numpy(),
@@ -195,9 +180,9 @@ class SinkTables:
             self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
             self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
             self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
-            sense,
-            columns,
-            starts,
+            self.dense_rows(0.0).sense,
+            self.matrix[InternalColumn.COL].to_numpy(),
+            self.row_starts,
             *(self.sos[column].to_numpy() for column in self.sos.columns),
         ):
             digest.update(np.ascontiguousarray(vector).data)

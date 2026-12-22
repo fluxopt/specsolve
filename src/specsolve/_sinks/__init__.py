@@ -83,28 +83,31 @@ def loaded(
 ) -> Solver:
     """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
-    Where *tables* only [`extends`][specsolve._sinks.solver.Solver.extends]
-    what *current* holds, *current* takes the new rows and keeps its load;
-    *previous* gives each row of *tables* its row in what *current* holds, or
-    ``-1``, where the rows may have moved, and *columns* each column its
-    column. ``None`` reads them as the same rows or columns.
+    Where *current* can [`reshape`][specsolve._sinks.solver.Solver.reshape]
+    what it holds into *tables*, it does, and keeps its load; *previous*
+    gives each row of *tables* its row in what *current* holds, or ``-1``,
+    and *columns* each column its column. ``None`` reads them as the first
+    rows or columns.
 
     Otherwise *current* is closed, after *name* is resolved, and it is closed
-    too when the push raises. With *carry*, a new solver starts from the basis
-    *current* had loaded, [`carried`][specsolve._sinks.solver.carried] onto
-    *tables*, where it had one.
+    too when the push or the reshape raises. With *carry*, a new solver starts
+    from the basis *current* had loaded,
+    [`carried`][specsolve._sinks.solver.carried] onto *tables*, where it had
+    one.
     """
     wanted = solver(name)
     carried_basis = None
     if current is not None:
-        kept = type(current) is wanted and current.keeps(tables, solver_options)
-        if kept or (type(current) is wanted and current.extends(tables, solver_options, previous)):
+        if type(current) is wanted:
             try:
-                current.push(tables) if kept else current.append(tables, previous)
+                if current.keeps(tables, solver_options):
+                    current.push(tables)
+                    return current
+                if current.reshape(tables, solver_options, previous, columns):
+                    return current
             except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
                 current.close()
                 raise
-            return current
         try:
             carried_basis = _carried_basis(current, tables, previous, columns) if carry else None
         finally:

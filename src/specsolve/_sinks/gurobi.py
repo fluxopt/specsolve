@@ -25,11 +25,16 @@ from specsolve._sinks.solver import (
     SolutionVectors,
     Solver,
     recoded,
+    solver_index,
+    solver_order,
+    tables_index,
+    tables_order,
 )
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
+    from specsolve._sinks.solver import Reshape
     from specsolve._sinks.tables import Ints, SinkTables
 
 
@@ -88,6 +93,10 @@ class Gurobi(Solver):
     #: No quadratic exclusion, as ``tests/test_sink_capability_probes.py`` measures.
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'no_gain'})
     capabilities = Capabilities(supports=frozenset(CAPABILITIES))
+    #: A deletion leaves Gurobi with no ``VBasis``, and a basis one basic
+    #: status too many is dropped whole, so it is laid back counted.
+    reshapes = True
+    keeps_basis = False
 
     def _load(self, tables: SinkTables) -> Loaded:
         """Columns, linear rows and the objective in one ``loadModel`` call, then [`_completed`][].
@@ -106,9 +115,7 @@ class Gurobi(Solver):
             environment = gurobipy.Env(params={'OutputFlag': 0, **self._options})
             started.callback(environment.dispose)
             cols, rows = tables.dense_columns(grb.INFINITY), tables.dense_rows(grb.INFINITY)
-            spelling = np.array(
-                [{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES]
-            )
+            spelling = _spelling(grb)
             linear = tables.linear_row_count
             coefficients, starts = tables.row_chunk(0, linear)
             matrix = scipy.sparse.csr_matrix(
@@ -160,12 +167,17 @@ class Gurobi(Solver):
         m, infinity = self.handle, gurobipy.GRB.INFINITY
         if len(rows):
             constraints, variables = m.getConstrs(), m.getVars()
-            for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
+            for row, col, value in zip(
+                solver_index(rows, self._solver_rows).tolist(),
+                solver_index(cols, self._solver_columns).tolist(),
+                values.tolist(),
+                strict=True,
+            ):
                 m.chgCoeff(constraints[row], variables[col], value)
         vectors = tables.dense_columns(infinity)
         for attribute, vector in (('LB', vectors.lb), ('UB', vectors.ub), ('Obj', vectors.cost)):
-            m.setAttr(attribute, vector)
-        m.setAttr('RHS', tables.dense_rows(infinity).constant[: m.NumConstrs])
+            m.setAttr(attribute, solver_order(vector, self._solver_columns))
+        m.setAttr('RHS', solver_order(tables.dense_rows(infinity).constant, self._solver_rows)[: m.NumConstrs])
         m.ObjCon = tables.objective_constant
         if (quad := tables.quad).height:
             pairs = scipy.sparse.csr_matrix(
@@ -178,6 +190,42 @@ class Gurobi(Solver):
             m.setMObjective(pairs, vectors.cost, tables.objective_constant)
         m.update()
 
+    def _reshape(self, tables: SinkTables, plan: Reshape) -> None:
+        """``remove`` the rows and columns that go, ``addMVar`` the new columns with their type, ``chgCoeff`` their coefficients in the rows kept, ``addMConstr`` the new rows, and one ``update`` after each step that renumbers."""
+        import gurobipy
+        import scipy.sparse
+
+        m, grb = self.handle, gurobipy.GRB
+        if plan.gone_rows.size:
+            constraints = m.getConstrs()
+            m.remove([constraints[row] for row in plan.gone_rows.tolist()])
+        if plan.gone_columns.size:
+            variables = m.getVars()
+            m.remove([variables[col] for col in plan.gone_columns.tolist()])
+        m.update()
+        if (at := plan.added_columns).size:
+            columns = tables.dense_columns(grb.INFINITY)
+            first = m.NumVars
+            m.addMVar(
+                len(at),
+                lb=columns.lb[at],
+                ub=columns.ub[at],
+                obj=columns.cost[at],
+                vtype=np.where(columns.integral[at], grb.INTEGER, grb.CONTINUOUS),
+            )
+            m.update()
+            constraints, variables, entries = m.getConstrs(), m.getVars(), plan.column_entries
+            owner = np.repeat(np.arange(first, first + len(at)), np.diff(entries.starts))
+            for row, col, value in zip(entries.indices.tolist(), owner.tolist(), entries.values.tolist(), strict=True):
+                m.chgCoeff(constraints[row], variables[col], value)
+        if (at := plan.added_rows).size:
+            rows, entries = tables.dense_rows(grb.INFINITY), plan.row_entries
+            matrix = scipy.sparse.csr_matrix(
+                (entries.values, entries.indices, entries.starts), shape=(len(at), m.NumVars)
+            )
+            m.addMConstr(matrix, gurobipy.MVar.fromlist(m.getVars()), _spelling(grb)[rows.sense[at]], rows.constant[at])
+        m.update()
+
     def _start(self, given: Any) -> None:
         """``Model.reset``, which keeps the model and its parameters; ``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""
         import gurobipy
@@ -186,13 +234,13 @@ class Gurobi(Solver):
         if given is None:
             m.reset()
         elif isinstance(given, Basis):
-            m.setAttr(
-                'VBasis', recoded(given.columns, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -2, FIXED: -1, SUPERBASIC: -3})
-            )
-            m.setAttr('CBasis', recoded(given.rows, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -1, FIXED: -1, SUPERBASIC: -1}))
+            columns = recoded(given.columns, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -2, FIXED: -1, SUPERBASIC: -3})
+            rows = recoded(given.rows, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -1, FIXED: -1, SUPERBASIC: -1})
+            m.setAttr('VBasis', solver_order(columns, self._solver_columns))
+            m.setAttr('CBasis', solver_order(rows, self._solver_rows))
         else:
             values = np.where(np.isnan(given), gurobipy.GRB.UNDEFINED, given)
-            m.setAttr('Start' if self._is_discrete else 'PStart', values)
+            m.setAttr('Start' if self._is_discrete else 'PStart', solver_order(values, self._solver_columns))
         m.update()
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
@@ -238,10 +286,14 @@ class Gurobi(Solver):
         m, refused = self.handle, (AttributeError, gurobipy.GurobiError)
         linear = np.subtract(m.getAttr('RHS'), m.getAttr('Slack'))
         quadratic = np.subtract(m.getAttr('QCRHS'), m.getAttr('QCSlack'))
-        read = SolutionVectors(m.ObjVal, m.getAttr('X'), np.concatenate([linear, quadratic]))
+        read = SolutionVectors(
+            m.ObjVal,
+            tables_order(m.getAttr('X'), self._solver_columns),
+            tables_order(np.concatenate([linear, quadratic]), self._solver_rows),
+        )
         if dual:
             with contextlib.suppress(*refused):
-                read = replace(read, dual=m.getAttr('Pi') + m.getAttr('QCPi'))
+                read = replace(read, dual=tables_order(m.getAttr('Pi') + m.getAttr('QCPi'), self._solver_rows))
         return read
 
     def _basis(self) -> Basis | None:
@@ -254,7 +306,10 @@ class Gurobi(Solver):
             rows = -np.asarray(m.getAttr('CBasis'), dtype=np.int64)
         except (AttributeError, gurobipy.GurobiError):
             return None
-        return Basis(recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)), recoded(rows, (BASIC, AT_LOWER)))
+        return Basis(
+            tables_order(recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)), self._solver_columns),
+            tables_order(recoded(rows, (BASIC, AT_LOWER)), self._solver_rows),
+        )
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``ObjBound``, holding the constant through ``ObjCon``, where branch-and-bound ran.
@@ -276,7 +331,8 @@ class Gurobi(Solver):
         if self.handle.NumQConstrs:
             return None
         try:
-            return -np.asarray(self.handle.getAttr('FarkasDual'), dtype=np.float64)
+            ray = -np.asarray(self.handle.getAttr('FarkasDual'), dtype=np.float64)
+            return tables_order(ray, self._solver_rows)
         except (AttributeError, gurobipy.GurobiError):
             return None
 
@@ -292,10 +348,15 @@ class Gurobi(Solver):
         except (AttributeError, gurobipy.GurobiError):
             return None
         return InfeasibleSubsystemIndices(
-            rows=np.flatnonzero(m.getAttr('IISConstr') + m.getAttr('IISQConstr')),
-            lower=np.flatnonzero(m.getAttr('IISLB')),
-            upper=np.flatnonzero(m.getAttr('IISUB')),
+            rows=tables_index(np.flatnonzero(m.getAttr('IISConstr') + m.getAttr('IISQConstr')), self._solver_rows),
+            lower=tables_index(np.flatnonzero(m.getAttr('IISLB')), self._solver_columns),
+            upper=tables_index(np.flatnonzero(m.getAttr('IISUB')), self._solver_columns),
         )
+
+
+def _spelling(grb: Any) -> Any:
+    """Gurobi's sense character at each [`SENSE_CODES`][] code."""
+    return np.array([{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES])
 
 
 def _completed(m: Any, tables: SinkTables, senses: Any, constant: Any, grb: Any) -> None:

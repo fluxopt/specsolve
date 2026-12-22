@@ -27,8 +27,9 @@ below, and sharing through it is what stops one member importing another.
 The split is by who can answer. `loaded(current, name, …)` is the whole of
 **reuse or load again**: it keeps a loaded solver exactly when it is the named
 class whose recorded digest and options match the new tables — and then pushes
-the new numbers onto it — closing and replacing it otherwise. The base records
-that evidence at the load; a member owns **the handoff**:
+the new numbers onto it — or when it can `reshape` what it holds into them,
+closing and replacing it otherwise. The base records that evidence at the
+load; a member owns **the handoff**:
 
 | | |
 |---|---|
@@ -36,9 +37,11 @@ that evidence at the load; a member owns **the handoff**:
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
 | `Solver.push(tables)` | only after `keeps` matched the digest: the coefficients that changed, then `_push` |
+| `Solver.reshape(tables, …, rows, columns)` | on a member whose `reshapes` is set, where both models are plain and agree on what both hold: a `Reshape` handed to `_reshape`, the solver-order maps kept, then `push`; Gurobi, whose `keeps_basis` is not set, has its basis laid back through `carried` |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
 | `_push(tables, rows, cols, values)` | new bounds, costs and constants, and existing coefficients set to new values |
+| `_reshape(tables, plan)` | delete the rows, then the columns, a `Reshape` names; add its columns, then its rows, after the solver's last |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=, basis=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
@@ -46,14 +49,17 @@ that evidence at the load; a member owns **the handoff**:
 | `_dual_ray()` | after an infeasible solve: the certificate, or `None` |
 | `infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
 
-The first five are the family's and identical for everyone; the rest are a
+The first six are the family's and identical for everyone; the rest are a
 member's, and are its own library's shape. A member hands back the library's
 own arrays; the base checks their spans and makes them the answer's series.
 Nothing above the family decides which solver to keep or checks what one
 returned — an engine hands over a `SinkTables` and is given an answer.
 
 So a model rebuilt with new numbers (`model.update`) has them pushed onto what
-the solver already holds. A solve carries the solver on by default;
+the solver already holds. Once a reshape moves the solver's indices, every
+index a member hands over or reads back goes through `_solver_rows` and
+`_solver_columns` (`solver_index`, `solver_order`, `tables_order`,
+`tables_index`). A solve carries the solver on by default;
 `start=None` or an answer given calls `start(None)`, so the run begins as if
 the model were new. A member with nothing to discard takes `None` as a no-op.
 `start(None)` rather than a reload, because keeping the solver skips the handoff,

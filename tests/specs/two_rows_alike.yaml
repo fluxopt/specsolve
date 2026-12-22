@@ -1,0 +1,8 @@
+# Two rows over the same two columns, told apart by their comparison alone.
+variables:
+  x: {dims: [], bounds: {lower: 0, upper: 4}}
+  y: {dims: [], bounds: {lower: 0, upper: 4}}
+constraints:
+  lo: {dims: [], expression: 'x + y >= 1.5'}
+  hi: {dims: [], expression: 'x + y <= 5'}
+objective: {sense: minimize, expression: 'x + 2 * y'}
