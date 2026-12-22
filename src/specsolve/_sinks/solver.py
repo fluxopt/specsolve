@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.tables import SENSE_CODES, spans
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -285,6 +285,8 @@ class Solver(ABC):
         domains = tables.cols[InternalColumn.DOMAIN].to_physical().to_numpy()
         if not np.array_equal(domains[kept_columns], self._domains[columns[kept_columns]]):
             return None
+        if len(kept_rows) == self._row_count and np.array_equal(columns, np.arange(self._column_count)):
+            return self._appended(tables, rows, columns)
         width = self._column_count
         loaded_row = np.repeat(np.arange(self._row_count, dtype=np.int64), np.diff(self._row_starts))
         survives = _hit(rows, self._row_count)[loaded_row] & _hit(columns, width)[self._entry_columns]
@@ -298,6 +300,23 @@ class Solver(ABC):
         if not np.array_equal(loaded_keys[loaded_order], keys[order]):
             return None
         return rows, columns, entries[order], loaded_entries[loaded_order]
+
+    def _appended(self, tables: SinkTables, rows: Ints, columns: Ints) -> tuple[Ints, Ints, Ints, Ints] | None:
+        """[`_matched`][]'s answer where *tables* keeps every loaded row and column, the columns in place: each loaded row read at its loaded length, no key sorted.
+
+        A cut added to a Benders master each step is this update, and a key
+        per coefficient is what the general match pays for it.
+        """
+        order = np.empty(self._row_count, dtype=np.int64)
+        kept = np.flatnonzero(rows >= 0)
+        order[rows[kept]] = kept
+        lengths = np.diff(self._row_starts)
+        if not np.array_equal(np.diff(tables.row_starts)[order], lengths):
+            return None
+        entries = spans(tables.row_starts[order], lengths)
+        if not np.array_equal(tables.matrix[InternalColumn.COL].to_numpy()[entries], self._entry_columns):
+            return None
+        return rows, columns, entries, np.arange(len(entries), dtype=np.int64)
 
     def _reshaping(self, tables: SinkTables, rows: Ints, columns: Ints) -> Reshape:
         """The [`Reshape`][] that turns the loaded model into *tables*, *rows* and *columns* as [`_matched`][] gave them."""

@@ -1299,6 +1299,22 @@ class TestContract:
             assert min(first.dual('capped')['value'].abs().to_list()[:2]) > 0, "g0's and g1's caps bind"
             assert warm < cold, 'the reshaped solver starts from the basis it ended on'
 
+        def test_rows_gained_among_kept_rows_and_columns_are_matched_row_by_row(self, solver_name, monkeypatch):
+            """A cap row gained, every loaded row and column kept: the loaded rows are compared at their lengths, with no key sorted."""
+            if solver_name not in RESHAPING:
+                pytest.skip(f'{solver_name} never reshapes')
+            answered: list[object] = []
+            real = Solver._appended
+            monkeypatch.setattr(
+                Solver, '_appended', lambda self, *args: (answered.append(out := real(self, *args)), out)[1]
+            )
+            first, then = _reshaped(gates=('g0', 'g1', 'g2')), _reshaped(gates=('g0', 'g1', 'g2', 'g3'))
+            with sps.build(RESHAPED, RESHAPED_NUMBERS | first) as model:
+                model.solve(solver_name=solver_name)
+                model.update(then).solve(solver_name=solver_name)
+                assert model.metrics().solver_instances == 1, 'the gained row is added in place'
+            assert len(answered) == 1 and answered[0] is not None, 'the row-by-row match said yes, once'
+
         def test_a_mixed_integer_model_reshaped_with_a_row_before_its_last_answers_as_a_fresh_build(self, solver_name):
             """A MIP whose new cap row stands before its integer row reads back with no prices to reorder (#2448)."""
             first, then = _reshaped(opened=('g4',)), _reshaped(gates=('g0', 'g1', 'g2', 'g3'), opened=('g4',))
@@ -1769,10 +1785,24 @@ class TestEdgeCases:
                     [1, 0, -1],
                     id='a-column-of-another-domain',
                 ),
+                pytest.param(
+                    {'constraints': {'hi': {'expression': 'x <= 5'}}},
+                    {'constraints': {'hi': {'expression': 'x + y <= 5'}}},
+                    None,
+                    None,
+                    id='a-kept-row-that-gains-a-coefficient',
+                ),
+                pytest.param(
+                    {'constraints': {'hi': {'expression': 'x <= 5'}}},
+                    {'constraints': {'hi': {'expression': 'y <= 5'}}},
+                    None,
+                    None,
+                    id='a-kept-row-on-another-column',
+                ),
             ],
         )
         def test_a_reshape_the_models_disagree_on_loads_again(self, solver_name, loaded_patch, patch, rows, columns):
-            """`hi` and `lo`, rows 0 and 1, hold `x` and `y` alike, so only the comparison, the domain, the sense or the map tells them apart."""
+            """`hi` and `lo`, rows 0 and 1, hold `x` and `y` alike, so only what each case changes tells the models apart."""
             if solver_name not in RESHAPING:
                 pytest.skip(f'{solver_name} never reshapes')
             base = named_spec('two_rows_alike')

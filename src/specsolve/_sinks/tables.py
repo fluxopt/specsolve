@@ -191,7 +191,7 @@ class SinkTables:
     def rows_of(self, rows: Ints) -> tuple[pl.DataFrame, Ints]:
         """Rows *rows*, in that order, as a solver's CSR API takes them, as [`row_chunk`][] gives a run of them."""
         lengths = np.diff(self.row_starts)[rows]
-        coefficients = self.matrix[_spans(self.row_starts[rows], lengths)]
+        coefficients = self.matrix[spans(self.row_starts[rows], lengths)]
         return coefficients, np.concatenate([[0], np.cumsum(lengths)])
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
@@ -220,7 +220,7 @@ def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefl
     return dense
 
 
-def _spans(starts: Ints, lengths: Ints) -> Ints:
+def spans(starts: Ints, lengths: Ints) -> Ints:
     """The indices of the runs ``starts[i] : starts[i] + lengths[i]``, one after another."""
     ends = np.cumsum(lengths)
     return np.repeat(starts - (ends - lengths), lengths) + np.arange(int(ends[-1]) if len(ends) else 0)
