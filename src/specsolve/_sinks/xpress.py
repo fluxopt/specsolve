@@ -83,7 +83,7 @@ class Xpress(Solver):
         """
         import xpress
 
-        p = xpress.problem()
+        p = self.timed(self.timed(xpress).problem())
         p.setControl({'outputlog': 0, **self._options})
         cols = tables.dense_columns(xpress.infinity)
         p.addCols(
