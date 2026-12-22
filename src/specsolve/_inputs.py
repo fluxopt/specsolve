@@ -254,11 +254,13 @@ def from_pandas(table: pd.DataFrame, owner: str, members: Mapping[str, Sequence[
     """A pandas table, each column read by [`read_column`][] and named in a refusal as a column of *owner*.
 
     A column named in *members*, the members of each dimension that has some,
-    is read by [`read_tuples`][] where it holds a tuple.
+    is read by [`read_tuples`][] where it holds a tuple. pandas names a column
+    by any object, and one that is no string is read under its text, so it is an
+    undeclared column as in any other table.
     """
     return pl.DataFrame(
         {
-            name: read_tuples(list(table[name]), name, members[name], owner)
+            str(name): read_tuples(list(table[name]), name, members[name], owner)
             if name in members and any(isinstance(label, tuple) for label in table[name])
             else read_column(table[name], f'column {name!r} of {owner}')
             for name in table.columns

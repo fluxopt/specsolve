@@ -36,8 +36,9 @@ DELAY = 10.0
 WAIT = 0.1
 
 
-#: CPU time no phase holds. The laps tile each call, so what is left is the
-#: return from one call and the entry into the next: 0.11 to 0.25 ms (#2230).
+#: The calling thread's CPU time no phase holds. The laps tile each call, so
+#: what is left is the return from one call and the entry into the next: 0.41 ms
+#: at most, on a machine with every core busy (#2468).
 SLACK = 0.001
 
 
@@ -50,7 +51,7 @@ def _with_assumption(dispatch_yaml: Path) -> dict[str, object]:
 class Timed(NamedTuple):
     """One call, timed from outside and from inside."""
 
-    #: The CPU time of the call.
+    #: The calling thread's CPU time of the call.
     wall: float
     #: Seconds per phase as the model kept them, the archive's landing included.
     kept: dict[str, float]
@@ -68,18 +69,19 @@ class Timed(NamedTuple):
 
 
 class Clock:
-    """``process_time`` plus what the slowed steps added, read by the engine and the test alike.
+    """``thread_time`` plus what the slowed steps added, read by the engine and the test alike.
 
     A step slowed on this clock costs no real time, so a phase the runner
     slows for its own reasons cannot reach a slowed step's delay. A pause off
-    the CPU adds nothing.
+    the CPU adds nothing, and neither do the solver's own threads, which stay
+    busy for a while after a solve returns.
     """
 
     def __init__(self) -> None:
         self.added = 0.0
 
     def __call__(self) -> float:
-        return time.process_time() + self.added
+        return time.thread_time() + self.added
 
 
 @pytest.fixture
@@ -175,19 +177,20 @@ class TestContract:
             tmp_path: Path,
             monkeypatch: pytest.MonkeyPatch,
         ) -> None:
-            """Over a write, an update and a second solve every CPU second is in one phase, and each answer has its share."""
-            monkeypatch.setattr(_clock, 'perf_counter', time.process_time)
-            load = dispatch_table_inputs()['load']
-            started = time.process_time()
-            with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
+            """Over a write, an update and a second solve every CPU second of the calling thread is in one phase, and each answer has its share."""
+            monkeypatch.setattr(_clock, 'perf_counter', time.thread_time)
+            sources = dispatch_table_inputs()
+            halved = {'load': sources['load'].with_columns(value=sources['load']['value'] * 0.5)}
+            started = time.thread_time()
+            with sps.build(DISPATCH_YAML, sources) as model:
                 model.write(tmp_path / 'model.lp')
                 first = model.solve().metrics
-                model.update({'load': load.with_columns(value=load['value'] * 0.5)})
+                model.update(halved)
                 second = model.solve(archive=tmp_path / 'case.zip').metrics
-                wall = time.process_time() - started
+                wall = time.thread_time() - started
                 kept = _clocks(model.metrics())
 
-            assert 0 <= wall - sum(kept.values()) < 0.001, f'the phases tile the call (#2230): {kept}, {wall}'
+            assert 0 <= wall - sum(kept.values()) < SLACK, f'the phases tile the call (#2230): {kept}, {wall}'
             assert all(spent > 0 for spent in kept.values()), f'this model entered every phase: {kept}'
             assert (first.solves, second.solves) == (1, 1), 'a row per answer, one solve each'
             assert first.load_seconds > 0, 'the first answer carries the load'
@@ -223,8 +226,10 @@ class TestContract:
             halved = {'load': load.with_columns(value=load['value'] * 0.5)}
             out = tmp_path / 'case.zip'
 
+            sources = dispatch_table_inputs()
+
             def call() -> sps.types.Model:
-                model = sps.build(DISPATCH_YAML, dispatch_table_inputs())
+                model = sps.build(DISPATCH_YAML, sources)
                 model.write(tmp_path / 'model.lp')
                 model.solve()
                 model.update(halved)
@@ -313,8 +318,10 @@ class TestContract:
             out = tmp_path / 'case.zip'
             monkeypatch.setattr(Solver, 'structure', _slowed(Solver.structure, clock))
 
+            sources = dispatch_table_inputs()
+
             def call() -> sps.types.Model:
-                model = sps.build(DISPATCH_YAML, dispatch_table_inputs())
+                model = sps.build(DISPATCH_YAML, sources)
                 model.solve()
                 model.update(halved)
                 model.solve(archive=out)
@@ -336,7 +343,8 @@ class TestEdgeCases:
             monkeypatch: pytest.MonkeyPatch,
         ) -> None:
             """A runner that takes the CPU away after the last lap, as #2227 found on CI, is no step the laps missed."""
-            monkeypatch.setattr(_clock, 'perf_counter', time.process_time)
+            monkeypatch.setattr(_clock, 'perf_counter', time.thread_time)
+            sources = dispatch_table_inputs()
             real = _clock.Clock.next_run
 
             def paused(self: _clock.Clock) -> None:
@@ -344,12 +352,12 @@ class TestEdgeCases:
                 real(self)
 
             monkeypatch.setattr(_clock.Clock, 'next_run', paused)
-            started = time.process_time()
-            with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
+            started = time.thread_time()
+            with sps.build(DISPATCH_YAML, sources) as model:
                 model.solve(archive=tmp_path / 'case.zip')
-                wall = time.process_time() - started
+                wall = time.thread_time() - started
                 kept = _clocks(model.metrics())
-            assert 0 <= wall - sum(kept.values()) < 0.001, (
+            assert 0 <= wall - sum(kept.values()) < SLACK, (
                 f'a pause four times the slack is in no phase: {kept}, {wall}'
             )
 
