@@ -136,6 +136,12 @@ TUPLE_CAP = {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}
 MEMBERS_CAP = pl.DataFrame({'plant': ['a', 'b', 'a'], 'period': [1, 1, 2], 'value': [1.0, 2.0, 4.0]})
 
 
+def _start_from_pandas(result: sps.types.Result) -> dict[str, Any]:
+    """A start holding *result*'s pandas table of ``x``, skipped where pandas is not installed."""
+    pytest.importorskip('pandas')
+    return {'primal': {'x': result.to_pandas('x')}}
+
+
 class TestContract:
     class TestSeveralValueColumns:
         """One join onto a product of dimensions."""
@@ -489,13 +495,32 @@ class TestContract:
             runs = sps.solve_over(UNITS_SPEC, {**UNITS, 'cap': cap}, sps.EachLabel('case'))
             assert runs.records['objective'].to_list() == pytest.approx([14.0, 7.0], rel=RTOL), 'high, then low'
 
-        def test_a_windowed_sweep_starts_from_a_table_with_a_column_per_member(self):
+        @pytest.mark.parametrize(
+            'start_of',
+            [
+                pytest.param(lambda result: result, id='the-result'),
+                pytest.param(lambda result: {'primal': {'x': result.primal('x')}}, id='its-polars-table'),
+                pytest.param(_start_from_pandas, id='its-pandas-table'),
+                pytest.param(lambda result: {'primal': {'x': TUPLE_CAP}}, id='a-dict-keyed-by-tuples'),
+                pytest.param(lambda result: {'primal': {'x': MEMBERS_CAP}}, id='a-column-per-member'),
+            ],
+        )
+        def test_a_window_on_a_member_cuts_a_start(self, start_of):
+            """Every window took the start whole, and refused the units of the other windows."""
+            sources = {**UNITS, 'cap': TUPLE_CAP}
             window = sps.EachWindow('period', horizon=1, lookahead=0)
-            start = {'primal': {'x': MEMBERS_CAP}}
-            runs = sps.solve_over(UNITS_SPEC, {**UNITS, 'cap': TUPLE_CAP}, window, start=start)
+            with sps.solve(UNITS_SPEC, sources, outputs=['basis']) as result:
+                runs = sps.solve_over(UNITS_SPEC, sources, window, start=start_of(result))
             assert runs.records['objective'].to_list() == pytest.approx([3.0, 4.0], rel=RTOL), (
                 'a start changes how each window begins, not where it ends'
             )
+
+        def test_a_window_on_a_member_leaves_a_column_that_is_no_struct_to_the_check_of_one_solve(self):
+            """The cut read a field off a column of strings, and polars raised."""
+            cap = pl.DataFrame({'unit': ['a'], 'value': [1.0]})
+            window = sps.EachWindow('period', horizon=1, lookahead=0)
+            with pytest.raises(sps.errors.DataError, match=r"holds 'unit' as String.*struct of its members"):
+                sps.solve_over(UNITS_SPEC, {**UNITS, 'cap': cap}, window)
 
         def test_tidy_gives_a_struct_per_label(self):
             tables = sps.tidy(UNITS_SPEC, {**UNITS, 'cap': 3.0})

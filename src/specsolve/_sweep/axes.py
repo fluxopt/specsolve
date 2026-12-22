@@ -22,7 +22,7 @@ from mathspec.errors import did_you_mean
 
 from specsolve._collect import collected
 from specsolve._inputs import as_table
-from specsolve._names import InternalColumn, PublicColumn
+from specsolve._names import PublicColumn
 from specsolve._sources import (
     declared_dtype_of,
     dimension_labels,
@@ -576,9 +576,8 @@ def _tables_over(
 ) -> dict[str, _WindowedTable]:
     """Each source a window cuts, by name.
 
-    A parameter over *dim* is cut on its *dim* column; one over a dimension
-    with *dim* among its members on that member's field, copied out beside the
-    struct as a column the parameter's check does not select; and a dimension's
+    A parameter is cut on its *dim* column, which [`with_member_column`][]
+    gives one over a dimension with *dim* among its members; and a dimension's
     tuples or a mapping on every column over *dim*. One number is every window's number and is
     not cut. A mapping or a sequence is spread over all of *labels* first, so a
     window cuts the table a single solve attaches. A table short of a column it
@@ -601,15 +600,27 @@ def _parameters_over(
     for name, parameter in program.parameters.items():
         if name not in sources or isinstance(sources[name], (bool, int, float)):
             continue
-        fields = {
-            InternalColumn.LABEL.of(d): pl.col(d).struct.field(dim)
-            for d in parameter.dims
-            if dim in program.dimensions[d].over
-        }
-        if dim in parameter.dims or fields:
-            table = parameter_table(name, parameter, sources[name], listed).with_columns(**fields)
-            found[name] = (table, (dim,) if dim in parameter.dims else tuple(fields), 'parameter')
+        if dim in parameter.dims or any(dim in program.dimensions[d].over for d in parameter.dims):
+            table = parameter_table(name, parameter, sources[name], listed)
+            found[name] = (with_member_column(program, table, parameter.dims, dim), (dim,), 'parameter')
     return found
+
+
+def with_member_column(program: Program, table: pl.LazyFrame, dims: Sequence[str], dim: str) -> pl.LazyFrame:
+    """*table*, over *dims*, with the *dim* field of a dimension that has *dim* as a member copied out as a column.
+
+    A sweep cuts on that column, and the check of a source does not select it.
+    At most one of *dims* has *dim* as a member, since mathspec refuses two
+    that share one. A column without such a field is left for that check
+    to refuse.
+    """
+    over = next((d for d in dims if dim in program.dimensions[d].over), None)
+    if over is None:
+        return table
+    dtype = table.collect_schema().get(over)
+    if not isinstance(dtype, pl.Struct) or dim not in {field.name for field in dtype.fields}:
+        return table
+    return table.with_columns(pl.col(over).struct.field(dim).alias(dim))
 
 
 def _table_sources_over(

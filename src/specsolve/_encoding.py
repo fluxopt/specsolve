@@ -95,6 +95,14 @@ def _encoded_parameter(
     return table
 
 
+def start_parameter(program: Program, reader: str, name: str) -> tuple[Parameter, str]:
+    """The parameter a ``start=`` table of *name* under *reader* is read as, and what a refusal calls it."""
+    per = ENTRIES[reader]
+    declared = program.constraints if per == 'constraint' else program.variables
+    values = Parameter(dims=declared[name].dims, dtype='float' if reader == 'primal' else 'str')
+    return values, f'start= under {reader!r} for {per}'
+
+
 def read_start(
     start: Mapping[str, Mapping[str, Source]],
     program: Program,
@@ -108,12 +116,9 @@ def read_start(
     read: dict[str, dict[str, pl.LazyFrame]] = {}
     labels = {d: labels_of(program, tidy, d) for d in program.dimensions}
     for reader, tables in start.items():
-        per = ENTRIES[reader]
-        declared = program.constraints if per == 'constraint' else program.variables
-        kind = f'start= under {reader!r} for {per}'
         read[reader] = {}
         for name, obj in tables.items():
-            values = Parameter(dims=declared[name].dims, dtype='float' if reader == 'primal' else 'str')
+            values, kind = start_parameter(program, reader, name)
             shaped = parameter_table(
                 name, values, as_parameter_source(program, name, values.dims, obj, kind), labels, kind
             )
