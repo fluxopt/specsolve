@@ -416,9 +416,9 @@ def _taken(statuses: np.ndarray, at: Ints, absent: int) -> np.ndarray[tuple[int]
     return taken
 
 
-def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
-    """``table[value]`` for each of *values*; a mapping that leaves out a value from 0 up raises ``KeyError``."""
-    return np.asarray([table[value] for value in range(len(table))], dtype=np.int64)[np.asarray(values, dtype=np.int64)]
+def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray[tuple[int], np.dtype[np.int8]]:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
+    """``table[value]`` for each of *values*, as a basis status is stored; a mapping that leaves out a value from 0 up raises ``KeyError``."""
+    return np.asarray([table[value] for value in range(len(table))], dtype=np.int8)[np.asarray(values, dtype=np.int64)]
 
 
 def _unchanged(

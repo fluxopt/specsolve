@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve import _sinks as sinks
@@ -599,6 +600,27 @@ class TestContract:
                 assert warm == cold, 'start=None begins from nothing'
             assert not matched, 'the basis crosses by index, so nothing is laid onto the build by coordinate'
             assert again.objective == pytest.approx(cold_answer.objective), 'a start moves the route, never the optimum'
+
+        def test_a_model_an_update_made_discrete_starts_from_no_basis(self, monkeypatch):
+            """An integer variable its `where:` admitted nowhere is built once an update admits it, and a basis starts no MIP."""
+            spec = override(
+                BUSY_DISPATCH.spec,
+                [
+                    {
+                        'parameters': {'gate': {'dims': ['generator'], 'dtype': 'bool', 'missing': False}},
+                        'variables': {'on': {'dims': ['generator'], 'where': 'gate', 'domain': 'integer'}},
+                    }
+                ],
+            )
+            closed = pl.DataFrame({'generator': BUSY_GENERATORS, 'value': [False] * len(BUSY_GENERATORS)})
+            with sps.build(spec, BUSY_DISPATCH.sources | {'gate': closed}) as model:
+                model.solve()
+                started = _spied(monkeypatch, 'basis')
+                opened = closed.with_columns(value=pl.col('generator') == BUSY_GENERATORS[0])
+                again = model.update({'gate': opened}).solve()
+                assert model.metrics().solver_instances == 2, 'the integer column loads the solver again'
+            assert not started, 'a mixed-integer model starts from values, never from a basis'
+            assert again.has_primal
 
         def test_the_basis_one_sink_ended_on_starts_another(self, solver_name):
             if solver_name == 'highs':

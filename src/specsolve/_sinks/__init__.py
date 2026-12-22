@@ -116,26 +116,19 @@ def loaded(
 
 
 def _carried_basis(current: Solver, tables: SinkTables, rows: Ints | None, columns: Ints | None) -> Basis | None:
-    """The basis *current* has loaded, laid onto *tables*, or ``None`` where it holds none or *tables* is discrete.
+    """The basis *current* has loaded, laid onto *tables*, or ``None`` where it has none or *tables* is discrete.
 
-    A map that is ``None`` reads the index as the same, which holds only
-    where the count is too.
+    A map that is ``None`` reads each index as its own: only a build since
+    the load moves an index, and a build gives both maps.
     """
     basis = current.basis()
     if basis is None or tables.is_discrete:
         return None
     if columns is None:
-        columns = _same(len(basis.columns), tables.column_count)
+        columns = np.arange(tables.column_count, dtype=np.int64)
     if rows is None:
-        rows = _same(len(basis.rows), tables.row_count)
-    if columns is None or rows is None:
-        return None
+        rows = np.arange(tables.row_count, dtype=np.int64)
     return carried(basis, tables, columns, rows)
-
-
-def _same(was: int, count: int) -> Ints | None:
-    """Each index its own where the counts agree, or ``None``."""
-    return np.arange(count, dtype=np.int64) if was == count else None
 
 
 def writer(suffix: str) -> Writer:
