@@ -95,7 +95,7 @@ def _encoded_parameter(
     return table
 
 
-def start_entry(program: Program, reader: str, name: str) -> tuple[Parameter, str]:
+def start_parameter(program: Program, reader: str, name: str) -> tuple[Parameter, str]:
     """The parameter a ``start=`` table of *name* under *reader* is read as, and what a refusal calls it."""
     per = ENTRIES[reader]
     declared = program.constraints if per == 'constraint' else program.variables
@@ -118,7 +118,7 @@ def read_start(
     for reader, tables in start.items():
         read[reader] = {}
         for name, obj in tables.items():
-            values, kind = start_entry(program, reader, name)
+            values, kind = start_parameter(program, reader, name)
             shaped = parameter_table(
                 name, values, as_parameter_source(program, name, values.dims, obj, kind), labels, kind
             )

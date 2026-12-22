@@ -28,7 +28,7 @@ from specsolve._answer.result import Result
 from specsolve._api import SolveOptions, attach_sources, build, check, refuse_unknown_start
 from specsolve._archive_layout import carried_sources, check_the_target, refuse_another_sweep, sweep_archive
 from specsolve._collect import collected
-from specsolve._encoding import refuse_unknown_statuses, start_entry
+from specsolve._encoding import refuse_unknown_statuses, start_parameter
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
 from specsolve._sources import as_parameter_source, as_sources, table_sources
@@ -265,7 +265,7 @@ def _start_table(
     program: Program, reader: str, name: str, obj: Source, column: str
 ) -> tuple[ReadSource, pl.LazyFrame | None]:
     """One table of a start, read as a single solve reads it, and as a table to cut on *column*, or ``None`` for another shape."""
-    values, kind = start_entry(program, reader, name)
+    values, kind = start_parameter(program, reader, name)
     source = as_parameter_source(program, name, values.dims, obj, kind)
     table = as_table(source)
     return source, None if table is None else with_member_column(program, table, values.dims, column)

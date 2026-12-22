@@ -136,6 +136,12 @@ TUPLE_CAP = {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}
 MEMBERS_CAP = pl.DataFrame({'plant': ['a', 'b', 'a'], 'period': [1, 1, 2], 'value': [1.0, 2.0, 4.0]})
 
 
+def _start_from_pandas(result: sps.types.Result) -> dict[str, Any]:
+    """A start holding *result*'s pandas table of ``x``, skipped where pandas is not installed."""
+    pytest.importorskip('pandas')
+    return {'primal': {'x': result.to_pandas('x')}}
+
+
 class TestContract:
     class TestSeveralValueColumns:
         """One join onto a product of dimensions."""
@@ -494,14 +500,13 @@ class TestContract:
             [
                 pytest.param(lambda result: result, id='the-result'),
                 pytest.param(lambda result: {'primal': {'x': result.primal('x')}}, id='its-polars-table'),
-                pytest.param(lambda result: {'primal': {'x': result.to_pandas('x')}}, id='its-pandas-table'),
+                pytest.param(_start_from_pandas, id='its-pandas-table'),
                 pytest.param(lambda result: {'primal': {'x': TUPLE_CAP}}, id='a-dict-keyed-by-tuples'),
                 pytest.param(lambda result: {'primal': {'x': MEMBERS_CAP}}, id='a-column-per-member'),
             ],
         )
         def test_a_window_on_a_member_cuts_a_start(self, start_of):
             """Every window took the start whole, and refused the units of the other windows."""
-            pytest.importorskip('pandas')
             sources = {**UNITS, 'cap': TUPLE_CAP}
             window = sps.EachWindow('period', horizon=1, lookahead=0)
             with sps.solve(UNITS_SPEC, sources, outputs=['basis']) as result:
