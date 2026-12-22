@@ -15,7 +15,6 @@ from __future__ import annotations
 import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
 
 import numpy as np
@@ -205,22 +204,27 @@ def is_multi_indexed(obj: object) -> bool:
     return is_pandas_series(obj) and cast('pd.Series', obj).index.nlevels > 1
 
 
-def as_table(
-    obj: Source, owner: str = 'a source', members: Mapping[str, Sequence[str]] = MappingProxyType({})
-) -> pl.LazyFrame | None:
-    """One table-shaped source as a lazy table, or ``None`` for any other shape; the one place a string is a parquet path.
+def as_table(source: ReadSource) -> pl.LazyFrame | None:
+    """A source already read, as a lazy table, or ``None`` where it is no table; the one place a string is a parquet path."""
+    if isinstance(source, (str, Path)):
+        parquet.require(f'a source given as the path {str(source)!r}')
+        return parquet.scan(source)
+    if isinstance(source, pl.LazyFrame):
+        return source
+    return source.lazy() if isinstance(source, pl.DataFrame) else None
 
-    A pandas table is read column by column through [`read_column`][], without
-    pyarrow; *owner* names it where a column is refused, and *members* is as
-    [`from_pandas`][] takes it. A polars or pandas Series is no table, whatever
+
+def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) -> pl.LazyFrame | None:
+    """A caller's table of any library as a lazy one, or ``None`` for any other shape.
+
+    Only [`as_sources`][specsolve._sources.as_sources] and
+    [`as_parameter_source`][specsolve._sources.as_parameter_source] read what a
+    caller passed; every later reader takes what they leave, through
+    [`as_table`][]. A pandas table is read by [`from_pandas`][], which *owner*
+    and *members* are for. A polars or pandas Series is no table, whatever
     Arrow interface it exposes: it is a sequence.
     """
-    if isinstance(obj, (str, Path)):
-        parquet.require(f'a source given as the path {str(obj)!r}')
-        return parquet.scan(obj)
-    if isinstance(obj, pl.LazyFrame):
-        return obj
-    if isinstance(obj, pl.DataFrame):
+    if isinstance(obj, (pl.LazyFrame, pl.DataFrame)):
         return obj.lazy()
     if isinstance(obj, pl.Series):
         return None

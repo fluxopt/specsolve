@@ -28,6 +28,7 @@ from specsolve._inputs import (
     is_pandas_series,
     mapping_source,
     read_column,
+    read_table,
     read_tuples,
     series_to_table,
 )
@@ -252,7 +253,7 @@ def _as_table_source(owner: str, obj: Source, columns: Sequence[str]) -> ReadSou
 def _as_table_or_path(
     owner: str, obj: Source, columns: Sequence[str], members: Mapping[str, Sequence[str]] = MappingProxyType({})
 ) -> pl.LazyFrame | str | Path | None:
-    """*obj* as a lazy table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`as_table`][specsolve._inputs.as_table] takes them.
+    """*obj* as a lazy table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`read_table`][specsolve._inputs.read_table] takes them.
 
     An xarray array is refused here, and so is a pandas Series over two levels
     where [`as_parameter_source`][] has not read it.
@@ -271,7 +272,7 @@ def _as_table_or_path(
             f'{list(columns)}: series.reset_index(name={columns[-1]!r}) makes one of its levels and its values, and '
             f'series.index.to_frame(index=False) of its levels alone.'
         )
-    return as_table(obj, owner, members)
+    return read_table(obj, owner, members)
 
 
 def _is_sequence(obj: object) -> bool:
