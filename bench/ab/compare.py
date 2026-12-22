@@ -1,7 +1,7 @@
 """Is the new code faster than the old? An A/B of two git refs over every cell of the grid.
 
     pixi run -e bench python -m bench.ab.compare <base-ref> <head-ref> [--sizes tiny s below above pypsa]
-        [--rounds 6] [--op build|solve|update] [--focus module:Class.method] [--memory] [-k <substring>] [--out ab.md]
+        [--rounds 6] [--op build|solve|update|native] [--focus module:Class.method] [--memory] [-k <substring>] [--out ab.md]
         [--raw ab.parquet]
 
 Each ref is checked out with ``git worktree add --detach``; nothing is
@@ -14,7 +14,9 @@ produced: the built model's numbers, or a solve's status and objective. Where th
 the last bits, the cell *differs* and fails however fast it is. ``--op update``
 measures `bench.ab.updates` instead of the grid: one kind of change per cell,
 each a few steps of ``update``, ``solve`` and readback on a model that stands
-between them, timed per step. Where floats
+between them, timed per step. ``--op native`` takes the update cells that move
+numbers alone and holds each side's update to the bare highspy call for the
+same change (`bench.ab.native`). Where floats
 differ only within ``LAST_BITS`` of themselves or of the largest number of their
 array, the sums ran in another order: the cell keeps its verdict, marked *last bits*.
 
@@ -52,7 +54,8 @@ import polars as pl
 import pytest
 
 from bench.ab.grid import SIZES, cell, ids
-from bench.ab.updates import UPDATE_SIZES, update_cell, update_ids
+from bench.ab.native import GOAL, UPDATE_PHASES
+from bench.ab.updates import UPDATE_SIZES, native_ids, update_cell, update_ids
 from bench.conftest import BENCH_LOCK, refuse_unless_idle, take_lock
 
 if TYPE_CHECKING:
@@ -71,7 +74,7 @@ MIN_ROUNDS = 3
 LAST_BITS = 1e-12
 
 #: The numbers about a whole cell that [`raw`][] keeps from each measurement, beside each phase's seconds.
-RAW_METRICS = ('seconds', 'total_seconds', 'peak_mb', 'calls', 'columns', 'rows', 'loads')
+RAW_METRICS = ('seconds', 'total_seconds', 'peak_mb', 'calls', 'columns', 'rows', 'loads', 'native', 'library')
 
 #: The raw table's columns, so a run that measured nothing still writes a table that pools.
 RAW_SCHEMA = {
@@ -409,8 +412,43 @@ def table(rows: list[Row], header: list[str], *, memory: bool = False) -> str:
     )
 
     if not memory:
-        lines += phase_table(rows)
+        lines += native_table(rows) + phase_table(rows)
     return '\n'.join(lines)
+
+
+def native_table(rows: list[Row]) -> list[str]:
+    """Each side's update against the bare highspy call for the same change, or nothing where no cell took one.
+
+    The update is the tidy, attach, build and handoff; the solve and the
+    readback are left out. What it takes beyond the bare call is split into
+    more time inside the library, a costlier choice of call, and specsolve's own.
+    """
+    measured = [r for r in rows if not r.error and r.base and r.base[0].get('native') is not None]
+    if not measured:
+        return []
+    lines = [
+        '',
+        f'The update without solve and readback, against the bare highspy call with its arrays ready. The goal is {GOAL:g} times that call. '
+        "*Extra library* is head's time inside highspy beyond the bare call, *own* the rest of head's update.",
+        '',
+        '| cell | bare call ms | goal ms | base ms | head ms | base, times bare | head, times bare | extra library ms | own ms | goal |',
+        '|---|--:|--:|--:|--:|--:|--:|--:|--:|---|',
+    ]
+    for r in measured:
+        bare = statistics.median(x['native'] for x in [*r.base, *r.head])
+        base, head = (statistics.median(_update_seconds(x) for x in side) for side in (r.base, r.head))
+        inside = [x['library'] for x in r.head if x['library'] is not None]
+        library = statistics.median(inside) if inside else None
+        lines.append(
+            f'| `{r.cell}` | {_ms(bare)} | {_ms(GOAL * bare)} | {_ms(base)} | {_ms(head)} '
+            f'| {base / bare:.3g} | {head / bare:.3g} | {_ms(None if library is None else library - bare)} '
+            f'| {_ms(None if library is None else head - library)} | {"met" if head <= GOAL * bare else "missed"} |'
+        )
+    return lines
+
+
+def _update_seconds(run: dict[str, Any]) -> float:
+    return sum(run['phases'].get(phase, 0.0) for phase in UPDATE_PHASES)
 
 
 def phase_table(rows: list[Row]) -> list[str]:
@@ -478,10 +516,10 @@ def main() -> None:
         '--sizes',
         nargs='+',
         choices=[*SIZES, 'pypsa'],
-        help='tiny s below above by default; tiny s below with --op update',
+        help='tiny s below above by default; tiny s with --op update or native',
     )
     parser.add_argument('--rounds', type=int, default=6)
-    parser.add_argument('--op', choices=('build', 'solve', 'update'), default='build')
+    parser.add_argument('--op', choices=('build', 'solve', 'update', 'native'), default='build')
     parser.add_argument('--focus', help='module:Qual.name of one function, to time it alone')
     parser.add_argument(
         '--memory', action='store_true', help='the verdict on peak memory, a fresh process and one run per measurement'
@@ -507,9 +545,10 @@ def main() -> None:
 
 
 def _run(args: argparse.Namespace) -> None:
-    updating = args.op == 'update'
+    updating = args.op in ('update', 'native')
+    named = {'update': update_ids, 'native': native_ids}.get(args.op, ids)
     sizes = args.sizes or (list(UPDATE_SIZES) if updating else ['tiny', 's', 'below', 'above'])
-    selected = [c for c in (update_ids if updating else ids)(sizes) if not args.select or args.select in c]
+    selected = [c for c in named(sizes) if not args.select or args.select in c]
     if args.op == 'solve':
         selected = [c for c in selected if cell(c).solvable]
     for c in selected:

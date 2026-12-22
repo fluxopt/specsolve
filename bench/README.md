@@ -821,6 +821,7 @@ pixi run -e bench ab origin/main perf/stream-build --op solve   # the solve, whe
 pixi run -e bench ab HEAD HEAD -k tiny                         # an A/A, to see the noise
 pixi run -e bench ab origin/main perf/append-rows --op update  # the updates a loop makes, alone
 pixi run -e bench ab HEAD HEAD --op update -k add-row          # one kind of update, as plain numbers
+pixi run -e bench ab origin/main HEAD --op native               # the update alone, against the bare highspy call
 ```
 
 Each ref is checked out as a detached worktree. Each round starts one worker
@@ -875,6 +876,20 @@ solver rather than pushing onto the loaded one, on each side, so a change that
 moves an update from one path to the other shows there. Its phase table splits
 a step into the tidy, the attach, the build, the handoff, the solve and the
 readback, so what specsolve costs a step is the total less the solve.
+
+**`--op native` says how far an update is from the solver's own.** It takes the
+update cells that move numbers alone (`rhs`, `cost`, `bound` and
+`coefficient`). After each step it makes the same change to a second
+`highspy.Highs`, with the bare calls and arrays that are ready
+(`ab/native.py`), and the two objectives must agree. Its extra table gives both
+sides' update, which is the tidy, the attach, the build and the handoff, as a
+multiple of the bare call. The goal is at most 1.3. The solve and the readback
+are left out of that number and stay in the phase table, since a call can make
+the next solve slower. What an update takes beyond the bare call is split in
+two: more time inside highspy, which another choice of call removes, and
+specsolve's own time. A faster bare call goes into `ab/native.py` first, so the
+goal tightens before a change is held to it. HiGHS only, and not yet for rows
+or columns that come and go.
 
 **`--sizes pypsa` adds PyPSA's own `carbon_management`** as
 `pypsa-carbon_management`: 2,131,927 columns, 4,418,981 rows and 9,787,131
