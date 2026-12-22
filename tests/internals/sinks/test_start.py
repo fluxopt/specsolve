@@ -24,6 +24,7 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import NoSolutionError, SpecsolveError, SpecsolveWarning
 from tests.helpers import named_spec
 from tests.models import (
+    BASIS_ONLY,
     BUSY_DISPATCH,
     BUSY_DISPATCH_CAPPED,
     BUSY_GENERATORS,
@@ -32,11 +33,7 @@ from tests.models import (
     ITEMS,
     KNAPSACK,
     ROOT_ONLY,
-    SIMPLEX_ITERATIONS,
-    START_BASIS_ONLY,
-    START_BY_DRAW,
-    START_DRAWS,
-    START_TWO_ITEMS,
+    START_FULL,
     WINDOW,
     WINDOW_AXIS,
     busy_sources,
@@ -44,13 +41,35 @@ from tests.models import (
     scenario_sources,
     span_sources,
     start_knapsack_draws,
-    start_snapshots,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from specsolve.types import Result
+
+
+#: Each member's own iteration counter — the noise-free observable of warmth.
+SIMPLEX_ITERATIONS = {
+    'highs': lambda solver: int(solver.handle.getInfo().simplex_iteration_count),
+    'gurobi': lambda solver: int(solver.handle.IterCount),
+    'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
+}
+
+
+def start_snapshots(n: int) -> dict[str, Any]:
+    """The first *n* snapshots of [`FULL`][], the same numbers at each."""
+    kept = {name: START_FULL[name].filter(pl.col('snapshot') < n) for name in ('cost', 'load')}
+    return {**START_FULL, **kept, 'snapshot': list(range(n))}
+
+
+#: Two items that fit together, worth 8 + 2, far short of the optimum of 56.
+START_TWO_ITEMS = pl.DataFrame({'item': ['item1', 'item2'], 'value': [1.0, 1.0]})
+
+#: Two draws of the knapsack, each a whole model.
+START_DRAWS = start_knapsack_draws(a=20.0, b=20.0)
+
+START_BY_DRAW = sps.EachLabel('draw')
 
 #: The dispatch LP over 40 snapshots, which makes every solver do simplex work.
 DISPATCH_OVER_FORTY_SNAPSHOTS = (BUSY_DISPATCH.spec, start_snapshots(40))
@@ -91,11 +110,9 @@ def _spied(monkeypatch: pytest.MonkeyPatch, given: str) -> list[Any]:
 def _basis_from(kind: str, solver_name: str, tmp_path: Path) -> Any:
     """A dispatch answer with its basis: live, off a zip, solved by HiGHS, or as text tables of all or half of it."""
     if kind == 'run.zip':
-        sps.solve(*DISPATCH_OVER_FORTY_SNAPSHOTS, outputs=START_BASIS_ONLY, archive=tmp_path / kind)
+        sps.solve(*DISPATCH_OVER_FORTY_SNAPSHOTS, outputs=BASIS_ONLY, archive=tmp_path / kind)
         return sps.read_archive(tmp_path / kind)
-    before, _ = solved(
-        *DISPATCH_OVER_FORTY_SNAPSHOTS, 'highs' if kind == 'highs' else solver_name, outputs=START_BASIS_ONLY
-    )
+    before, _ = solved(*DISPATCH_OVER_FORTY_SNAPSHOTS, 'highs' if kind == 'highs' else solver_name, outputs=BASIS_ONLY)
     readers = {'tables': ['variable_basis', 'constraint_basis'], 'half': ['variable_basis']}.get(kind)
     if readers is None:
         return before
@@ -266,7 +283,7 @@ class TestContract:
             )
 
         def test_an_unchanged_model_started_from_its_own_answer_does_no_simplex_work(self, solver_name: str) -> None:
-            before, cold = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, outputs=START_BASIS_ONLY)
+            before, cold = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, outputs=BASIS_ONLY)
             after, warm = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, start=before)
             assert cold > 0, 'the model must make the simplex work, or warmth would be unobservable'
             assert warm == 0, 'the basis an optimum ended on starts the same model at that optimum'
@@ -280,7 +297,7 @@ class TestContract:
             self, solver_name: str, now: int
         ) -> None:
             """Each coordinate both builds hold keeps its status; a column gained starts at a bound, a row gained basic."""
-            before, _ = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, outputs=START_BASIS_ONLY)
+            before, _ = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, outputs=BASIS_ONLY)
             cold_answer, cold = solved(BUSY_DISPATCH.spec, start_snapshots(now), solver_name)
             warm_answer, warm = solved(BUSY_DISPATCH.spec, start_snapshots(now), solver_name, start=before)
             assert warm < cold, 'the shared coordinates carry the work done on them'
@@ -290,7 +307,7 @@ class TestContract:
 
         def test_a_constraint_gained_enters_without_moving_the_optimum(self, solver_name: str) -> None:
             """A cutting-plane master re-solved after gaining a cut: the case #382 left open."""
-            before, _ = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, outputs=START_BASIS_ONLY)
+            before, _ = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, outputs=BASIS_ONLY)
             capped = start_snapshots(40) | {
                 'cap': pl.DataFrame({'generator': BUSY_GENERATORS, 'value': [1500.0] * len(BUSY_GENERATORS)})
             }
@@ -303,7 +320,7 @@ class TestContract:
 
         @pytest.mark.parametrize('kept', [pytest.param('run', id='directory'), pytest.param('run.zip', id='zip')])
         def test_an_answer_off_disk_starts_a_solve(self, tmp_path: Path, kept: str) -> None:
-            sps.solve(BUSY_DISPATCH.spec, start_snapshots(40), outputs=START_BASIS_ONLY, archive=tmp_path / kept)
+            sps.solve(BUSY_DISPATCH.spec, start_snapshots(40), outputs=BASIS_ONLY, archive=tmp_path / kept)
             archive = sps.read_archive(tmp_path / kept)
             assert isinstance(archive, sps.types.Result)
             before = archive
@@ -311,7 +328,7 @@ class TestContract:
             assert warm == 0, 'the tables on disk are the tables the live answer held'
 
         def test_a_basis_given_as_tables_starts_an_lp_as_an_answer_does(self, solver_name: str) -> None:
-            before, _ = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, outputs=START_BASIS_ONLY)
+            before, _ = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, outputs=BASIS_ONLY)
             start = {reader: _as_tables(before, reader) for reader in ('variable_basis', 'constraint_basis')}
             _, warm = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, start=start)
             assert warm == 0, 'the tables carry the basis the optimum ended on'
@@ -413,7 +430,7 @@ class TestContract:
             ('outputs', 'kept', 'target', 'match'),
             [
                 pytest.param((), 'disk', KNAPSACK.inputs, 'no value at any', id='an-lp-answer-off-disk-on-a-mip'),
-                pytest.param(START_BASIS_ONLY, 'closed', DISPATCH_OVER_FORTY_SNAPSHOTS, 'closed', id='a-closed-answer'),
+                pytest.param(BASIS_ONLY, 'closed', DISPATCH_OVER_FORTY_SNAPSHOTS, 'closed', id='a-closed-answer'),
             ],
         )
         def test_an_answer_that_starts_nothing_is_refused_before_the_solver_loads(
@@ -464,7 +481,7 @@ class TestContract:
                 sps.solve(*KNAPSACK.inputs, start=loaded)
 
         def test_a_start_from_another_model_lands_nowhere_and_is_refused(self) -> None:
-            before = sps.solve(*KNAPSACK.inputs, outputs=START_BASIS_ONLY)
+            before = sps.solve(*KNAPSACK.inputs, outputs=BASIS_ONLY)
             with pytest.raises(SpecsolveError, match='no value at any coordinate'):
                 sps.solve(BUSY_DISPATCH.spec, start_snapshots(40), start=before)
 
@@ -613,7 +630,7 @@ class TestContract:
             assert sweep.records['objective'].to_list() == pytest.approx(expected), 'each slice returns its start'
 
         def test_each_window_starts_from_the_same_window_of_an_earlier_sweep(self, monkeypatch) -> None:
-            earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, outputs=START_BASIS_ONLY)
+            earlier = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, outputs=BASIS_ONLY)
             started = _spied(monkeypatch, 'basis')
             again = sps.solve_over(WINDOW, span_sources(), WINDOW_AXIS, start=earlier)
             assert len(started) == len(earlier.keys), 'every window is started'
@@ -889,13 +906,13 @@ class TestEdgeCases:
                     'objective': {'sense': 'maximize'},
                 },
             )
-            before = sps.solve(scalar, {}, outputs=START_BASIS_ONLY)
+            before = sps.solve(scalar, {}, outputs=BASIS_ONLY)
             with sps.solve(indexed, {'g': ['a', 'b']}, start=before) as after:
                 assert after.objective == pytest.approx(3.0), 'the cap binds however the sum is split'
 
         def test_one_solvers_basis_starts_another(self, solver_name: str) -> None:
             """The statuses cross in one vocabulary, so the solver that read them need not be the one that takes them."""
-            before, _ = solved(BUSY_DISPATCH.spec, start_snapshots(40), 'highs', outputs=START_BASIS_ONLY)
+            before, _ = solved(BUSY_DISPATCH.spec, start_snapshots(40), 'highs', outputs=BASIS_ONLY)
             _, warm = solved(BUSY_DISPATCH.spec, start_snapshots(40), solver_name, start=before)
             assert warm == 0, "HiGHS's optimal basis is every solver's"
 

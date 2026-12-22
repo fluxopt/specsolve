@@ -24,6 +24,7 @@ from specsolve._sinks.tables import ranges
 from specsolve._sinks.writers import NUMBERED, _term, number
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 from tests.differential import differential
+from tests.helpers import named_spec
 from tests.models import (
     COMMITMENT_YAML,
     DISPATCH_YAML,
@@ -38,8 +39,6 @@ from tests.models import (
     REDUCED_COST_ONLY,
     REDUCED_COST_RTOL,
     REDUCED_COST_SOURCES,
-    SINK_REFUSAL_INTEGRAL,
-    SINK_REFUSAL_PLAIN,
     SINK_REFUSAL_SOURCES,
     SINK_REFUSAL_WITH_A_SET,
     commitment_inputs,
@@ -47,11 +46,27 @@ from tests.models import (
     lp_text_bits,
     reduced_cost_spec,
     scaled_dispatch,
-    sink_refusal_of,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+SINK_REFUSAL_PLAIN = named_spec('sink_refusal_plain')
+
+#: The same model with an integer decision.
+SINK_REFUSAL_INTEGRAL = named_spec('sink_refusal_plain', {'variables': {'p': {'domain': 'integer'}}})
+
+
+def sink_refusal_of(spec, sink: str, sources=SINK_REFUSAL_SOURCES) -> str | None:
+    """What `Model.check_sink` says of *sink*, or ``None`` where it takes the build."""
+    with sps.build(spec, dict(sources)) as model:
+        try:
+            model.check_sink(sink)
+        except SpecsolveError as refused:
+            return str(refused)
+    return None
+
 
 # --- highs sink ---
 

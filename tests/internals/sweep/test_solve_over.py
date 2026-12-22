@@ -30,9 +30,9 @@ from specsolve._sweep.axes import axis_from
 from specsolve.types import Metrics, Provenance
 from tests.helpers import EXECUTORS, SWEEP_SHAPES, Inline, answer_of, entered, named_spec
 from tests.models import (
+    DISPATCH_SPEC,
     DISPATCH_YAML,
     MULTI_STORE,
-    SOLVE_OVER_DISPATCH,
     SPENDING,
     STATIC,
     SWEEP_GENERATORS,
@@ -42,9 +42,21 @@ from tests.models import (
     dispatch_table_inputs,
     load_by_scenario,
     scenario_sources,
-    solve_over_p_max_as_a_path,
     span_sources,
 )
+
+#: Dispatch, declaring no scenario: the slice column never appears in the model.
+SOLVE_OVER_DISPATCH = DISPATCH_SPEC
+
+
+def solve_over_p_max_as_a_path(directory) -> tuple[dict[str, object], pl.DataFrame]:
+    """The scenario sources with `p_max` written under *directory* and given as its file name, beside the table."""
+    sources = scenario_sources()
+    table = sources.pop('p_max')
+    assert isinstance(table, pl.DataFrame)
+    table.write_parquet(directory / 'p_max.parquet')
+    return {**sources, 'p_max': 'p_max.parquet'}, table
+
 
 #: Every slice carries its own state into the next window.
 CARRIED = replace(WINDOW_AXIS, carry={'soc_initial': 'soc'})

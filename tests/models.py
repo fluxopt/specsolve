@@ -17,9 +17,7 @@ bare install.
 from __future__ import annotations
 
 import itertools
-import json
 import struct
-import zipfile
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -29,7 +27,6 @@ import pytest
 from mathspec import override, to_spec
 
 import specsolve as sps
-from specsolve.errors import SpecsolveError
 from tests.helpers import EXAMPLES_DIR, SPECS, named_spec, patched_file
 
 if TYPE_CHECKING:
@@ -105,13 +102,6 @@ ROOT_ONLY = {
     'highs': {'mip_max_nodes': 0, 'presolve': 'off', 'mip_heuristic_effort': 0.0},
     'gurobi': {'NodeLimit': 0, 'Presolve': 0, 'Heuristics': 0, 'Cuts': 0},
     'xpress': {'maxnode': 0, 'presolve': 0, 'heuremphasis': 0, 'cutstrategy': 0},
-}
-
-#: Each member's own iteration counter — the noise-free observable of warmth.
-SIMPLEX_ITERATIONS = {
-    'highs': lambda solver: int(solver.handle.getInfo().simplex_iteration_count),
-    'gurobi': lambda solver: int(solver.handle.IterCount),
-    'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
 }
 
 
@@ -495,8 +485,6 @@ SOS_DATA = {
     'cap': by_site_and_size(SOS_CAP),
 }
 
-SOS_BASE = named_spec('sos_base')
-
 
 def sos_spec(sos_type: int) -> Spec:
     """The base model with one set over ``take``'s ``size`` dimension."""
@@ -684,56 +672,6 @@ MODELS = tuple(model for model in list(globals().values()) if isinstance(model, 
 
 
 # ---------------------------------------------------------------------------
-# archive: what tests/internals/answer/test_archive.py builds its archives from
-# ---------------------------------------------------------------------------
-
-
-def archive_written(spec, sources, out: Path, outputs: frozenset[Output] = frozenset()) -> Path:
-    """The archive a solve writes, which is the only way one is made."""
-    with sps.solve(spec, sources, archive=out, outputs=outputs):
-        return out
-
-
-ARCHIVE_CATALOGED = named_spec('archive_cataloged')
-
-
-def archive_cataloged_sources(north: float) -> dict[str, object]:
-    """``_CATALOGED``'s data, *north* the load at the bus whose only generator is rated 100."""
-    generators = ['wind', 'gas']
-    return {
-        'generator': generators,
-        'bus': ['north', 'south'],
-        'generator.site': pl.DataFrame({'generator': generators, 'site': ['north', 'south']}),
-        'p_max': pl.DataFrame({'generator': generators, 'value': [100.0, 200.0]}),
-        'cost': pl.DataFrame({'generator': generators, 'value': [1.0, 50.0]}),
-        'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [north, 80.0]}),
-    }
-
-
-def archive_columns_of(held: Path) -> set[str]:
-    """The columns of a table's file, or of the first slice's where a sweep holds a directory of them."""
-    return set(pl.read_parquet_schema(min(held.glob('*.parquet')) if held.is_dir() else held))
-
-
-def archive_restamped(tree: Path, stamp: dict[str, object] | None, out: Path) -> Path:
-    """*tree*, a directory archive, at *out* with *stamp* as its ``format.json``, or none; a zip where *out* is one."""
-    if stamp is None:
-        (tree / 'format.json').unlink()
-    else:
-        (tree / 'format.json').write_text(json.dumps(stamp))
-    if out.suffix != '.zip':
-        return tree.rename(out)
-    with zipfile.ZipFile(out, 'w') as zipped:
-        for member in sorted(tree.rglob('*')):
-            if member.is_file():
-                zipped.write(member, member.relative_to(tree).as_posix())
-    return out
-
-
-ARCHIVE_IN_ANOTHER_LAYOUT = {'layout': 0, 'specsolve': '0.0.1a359'}
-
-
-# ---------------------------------------------------------------------------
 # basis: what tests/test_readers.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
@@ -741,44 +679,8 @@ BASIS_ONLY: frozenset[Output] = frozenset({'basis'})
 
 
 # ---------------------------------------------------------------------------
-# coefficient_fold: the model tests/internals/engine/test_engine.py folds
-# ---------------------------------------------------------------------------
-
-COEFFICIENT_FOLD_SPEC = named_spec('coefficient_fold')
-
-COEFFICIENT_FOLD_SOURCES = {
-    'i': [0, 1, 2],
-    'j': ['p', 'q'],
-    'a': pl.DataFrame({'i': [0, 1, 2], 'value': [3.0, 4.0, 5.0]}),
-    'b': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 4.0, 2.0]}),
-    'c': pl.DataFrame({'j': ['p', 'q'], 'value': [0.5, 1.5]}),
-    'd': pl.DataFrame({'i': [0, 2], 'value': [7.0, 8.0]}),
-    'e': pl.DataFrame({'i': [0, 2], 'value': [2.0, 4.0]}),
-    'flag': pl.DataFrame({'i': [0, 1, 2], 'value': [True, False, True]}),
-    's': 2.0,
-    'r': 3.0,
-}
-
-
-# ---------------------------------------------------------------------------
 # corpus_parity: what tests/internals/engine/test_engine.py reads
 # ---------------------------------------------------------------------------
-
-
-def corpus_parity_check_recorded_duals(name: str, reference: dict[str, Any], run: Any) -> None:
-    """*reference*'s recorded duals against the linopy lane, split out so a probe can pass a wrong one."""
-    recorded = reference.get('duals')
-    if not recorded:
-        return
-    for constraint, table in recorded.items():
-        want = pl.DataFrame(table)
-        dims = [c for c in want.columns if c != 'value']
-        got = corpus_parity_tidy(run.model.constraints[constraint].dual, dims, want)
-        want = want.with_columns(pl.col(d).cast(got.schema[d]) for d in dims).sort(dims)
-        assert got[dims].equals(want[dims]), f'{name}.{constraint}: the linopy dual is keyed differently'
-        assert got['value'].to_list() == pytest.approx(want['value'].to_list(), rel=reference['rtol'], abs=1e-9), (
-            f'{name}.{constraint}: the linopy lane disagrees with {reference["provenance"]}'
-        )
 
 
 def corpus_parity_tidy(dual: Any, dims: list[str], like: pl.DataFrame) -> pl.DataFrame:
@@ -933,26 +835,11 @@ MPS_TEXT_COMMITMENT_DATA = MPS_TEXT_DISPATCH_DATA | {
     'fix_cost': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [10.0, 300.0]})
 }
 
-#: The quadratic-objective fixture with its objective moved into a row — the
-#: other position degree 2 reaches, and the one whose rows would arrive empty.
-MPS_TEXT_QUADRATIC_ROW_SPEC = named_spec(
-    'quadratic_cost',
-    {
-        'constraints': {'coupled': {'dims': ['g'], 'expression': 'p * p <= 9'}},
-        'objective': {'expression': 'sum(p, over=g)'},
-    },
-)
-
-MPS_TEXT_FREE_SPEC = named_spec('mps_text_free')
-
-MPS_TEXT_FREE_DATA = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [30.0, 70.0]})}
-
 
 # ---------------------------------------------------------------------------
 # outputs: what tests/internals/answer/test_answer.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
-NO_OUTPUTS: frozenset[Output] = frozenset()
 OUTPUTS_SCENARIO = sps.EachLabel('scenario')
 
 
@@ -1051,7 +938,6 @@ ROW_READER_COMMITMENT_DATA = {
 # sink_refusal: what tests/internals/sinks/test_sinks.py uses
 # ---------------------------------------------------------------------------
 
-SINK_REFUSAL_PLAIN = named_spec('sink_refusal_plain')
 
 SINK_REFUSAL_SOURCES = {'g': ['a', 'b'], 'cost': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 3.0]})}
 
@@ -1059,19 +945,6 @@ SINK_REFUSAL_SOURCES = {'g': ['a', 'b'], 'cost': pl.DataFrame({'g': ['a', 'b'], 
 SINK_REFUSAL_WITH_A_SET = named_spec(
     'sink_refusal_plain', {'sos': {'pick': {'variable': 'p', 'along': 'g', 'type': 1}}}
 )
-
-#: The same model with an integer decision.
-SINK_REFUSAL_INTEGRAL = named_spec('sink_refusal_plain', {'variables': {'p': {'domain': 'integer'}}})
-
-
-def sink_refusal_of(spec, sink: str, sources=SINK_REFUSAL_SOURCES) -> str | None:
-    """What `Model.check_sink` says of *sink*, or ``None`` where it takes the build."""
-    with sps.build(spec, dict(sources)) as model:
-        try:
-            model.check_sink(sink)
-        except SpecsolveError as refused:
-            return str(refused)
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1088,33 +961,10 @@ def slack_spec(rows: dict[str, str], domain: str = 'continuous') -> Spec:
 
 
 # ---------------------------------------------------------------------------
-# solve_over: what tests/internals/sweep/test_solve_over.py sweeps
-# ---------------------------------------------------------------------------
-
-#: Dispatch, declaring no scenario: the slice column never appears in the model.
-SOLVE_OVER_DISPATCH = DISPATCH_SPEC
-
-
-def solve_over_p_max_as_a_path(directory) -> tuple[dict[str, object], pl.DataFrame]:
-    """The scenario sources with `p_max` written under *directory* and given as its file name, beside the table."""
-    sources = scenario_sources()
-    table = sources.pop('p_max')
-    assert isinstance(table, pl.DataFrame)
-    table.write_parquet(directory / 'p_max.parquet')
-    return {**sources, 'p_max': 'p_max.parquet'}, table
-
-
-# ---------------------------------------------------------------------------
 # solve_over_archive: what tests/internals/sweep/test_solve_over_archive.py archives
 # ---------------------------------------------------------------------------
 
 SOLVE_OVER_ARCHIVE_PRICED_AXIS = sps.EachWindow('snapshot', horizon=3, lookahead=3)
-SOLVE_OVER_ARCHIVE_CARRIED = replace(SOLVE_OVER_ARCHIVE_PRICED_AXIS, carry={'soc_initial': 'soc'})
-
-
-def solve_over_archive_scenarios(spec: dict = DISPATCH_SPEC, sources: dict | None = None):
-    """The scenario sweep of *spec* over *sources*, archived where it is given."""
-    return lambda out: sps.solve_over(spec, sources or scenario_sources(), sps.EachLabel('scenario'), archive=out)
 
 
 # ---------------------------------------------------------------------------
@@ -1136,16 +986,6 @@ class Divergence(NamedTuple):
     why: str
 
 
-#: Every bug the suite knows of, by ``(solver, model, field)``.
-SOLVER_CONFORMANCE_DIVERGENCES: Mapping[tuple[str, str, str], Divergence] = {
-    ('xpress', 'limit_before_a_solution', 'termination'): Divergence(
-        'unknown',
-        2279,
-        'the sink reads solstatus, which is NOTFOUND, and not stopstatus, which names the limit',
-    ),
-}
-
-
 class Difference(NamedTuple):
     """One field of an answer that is not what it has to be.
 
@@ -1161,43 +1001,18 @@ class Difference(NamedTuple):
         return f'{self.got!r}, {self.wanted}'
 
 
-def solver_conformance_unaccepted(
-    found: Mapping[str, Difference], declared: Mapping[str, Divergence]
-) -> dict[str, str]:
-    """Each difference in *found* that *declared* does not accept, with the answer it accepts where it names one."""
-    unaccepted = {}
-    for name, difference in found.items():
-        if name not in declared:
-            unaccepted[name] = str(difference)
-        elif difference.got != declared[name].answer:
-            unaccepted[name] = (
-                f'{difference}; DIVERGENCES accepts only {declared[name].answer!r} (#{declared[name].issue})'
-            )
-    return unaccepted
-
-
 # ---------------------------------------------------------------------------
 # start: what tests/internals/sinks/test_start.py uses
 # ---------------------------------------------------------------------------
 
-START_BASIS_ONLY: frozenset[Output] = frozenset({'basis'})
 
 #: One set of numbers over 44 snapshots, so a build over fewer is a subset of it.
 START_FULL = busy_sources(list(range(44)))
 
 
-def start_snapshots(n: int) -> dict[str, Any]:
-    """The first *n* snapshots of [`FULL`][], the same numbers at each."""
-    kept = {name: START_FULL[name].filter(pl.col('snapshot') < n) for name in ('cost', 'load')}
-    return {**START_FULL, **kept, 'snapshot': list(range(n))}
-
-
 # ---------------------------------------------------------------------------
 # a mixed-integer model starts from values
 # ---------------------------------------------------------------------------
-
-#: Two items that fit together, worth 8 + 2, far short of the optimum of 56.
-START_TWO_ITEMS = pl.DataFrame({'item': ['item1', 'item2'], 'value': [1.0, 1.0]})
 
 
 def start_knapsack_draws(**capacity: float) -> dict[str, pl.DataFrame]:
@@ -1206,39 +1021,12 @@ def start_knapsack_draws(**capacity: float) -> dict[str, pl.DataFrame]:
     return {**KNAPSACK.sources, 'capacity': drawn}
 
 
-#: Two draws of the knapsack, each a whole model.
-START_DRAWS = start_knapsack_draws(a=20.0, b=20.0)
-
-START_BY_DRAW = sps.EachLabel('draw')
-
-
 # ---------------------------------------------------------------------------
 # timings: what tests/internals/engine/test_timings.py shares with its tests of the inside
 # ---------------------------------------------------------------------------
 
-TIMINGS_SPEC = named_spec('timings')
-TIMINGS_DATA = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [5.0, 4.0, 6.0]})}
-TIMINGS_GROWN = {'t': [0, 1, 2, 3], 'load': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [5.0, 4.0, 6.0, 1.0]})}
-
-TIMINGS_BUILD = [
-    ('variables', 'p'),
-    ('variables', 'q'),
-    ('constraints', 'balance'),
-    ('constraints', 'cap'),
-    ('objective', None),
-    ('matrix', None),
-    ('sink_tables', None),
-]
-
 
 TIMINGS_GROUPED = named_spec('timings_grouped')
-TIMINGS_GROUPED_DATA = {
-    'bus': ['north', 'south'],
-    'generator': ['g1', 'g2'],
-    'generator.bus': pl.DataFrame({'generator': ['g1', 'g2'], 'bus': ['north', 'south']}),
-    'p_max': pl.DataFrame({'generator': ['g1', 'g2'], 'value': [10.0, 10.0]}),
-    'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [4.0, 6.0]}),
-}
 
 
 # ---------------------------------------------------------------------------
@@ -1265,7 +1053,6 @@ def update_sources() -> dict[str, pl.DataFrame]:
 #: coefficient's row, and the objective constant.
 UPDATE_ZONES = ['north', 'south']
 UPDATE_PLANTS = ['a', 'b', 'c', 'd']
-UPDATE_REACH = named_spec('update_reach')
 
 
 def update_reaching(*served: tuple[str, str, float]) -> pl.DataFrame:
@@ -1276,34 +1063,7 @@ def update_reaching(*served: tuple[str, str, float]) -> pl.DataFrame:
     )
 
 
-def update_reach_sources() -> dict[str, pl.DataFrame]:
-    """North reached by the two cheap plants, south by the two dear ones."""
-    return {
-        'zone': pl.DataFrame({'zone': UPDATE_ZONES}),
-        'plant': pl.DataFrame({'plant': UPDATE_PLANTS}),
-        'reach': update_reaching(('north', 'a', 1.0), ('north', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0)),
-        'cost': pl.DataFrame({'plant': UPDATE_PLANTS, 'value': [1.0, 2.0, 3.0, 4.0]}),
-        'demand': pl.DataFrame({'zone': UPDATE_ZONES, 'value': [60.0, 30.0]}),
-        'levy': pl.DataFrame({'value': [5.0]}),
-    }
-
-
-UPDATE_ROLES = named_spec('update_roles')
 UPDATE_ROLE_GENERATORS = ['a', 'b']
-UPDATE_ROLE_DATA = {
-    'generator': UPDATE_ROLE_GENERATORS,
-    'cap': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [10.0, 10.0]}),
-    'on': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 1.0]}),
-    'eff': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 1.0]}),
-    'price': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 2.0]}),
-    'demand': pl.DataFrame({'value': [8.0]}),
-}
-
-#: `eff` scales `p` on each generator's own row, after `meet`'s, so a changed
-#: coefficient sits in a row the matrix does not start with.
-UPDATE_PER_ROW = named_spec(
-    'update_roles', {'constraints': {'limit': {'dims': ['generator'], 'expression': 'eff * p <= cap'}}}
-)
 
 
 DISPATCHED = named_spec('update_dispatched')
@@ -1376,9 +1136,6 @@ def transport_data():
 # ---------------------------------------------------------------------------
 # laws: one model, one partly absent variable
 # ---------------------------------------------------------------------------
-
-#: The two dimensions every expression in the law and sweep tests is written over.
-LAW_DIMS = named_spec('laws_partly_absent').dimensions
 
 
 def law_data() -> dict[str, Any]:
@@ -1470,10 +1227,6 @@ def expression_reader_sources() -> dict[str, pl.DataFrame]:
 # ---------------------------------------------------------------------------
 
 NONCONVEX_YAML = (SPECS / 'piecewise_nonconvex.yaml').read_text()
-#: The same restriction said as a set; it reaches the default's optimum on every sink.
-SOS2_SPEC = named_spec('piecewise_nonconvex', {'piecewise': {'cost_curve': {'method': 'sos2'}}})
-CHP_YAML = (SPECS / 'piecewise_chp.yaml').read_text()
-GATED_YAML = (SPECS / 'piecewise_gated.yaml').read_text()
 
 
 def curve_table(points: dict) -> pl.DataFrame:

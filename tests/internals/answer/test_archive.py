@@ -21,8 +21,6 @@ from specsolve._names import InternalColumn
 from specsolve._sources import attachable
 from tests.helpers import PORT_REFERENCES, named_spec, port_sources, port_spec, rolling_archive
 from tests.models import (
-    ARCHIVE_CATALOGED,
-    ARCHIVE_IN_ANOTHER_LAYOUT,
     CARRIED_AXIS,
     DISPATCH_COST,
     DISPATCH_GENERATORS,
@@ -32,10 +30,6 @@ from tests.models import (
     DISPATCH_YAML,
     INFEASIBLE,
     WINDOW,
-    archive_cataloged_sources,
-    archive_columns_of,
-    archive_restamped,
-    archive_written,
     dispatch_table_inputs,
     load_by_scenario,
     scenario_sources,
@@ -45,6 +39,53 @@ from tests.models import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
+
+    from specsolve.types import Output
+
+
+def archive_written(spec, sources, out: Path, outputs: frozenset[Output] = frozenset()) -> Path:
+    """The archive a solve writes, which is the only way one is made."""
+    with sps.solve(spec, sources, archive=out, outputs=outputs):
+        return out
+
+
+ARCHIVE_CATALOGED = named_spec('archive_cataloged')
+
+
+def archive_cataloged_sources(north: float) -> dict[str, object]:
+    """``_CATALOGED``'s data, *north* the load at the bus whose only generator is rated 100."""
+    generators = ['wind', 'gas']
+    return {
+        'generator': generators,
+        'bus': ['north', 'south'],
+        'generator.site': pl.DataFrame({'generator': generators, 'site': ['north', 'south']}),
+        'p_max': pl.DataFrame({'generator': generators, 'value': [100.0, 200.0]}),
+        'cost': pl.DataFrame({'generator': generators, 'value': [1.0, 50.0]}),
+        'load': pl.DataFrame({'bus': ['north', 'south'], 'value': [north, 80.0]}),
+    }
+
+
+def archive_columns_of(held: Path) -> set[str]:
+    """The columns of a table's file, or of the first slice's where a sweep holds a directory of them."""
+    return set(pl.read_parquet_schema(min(held.glob('*.parquet')) if held.is_dir() else held))
+
+
+def archive_restamped(tree: Path, stamp: dict[str, object] | None, out: Path) -> Path:
+    """*tree*, a directory archive, at *out* with *stamp* as its ``format.json``, or none; a zip where *out* is one."""
+    if stamp is None:
+        (tree / 'format.json').unlink()
+    else:
+        (tree / 'format.json').write_text(json.dumps(stamp))
+    if out.suffix != '.zip':
+        return tree.rename(out)
+    with zipfile.ZipFile(out, 'w') as zipped:
+        for member in sorted(tree.rglob('*')):
+            if member.is_file():
+                zipped.write(member, member.relative_to(tree).as_posix())
+    return out
+
+
+ARCHIVE_IN_ANOTHER_LAYOUT = {'layout': 0, 'specsolve': '0.0.1a359'}
 
 INTEGER = named_spec('archive_integer')
 

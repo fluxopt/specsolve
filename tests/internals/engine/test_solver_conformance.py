@@ -15,11 +15,9 @@ from specsolve.errors import SpecsolveError
 from specsolve.types import Record
 from tests.models import (
     MODELS,
-    SOLVER_CONFORMANCE_DIVERGENCES,
     Difference,
     Divergence,
     Model,
-    solver_conformance_unaccepted,
 )
 
 if TYPE_CHECKING:
@@ -27,6 +25,32 @@ if TYPE_CHECKING:
 
     import polars as pl
     from mathspec import Spec
+
+
+#: Every bug the suite knows of, by ``(solver, model, field)``.
+SOLVER_CONFORMANCE_DIVERGENCES: Mapping[tuple[str, str, str], Divergence] = {
+    ('xpress', 'limit_before_a_solution', 'termination'): Divergence(
+        'unknown',
+        2279,
+        'the sink reads solstatus, which is NOTFOUND, and not stopstatus, which names the limit',
+    ),
+}
+
+
+def solver_conformance_unaccepted(
+    found: Mapping[str, Difference], declared: Mapping[str, Divergence]
+) -> dict[str, str]:
+    """Each difference in *found* that *declared* does not accept, with the answer it accepts where it names one."""
+    unaccepted = {}
+    for name, difference in found.items():
+        if name not in declared:
+            unaccepted[name] = str(difference)
+        elif difference.got != declared[name].answer:
+            unaccepted[name] = (
+                f'{difference}; DIVERGENCES accepts only {declared[name].answer!r} (#{declared[name].issue})'
+            )
+    return unaccepted
+
 
 REFERENCE = 'highs'
 

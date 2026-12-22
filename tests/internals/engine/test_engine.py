@@ -34,8 +34,6 @@ from tests.helpers import (
 from tests.linopy_lane.loader import OracleCannotBuildError
 from tests.models import (
     BROADCAST_OBJECTIVE,
-    COEFFICIENT_FOLD_SOURCES,
-    COEFFICIENT_FOLD_SPEC,
     COMMITMENT_YAML,
     DISPATCH_YAML,
     EMPTY_ENTRIES_EVERYWHERE,
@@ -58,7 +56,7 @@ from tests.models import (
     SOS_VALUE,
     by_site_and_size,
     commitment_inputs,
-    corpus_parity_check_recorded_duals,
+    corpus_parity_tidy,
     dispatch_inputs,
     dispatch_spec_inputs,
     dispatch_spec_path,
@@ -74,6 +72,39 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from mathspec.spec import Spec
+
+
+COEFFICIENT_FOLD_SPEC = named_spec('coefficient_fold')
+
+COEFFICIENT_FOLD_SOURCES = {
+    'i': [0, 1, 2],
+    'j': ['p', 'q'],
+    'a': pl.DataFrame({'i': [0, 1, 2], 'value': [3.0, 4.0, 5.0]}),
+    'b': pl.DataFrame({'i': [0, 1, 2], 'value': [1.0, 4.0, 2.0]}),
+    'c': pl.DataFrame({'j': ['p', 'q'], 'value': [0.5, 1.5]}),
+    'd': pl.DataFrame({'i': [0, 2], 'value': [7.0, 8.0]}),
+    'e': pl.DataFrame({'i': [0, 2], 'value': [2.0, 4.0]}),
+    'flag': pl.DataFrame({'i': [0, 1, 2], 'value': [True, False, True]}),
+    's': 2.0,
+    'r': 3.0,
+}
+
+
+def corpus_parity_check_recorded_duals(name: str, reference: dict[str, Any], run: Any) -> None:
+    """*reference*'s recorded duals against the linopy lane, split out so a probe can pass a wrong one."""
+    recorded = reference.get('duals')
+    if not recorded:
+        return
+    for constraint, table in recorded.items():
+        want = pl.DataFrame(table)
+        dims = [c for c in want.columns if c != 'value']
+        got = corpus_parity_tidy(run.model.constraints[constraint].dual, dims, want)
+        want = want.with_columns(pl.col(d).cast(got.schema[d]) for d in dims).sort(dims)
+        assert got[dims].equals(want[dims]), f'{name}.{constraint}: the linopy dual is keyed differently'
+        assert got['value'].to_list() == pytest.approx(want['value'].to_list(), rel=reference['rtol'], abs=1e-9), (
+            f'{name}.{constraint}: the linopy lane disagrees with {reference["provenance"]}'
+        )
+
 
 # --- activity ---
 

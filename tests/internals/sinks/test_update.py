@@ -26,20 +26,49 @@ from tests.models import (
     KNAPSACK,
     UPDATE_COORDINATES,
     UPDATE_GENERATORS,
-    UPDATE_PER_ROW,
     UPDATE_PLANTS,
-    UPDATE_REACH,
-    UPDATE_ROLE_DATA,
     UPDATE_ROLE_GENERATORS,
-    UPDATE_ROLES,
     UPDATE_SNAPSHOTS,
-    update_reach_sources,
+    UPDATE_ZONES,
     update_reaching,
     update_sources,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+UPDATE_REACH = named_spec('update_reach')
+
+
+def update_reach_sources() -> dict[str, pl.DataFrame]:
+    """North reached by the two cheap plants, south by the two dear ones."""
+    return {
+        'zone': pl.DataFrame({'zone': UPDATE_ZONES}),
+        'plant': pl.DataFrame({'plant': UPDATE_PLANTS}),
+        'reach': update_reaching(('north', 'a', 1.0), ('north', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0)),
+        'cost': pl.DataFrame({'plant': UPDATE_PLANTS, 'value': [1.0, 2.0, 3.0, 4.0]}),
+        'demand': pl.DataFrame({'zone': UPDATE_ZONES, 'value': [60.0, 30.0]}),
+        'levy': pl.DataFrame({'value': [5.0]}),
+    }
+
+
+UPDATE_ROLES = named_spec('update_roles')
+
+UPDATE_ROLE_DATA = {
+    'generator': UPDATE_ROLE_GENERATORS,
+    'cap': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [10.0, 10.0]}),
+    'on': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 1.0]}),
+    'eff': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 1.0]}),
+    'price': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [1.0, 2.0]}),
+    'demand': pl.DataFrame({'value': [8.0]}),
+}
+
+#: `eff` scales `p` on each generator's own row, after `meet`'s, so a changed
+#: coefficient sits in a row the matrix does not start with.
+UPDATE_PER_ROW = named_spec(
+    'update_roles', {'constraints': {'limit': {'dims': ['generator'], 'expression': 'eff * p <= cap'}}}
+)
 
 
 def _load(*values: float) -> dict[str, pl.DataFrame]:
@@ -172,6 +201,13 @@ def _alike_by_coordinate(got: pl.DataFrame, want: pl.DataFrame, *, values: bool,
     assert got.drop('value').equals(want.drop('value')), f'{where}: came back keyed or ordered differently'
     if values:
         assert got['value'].to_list() == pytest.approx(want['value'].to_list()), f'{where}: different numbers'
+
+
+@pytest.fixture
+def update_model():
+    """The example dispatch on its own data, built and open for the test's duration."""
+    with sps.build(DISPATCH_YAML, update_sources() | UPDATE_COORDINATES) as model:
+        yield model
 
 
 class Rung(NamedTuple):
