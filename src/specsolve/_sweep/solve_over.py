@@ -28,11 +28,11 @@ from specsolve._answer.result import Result
 from specsolve._api import SolveOptions, attach_sources, build, check, refuse_unknown_start
 from specsolve._archive_layout import carried_sources, check_the_target, refuse_another_sweep, sweep_archive
 from specsolve._collect import collected
-from specsolve._encoding import refuse_unknown_statuses
+from specsolve._encoding import refuse_unknown_statuses, start_entry
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
-from specsolve._sources import as_sources, table_sources
-from specsolve._sweep.axes import Axis, CarryRule, EachWindow, Slice, Stitch, as_built, axis_from
+from specsolve._sources import as_parameter_source, as_sources, table_sources
+from specsolve._sweep.axes import Axis, CarryRule, EachWindow, Slice, Stitch, as_built, axis_from, with_member_column
 from specsolve._sweep.sweep import SliceFiles, Sweep, slice_tables
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
@@ -246,7 +246,7 @@ def _slice_starts(
     given = _start_tables(start, column)
     refuse_unknown_start(given, program)
     tables = {
-        reader: {name: (obj, as_table(obj, f"start= under {reader!r} for '{name}'")) for name, obj in named.items()}
+        reader: {name: _start_table(program, reader, name, obj, column) for name, obj in named.items()}
         for reader, named in given.items()
     }
     _refuse_unknown_statuses_of(tables)
@@ -261,7 +261,17 @@ def _slice_starts(
     return starts
 
 
-type _StartTables = Mapping[str, Mapping[str, tuple[Source, pl.LazyFrame | None]]]
+def _start_table(
+    program: Program, reader: str, name: str, obj: Source, column: str
+) -> tuple[ReadSource, pl.LazyFrame | None]:
+    """One table of a start, read as a single solve reads it, and as a table to cut on *column*, or ``None`` for another shape."""
+    values, kind = start_entry(program, reader, name)
+    source = as_parameter_source(program, name, values.dims, obj, kind)
+    table = as_table(source)
+    return source, None if table is None else with_member_column(program, table, values.dims, column)
+
+
+type _StartTables = Mapping[str, Mapping[str, tuple[ReadSource, pl.LazyFrame | None]]]
 
 
 def _start_tables(start: Sweep | Result | Start, column: str) -> Mapping[str, Mapping[str, Source]]:
@@ -290,7 +300,7 @@ def _refuse_unknown_statuses_of(tables: _StartTables) -> None:
 
 def _slice_start(tables: _StartTables, column: str, current: Slice) -> Start | None:
     """What *current* starts from, or ``None`` where its cut leaves no table a row."""
-    cut: dict[str, dict[str, Source]] = {}
+    cut: dict[str, dict[str, ReadSource]] = {}
     for reader, named in tables.items():
         for name, (obj, table) in named.items():
             if (piece := _cut_one(obj, table, column, current)) is not None:
@@ -298,7 +308,7 @@ def _slice_start(tables: _StartTables, column: str, current: Slice) -> Start | N
     return cast('Start', cut) if cut else None
 
 
-def _cut_one(obj: Source, table: pl.LazyFrame | None, column: str, current: Slice) -> Source | None:
+def _cut_one(obj: ReadSource, table: pl.LazyFrame | None, column: str, current: Slice) -> ReadSource | None:
     """*obj* as one slice takes it: a table cut, read into memory to cross a process, or ``None`` where the cut leaves no row.
 
     A shape that is not a table, such as one number, carries no column to cut
