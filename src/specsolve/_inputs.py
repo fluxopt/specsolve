@@ -13,8 +13,9 @@ rule 2).
 from __future__ import annotations
 
 import sys
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
 
 import numpy as np
@@ -204,12 +205,15 @@ def is_multi_indexed(obj: object) -> bool:
     return is_pandas_series(obj) and cast('pd.Series', obj).index.nlevels > 1
 
 
-def as_table(obj: Source, owner: str = 'a source') -> pl.LazyFrame | None:
+def as_table(
+    obj: Source, owner: str = 'a source', members: Mapping[str, Sequence[str]] = MappingProxyType({})
+) -> pl.LazyFrame | None:
     """One table-shaped source as a lazy table, or ``None`` for any other shape; the one place a string is a parquet path.
 
     A pandas table is read column by column through [`read_column`][], without
-    pyarrow; *owner* names it where a column is refused. A polars or pandas
-    Series is no table, whatever Arrow interface it exposes: it is a sequence.
+    pyarrow; *owner* names it where a column is refused, and *members* is as
+    [`from_pandas`][] takes it. A polars or pandas Series is no table, whatever
+    Arrow interface it exposes: it is a sequence.
     """
     if isinstance(obj, (str, Path)):
         parquet.require(f'a source given as the path {str(obj)!r}')
@@ -224,7 +228,7 @@ def as_table(obj: Source, owner: str = 'a source') -> pl.LazyFrame | None:
         import pandas as pd
 
         if isinstance(obj, pd.DataFrame):
-            return from_pandas(obj, owner)
+            return from_pandas(obj, owner, members)
     if isinstance(obj, ArrowTable):
         try:
             return pl.DataFrame(obj).lazy()
@@ -242,11 +246,46 @@ def series_to_table(series: pd.Series, dim: str) -> pd.DataFrame:
     return (series.rename_axis(dim) if series.index.name is None else series).rename(PublicColumn.VALUE).reset_index()
 
 
-def from_pandas(table: pd.DataFrame, owner: str) -> pl.LazyFrame:
-    """A pandas table, each column read by [`read_column`][] and named in a refusal as a column of *owner*."""
+def from_pandas(table: pd.DataFrame, owner: str, members: Mapping[str, Sequence[str]]) -> pl.LazyFrame:
+    """A pandas table, each column read by [`read_column`][] and named in a refusal as a column of *owner*.
+
+    A column named in *members*, the members of each dimension that has some,
+    is read by [`read_tuples`][] where it holds a tuple.
+    """
     return pl.DataFrame(
-        {name: read_column(table[name], f'column {name!r} of {owner}') for name in table.columns}
+        {
+            name: read_tuples(list(table[name]), name, members[name], owner)
+            if name in members and any(isinstance(label, tuple) for label in table[name])
+            else read_column(table[name], f'column {name!r} of {owner}')
+            for name in table.columns
+        }
     ).lazy()
+
+
+def read_tuples(keys: Collection[object], dim: str, members: Sequence[str], owner: str) -> pl.Series:
+    """Labels of *dim*, a dimension with *members*, written as tuples: one struct each, a field read by [`read_column`][].
+
+    A tuple names the members in their order, the order
+    [`tidy_to_pandas`][specsolve._answer.result.tidy_to_pandas] gives them back in.
+
+    Raises:
+        DataError: A key that is no tuple of one label per member, or a member
+            [`read_column`][] refuses.
+    """
+    tuples: list[tuple[object, ...]] = []
+    for key in keys:
+        if not isinstance(key, tuple) or len(key) != len(members):
+            raise DataError(
+                f"{owner} has the key {key!r}, and a label of '{dim}' is one label of each of "
+                f'its members {list(members)}. Key it by a tuple of them, in that order.'
+            )
+        tuples.append(key)
+    return pl.DataFrame(
+        {
+            m: read_column([key[i] for key in tuples], f"member '{m}' of '{dim}' in {owner}")
+            for i, m in enumerate(members)
+        }
+    ).to_struct(dim)
 
 
 #: The numpy datetime units polars reads; a coarser one is cast to microseconds without loss.
@@ -294,6 +333,11 @@ def _objects(values: list[object], owner: str) -> pl.Series:
         read = pl.Series(present, strict=True)
     except (TypeError, pl.exceptions.PolarsError) as mixed:
         kinds = ', '.join(sorted({type(v).__name__ for v in present if v is not None}))
+        if any(isinstance(v, tuple) for v in present):
+            raise DataError(
+                f'{owner} holds tuples, and a column holds numbers, strings or datetimes. A label of a dimension with '
+                f'members is a struct of them, which pl.struct(...) packs out of one column per member.'
+            ) from mixed
         raise DataError(
             f'{owner} holds values of more than one type ({kinds}), and a column holds one. Convert them to one '
             f'first: pandas .astype(str) for labels, .astype(float) for numbers.'

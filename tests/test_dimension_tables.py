@@ -130,6 +130,10 @@ STRUCT_CAP = pl.DataFrame(
         'value': [1.0, 2.0, 4.0],
     }
 )
+#: Those caps as a dict keyed by the tuples.
+TUPLE_CAP = {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}
+#: Those caps with one column per member.
+MEMBERS_CAP = pl.DataFrame({'plant': ['a', 'b', 'a'], 'period': [1, 1, 2], 'value': [1.0, 2.0, 4.0]})
 
 
 class TestContract:
@@ -308,13 +312,18 @@ class TestContract:
                 ),
                 pytest.param(3.0, 9.0, id='one-number-over-every-listed-tuple'),
                 pytest.param([1.0, 2.0, 4.0], 7.0, id='a-sequence-along-the-tuples-in-listed-order'),
+                pytest.param(TUPLE_CAP, 7.0, id='a-dict-keyed-by-a-tuple-in-field-order'),
+                pytest.param(MEMBERS_CAP, 7.0, id='a-column-per-member'),
+                pytest.param(MEMBERS_CAP.lazy(), 7.0, id='a-lazy-table-with-a-column-per-member'),
                 pytest.param(
-                    {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}, 7.0, id='a-dict-keyed-by-a-tuple-in-field-order'
+                    STRUCT_CAP.with_columns(period=pl.lit(9), plant=pl.lit('z')),
+                    7.0,
+                    id='a-struct-beside-columns-named-as-members-which-are-ignored',
                 ),
             ],
         )
         def test_a_parameter_over_a_dimension_with_members_takes_each_shape_of_source(self, cap, objective):
-            """A struct's fields match by name, one number spreads over every listed tuple, a sequence runs along them in listed order, and a dict is keyed by a tuple of the members in field order."""
+            """A struct's fields match by name, one number spreads over every listed tuple, a sequence runs along them in listed order, a dict is keyed by a tuple of the members in field order, and a table may carry a column per member."""
             with sps.solve(UNITS_SPEC, {**UNITS, 'cap': cap}) as result:
                 assert result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'each unit at its own cap'
 
@@ -322,9 +331,19 @@ class TestContract:
             ('cap', 'says'),
             [
                 pytest.param(
-                    pl.DataFrame({'period': [1, 1, 2], 'plant': ['a', 'b', 'a'], 'value': [1.0, 2.0, 4.0]}),
-                    ["missing columns ['unit']", "pl.struct('period', 'plant').alias('unit')"],
-                    id='the-member-columns-and-not-the-struct-that-packs-them',
+                    MEMBERS_CAP.drop('plant'),
+                    ["missing columns ['unit']", "a column for each of its members ['period', 'plant']"],
+                    id='a-column-for-one-member-of-two',
+                ),
+                pytest.param(
+                    MEMBERS_CAP.with_columns(plant=pl.Series(['a', None, 'a'])),
+                    ["that are not 'unit' labels"],
+                    id='a-null-in-a-member-column',
+                ),
+                pytest.param(
+                    pl.concat([MEMBERS_CAP, MEMBERS_CAP.head(1)]),
+                    ['more than one row'],
+                    id='member-columns-with-one-tuple-twice',
                 ),
                 pytest.param(
                     pl.DataFrame({'unit': [{'plant': 'a'}, {'plant': 'b'}, {'plant': 'a'}], 'value': [1.0, 2.0, 4.0]}),
@@ -355,7 +374,7 @@ class TestContract:
             ],
         )
         def test_a_column_over_a_dimension_with_members_that_holds_no_label_of_it_is_refused(self, cap, says):
-            """The member columns, a struct short of a member or with a field of another type, and an unlisted tuple are no labels of the dimension."""
+            """Member columns that are no label of each row, a struct short of a member or with a field of another type, and an unlisted tuple are no labels of the dimension."""
             with pytest.raises(sps.errors.DataError) as refused:
                 sps.build(UNITS_SPEC, {**UNITS, 'cap': cap}).close()
             for words in says:
@@ -369,6 +388,88 @@ class TestContract:
             with pytest.raises(sps.errors.DataError, match=r'Key it by a tuple of them, in that order'):
                 sps.build(UNITS_SPEC, {**UNITS, 'cap': {key: 1.0}}).close()
 
+        @pytest.mark.parametrize(
+            'shaped',
+            [
+                pytest.param(lambda pd, cap: pd.Series(cap.values(), index=list(cap)), id='a-series'),
+                pytest.param(
+                    lambda pd, cap: pd.Series(cap.values(), index=list(cap)).rename_axis('unit'), id='a-named-series'
+                ),
+                pytest.param(lambda pd, cap: pd.DataFrame({'unit': list(cap), 'value': cap.values()}), id='a-table'),
+                pytest.param(
+                    lambda pd, cap: pd.Series(
+                        cap.values(),
+                        index=pd.MultiIndex.from_tuples([(b, a) for a, b in cap], names=['plant', 'period']),
+                    ),
+                    id='a-multi-index-with-its-levels-in-another-order',
+                ),
+            ],
+        )
+        def test_pandas_labels_are_read_as_dict_keys_are(self, shaped):
+            """A pandas index or column of tuples was refused as values of more than one type (#2443)."""
+            pd = pytest.importorskip('pandas')
+            with sps.solve(UNITS_SPEC, {**UNITS, 'cap': shaped(pd, TUPLE_CAP)}) as result:
+                assert result.objective == pytest.approx(7.0, rel=RTOL), 'each unit at its own cap'
+
+        def test_a_multi_index_is_refused_where_its_levels_are_not_named_after_the_members(self):
+            """Levels without the members' names could only be matched by their order, which is a guess."""
+            pd = pytest.importorskip('pandas')
+            cap = pd.Series(TUPLE_CAP.values(), index=pd.MultiIndex.from_tuples(TUPLE_CAP))
+            with pytest.raises(sps.errors.DataError, match=r"levels \[None, None\].*\['period', 'plant'\]"):
+                sps.build(UNITS_SPEC, {**UNITS, 'cap': cap}).close()
+
+        def test_a_multi_index_covers_a_second_dimension_beside_the_members(self):
+            pd = pytest.importorskip('pandas')
+            spec = override(
+                UNITS_SPEC,
+                [{'dimensions': {'mode': {'dtype': 'str'}}, 'parameters': {'q': {'dims': ['unit', 'mode']}}}],
+            )
+            index = pd.MultiIndex.from_tuples([('m', *key) for key in TUPLE_CAP], names=['mode', 'period', 'plant'])
+            sources = {**UNITS, 'cap': TUPLE_CAP, 'mode': ['m'], 'q': pd.Series([1.0, 2.0, 4.0], index=index)}
+            assert sps.tidy(spec, sources)['q'].select('unit', 'mode', 'value').rows() == [
+                ({'period': 1, 'plant': 'a'}, 'm', 1.0),
+                ({'period': 1, 'plant': 'b'}, 'm', 2.0),
+                ({'period': 2, 'plant': 'a'}, 'm', 4.0),
+            ], 'the member levels are packed, and the level of the other dimension stays its column'
+
+        def test_a_parquet_file_with_a_column_per_member_is_a_source(self, tmp_path):
+            MEMBERS_CAP.write_parquet(tmp_path / 'cap.parquet')
+            with sps.solve(UNITS_SPEC, {**UNITS, 'cap': tmp_path / 'cap.parquet'}) as result:
+                assert result.objective == pytest.approx(7.0, rel=RTOL), 'each unit at its own cap'
+
+        def test_a_pandas_table_of_a_result_is_a_source(self):
+            pytest.importorskip('pandas')
+            with sps.solve(UNITS_SPEC, {**UNITS, 'cap': TUPLE_CAP}) as result:
+                table = result.to_pandas('x')
+            with sps.solve(UNITS_SPEC, {**UNITS, 'cap': table}) as again:
+                assert again.objective == pytest.approx(7.0, rel=RTOL), 'the caps are the values the result gave'
+
+        @pytest.mark.parametrize(
+            ('keys', 'says'),
+            [
+                pytest.param([(1, 'a'), (1, 'a')], 'more than one row', id='one-tuple-twice'),
+                pytest.param([(1, 'a'), (1, 'b', 'x')], 'Key it by a tuple of them, in that order', id='three-labels'),
+                pytest.param([(1, 'a'), None], 'Key it by a tuple of them, in that order', id='no-tuple'),
+                pytest.param([(1, 'a'), ('x', 'b')], r"member 'period' .* \(int, str\)", id='a-member-of-two-types'),
+                pytest.param([(1, 'a'), (2, 'b')], "that are not 'unit' labels", id='an-unlisted-tuple'),
+            ],
+        )
+        def test_a_pandas_series_of_tuples_that_are_not_each_one_label_is_refused(self, keys, says):
+            pd = pytest.importorskip('pandas')
+            cap = pd.Series([1.0, 2.0], index=pd.Index(keys, tupleize_cols=False))
+            with pytest.raises(sps.errors.DataError, match=says):
+                sps.build(UNITS_SPEC, {**UNITS, 'cap': cap}).close()
+
+        def test_a_dict_key_with_a_member_of_two_types_is_refused(self):
+            """The refusal names the member and its types, where polars raised a TypeError."""
+            with pytest.raises(sps.errors.DataError, match=r"member 'period' .* \(int, str\)"):
+                sps.build(UNITS_SPEC, {**UNITS, 'cap': {(1, 'a'): 1.0, ('x', 'b'): 2.0}}).close()
+
+        def test_tuples_over_a_dimension_without_members_are_refused_as_tuples(self):
+            """The refusal called one type more than one, and advised `.astype(str)` (#2443)."""
+            with pytest.raises(sps.errors.DataError, match=r'holds tuples.*pl\.struct'):
+                sps.build(UNITS_SPEC, {**UNITS, 'plant': [(1, 'a'), (1, 'b')], 'cap': 3.0}).close()
+
         def test_a_result_gives_a_tuple_per_label_in_pandas(self):
             pytest.importorskip('pandas')
             with sps.solve(UNITS_SPEC, {**UNITS, 'cap': 3.0}) as result:
@@ -377,17 +478,42 @@ class TestContract:
                 'each label is one tuple of its members, period before plant, in label order'
             )
 
+        def test_a_label_sweep_cuts_a_table_with_a_column_per_member(self):
+            """The members are packed and the column the sweep cuts on stays beside them."""
+            cap = pl.concat(
+                [
+                    MEMBERS_CAP.with_columns(case=pl.lit('low')),
+                    MEMBERS_CAP.with_columns(pl.col('value') * 2, case=pl.lit('high')),
+                ]
+            )
+            runs = sps.solve_over(UNITS_SPEC, {**UNITS, 'cap': cap}, sps.EachLabel('case'))
+            assert runs.records['objective'].to_list() == pytest.approx([14.0, 7.0], rel=RTOL), 'high, then low'
+
+        def test_a_windowed_sweep_starts_from_a_table_with_a_column_per_member(self):
+            window = sps.EachWindow('period', horizon=1, lookahead=0)
+            start = {'primal': {'x': MEMBERS_CAP}}
+            runs = sps.solve_over(UNITS_SPEC, {**UNITS, 'cap': TUPLE_CAP}, window, start=start)
+            assert runs.records['objective'].to_list() == pytest.approx([3.0, 4.0], rel=RTOL), (
+                'a start changes how each window begins, not where it ends'
+            )
+
         def test_tidy_gives_a_struct_per_label(self):
             tables = sps.tidy(UNITS_SPEC, {**UNITS, 'cap': 3.0})
             assert tables['cap'].schema['unit'] == pl.Struct({'period': pl.Int64, 'plant': pl.String}), (
                 'the struct holds one field per member, in the type of its labels'
             )
 
-        def test_a_parameter_over_a_dimension_with_members_is_cut_by_a_window_on_a_member(self):
+        @pytest.mark.parametrize(
+            'cap',
+            [
+                pytest.param(STRUCT_CAP, id='a-struct-column'),
+                pytest.param(TUPLE_CAP, id='a-dict-keyed-by-tuples'),
+                pytest.param(MEMBERS_CAP, id='a-column-per-member'),
+            ],
+        )
+        def test_a_parameter_over_a_dimension_with_members_is_cut_by_a_window_on_a_member(self, cap):
             """A window over period cuts a parameter over unit on its period field, so each window reads its own caps."""
-            runs = sps.solve_over(
-                UNITS_SPEC, {**UNITS, 'cap': STRUCT_CAP}, sps.EachWindow('period', horizon=1, lookahead=0)
-            )
+            runs = sps.solve_over(UNITS_SPEC, {**UNITS, 'cap': cap}, sps.EachWindow('period', horizon=1, lookahead=0))
             assert runs.records['objective'].to_list() == pytest.approx([3.0, 4.0], rel=1e-9, abs=1e-9), (
                 "period 1's caps of 1 and 2, then period 2's cap of 4"
             )
