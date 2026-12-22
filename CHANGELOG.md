@@ -9,7 +9,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 - feat(data): a parameter over a dimension with members takes one column per member, a pandas MultiIndex with named levels, or pandas labels that are tuples ([#2446](https://github.com/fluxopt/specsolve/pull/2446))
 - feat(data): a pandas Series with a MultiIndex is read for any parameter, by the names of its levels ([#2452](https://github.com/fluxopt/specsolve/pull/2452))
-- perf(engine): an update that adds labels rebuilds only the parts of the model that read them ([#2447](https://github.com/fluxopt/specsolve/pull/2447))
+- perf(engine): an update that adds labels rebuilds only the parts of the model that read them ([#2463](https://github.com/fluxopt/specsolve/pull/2463))
 - fix(api): an update reads a missing row again when the mapping an alias takes its label from is replaced ([#2442](https://github.com/fluxopt/specsolve/pull/2442))
 - feat(data)!: numpy, pandas and plain Python sources are read once, where a verb receives them, by one rule that refuses a value it would have to guess at ([#2434](https://github.com/fluxopt/specsolve/pull/2434))
 - feat(engine): a parameter read through a mapping may bound a variable and takes a value where the mapping finds no row, as at(capacity, by=unit[technology]), at(limit, by=unit[kind], missing=0) and missing: {by: unit[kind], fill: {spare: 0}} ([#2399](https://github.com/fluxopt/specsolve/pull/2399))
