@@ -26,10 +26,13 @@ The models:
   else. Every sum is a plain one, and ``presence`` moves a number a
   ``where`` compares.
 - ``linked``: the same, with each construct a loop's own model reaches for. A
-  cut reads its future's ``theta`` through ``at`` and a relation, as a
+  cut is labelled by its future and the step that read it, a dimension with
+  those two members, and reads its future's ``theta`` through ``at``, as a
   multi-cut Benders master does; a pattern serves a region whose row sums
-  dispatch through a relation, as a column generation master does; and
-  ``presence`` moves a relation's label that a ``where`` compares.
+  dispatch through a mapping, as a column generation master does; and
+  ``presence`` moves a mapping's label that a ``where`` compares. Its cut
+  constraint is the last by name, so a new cut's row comes after every loaded
+  row, where ``plain``'s lands before ``within``'s.
 - ``grid-<shape>``: each model of [`bench.ab.grid`][] that HiGHS solves, at
   [`GRID_SIZES`][], taking ``rhs``, ``cost`` and ``bound`` where it has the
   table. Those changes move numbers alone in a plain model, so the grid says
@@ -120,17 +123,14 @@ _LINKED = {
     'dimensions': {
         'snapshot': {'dtype': 'int', 'ordered': True},
         'tech': {'dtype': 'str'},
-        'cut': {'dtype': 'int'},
         'pattern': {'dtype': 'int'},
         'scenario': {'dtype': 'str'},
+        'step': {'dtype': 'int'},
+        'cut': {'over': ['scenario', 'step'], 'missing': 'absent'},
         'region': {'dtype': 'int'},
         'status': {'dtype': 'str'},
     },
-    'relations': {
-        'cut_scenario': {'key': 'cut', 'values': 'scenario'},
-        'region_of': {'key': 'snapshot', 'values': 'region'},
-        'status_of': {'key': 'snapshot', 'values': 'status'},
-    },
+    'mappings': {'snapshot': {'region': {'dim': 'region'}, 'status': {'dim': 'status'}}},
     'parameters': {
         'demand': {'dims': ['snapshot']},
         'need': {'dims': ['region']},
@@ -153,13 +153,17 @@ _LINKED = {
         'balance': {'dims': ['snapshot'], 'expression': 'sum(p, over=tech) >= demand'},
         'regional': {
             'dims': ['region'],
-            'expression': 'sum(p, over=[snapshot, tech], by=region_of[region]) '
+            'expression': 'sum(p, over=[snapshot, tech], by=snapshot[region]) '
             '+ sum(pattern_yield * use, over=pattern) >= need',
         },
-        'within': {'dims': ['snapshot', 'tech'], 'where': 'status_of == active', 'expression': 'p <= avail * cap'},
-        'optimality_cut': {
+        'within': {
+            'dims': ['snapshot', 'tech'],
+            'where': "snapshot[status] == 'active'",
+            'expression': 'p <= avail * cap',
+        },
+        'z_optimality_cut': {
             'dims': ['cut'],
-            'expression': 'at(theta, by=cut_scenario[scenario]) >= cut_const + sum(cut_slope * cap, over=tech)',
+            'expression': 'at(theta, by=cut[scenario]) >= cut_const + sum(cut_slope * cap, over=tech)',
         },
     },
     'objective': {
@@ -200,26 +204,37 @@ def _linked_sources(size: str) -> Sources:
     sources |= {
         'scenario': pl.DataFrame({'scenario': SCENARIOS}),
         'region': regions,
-        'region_of': pl.DataFrame({'snapshot': snapshots, 'region': snapshots // STRIDE}),
+        'snapshot.region': pl.DataFrame({'snapshot': snapshots, 'region': snapshots // STRIDE}),
         'need': regions.with_columns(value=pl.lit(0.1)),
         'status': pl.DataFrame({'status': ['active', 'idle']}),
-        'status_of': pl.DataFrame({'snapshot': snapshots}).with_columns(status=pl.lit('active')),
+        'snapshot.status': pl.DataFrame({'snapshot': snapshots}).with_columns(status=pl.lit('active')),
     }
     return {**sources, **_cuts(range(CUTS), linked=True), **_patterns(range(1), sources, linked=True)}
 
 
 def _cuts(labels: range, *, linked: bool = False) -> Sources:
-    """The cut family at *labels*, each cut's numbers a function of its label alone; a linked cut also names its future."""
+    """The cut family at *labels*, each cut's numbers a function of its label alone.
+
+    A linked cut ``i`` is labelled ``(scenario, step)``: future ``i`` modulo the
+    futures, read at step ``i`` divided by them, as a multi-cut loop reads one
+    cut per future a step.
+    """
     cuts = np.asarray(labels, dtype=np.int64)
-    slopes = pl.DataFrame({'cut': cuts}).join(pl.DataFrame({'tech': TECHS}), how='cross')
-    out = {
-        'cut': pl.DataFrame({'cut': cuts}),
-        'cut_const': pl.DataFrame({'cut': cuts, 'value': 1.0 + (cuts % 13) / 13.0}),
-        'cut_slope': slopes.with_columns(value=-0.1 - (pl.col('cut') % 7) / 70.0),
-    }
+    numbers = pl.DataFrame({'i': cuts})
+    slopes = numbers.join(pl.DataFrame({'tech': TECHS}), how='cross')
+    const = numbers.with_columns(value=1.0 + (pl.col('i') % 13) / 13.0)
+    slope = slopes.with_columns(value=-0.1 - (pl.col('i') % 7) / 70.0)
     if linked:
-        out['cut_scenario'] = pl.DataFrame({'cut': cuts, 'scenario': np.asarray(SCENARIOS)[cuts % len(SCENARIOS)]})
-    return out
+        scenario = pl.Series(np.asarray(SCENARIOS)[cuts % len(SCENARIOS)])
+        label = numbers.with_columns(scenario=scenario, step=pl.col('i') // len(SCENARIOS)).select(
+            'i', cut=pl.struct('scenario', 'step')
+        )
+        const, slope, labelled = (t.join(label, on='i').drop('i') for t in (const, slope, label))
+        steps = pl.DataFrame({'step': np.arange(int(cuts.max(initial=0)) // len(SCENARIOS) + 1)})
+        cut = labelled.select(pl.col('cut').struct.unnest())
+        return {'step': steps, 'cut': cut, 'cut_const': const, 'cut_slope': slope}
+    rename = {'i': 'cut'}
+    return {'cut': numbers.rename(rename), 'cut_const': const.rename(rename), 'cut_slope': slope.rename(rename)}
 
 
 def _patterns(labels: range, sources: Sources, *, linked: bool = False) -> Sources:
@@ -258,9 +273,11 @@ def _online(sources: Sources, step: int) -> Sources:
 
 
 def _status(sources: Sources, step: int) -> Sources:
-    status_of = sources['status_of']
-    idle = pl.int_range(pl.len()) == step % status_of.height
-    return {'status_of': status_of.with_columns(status=pl.when(idle).then(pl.lit('idle')).otherwise(pl.lit('active')))}
+    status = sources['snapshot.status']
+    idle = pl.int_range(pl.len()) == step % status.height
+    return {
+        'snapshot.status': status.with_columns(status=pl.when(idle).then(pl.lit('idle')).otherwise(pl.lit('active')))
+    }
 
 
 def _changes(*, linked: bool) -> dict[str, Change]:
