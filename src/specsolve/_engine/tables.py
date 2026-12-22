@@ -241,7 +241,8 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
     coordinate has a value; over a linear term it writes nothing, as the
     program admits only a zero there. *over_a_variable* says whether the whole
     operand carries a variable, which decides where a fill stands
-    ([`_Edge.travelled`][]).
+    ([`_Edge.travelled`][]). A region takes in every vacated coordinate under
+    a fill, since the fill is written there.
     """
     refuse_a_term_without_the_dims(p, [s.along], context, f'shift(along={s.along!r})')
     edge = _Edge.of(scope, s)
@@ -252,7 +253,12 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
             [table, filled.with_columns(pl.lit(s.fill, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM))],
             how='vertical_relaxed',
         )
-    return replace(p, table=table, presences=edge.presences(p, over_a_variable=over_a_variable))
+    return replace(
+        p,
+        table=table,
+        presences=edge.presences(p, over_a_variable=over_a_variable),
+        regions=tuple(edge.travelled(x, p.dims, over_a_variable=False) for x in p.regions),
+    )
 
 
 @dataclass(frozen=True)

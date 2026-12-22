@@ -7,6 +7,8 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(engine): a named expression with cases reads the right case when it is shifted, looked up or summed over a window ([#2457](https://github.com/fluxopt/specsolve/pull/2457))
+- fix(engine): a nonzero edge= of a shift over a sum of parameters is read once, rather than once per parameter ([#2457](https://github.com/fluxopt/specsolve/pull/2457))
 - fix(sweep): a sweep windowed on a member of a dimension starts from an earlier answer over that dimension ([#2451](https://github.com/fluxopt/specsolve/pull/2451))
 - feat(data): a parameter over a dimension with members takes one column per member, a pandas MultiIndex with named levels, or pandas labels that are tuples ([#2446](https://github.com/fluxopt/specsolve/pull/2446))
 - feat(data): a pandas Series with a MultiIndex is read for any parameter, by the names of its levels ([#2452](https://github.com/fluxopt/specsolve/pull/2452))
