@@ -99,11 +99,7 @@ class Highs(Solver):
     )
 
     def _load(self, tables: SinkTables) -> Loaded:
-        """``passModel``, then ``passHessian``, keeping the vectors loaded so [`_push`][] sends only what moved.
-
-        The integrality vector spans every column even where none is integer:
-        HiGHS reads an empty one as whatever the memory contained (1.15.1).
-        """
+        """A new ``Highs`` with the options, then [`_pass`][], keeping the vectors loaded so [`_push`][] sends only what moved."""
         import highspy
 
         _refuse_quadratic_rows(tables)
@@ -114,6 +110,18 @@ class Highs(Solver):
         )
 
         self._columns, self._rows = tables.dense_columns(inf), tables.dense_rows(inf)
+        self._pass(h, tables)
+        return Loaded(h, h.clear)
+
+    def _pass(self, h: Any, tables: SinkTables) -> None:
+        """``passModel`` with the vectors in ``_columns`` and ``_rows``, then ``passHessian``.
+
+        The integrality vector spans every column even where none is integer:
+        HiGHS reads an empty one as whatever the memory contained (1.15.1).
+        """
+        import highspy
+
+        inf = highspy.kHighsInf
         lower, upper = _row_bounds(self._rows, inf)
         sense = highspy.ObjSense.kMaximize if tables.objective_sense == 'maximize' else highspy.ObjSense.kMinimize
         empty_i, empty_f = np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64)
@@ -144,17 +152,21 @@ class Highs(Solver):
             'the model',
         )
         _pass_hessian(h, tables)
-        return Loaded(h, h.clear)
 
     def _push(self, tables: SinkTables, changed: Ints) -> None:
         """Only the elements that moved: HiGHS spends its time per element sent, moved or not.
 
-        ``changeCoeff`` drops a value at or below ``small_matrix_value`` as a
-        load does, silently, so the same warning goes first.
+        HiGHS finds each coefficient ``changeCoeff`` sets by scanning its
+        column, so where more than a sixteenth of the matrix moved,
+        [`_pass_again`][] is faster. Both drop a value at or below
+        ``small_matrix_value`` silently, so the same warning goes first.
         """
         import highspy
 
         h = self.handle
+        if changed.size * 16 > tables.matrix.height:
+            self._pass_again(tables, changed)
+            return
         if changed.size:
             rows, cols, values = tables.entries_at(changed)
             _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
@@ -180,6 +192,22 @@ class Highs(Solver):
             self._rows = rows
         if not self._taken.holds(tables, 'quad'):
             _pass_hessian(h, tables)
+
+    def _pass_again(self, tables: SinkTables, changed: Ints) -> None:
+        """The whole model in one [`_pass`][], and the basis HiGHS had set back, as a load drops it."""
+        import highspy
+
+        h, inf = self.handle, highspy.kHighsInf
+        values = tables.matrix[InternalColumn.COEFFICIENT][changed]
+        _warn_dropped(h, values, values, 'constraint')
+        if not self._taken.holds(tables, 'cols', 'obj'):
+            self._columns = tables.dense_columns(inf)
+        if not self._taken.holds(tables, 'rows'):
+            self._rows = tables.dense_rows(inf)
+        basis = h.getBasis()
+        self._pass(h, tables)
+        if basis.valid:
+            _accepted(h, h.setBasis(basis), 'the basis')
 
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.

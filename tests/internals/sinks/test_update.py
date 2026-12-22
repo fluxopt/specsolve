@@ -133,6 +133,24 @@ RUNGS = [
 ]
 
 
+def _every_reach(moved: int, by: float = 1.2) -> dict[str, pl.DataFrame]:
+    """`update_reach` with five zones each reached by six plants, 30 coefficients, the first *moved* of them scaled *by*."""
+    zones, plants = [f'z{i}' for i in range(5)], [f'p{j}' for j in range(6)]
+    served = [
+        (z, p, (0.5 + 0.1 * (i + j)) * (by if 6 * i + j < moved else 1.0))
+        for i, z in enumerate(zones)
+        for j, p in enumerate(plants)
+    ]
+    return {
+        'zone': pl.DataFrame({'zone': zones}),
+        'plant': pl.DataFrame({'plant': plants}),
+        'reach': update_reaching(*served),
+        'cost': pl.DataFrame({'plant': plants, 'value': [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]}),
+        'demand': pl.DataFrame({'zone': zones, 'value': [60.0, 30.0, 45.0, 20.0, 50.0]}),
+        'levy': pl.DataFrame({'value': [5.0]}),
+    }
+
+
 def _answer(result: Any, variables: list[str]) -> tuple[float, list[list[tuple[Any, ...]]]]:
     return result.objective, [result.primal(name).rows() for name in variables]
 
@@ -1467,6 +1485,72 @@ class TestEdgeCases:
                 calls = model.timings().filter(run=2, phase='handoff', step='solver').get_column('entry').to_list()
             assert [call for call in calls if call.startswith('change')] == [called], f'one call, not {calls}'
 
+        @pytest.mark.parametrize(
+            'entries',
+            [
+                pytest.param([], id='linear'),
+                pytest.param([{'objective': {'expression': 'sum(cost * p * p) + levy'}}], id='a quadratic objective'),
+                pytest.param([{'variables': {'p': {'domain': 'integer'}}}], id='integer'),
+            ],
+        )
+        @pytest.mark.parametrize(
+            ('moved', 'sent', 'other'),
+            [
+                pytest.param(1, 'changeCoeff', 'passModel', id='one of thirty'),
+                pytest.param(2, 'passModel', 'changeCoeff', id='two of thirty'),
+                pytest.param(30, 'passModel', 'changeCoeff', id='every one'),
+            ],
+        )
+        def test_highs_takes_many_new_coefficients_in_one_call_and_few_one_by_one(self, entries, moved, sent, other):
+            """Past a sixteenth of the matrix the model goes again whole, with the basis and every other new number (#2474)."""
+            spec = override(UPDATE_REACH, entries) if entries else UPDATE_REACH
+            first = _every_reach(0)
+            demand = {'demand': first['demand'].with_columns(pl.col('value') * 1.1)}
+            cost = {'cost': first['cost'].with_columns(pl.col('value').reverse())}
+            coefficients = {'reach': _every_reach(moved)['reach']}
+            given = dict(first)
+            with sps.build(spec, given) as model:
+                model.solve()
+                for change in (
+                    coefficients,
+                    demand,
+                    {'reach': first['reach']} | cost,
+                    coefficients | {'cost': first['cost'], 'demand': first['demand']},
+                ):
+                    given |= change
+                    model.update(change)
+                    solver, _ = model._handoff('highs', None)
+                    calls = model.timings().filter(run=model.metrics().solves, phase='handoff', step='solver')
+                    calls = calls.get_column('entry').to_list()
+                    assert (sent in calls) is ('reach' in change), f'{sent} for new coefficients alone: {calls}'
+                    assert other not in calls, f'{other} is the call for another share of the matrix'
+                    if not entries:
+                        assert solver.handle.getBasis().valid, (
+                            'the solver starts from the basis the last solve ended on'
+                        )
+                    with sps.solve(spec, given) as fresh:
+                        assert model.solve().objective == pytest.approx(fresh.objective, rel=1e-6), (
+                            f'{list(change)} did not reach the solver'
+                        )
+                assert model.metrics().solver_instances == 1, 'the model goes again onto the solver already loaded'
+
+        def test_a_model_passed_again_before_any_solve_is_given_no_basis(self):
+            """HiGHS skips presolve where it is given a basis, so one it never had is not set."""
+            with sps.build(UPDATE_REACH, _every_reach(0)) as model:
+                model._handoff('highs', None)
+                model.update({'reach': _every_reach(30)['reach']})
+                solver, reloaded = model._handoff('highs', None)
+                assert not reloaded, 'the model went again onto the loaded solver'
+                assert not solver.handle.getBasis().valid, 'a basis was made up for a model never solved'
+
+        def test_many_new_coefficients_under_the_cut_are_said_to_be_dropped(self):
+            """A model passed again drops what a load drops, and says so."""
+            with sps.build(UPDATE_REACH, _every_reach(0)) as model:
+                model.solve()
+                model.update({'reach': _every_reach(6, by=1e-13)['reach']})
+                with pytest.warns(sps.errors.SpecsolveWarning, match='HiGHS drops 6 constraint coefficient'):
+                    model.solve()
+
         def test_a_quadratic_objective_takes_each_new_coefficient_on_the_loaded_solver(self, solver_name):
             """The quadratic part, the linear part and a bound beside them move in turn, each pushed."""
             if 'quadratic_objective' not in SOLVERS[solver_name].capabilities.supports:
@@ -1488,12 +1572,12 @@ class TestEdgeCases:
             ('by', 'sent'), [pytest.param(1e-14, 0, id='its last bits'), pytest.param(1e-9, 1, id='more than that')]
         )
         def test_a_coefficient_that_differs_in_its_last_bits_is_not_sent(self, by, sent):
-            """A sum over rows in another order differs in its last bits, and one call each is the dear way to send that."""
+            """A sum over rows in another order differs in its last bits, and a model passed again is the dear way to send that."""
             with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
                 model.solve()
                 model.update(_roles(eff=[1.0 + by, 1.0])).solve()
-                calls = model.timings().filter(run=1, phase='handoff', entry='changeCoeff').height
-            assert calls == sent, f'{calls} rows of changeCoeff for a coefficient moved by {by} of itself'
+                calls = model.timings().filter(run=1, phase='handoff', entry='passModel').height
+            assert calls == sent, f'{calls} rows of passModel for a coefficient moved by {by} of itself'
 
         def test_a_rebuild_leaves_the_held_solver_pinning_none_of_the_old_model(self, update_model):
             """What outlives a build is the digest, never the rows a new `load` replaces (#1608)."""
