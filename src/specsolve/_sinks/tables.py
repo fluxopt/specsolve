@@ -179,7 +179,7 @@ class SinkTables:
             self.qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
             self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
             self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
-            self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
+            self._quadratic_constants(),
             self.dense_rows(0.0).sense,
             self.matrix[InternalColumn.COL].to_numpy(),
             self.row_starts,
@@ -187,6 +187,12 @@ class SinkTables:
         ):
             digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
+
+    def _quadratic_constants(self) -> np.ndarray[tuple[int], np.dtype[np.float64]]:
+        """Each quadratic row's constant, read without a filter where there is none: a digest is taken at every update."""
+        if not self.qmatrix.height:
+            return np.empty(0, dtype=np.float64)
+        return self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy()
 
     def rows_of(self, rows: Ints) -> tuple[pl.DataFrame, Ints]:
         """Rows *rows*, in that order, as a solver's CSR API takes them, as [`row_chunk`][] gives a run of them."""
