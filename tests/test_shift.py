@@ -648,7 +648,7 @@ class TestEdgeCases:
             ],
         )
         def test_a_nonzero_edge_over_a_sum_is_written_once(self, expression: str, x: list[float]) -> None:
-            """Each term of the sum wrote the edge, so the vacated step read it once per term (#NNNN)."""
+            """Each term of the sum wrote the edge, so the vacated step read it once per term (#2457)."""
             from tests.differential import differential
 
             spec = override(
