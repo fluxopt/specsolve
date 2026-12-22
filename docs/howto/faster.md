@@ -30,8 +30,10 @@ for numbers in steps:
 ```
 
 An `update` that changes which coordinates a `where:` keeps, or adds a label,
-builds and loads again; an LP then starts from the basis the last solve ended
-on. An `update` that gives a parameter new numbers at the
+builds again. On HiGHS and Gurobi, a build that gains or loses rows or columns,
+such as a master's new cuts, keeps the solver loaded and its basis, where the
+model has no quadratic part and no `sos:` set. Any other such build loads the
+solver again, and an LP starts from the basis the last solve ended on. An `update` that gives a parameter new numbers at the
 coordinates it already has, where the parameter is only a bound, a right-hand
 side, a cost or a coefficient of a linear constraint, also skips most of the
 build: only the entries it feeds are read again. A new coefficient keeps the

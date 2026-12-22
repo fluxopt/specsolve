@@ -123,7 +123,7 @@ class TestContract:
             assert costs[2] == pytest.approx(whole, abs=0.1), 'the page says three hours close all of the gap'
             assert [row['columns'] for row in namespace['rows']] == [21, 28, 42], 'lookahead makes every window larger'
 
-        def test_one_model_solved_again_stays_on_the_fast_path_until_a_set_grows(self) -> None:
+        def test_one_model_solved_again_keeps_its_solver_as_a_set_grows(self) -> None:
             namespace, _ = run('change.md')
             numbers = namespace['after_numbers']
             assert (numbers.solver_instances, numbers.solves) == (1, 5), 'five answers came off one loaded model'
@@ -131,7 +131,7 @@ class TestContract:
             savings = [a - b for a, b in itertools.pairwise(objectives)]
             assert savings == sorted(savings, reverse=True) and savings[-1] > 0, f'more wind saves less: {savings}'
             assert namespace['fresh'].objective == pytest.approx(objectives[-1]), 'an update answers what a build does'
-            assert namespace['after_rows'].solver_instances == 2, 'the page says new snapshots cost a reload'
+            assert namespace['after_rows'].solver_instances == 1, 'the page says HiGHS adds the new snapshots in place'
             assert namespace['longer'].objective == pytest.approx(2 * 10500.0), 'the page says two days cost twice one'
 
         def test_the_lifecycle_pins_relaxes_prices_and_removes(self) -> None:

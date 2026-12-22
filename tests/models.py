@@ -104,6 +104,19 @@ ROOT_ONLY = {
     'xpress': {'maxnode': 0, 'presolve': 0, 'heuremphasis': 0, 'cutstrategy': 0},
 }
 
+#: The solvers that delete and add rows and columns on the model they loaded, rather than load it again.
+RESHAPING = frozenset({'highs', 'gurobi'})
+
+#: Options that leave the model as it is, so a solve given them loads the solver again for that alone.
+SEEDS = {'highs': {'random_seed': 7}, 'gurobi': {'Seed': 7}, 'xpress': {'randomseed': 7}}
+
+#: Each member's own iteration counter — the noise-free observable of warmth.
+SIMPLEX_ITERATIONS = {
+    'highs': lambda solver: int(solver.handle.getInfo().simplex_iteration_count),
+    'gurobi': lambda solver: int(solver.handle.IterCount),
+    'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
+}
+
 
 # ---------------------------------------------------------------------------
 # dispatch: `examples/dispatch.yaml`, and its math as a dict to vary

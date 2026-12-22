@@ -32,7 +32,10 @@ from tests.models import (
     DISPATCH_SPEC,
     ITEMS,
     KNAPSACK,
+    RESHAPING,
     ROOT_ONLY,
+    SEEDS,
+    SIMPLEX_ITERATIONS,
     START_FULL,
     WINDOW,
     WINDOW_AXIS,
@@ -47,14 +50,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from specsolve.types import Result
-
-
-#: Each member's own iteration counter — the noise-free observable of warmth.
-SIMPLEX_ITERATIONS = {
-    'highs': lambda solver: int(solver.handle.getInfo().simplex_iteration_count),
-    'gurobi': lambda solver: int(solver.handle.IterCount),
-    'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
-}
 
 
 def start_snapshots(n: int) -> dict[str, Any]:
@@ -83,10 +78,6 @@ def solved(spec: dict, given: dict, solver_name: str, **solve: Any) -> tuple[Res
     with sps.build(spec, given) as model:
         answer = model.solve(solver_name=solver_name, **solve)
         return answer, SIMPLEX_ITERATIONS[solver_name](model._solver)
-
-
-#: Options that leave the model as it is, so a solve given them loads the solver again for that alone.
-SEEDS = {'highs': {'random_seed': 7}, 'gurobi': {'Seed': 7}, 'xpress': {'randomseed': 7}}
 
 
 def _tables(spec: dict[str, Any], given: dict[str, Any]) -> Any:
@@ -590,6 +581,7 @@ class TestContract:
                 pytest.param([44], False, id='snapshots-gained'),
                 pytest.param([36, 38], False, id='two-updates-before-a-solve'),
                 pytest.param([], True, id='other-options'),
+                pytest.param([36], True, id='snapshots-lost-under-other-options'),
             ],
         )
         @pytest.mark.parametrize(
@@ -598,8 +590,9 @@ class TestContract:
         def test_a_solver_loaded_again_starts_from_the_basis_the_one_before_ended_on(
             self, solver_name, monkeypatch, updates, options, start, carried
         ):
-            """The default lays the basis onto the new build by index, matching nothing by coordinate; ``None`` begins from nothing."""
+            """The default carries the basis onto the new build by index, in place or loaded again, matching nothing by coordinate; ``None`` begins from nothing."""
             given = SEEDS[solver_name] if options else None
+            loads = 2 if options or solver_name not in RESHAPING else 1
             now = updates[-1] if updates else 40
             cold_answer, cold = solved(BUSY_DISPATCH.spec, start_snapshots(now), solver_name, solver_options=given)
             with sps.build(BUSY_DISPATCH.spec, start_snapshots(40)) as model:
@@ -609,7 +602,7 @@ class TestContract:
                 matched = _matched(monkeypatch)
                 again = model.solve(solver_name=solver_name, solver_options=given, start=start)
                 warm = SIMPLEX_ITERATIONS[solver_name](model._solver)
-                assert model.metrics().solver_instances == 2, 'the change loads the solver again'
+                assert model.metrics().solver_instances == loads, 'snapshots lost or gained reshape a solver that can'
             assert cold > 0, 'the model must make the simplex work, or warmth would be unobservable'
             if carried:
                 assert warm < cold, 'the basis carries the work done on the coordinates both builds hold'
@@ -618,7 +611,11 @@ class TestContract:
             assert not matched, 'the basis crosses by index, so nothing is laid onto the build by coordinate'
             assert again.objective == pytest.approx(cold_answer.objective), 'a start moves the route, never the optimum'
 
-        def test_a_model_an_update_made_discrete_starts_from_no_basis(self, monkeypatch):
+        @pytest.mark.parametrize(
+            ('options', 'loads'),
+            [pytest.param(None, 1, id='in-place'), pytest.param(SEEDS['highs'], 2, id='loaded-again')],
+        )
+        def test_a_model_an_update_made_discrete_starts_from_no_basis(self, monkeypatch, options, loads):
             """An integer variable its `where:` admitted nowhere is built once an update admits it, and a basis starts no MIP."""
             spec = override(
                 BUSY_DISPATCH.spec,
@@ -634,8 +631,10 @@ class TestContract:
                 model.solve()
                 started = _spied(monkeypatch, 'basis')
                 opened = closed.with_columns(value=pl.col('generator') == BUSY_GENERATORS[0])
-                again = model.update({'gate': opened}).solve()
-                assert model.metrics().solver_instances == 2, 'the integer column loads the solver again'
+                again = model.update({'gate': opened}).solve(solver_options=options)
+                assert model.metrics().solver_instances == loads, (
+                    'the integer column is added in place, or loaded again'
+                )
             assert not started, 'a mixed-integer model starts from values, never from a basis'
             assert again.has_primal
 

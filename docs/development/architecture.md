@@ -189,7 +189,7 @@ flowchart TB
         ROWS["<b>rows</b> · in an update, after the build, where a solver is loaded<br/>each row and column of the build matched by coordinate to the loaded solver's"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
-        LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
+        LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the rows and columns the build lost deleted<br/>and the ones it gained added, then the new numbers pushed onto the loaded one"]
         GIVEN["<b>start</b><br/>the start given to the solver"]
         MATCH --> CAPABILITY --> LOADS --> GIVEN
     end
@@ -282,8 +282,8 @@ flowchart TB
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
-        SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
-        PUSHED["<b>push</b><br/>the new bounds, costs, constants<br/>and linear coefficients onto the loaded solver"]
+        SAME{{"where a solver is loaded:<br/>same structure, or, on HiGHS or Gurobi, a model with no quadratic part or set<br/>whose rows and columns both hold keep their comparison, domain and pattern,<br/>same options, every quadratic row's coefficient as it was loaded?"}}
+        PUSHED["<b>push</b><br/>the rows and columns the build lost deleted, the ones it gained added after the solver's last,<br/>then the new bounds, costs, constants<br/>and linear coefficients onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>an LP under start='previous' from the basis it had"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
@@ -304,12 +304,18 @@ settled, and attached at exactly the coordinates it had.
 `Assembly.splice` then builds from the standing build, a coefficient
 spliced into the matrix within its constraint's row. A changed coefficient
 takes the `instance` branch at the handoff.
-**The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`).
-Where it does not keep it, `readback.earlier_rows` matches each row of the
-build to the loaded solver's by constraint and coordinate, and
-`readback.earlier_columns` each column by variable and coordinate, and an LP
-under `start='previous'` starts from the basis the closed solver had, laid onto
-the build through both maps (`_sinks.solver.carried`).
+**The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`),
+or `Solver.reshape` where the build lost or gained rows or columns:
+`readback.earlier_rows` matches each row of the build to the loaded solver's
+by constraint and coordinate, and `readback.earlier_columns` each column by
+variable and coordinate. HiGHS and Gurobi delete what the build lost and add
+what it gained after their own last, where neither model has a quadratic part
+or a set and each row and column both hold keeps its comparison, its domain
+and its pattern; the base keeps the map from the build's rows and columns to
+the solver's. HiGHS keeps its basis; Gurobi's is read before and laid back
+after. Where the solver is loaded again, an LP under `start='previous'` starts
+from the basis the closed one had, laid onto the build through both maps
+(`_sinks.solver.carried`).
 
 ## The public API
 

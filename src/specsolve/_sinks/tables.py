@@ -180,13 +180,19 @@ class SinkTables:
             self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
             self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
             self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
-            self.rows[InternalColumn.SENSE].to_physical().to_numpy(),
+            self.dense_rows(0.0).sense,
             self.matrix[InternalColumn.COL].to_numpy(),
             self.row_starts,
             *(self.sos[column].to_numpy() for column in self.sos.columns),
         ):
             digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
+
+    def rows_of(self, rows: Ints) -> tuple[pl.DataFrame, Ints]:
+        """Rows *rows*, in that order, as a solver's CSR API takes them, as [`row_chunk`][] gives a run of them."""
+        lengths = np.diff(self.row_starts)[rows]
+        coefficients = self.matrix[spans(self.row_starts[rows], lengths)]
+        return coefficients, np.concatenate([[0], np.cumsum(lengths)])
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.
@@ -212,6 +218,12 @@ def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefl
     dense = np.full(count, absent, dtype=values.dtype)
     dense[at] = values
     return dense
+
+
+def spans(starts: Ints, lengths: Ints) -> Ints:
+    """The indices of the runs ``starts[i] : starts[i] + lengths[i]``, one after another."""
+    ends = np.cumsum(lengths)
+    return np.repeat(starts - (ends - lengths), lengths) + np.arange(int(ends[-1]) if len(ends) else 0)
 
 
 def ranges(total: int, budget: int, width: float) -> Iterator[tuple[int, int]]:

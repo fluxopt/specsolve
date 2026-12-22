@@ -329,8 +329,11 @@ class Model:
 
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
         whatever changed. Data that changes which coordinates a condition admits
-        renumbers solver indices, so the model is rebuilt and solved cold rather
-        than pushed onto a loaded solver;
+        renumbers solver indices, so the model is rebuilt. HiGHS and Gurobi
+        delete the rows and columns it lost and add the ones it gained on the
+        loaded solver, which keeps its basis, where the model has no quadratic
+        part and no set; otherwise the solver is loaded again, an LP from the
+        basis the last solve ended on.
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
 
         Results taken before the update keep reading their own tables, and
@@ -796,8 +799,8 @@ class Model:
         model, read before a rebuild; ``rows``, each row of the rebuilt model
         matched to the loaded solver's;
         ``match``, the ``start=`` matched to this build; ``capability``, the
-        solver checked to take the model; ``push``, the loaded solver kept and the new
-        numbers pushed onto it, or ``solver_instance``, a new solver instance
+        solver checked to take the model; ``push``, the loaded solver kept, any rows it
+        lacks added to it, and the new numbers pushed onto it, or ``solver_instance``, a new solver instance
         given the model, the loaded one closed, as
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances]
         counts them; and ``start``, the start given to the solver, or its last

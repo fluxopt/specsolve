@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.tables import SENSE_CODES, spans
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -91,6 +91,49 @@ class SolveAnswer:
 
 
 @dataclass(frozen=True)
+class Entries:
+    """Coefficients in compressed form: run ``k`` is ``indices`` and ``values`` over ``starts[k] : starts[k + 1]``."""
+
+    starts: Ints
+    indices: Ints
+    values: np.ndarray[tuple[int], np.dtype[np.float64]]
+
+
+_NO_ENTRIES = Entries(np.zeros(1, dtype=np.int64), np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64))
+
+
+@dataclass(frozen=True)
+class Reshape:
+    """What [`Solver._reshape`][] does to the loaded model, in this order; every index but *added_columns*' and *added_rows*' is the solver's.
+
+    The rows go, then the columns; the solver closes up what is left in its
+    order. The columns are added after its last, then the rows after its
+    last, as these name them.
+    """
+
+    #: Each row of the tables taken, its row in the loaded tables, or ``-1``.
+    rows: Ints
+    #: Each column of the tables taken, its column in the loaded tables, or ``-1``.
+    columns: Ints
+    #: Ascending.
+    gone_rows: Ints
+    #: Ascending.
+    gone_columns: Ints
+    #: The tables' index of each column added, in the order added.
+    added_columns: Ints
+    #: A run per column added: its coefficients in the rows kept, at the rows the deletions leave.
+    column_entries: Entries
+    #: The tables' index of each row added, in the order added.
+    added_rows: Ints
+    #: A run per row added, at the columns the additions leave.
+    row_entries: Entries
+    #: Each row of the tables taken, its solver row after, or ``None`` where each is its own.
+    solver_rows: Ints | None
+    #: Each column of the tables taken, its solver column after, or ``None`` where each is its own.
+    solver_columns: Ints | None
+
+
+@dataclass(frozen=True)
 class InfeasibleSubsystemIndices:
     """An irreducible infeasible subsystem, in the solver's own row and column indices."""
 
@@ -126,6 +169,12 @@ class Solver(ABC):
     #: [`_dual_ray`][] on an infeasible solve. ``None`` where no option does.
     dual_ray_advice: ClassVar[str | None] = None
 
+    #: Whether [`reshape`][] deletes and adds this member's rows and columns on the loaded model.
+    reshapes: ClassVar[bool] = False
+    #: Whether the solver keeps its basis through a [`reshape`][]; where not,
+    #: the base lays the basis from before onto the model after, [`carried`][].
+    keeps_basis: ClassVar[bool] = True
+
     #: Option names, casefolded, whose value an answer records: the ones that
     #: change what a solve returns. Any other option is recorded by name
     #: alone, so a credential passed as an option never reaches an archive.
@@ -139,10 +188,24 @@ class Solver(ABC):
         loaded = self._load(tables)
         self.handle = loaded.handle
         self._release: Callable[[], object] | None = loaded.release
+        #: Each row of the last tables taken, its row in the solver, or ``None`` where every row is its own.
+        self._solver_rows: Ints | None = None
+        #: Each column of the last tables taken, its column in the solver, or ``None`` where every column is its own.
+        self._solver_columns: Ints | None = None
+        self._took(tables)
+
+    def _took(self, tables: SinkTables) -> None:
+        """Keep what [`keeps`][] and [`reshape`][] compare *tables*, now loaded, against; the digest is read later, once."""
         self._structure: SinkTables | bytes = tables
         self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
+        self._entry_columns = tables.matrix[InternalColumn.COL].to_numpy()
         self._column_count = tables.column_count
         self._row_count = tables.row_count
+        self._row_starts = tables.row_starts
+        self._senses = tables.dense_rows(0.0).sense
+        self._domains = tables.cols[InternalColumn.DOMAIN].to_physical().to_numpy()
+        self._objective_sense = tables.objective_sense
+        self._plain = _plain(tables)
         #: Every rule that depends on it reads this, never the solver's own attribute.
         self._is_discrete = tables.is_discrete
 
@@ -164,6 +227,126 @@ class Solver(ABC):
         tail = int(tables.row_starts[tables.linear_row_count])
         return bool(
             _unchanged(tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[tail:], self._coefficients[tail:]).all()
+        )
+
+    def reshape(
+        self, tables: SinkTables, solver_options: Mapping[str, Any] | None, rows: Ints | None, columns: Ints | None
+    ) -> bool:
+        """Take *tables* on the loaded model, deleting the rows and columns it lacks and adding the ones it gains, or say no and change nothing.
+
+        *rows* gives each row of *tables* its row in the loaded model, or
+        ``-1``, and *columns* each column its column; ``None`` reads the loaded
+        ones as the first of *tables*. Yes only on a member that
+        [`reshapes`][], under the same options and objective sense, where
+        neither model has a quadratic part or a set, the maps are one to one,
+        and each row both hold keeps its comparison, each column its domain,
+        and the coefficients among them their places; their numbers may move,
+        and are pushed.
+        """
+        if not self.reshapes:
+            return False
+        matched = self._matched(tables, solver_options, rows, columns)
+        if matched is None:
+            return False
+        rows, columns, entries, loaded_entries = matched
+        before = None if self.keeps_basis or tables.is_discrete else self.basis()
+        plan = self._reshaping(tables, rows, columns)
+        self._reshape(tables, plan)
+        self._solver_rows, self._solver_columns = plan.solver_rows, plan.solver_columns
+        coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy().copy()
+        coefficients[entries] = self._coefficients[loaded_entries]
+        self._took(tables)
+        self._coefficients = coefficients
+        self.push(tables)
+        if before is not None:
+            self.start(carried(before, tables, columns, rows))
+        return True
+
+    def _matched(
+        self, tables: SinkTables, solver_options: Mapping[str, Any] | None, rows: Ints | None, columns: Ints | None
+    ) -> tuple[Ints, Ints, Ints, Ints] | None:
+        """The row and column maps [`reshape`][] reads, and each coefficient both models hold, as ``(new, loaded)`` entry indices; ``None`` where it says no.
+
+        A quadratic objective is handed over in the tables' own indices, which
+        stop being the solver's once a reshape moves them, so both models are
+        plain. The pattern compares as one key per coefficient, row by column
+        in the loaded model's indices.
+        """
+        if not (self._plain and _plain(tables)):
+            return None
+        if self._options != dict(solver_options or {}):
+            return None
+        if self._objective_sense != tables.objective_sense:
+            return None
+        rows = _guessed(rows, tables.row_count, self._row_count)
+        columns = _guessed(columns, tables.column_count, self._column_count)
+        if not (_one_to_one(rows, self._row_count) and _one_to_one(columns, self._column_count)):
+            return None
+        kept_rows, kept_columns = np.flatnonzero(rows >= 0), np.flatnonzero(columns >= 0)
+        if not np.array_equal(tables.dense_rows(0.0).sense[kept_rows], self._senses[rows[kept_rows]]):
+            return None
+        domains = tables.cols[InternalColumn.DOMAIN].to_physical().to_numpy()
+        if not np.array_equal(domains[kept_columns], self._domains[columns[kept_columns]]):
+            return None
+        if len(kept_rows) == self._row_count and np.array_equal(columns, np.arange(self._column_count)):
+            return self._appended(tables, rows, columns)
+        width = self._column_count
+        loaded_row = np.repeat(np.arange(self._row_count, dtype=np.int64), np.diff(self._row_starts))
+        survives = _hit(rows, self._row_count)[loaded_row] & _hit(columns, width)[self._entry_columns]
+        loaded_entries = np.flatnonzero(survives)
+        loaded_keys = loaded_row[loaded_entries] * width + self._entry_columns[loaded_entries]
+        new_row = rows[np.repeat(np.arange(tables.row_count, dtype=np.int64), np.diff(tables.row_starts))]
+        new_column = columns[tables.matrix[InternalColumn.COL].to_numpy()]
+        entries = np.flatnonzero((new_row >= 0) & (new_column >= 0))
+        keys = new_row[entries] * width + new_column[entries]
+        loaded_order, order = _ascending(loaded_keys), _ascending(keys)
+        if not np.array_equal(loaded_keys[loaded_order], keys[order]):
+            return None
+        return rows, columns, entries[order], loaded_entries[loaded_order]
+
+    def _appended(self, tables: SinkTables, rows: Ints, columns: Ints) -> tuple[Ints, Ints, Ints, Ints] | None:
+        """[`_matched`][]'s answer where *tables* keeps every loaded row and column, the columns in place: each loaded row read at its loaded length, no key sorted.
+
+        A cut added to a Benders master each step is this update, and a key
+        per coefficient is what the general match pays for it.
+        """
+        order = np.empty(self._row_count, dtype=np.int64)
+        kept = np.flatnonzero(rows >= 0)
+        order[rows[kept]] = kept
+        lengths = np.diff(self._row_starts)
+        if not np.array_equal(np.diff(tables.row_starts)[order], lengths):
+            return None
+        entries = spans(tables.row_starts[order], lengths)
+        if not np.array_equal(tables.matrix[InternalColumn.COL].to_numpy()[entries], self._entry_columns):
+            return None
+        return rows, columns, entries, np.arange(len(entries), dtype=np.int64)
+
+    def _reshaping(self, tables: SinkTables, rows: Ints, columns: Ints) -> Reshape:
+        """The [`Reshape`][] that turns the loaded model into *tables*, *rows* and *columns* as [`_matched`][] gave them."""
+        gone_rows = np.sort(_solver_of(self._solver_rows, self._row_count)[~_hit(rows, self._row_count)])
+        gone_columns = np.sort(_solver_of(self._solver_columns, self._column_count)[~_hit(columns, self._column_count)])
+        added_rows, added_columns = np.flatnonzero(rows < 0), np.flatnonzero(columns < 0)
+        solver_rows = _placed(rows, self._solver_rows, self._row_count, gone_rows, added_rows)
+        solver_columns = _placed(columns, self._solver_columns, self._column_count, gone_columns, added_columns)
+        rows_after = _solver_of(solver_rows, len(rows))
+        columns_after = _solver_of(solver_columns, len(columns))
+
+        coefficients, starts = tables.rows_of(added_rows)
+        return Reshape(
+            rows=rows,
+            columns=columns,
+            gone_rows=gone_rows,
+            gone_columns=gone_columns,
+            added_columns=added_columns,
+            column_entries=_column_entries(tables, rows, columns, rows_after) if len(added_columns) else _NO_ENTRIES,
+            added_rows=added_rows,
+            row_entries=Entries(
+                starts.astype(np.int64),
+                columns_after[coefficients[InternalColumn.COL].to_numpy()],
+                coefficients[InternalColumn.COEFFICIENT].to_numpy(),
+            ),
+            solver_rows=solver_rows,
+            solver_columns=solver_columns,
         )
 
     def push(self, tables: SinkTables) -> None:
@@ -294,6 +477,10 @@ class Solver(ABC):
     ) -> None:
         """*tables*' bounds, costs and constants onto the loaded model, and each existing ``(rows[i], cols[i])`` coefficient set to ``values[i]``."""
 
+    def _reshape(self, tables: SinkTables, plan: Reshape) -> None:
+        """Delete and add what *plan* says, with each added column's bounds, cost and integrality and each added row's comparison and constant off *tables*; a member that [`reshapes`][] has one."""
+        raise NotImplementedError(f'{self.name} deletes and adds no rows or columns on a loaded model')
+
     @abstractmethod
     def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]] | None) -> None:
         """Hand *given*, whose span is checked, to the solver: a basis in its own statuses, or the values given; ``None`` discards the last solve's work and keeps the model."""
@@ -392,6 +579,14 @@ def carried(basis: Basis, tables: SinkTables, columns: Ints, rows: Ints) -> Basi
     return seated(tables, laid.columns, laid.rows)
 
 
+def laid(loaded: Any, new: Any, at: Ints) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the vector's
+    """*new*, with *loaded* at each index *at* names, ``-1`` keeping *new*'s: a vector the solver holds, put in the order of the tables taken."""
+    placed = np.array(new, copy=True)
+    hit = at >= 0
+    placed[hit] = np.asarray(loaded)[at[hit]]
+    return placed
+
+
 def _taken(statuses: np.ndarray, at: Ints, absent: int) -> np.ndarray[tuple[int], np.dtype[np.int8]]:
     """*statuses* at *at*, *absent* where *at* is ``-1``; *statuses* may be empty where every *at* is."""
     taken = np.full(len(at), absent, dtype=np.int8)
@@ -403,6 +598,104 @@ def _taken(statuses: np.ndarray, at: Ints, absent: int) -> np.ndarray[tuple[int]
 def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray[tuple[int], np.dtype[np.int8]]:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
     """``table[value]`` for each of *values*, as a basis status is stored; a mapping that leaves out a value from 0 up raises ``KeyError``."""
     return np.asarray([table[value] for value in range(len(table))], dtype=np.int8)[np.asarray(values, dtype=np.int64)]
+
+
+def tables_order(values: Any, solver: Ints | None) -> Any:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
+    """A value per solver index, read at each index of the tables, which *solver* places; *values* as given where *solver* is ``None``, and ``None``, as a MIP's prices are, stays ``None``."""
+    return values if solver is None or values is None else np.asarray(values)[solver]
+
+
+def solver_order(values: Any, solver: Ints | None) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the caller's
+    """A value per index of the tables, at the solver index *solver* gives each; *values* as given where ``None``."""
+    if solver is None:
+        return values
+    given = np.asarray(values)
+    placed = np.empty_like(given)
+    placed[solver] = given
+    return placed
+
+
+def solver_index(indices: Ints, solver: Ints | None) -> Ints:
+    """The solver index of each of the tables' *indices*."""
+    return indices if solver is None else solver[indices]
+
+
+def tables_index(indices: Ints, solver: Ints | None) -> Ints:
+    """The tables' index each solver index of *indices* holds, ascending."""
+    if solver is None:
+        return indices
+    of = np.empty(len(solver), dtype=np.int64)
+    of[solver] = np.arange(len(solver))
+    return np.sort(of[indices])
+
+
+def _plain(tables: SinkTables) -> bool:
+    """Whether *tables* has no quadratic part and no set, so every index a sink is handed is a column or a row."""
+    return not (tables.quad.height or tables.qmatrix.height or tables.sos.height)
+
+
+def _guessed(at: Ints | None, count: int, loaded: int) -> Ints:
+    """*at*, or where ``None`` the guess that the *loaded* indices are the first of *count*."""
+    if at is not None:
+        return at
+    every = np.arange(count, dtype=np.int64)
+    return np.where(every < loaded, every, -1)
+
+
+def _one_to_one(at: Ints, loaded: int) -> bool:
+    """Whether *at* names each of *loaded* indices at most once, and none beyond them."""
+    hit = at[at >= 0]
+    return bool(hit.max(initial=-1) < loaded) and bool(np.bincount(hit, minlength=loaded).max(initial=0) <= 1)
+
+
+def _hit(at: Ints, loaded: int) -> np.ndarray[tuple[int], np.dtype[np.bool_]]:
+    """Which of *loaded* indices *at* names."""
+    hit = np.zeros(loaded, dtype=bool)
+    hit[at[at >= 0]] = True
+    return hit
+
+
+def _ascending(keys: Ints) -> Ints:
+    """The order that sorts *keys*, read without a sort where they already ascend, as a loaded row-major pattern does."""
+    if bool((keys[1:] > keys[:-1]).all()):
+        return np.arange(len(keys))
+    return np.argsort(keys, kind='stable')
+
+
+def _solver_of(solver: Ints | None, count: int) -> Ints:
+    """Each of *count* indices' solver index, *solver* or each its own."""
+    return np.arange(count, dtype=np.int64) if solver is None else solver
+
+
+def _column_entries(tables: SinkTables, rows: Ints, columns: Ints, rows_after: Ints) -> Entries:
+    """The coefficients each added column holds in a kept row, by column in order, each at the row's solver index *rows_after* gives.
+
+    An added row's coefficients go with the row, so they are left out here.
+    """
+    entry_rows = np.repeat(np.arange(tables.row_count, dtype=np.int64), np.diff(tables.row_starts))
+    entry_columns = tables.matrix[InternalColumn.COL].to_numpy()
+    values = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
+    added = np.flatnonzero((rows[entry_rows] >= 0) & (columns[entry_columns] < 0))
+    rank = np.cumsum(columns < 0) - 1
+    added = added[np.argsort(rank[entry_columns[added]], kind='stable')]
+    per_column = np.bincount(rank[entry_columns[added]], minlength=int(rank[-1]) + 1)
+    return Entries(
+        np.concatenate([[0], np.cumsum(per_column)]).astype(np.int64), rows_after[entry_rows[added]], values[added]
+    )
+
+
+def _placed(at: Ints, solver: Ints | None, loaded: int, gone: Ints, added: Ints) -> Ints | None:
+    """Each index of the tables taken, its solver index once *gone* is deleted and *added* added; ``None`` where each is its own.
+
+    *at* gives each its index among the *loaded*, which *solver* places. Both solvers
+    close up in order what a deletion leaves, and add after their last.
+    """
+    placed = np.empty(len(at), dtype=np.int64)
+    kept = np.flatnonzero(at >= 0)
+    before = _solver_of(solver, loaded)[at[kept]]
+    placed[kept] = before - np.searchsorted(gone, before)
+    placed[added] = len(kept) + np.arange(len(added))
+    return None if np.array_equal(placed, np.arange(len(at))) else placed
 
 
 def _unchanged(

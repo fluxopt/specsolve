@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import gc
+import sys
 import weakref
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+import numpy as np
 import polars as pl
 import pytest
 from mathspec import override, to_spec
@@ -17,14 +19,21 @@ from polars.testing import assert_frame_equal
 
 import specsolve as sps
 from specsolve import _api, _encoding, _sources
+from specsolve import _sinks as sinks
 from specsolve._engine import assembly
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
+from specsolve._sinks.solver import Basis, Solver
 from tests.helpers import named_spec, port_sources
 from tests.models import (
+    BUSY_DISPATCH,
+    BUSY_GENERATORS,
+    BUSY_SNAPSHOTS,
     DISPATCH_YAML,
     KNAPSACK,
     QUADRATIC_ROW,
+    RESHAPING,
+    SIMPLEX_ITERATIONS,
     UPDATE_COORDINATES,
     UPDATE_GENERATORS,
     UPDATE_PLANTS,
@@ -217,6 +226,8 @@ class Rung(NamedTuple):
     model: str
     change: dict[str, pl.DataFrame]
     keeps_the_solver: bool
+    #: Rows or columns go or come, which a solver that reshapes takes in place.
+    reshaped: bool = False
 
 
 def _rung_case(rung: Rung, dispatch_yaml: Any) -> tuple[Any, dict[str, Any]]:
@@ -248,7 +259,12 @@ ENTRY_RUNGS = [
         id='bounds',
     ),
     pytest.param(
-        Rung('dispatch', {'p_max': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [100.0, 60.0, 0.0]})}, False),
+        Rung(
+            'dispatch',
+            {'p_max': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [100.0, 60.0, 0.0]})},
+            False,
+            reshaped=True,
+        ),
         id='condition',
     ),
     pytest.param(Rung('reach', {'levy': pl.DataFrame({'value': [500.0]})}, True), id='objective constant'),
@@ -427,6 +443,89 @@ FLAGGED = {
         'objective': {'expression': 'sum(p * charge)'},
     },
 }
+
+
+#: The busy dispatch with a column per snapshot and generator where `avail`, a
+#: cap row per generator where `gate`, and an integer column per generator where
+#: `open`, which a row holds to 1.5 and so to 1 where whole: one update can drop
+#: or add rows, columns, or make the model discrete.
+RESHAPED = override(
+    BUSY_DISPATCH.spec,
+    [
+        {
+            'parameters': {
+                'avail': {'dims': ['snapshot', 'generator'], 'dtype': 'bool'},
+                'gate': {'dims': ['generator'], 'dtype': 'bool'},
+                'cap': {'dims': ['generator']},
+                'share': {'dims': ['generator']},
+                'open': {'dims': ['generator'], 'dtype': 'bool'},
+            },
+            'variables': {
+                'p': {'where': 'avail'},
+                'on': {
+                    'dims': ['generator'],
+                    'where': 'open',
+                    'domain': 'integer',
+                    'bounds': {'lower': 0, 'upper': 3},
+                },
+            },
+            'constraints': {
+                'capped': {
+                    'dims': ['generator'],
+                    'where': 'gate',
+                    'expression': 'sum(share * p, over=snapshot) <= cap',
+                },
+                'whole': {'dims': ['generator'], 'where': 'open', 'expression': '2 * on <= 3'},
+            },
+            'objective': {'expression': 'sum(p * cost) - sum(on)'},
+        }
+    ],
+)
+
+#: Every third snapshot without `g0`.
+SHORT_OF_G0 = frozenset((s, 'g0') for s in range(0, len(BUSY_SNAPSHOTS), 3))
+
+
+def _reshaped(
+    off: frozenset[tuple[int, str]] = SHORT_OF_G0,
+    gates: tuple[str, ...] = ('g0', 'g1', 'g2'),
+    opened: tuple[str, ...] = (),
+) -> dict[str, pl.DataFrame]:
+    """[`RESHAPED`][]'s conditions: no column at *off*, a cap row at *gates*, an integer column at *opened*; `g0`'s and `g1`'s caps bind."""
+    return {
+        'avail': pl.DataFrame(
+            {
+                'snapshot': [s for s in BUSY_SNAPSHOTS for _ in BUSY_GENERATORS],
+                'generator': BUSY_GENERATORS * len(BUSY_SNAPSHOTS),
+                'value': [(s, g) not in off for s in BUSY_SNAPSHOTS for g in BUSY_GENERATORS],
+            }
+        ),
+        'gate': pl.DataFrame({'generator': BUSY_GENERATORS, 'value': [g in gates for g in BUSY_GENERATORS]}),
+        'open': pl.DataFrame({'generator': BUSY_GENERATORS, 'value': [g in opened for g in BUSY_GENERATORS]}),
+    }
+
+
+#: The numbers [`RESHAPED`][] reads beside its conditions, which no update changes.
+RESHAPED_NUMBERS = BUSY_DISPATCH.sources | {
+    'cap': pl.DataFrame({'generator': BUSY_GENERATORS, 'value': [300.0, 300.0, 6000.0, 1e4, 1e4, 1e4]}),
+    'share': pl.DataFrame({'generator': BUSY_GENERATORS, 'value': [1.0] * len(BUSY_GENERATORS)}),
+}
+
+
+def _spread(numbers: dict[str, pl.DataFrame], by: float) -> dict[str, pl.DataFrame]:
+    """*numbers*' costs, bounds, constants and cap coefficients moved, each by its own factor, so a number pushed to another index moves the answer."""
+    spread = 1.0 + by * (pl.int_range(pl.len()) % 7) / 10
+    return {name: numbers[name].with_columns(pl.col('value') * spread) for name in ('cost', 'p_max', 'load', 'share')}
+
+
+#: Every column a generator other than `g0` and `g1` has, so dropping both leaves the model feasible.
+SHORT_OF_G0_AND_G1 = frozenset((s, g) for s in range(0, len(BUSY_SNAPSHOTS), 3) for g in ('g0', 'g1'))
+
+
+def _reshape_tables(spec: Any) -> Any:
+    """The sink tables of *spec*, which reads no data, outliving its build."""
+    with sps.build(spec, {}) as built:
+        return built._built.tables
 
 
 def _reach_tables(spec: Any) -> Any:
@@ -722,7 +821,180 @@ class TestContract:
                     'the grown master answers as a fresh build'
                 )
                 assert grown.primal('cap').equals(reference.primal('cap'))
-                assert model.metrics().solver_instances == 2, 'more rows than the solver holds is a load, not a push'
+                assert model.metrics().solver_instances == 1, 'rows added after the last are added to the loaded solver'
+
+        @pytest.mark.parametrize(
+            'grow',
+            [
+                pytest.param({'cut': [0, 1, 2]}, id='rows-after-the-last-are-added'),
+                pytest.param({'cut': [0, 1, 2], 'invest': [80.0, 35.0]}, id='with-new-costs-on-the-loaded-columns'),
+                pytest.param({'cut': [2, 0, 1]}, id='a-new-first-row-of-the-same-pattern-moves-numbers-only'),
+                pytest.param({'cut': [0, 2]}, id='a-row-swapped-for-one-of-the-same-pattern-is-a-push'),
+                pytest.param({'cut': [1]}, id='a-row-gone-is-deleted'),
+                pytest.param({'cut': [2, 3, 4]}, id='two-rows-gone-beside-new-ones-of-their-pattern'),
+            ],
+        )
+        def test_a_grown_master_answers_as_a_fresh_build(self, grow):
+            """An update that adds or drops cuts answers as a fresh build, on the solver it loaded first."""
+            master = named_spec('update_benders_master')
+            labels = grow['cut']
+            invest = pl.DataFrame({'generator': ['wind', 'gas'], 'value': grow.get('invest', [90.0, 30.0])})
+            slopes = {0: (-5.0, -1.0), 1: (-2.0, -7.0), 2: (-4.0, -3.0), 3: (-30.0, -30.0), 4: (-40.0, -40.0)}
+
+            def cuts(at: list[int]) -> dict[str, pl.DataFrame]:
+                return {
+                    'cut': pl.DataFrame({'cut': at}),
+                    'cut_const': pl.DataFrame({'cut': at, 'value': [400.0 + 150.0 * i for i in at]}),
+                    'cut_slope': pl.DataFrame(
+                        {
+                            'cut': [i for i in at for _ in range(2)],
+                            'generator': ['wind', 'gas'] * len(at),
+                            'value': [v for i in at for v in slopes[i]],
+                        }
+                    ),
+                }
+
+            first = {
+                'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]}),
+                'generator': ['wind', 'gas'],
+            }
+            with (
+                sps.solve(master, first | {'invest': invest} | cuts(labels)) as reference,
+                sps.build(master, first | cuts([0, 1])) as model,
+            ):
+                model.solve()
+                grown = model.update({'invest': invest} | cuts(labels)).solve()
+
+                assert grown.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the grown model costs what a fresh build costs'
+                )
+                assert grown.primal('cap').sort('generator').equals(reference.primal('cap').sort('generator'))
+                assert grown.dual('optimality_cut').sort('cut')['value'].to_list() == pytest.approx(
+                    reference.dual('optimality_cut').sort('cut')['value'].to_list(), abs=1e-9
+                ), 'each cut is priced as in a fresh build'
+                assert model.metrics().solver_instances == 1, 'rows gone and rows added are taken in place'
+
+        @pytest.mark.parametrize(
+            ('was', 'now'),
+            [
+                pytest.param([1.0, 1.0, 0.0], [1.0, 1.0, 1.0], id='rows-a-condition-kept-now-built-everywhere'),
+                pytest.param([1.0, 1.0, 1.0], [0.0, 1.0, 1.0], id='rows-built-everywhere-now-kept-by-a-condition'),
+            ],
+        )
+        def test_a_floor_its_condition_now_settles_answers_as_a_fresh_build(self, was: list[float], now: list[float]):
+            """`z_floor` is built where `on` is positive, and the data settles that condition at every generator or none."""
+            generators = ['wind', 'gas', 'sun']
+            master = named_spec(
+                'update_benders_master',
+                {
+                    'parameters': {'on': {'dims': ['generator']}},
+                    'constraints': {
+                        'z_floor': {'dims': ['generator'], 'where': 'on > 0', 'expression': 'cap + theta >= 700'}
+                    },
+                },
+            )
+            first = {
+                'invest': pl.DataFrame({'generator': generators, 'value': [90.0, 30.0, 60.0]}),
+                'generator': generators,
+                'cut': [0],
+                'cut_const': pl.DataFrame({'cut': [0], 'value': [400.0]}),
+                'cut_slope': pl.DataFrame({'cut': [0, 0, 0], 'generator': generators, 'value': [-5.0, -1.0, -3.0]}),
+            }
+
+            def on(values: list[float]) -> dict[str, pl.DataFrame]:
+                return {'on': pl.DataFrame({'generator': generators, 'value': values})}
+
+            with sps.build(master, first | on(was)) as model, sps.solve(master, first | on(now)) as reference:
+                model.solve()
+                updated = model.update(on(now)).solve()
+                assert updated.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the updated model costs what a fresh build costs'
+                )
+                assert updated.primal('cap').sort('generator').equals(reference.primal('cap').sort('generator'))
+
+        @pytest.mark.parametrize(
+            'steps',
+            [
+                pytest.param([3, 5], id='cuts-grown-twice'),
+                pytest.param([3, 1], id='cuts-gone-after-cuts-added'),
+            ],
+        )
+        def test_cuts_followed_by_another_constraint_answer_as_a_fresh_build(self, steps: list[int]):
+            """New cut rows land before `z_floor`'s, and HiGHS adds them after its own last; each answer is a fresh build's."""
+            master = named_spec(
+                'update_benders_master',
+                {'constraints': {'z_floor': {'dims': ['generator'], 'expression': 'cap + theta >= 1'}}},
+            )
+
+            def cuts(n: int) -> dict[str, object]:
+                return {
+                    'cut': list(range(n)),
+                    'cut_const': pl.DataFrame({'cut': list(range(n)), 'value': [400.0 + 150.0 * i for i in range(n)]}),
+                    'cut_slope': pl.DataFrame(
+                        {
+                            'cut': [i for i in range(n) for _ in range(2)],
+                            'generator': ['wind', 'gas'] * n,
+                            'value': [-5.0 + i for i in range(n) for _ in range(2)],
+                        }
+                    ),
+                }
+
+            first = {
+                'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]}),
+                'generator': ['wind', 'gas'],
+            }
+            with sps.build(master, first | cuts(2)) as model:
+                previous = model.solve(outputs={'basis'})
+                for n in steps:
+                    grown = model.update(cuts(n)).solve(start=previous, outputs={'basis'})
+                    with sps.solve(master, first | cuts(n)) as reference:
+                        assert grown.objective == pytest.approx(reference.objective, rel=1e-9), (
+                            'the grown model costs what a fresh build costs'
+                        )
+                        for name, by in (('optimality_cut', 'cut'), ('z_floor', 'generator')):
+                            assert grown.dual(name).sort(by)['value'].to_list() == pytest.approx(
+                                reference.dual(name).sort(by)['value'].to_list(), abs=1e-9
+                            ), 'each row is priced as in a fresh build, whichever row HiGHS holds it at'
+                    previous = grown
+                assert model.metrics().solver_instances == 1, 'rows gone and rows added are taken in place'
+
+        def test_a_mixed_integer_model_that_gains_a_row_before_its_last_answers_as_a_fresh_build(self):
+            """A MIP that keeps HiGHS through a new cut row reads back with no prices to reorder (#2448)."""
+            master = named_spec(
+                'update_benders_master',
+                {
+                    'variables': {
+                        'cap': {'dims': ['generator'], 'domain': 'integer', 'bounds': {'lower': 0, 'upper': 100}}
+                    },
+                    'constraints': {'z_floor': {'dims': ['generator'], 'expression': 'cap + theta >= 1'}},
+                },
+            )
+
+            def cuts(n: int) -> dict[str, object]:
+                return {
+                    'cut': list(range(n)),
+                    'cut_const': pl.DataFrame({'cut': list(range(n)), 'value': [400.0 + 150.0 * i for i in range(n)]}),
+                    'cut_slope': pl.DataFrame(
+                        {
+                            'cut': [i for i in range(n) for _ in range(2)],
+                            'generator': ['wind', 'gas'] * n,
+                            'value': [-5.0 + i for i in range(n) for _ in range(2)],
+                        }
+                    ),
+                }
+
+            first = {
+                'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]}),
+                'generator': ['wind', 'gas'],
+            }
+            with sps.build(master, first | cuts(2)) as model, sps.solve(master, first | cuts(3)) as reference:
+                model.solve()
+                grown = model.update(cuts(3)).solve()
+                assert grown.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the grown model costs what a fresh build costs'
+                )
+                assert grown.primal('cap').sort('generator').equals(reference.primal('cap').sort('generator'))
+                assert model.metrics().solver_instances == 1, 'a new row before the last keeps the loaded solver'
 
         @pytest.mark.parametrize(
             ('spec', 'first', 'then'),
@@ -909,14 +1181,18 @@ class TestContract:
                     id='a divisor',
                 ),
                 pytest.param(
-                    {'variables': {'p': {'where': 'on > 0'}}}, {'on': [0.0, 1.0]}, False, 2, id='a variable where'
+                    {'variables': {'p': {'where': 'on > 0'}}},
+                    {'on': [0.0, 1.0]},
+                    False,
+                    1,
+                    id='a variable where, whose column gone is deleted from the loaded solver',
                 ),
                 pytest.param(
                     {'constraints': {'meet': {'where': 'demand > 10'}}},
                     {'demand': [15.0]},
                     False,
-                    2,
-                    id='a constraint where',
+                    1,
+                    id='a constraint where, whose new row is added to the loaded solver',
                 ),
                 pytest.param(
                     {'parameters': {'cap': {'missing': 'absent'}}},
@@ -1016,11 +1292,11 @@ class TestContract:
 
                 model.update(rung.change).solve(solver_name=solver_name)
                 seen = model.metrics()
-                expected = 1 if rung.keeps_the_solver else 2
+                expected = 1 if rung.keeps_the_solver or (rung.reshaped and solver_name in RESHAPING) else 2
                 assert seen.solves == 2, 'both solves are counted whichever path each took'
                 assert seen.solver_instances == expected, (
-                    'an update that keeps every solver index pushes values onto the loaded solver; '
-                    'one that moves a solver index has to load the model again'
+                    'an update that keeps every solver index pushes values onto the loaded solver, one that '
+                    'drops or adds rows or columns reshapes it where the solver can, and any other loads it again'
                 )
 
         def test_a_changed_coefficient_is_taken_in_place_and_taken_back(self, solver_name):
@@ -1037,6 +1313,174 @@ class TestContract:
                 assert model.metrics().solver_instances == 1, (
                     'the coefficients changed in place, so the solver stayed loaded'
                 )
+
+    class TestWhatAnUpdateReshapesInPlace:
+        """Rows or columns gone, rows or columns added: HiGHS and Gurobi take them on the solver they loaded, and keep its basis."""
+
+        @pytest.mark.parametrize(
+            ('steps', 'discrete'),
+            [
+                pytest.param([_reshaped(gates=('g0', 'g1'))], False, id='rows-lost'),
+                pytest.param([_reshaped(gates=('g1', 'g2'))], False, id='a-binding-row-lost'),
+                pytest.param([_reshaped(gates=('g0', 'g3', 'g4'))], False, id='rows-lost-beside-rows-gained'),
+                pytest.param([_reshaped(off=frozenset(list(SHORT_OF_G0)[::2]))], False, id='columns-gained'),
+                pytest.param([_reshaped(off=SHORT_OF_G0_AND_G1)], False, id='columns-lost'),
+                pytest.param(
+                    [_reshaped(off=SHORT_OF_G0_AND_G1), _reshaped(off=SHORT_OF_G0_AND_G1, gates=('g0', 'g1', 'g5'))],
+                    False,
+                    id='two-updates-before-a-solve',
+                ),
+                pytest.param([_reshaped(opened=('g4',))], True, id='a-model-made-discrete'),
+            ],
+        )
+        def test_an_update_that_drops_or_adds_rows_or_columns_keeps_the_solver(
+            self, solver_name, monkeypatch, steps, discrete
+        ):
+            """Each answer is a fresh build's, on one solver, from fewer iterations than a cold solve where the model stays an LP."""
+            loads = 1 if solver_name in RESHAPING else 2
+            started: list[object] = []
+            real_start = Solver.start
+            monkeypatch.setattr(
+                Solver, 'start', lambda self, given: (started.append(given), real_start(self, given))[1]
+            )
+            with sps.build(RESHAPED, RESHAPED_NUMBERS | steps[-1]) as fresh:
+                reference = fresh.solve(solver_name=solver_name)
+                cold = SIMPLEX_ITERATIONS[solver_name](fresh._solver)
+                with sps.build(RESHAPED, RESHAPED_NUMBERS | _reshaped()) as model:
+                    first = model.solve(solver_name=solver_name)
+                    for step in steps:
+                        model.update(step)
+                    started.clear()
+                    updated = model.solve(solver_name=solver_name)
+                    warm = SIMPLEX_ITERATIONS[solver_name](model._solver)
+                    assert model.metrics().solver_instances == loads, 'HiGHS and Gurobi reshape, and Xpress loads again'
+                    assert updated.objective == pytest.approx(reference.objective, rel=1e-9), (
+                        'the reshaped model costs what a fresh build costs'
+                    )
+                    for name in ('p', 'on'):
+                        _alike_by_coordinate(
+                            updated.primal(name), reference.primal(name), values=True, where=f'primal {name}'
+                        )
+                    assert model._solver._is_discrete is fresh._solver._is_discrete is discrete, (
+                        'the integer column makes the reshaped model discrete, as it makes a fresh build'
+                    )
+                    if discrete:
+                        assert not any(isinstance(given, Basis) for given in started), 'a basis starts no MIP'
+                        return
+                    for name in ('balance', 'capped'):
+                        _alike_by_coordinate(
+                            updated.dual(name), reference.dual(name), values=True, where=f'dual {name}'
+                        )
+            assert min(first.dual('capped')['value'].abs().to_list()[:2]) > 0, "g0's and g1's caps bind"
+            assert warm < cold, 'the reshaped solver starts from the basis it ended on'
+
+        def test_rows_gained_among_kept_rows_and_columns_are_matched_row_by_row(self, solver_name, monkeypatch):
+            """A cap row gained, every loaded row and column kept: the loaded rows are compared at their lengths, with no key sorted, and no column's coefficients are gathered."""
+            if solver_name not in RESHAPING:
+                pytest.skip(f'{solver_name} never reshapes')
+            answered: list[object] = []
+            real = Solver._appended
+            monkeypatch.setattr(
+                Solver, '_appended', lambda self, *args: (answered.append(out := real(self, *args)), out)[1]
+            )
+            gathered: list[object] = []
+            module = sys.modules[Solver.__module__]
+            real_entries = module._column_entries
+            monkeypatch.setattr(
+                module, '_column_entries', lambda *args: (gathered.append(args), real_entries(*args))[1]
+            )
+            first, then = _reshaped(gates=('g0', 'g1', 'g2')), _reshaped(gates=('g0', 'g1', 'g2', 'g3'))
+            with sps.build(RESHAPED, RESHAPED_NUMBERS | first) as model:
+                model.solve(solver_name=solver_name)
+                model.update(then).solve(solver_name=solver_name)
+                assert model.metrics().solver_instances == 1, 'the gained row is added in place'
+            assert len(answered) == 1 and answered[0] is not None, 'the row-by-row match said yes, once'
+            assert not gathered, 'no column was added, so no column entries were gathered'
+
+        def test_a_mixed_integer_model_reshaped_with_a_row_before_its_last_answers_as_a_fresh_build(self, solver_name):
+            """A MIP whose new cap row stands before its integer row reads back with no prices to reorder (#2448)."""
+            first, then = _reshaped(opened=('g4',)), _reshaped(gates=('g0', 'g1', 'g2', 'g3'), opened=('g4',))
+            with (
+                sps.build(RESHAPED, RESHAPED_NUMBERS | first) as model,
+                sps.solve(RESHAPED, RESHAPED_NUMBERS | then, solver_name=solver_name) as reference,
+            ):
+                model.solve(solver_name=solver_name)
+                updated = model.update(then).solve(solver_name=solver_name)
+                assert model.metrics().solver_instances == (1 if solver_name in RESHAPING else 2), (
+                    'HiGHS and Gurobi reshape, and Xpress loads again'
+                )
+                assert updated.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the reshaped MIP costs what a fresh build costs'
+                )
+                for name in ('p', 'on'):
+                    _alike_by_coordinate(
+                        updated.primal(name), reference.primal(name), values=True, where=f'primal {name}'
+                    )
+
+        def test_numbers_moved_with_a_reshape_and_after_it_land_where_the_solver_holds_them(self, solver_name):
+            """New costs, bounds, constants and coefficients, in the update that reshapes and in one after it, answer as a fresh build.
+
+            The new `g0` cap row and the columns gained stand before rows and
+            columns the solver loaded, so neither map is the identity.
+            """
+            first = _reshaped(gates=('g1', 'g2'))
+            reshaped = _reshaped(off=frozenset(list(SHORT_OF_G0)[::2]))
+            steps = [reshaped | _spread(RESHAPED_NUMBERS, 1.0), _spread(RESHAPED_NUMBERS, 2.0)]
+            with sps.build(RESHAPED, RESHAPED_NUMBERS | first) as model:
+                model.solve(solver_name=solver_name)
+                given = RESHAPED_NUMBERS | first
+                for step in steps:
+                    given = given | step
+                    updated = model.update(step).solve(solver_name=solver_name)
+                    with sps.solve(RESHAPED, given, solver_name=solver_name) as reference:
+                        assert updated.objective == pytest.approx(reference.objective, rel=1e-9), (
+                            'the moved numbers cost what a fresh build costs'
+                        )
+                        for name, read in (('p', 'primal'), ('balance', 'dual'), ('capped', 'dual')):
+                            _alike_by_coordinate(
+                                getattr(updated, read)(name), getattr(reference, read)(name), values=True, where=name
+                            )
+                assert model.metrics().solver_instances == (1 if solver_name in RESHAPING else 2), (
+                    'HiGHS and Gurobi reshape, and Xpress loads again there; each pushes the numbers after'
+                )
+
+        @pytest.mark.parametrize(
+            ('patch', 'opened', 'solvers'),
+            [
+                pytest.param(
+                    {'objective': {'expression': 'sum(p * p * cost) - sum(on)'}},
+                    (),
+                    ('highs',),
+                    id='a-quadratic-objective',
+                ),
+                pytest.param(
+                    {
+                        'sos': {'pick': {'variable': 'on', 'along': 'generator', 'type': 1}},
+                    },
+                    ('g4', 'g5'),
+                    ('gurobi',),
+                    id='a-set',
+                ),
+            ],
+        )
+        def test_a_model_beyond_rows_and_columns_is_loaded_again(self, solver_name, patch, opened, solvers):
+            """A quadratic objective is handed over in the tables' own indices, and a set over columns, so either reloads.
+
+            Gurobi's size-limited licence refuses a quadratic model this large, and HiGHS takes no set.
+            """
+            if solver_name not in solvers:
+                pytest.skip(f'the case is on {", ".join(solvers)}')
+            spec = override(RESHAPED, [patch])
+            after = _reshaped(gates=('g0', 'g1'), opened=opened)
+            with (
+                sps.build(spec, RESHAPED_NUMBERS | _reshaped(opened=opened)) as model,
+                sps.solve(spec, RESHAPED_NUMBERS | after, solver_name=solver_name) as reference,
+            ):
+                model.solve(solver_name=solver_name)
+                updated = model.update(after).solve(solver_name=solver_name)
+                assert model.metrics().solver_instances == 2, 'a row gone from this model loads the solver again'
+                assert updated.termination_condition == reference.termination_condition == 'optimal'
+                assert updated.objective == pytest.approx(reference.objective, rel=1e-6), 'and answers as a fresh build'
 
     class TestWhatAnUpdateReadsAgain:
         @pytest.mark.parametrize(
@@ -1391,6 +1835,76 @@ class TestEdgeCases:
             with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | off) as reference:
                 model.update(off)
                 _same_tables(model._built.tables, reference._built.tables)
+
+    class TestWhatAReshapeRefuses:
+        """Maps and models no build hands over, driven through `sinks.loaded`: each refusal loads the solver again."""
+
+        @pytest.mark.parametrize(
+            ('loaded_patch', 'patch', 'rows', 'columns'),
+            [
+                pytest.param(
+                    {},
+                    {'objective': {'sense': 'maximize'}, 'constraints': {'hi': None}},
+                    [1],
+                    None,
+                    id='another-objective-sense',
+                ),
+                pytest.param(
+                    {},
+                    {
+                        'variables': {'z': {'dims': [], 'bounds': {'lower': 0, 'upper': 4}}},
+                        'constraints': {'hi': {'expression': 'y + z <= 5'}},
+                    },
+                    None,
+                    [0, 1, 0],
+                    id='a-column-named-twice-across-rows',
+                ),
+                pytest.param({}, {'constraints': {'lo': None}}, [1], None, id='a-row-of-another-comparison'),
+                pytest.param(
+                    {'variables': {'y': {'domain': 'integer'}}},
+                    {'variables': {'y': {'domain': 'integer'}, 'z': {'dims': []}}},
+                    None,
+                    [1, 0, -1],
+                    id='a-column-of-another-domain',
+                ),
+                pytest.param(
+                    {'constraints': {'hi': {'expression': 'x <= 5'}}},
+                    {'constraints': {'hi': {'expression': 'x + y <= 5'}}},
+                    None,
+                    None,
+                    id='a-kept-row-that-gains-a-coefficient',
+                ),
+                pytest.param(
+                    {'constraints': {'hi': {'expression': 'x <= 5'}}},
+                    {'constraints': {'hi': {'expression': 'y <= 5'}}},
+                    None,
+                    None,
+                    id='a-kept-row-on-another-column',
+                ),
+            ],
+        )
+        def test_a_reshape_the_models_disagree_on_loads_again(self, solver_name, loaded_patch, patch, rows, columns):
+            """`hi` and `lo`, rows 0 and 1, hold `x` and `y` alike, so only what each case changes tells the models apart."""
+            if solver_name not in RESHAPING:
+                pytest.skip(f'{solver_name} never reshapes')
+            base = named_spec('two_rows_alike')
+            first, then = (
+                _reshape_tables(override(base, [loaded_patch])),
+                _reshape_tables(override(base, [loaded_patch, patch])),
+            )
+            current = sinks.loaded(None, solver_name, first)
+            current.run(first)
+            maps = [None if at is None else np.asarray(at, dtype=np.int64) for at in (rows, columns)]
+            again = sinks.loaded(current, solver_name, then, None, *maps)
+            fresh = sinks.loaded(None, solver_name, then)
+            try:
+                assert again is not current, 'the solver was loaded again rather than reshaped'
+                assert again.run(then).objective == pytest.approx(fresh.run(then).objective), (
+                    'and answers as a fresh load'
+                )
+            finally:
+                again.close()
+                fresh.close()
 
     class TestWhenTheSolverIsLoadedAgain:
         def test_a_solve_on_each_solver_asking_for_other_options_loads_the_model_again(self, update_model, solver_name):

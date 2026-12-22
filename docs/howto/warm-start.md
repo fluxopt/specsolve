@@ -19,12 +19,14 @@ for numbers in steps:
 
 Each solve carries on from the last while `update` keeps the loaded solver. An
 `update` that changes which coordinates a `where:` keeps, or which coordinates
-exist, loads the solver again
-([`Model.update`](../reference/api.md#specsolve.types.Model.update)). An LP
-then starts from the basis the last solve ended on: each row and column both
-builds hold keeps its status, a new column starts at a bound and a new row is
-not binding. `start=None` begins from nothing every time. The answer is the
-same either way.
+exist, changes the rows and columns. HiGHS and Gurobi delete and add them on
+the loaded solver, where the model has no quadratic part and no `sos:` set;
+any other solver, or such a model, is loaded again
+([`Model.update`](../reference/api.md#specsolve.types.Model.update)). Either
+way an LP starts from the basis the last solve ended on: each row and column
+both builds hold keeps its status, a new column starts at a bound and a new
+row is not binding. `start=None` begins from nothing every time. The answer is
+the same either way.
 
 ## Check that it pays
 
@@ -41,8 +43,8 @@ for start in ('previous', None):
 ```
 
 Take the faster one. `solver_instances` equal to the number of solves means
-each update changed which coordinates a `where:` keeps, so each solve took a new
-solver.
+each solve took a new solver: each update changed the rows or columns of a model
+the solver could not change in place.
 
 **Carrying on usually pays, and can lose by an order of magnitude.** It cut
 wall time by 1.5× to 5.7× on the bench's dispatch and storage models

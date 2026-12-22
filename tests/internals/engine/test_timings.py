@@ -15,9 +15,7 @@ from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
 from tests.helpers import named_spec
-from tests.models import (
-    TIMINGS_GROUPED,
-)
+from tests.models import RESHAPING, SEEDS, TIMINGS_GROUPED
 
 TIMINGS_SPEC = named_spec('timings')
 
@@ -88,7 +86,7 @@ class TestContract:
                 model.update(TIMINGS_GROWN)
                 model.update(TIMINGS_DATA)
                 model.update(TIMINGS_GROWN)
-                results.append(model.solve())
+                results.append(model.solve(solver_options=SEEDS['highs']))
                 timings, metrics = model.timings(), model.metrics()
 
             assert set(pending.get_column('phase')) >= {'tidy', 'attach', 'build'}, 'an update opens the next run'
@@ -226,24 +224,37 @@ class TestContract:
 
     class TestTheStepsOfEachPhase:
         @pytest.mark.parametrize(
-            ('update', 'expected'),
+            ('update', 'seeded', 'expected'),
             [
-                pytest.param(None, ['match', 'capability', 'solver_instance', 'start'], id='a-first-load'),
-                pytest.param(NUMBERS, ['digest', 'match', 'capability', 'push', 'start'], id='new-numbers-pushed'),
+                pytest.param(None, False, ['match', 'capability', 'solver_instance', 'start'], id='a-first-load'),
                 pytest.param(
-                    TIMINGS_GROWN, ['digest', 'rows', 'match', 'capability', 'solver_instance', 'start'], id='a-reload'
+                    NUMBERS, False, ['digest', 'match', 'capability', 'push', 'start'], id='new-numbers-pushed'
+                ),
+                pytest.param(
+                    TIMINGS_GROWN,
+                    False,
+                    ['digest', 'rows', 'match', 'capability', 'push', 'start'],
+                    id='rows-and-columns-gained',
+                ),
+                pytest.param(
+                    TIMINGS_GROWN,
+                    True,
+                    ['digest', 'rows', 'match', 'capability', 'solver_instance', 'start'],
+                    id='a-reload',
                 ),
             ],
         )
         def test_a_handoff_logs_the_same_steps_on_every_solver(
-            self, solver_name: str, update: dict | None, expected: list[str]
+            self, solver_name: str, update: dict | None, seeded: bool, expected: list[str]
         ) -> None:
             """A handoff that loads logs one new ``solver_instance``; one that keeps the solver pushes. Every solver alike."""
+            if update is TIMINGS_GROWN and not seeded and solver_name not in RESHAPING:
+                pytest.skip(f'{solver_name} loads a model with rows or columns gained again')
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 model.solve(solver_name=solver_name)
                 if update is not None:
                     model.update(update)
-                    model.solve(solver_name=solver_name)
+                    model.solve(solver_name=solver_name, solver_options=SEEDS[solver_name] if seeded else None)
                 steps = model.timings().filter(phase='handoff', run=0 if update is None else 1).get_column('step')
                 handoff = model.timings().filter(phase='handoff').get_column('seconds').sum()
                 whole = model.metrics().handoff_seconds
