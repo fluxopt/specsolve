@@ -763,8 +763,9 @@ class Model:
         entries build in another order. An update that gives only new numbers
         logs ``splice``, the entries it reads again and ``sink_tables``. A
         rebuild whose variables read nothing the update changed logs one
-        ``kept`` row in place of their rows, and the objective's row too where
-        it reads nothing changed either. The tidy's steps are ``read``, every
+        ``kept`` row in place of their rows, and a ``kept`` row in place of a
+        linear constraint's or the objective's where it reads nothing changed
+        either; a kept constraint's row names it. The tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, mapping and
         parameter, each shaped to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
