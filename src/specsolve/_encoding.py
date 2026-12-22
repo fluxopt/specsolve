@@ -52,11 +52,27 @@ def encoded(
 
     A parameter in *kept* is taken from *last* as it left it, filled, and is
     neither encoded nor checked again; its dimensions must hold the labels
-    they had in *last*.
+    they had in *last*. A dimension whose labels come only from sources in
+    *kept* is taken from *last*, and so is a dimension's table whose sources
+    are all in *kept* and whose columns' dimensions were all taken.
     """
-    dimensions = {d: Dimension.of(d, labels_of(program, tidy, d)) for d in program.dimensions}
+    dimensions: dict[str, Dimension] = {}
+    for d in program.dimensions:
+        steady = last is not None and _origins(program, d) <= set(kept)
+        dimensions[d] = (
+            last.dimensions[d] if steady and last is not None else Dimension.of(d, labels_of(program, tidy, d))
+        )
     tables: dict[str, pl.LazyFrame] = {}
-    for name in program.dimension_tables:
+    for name, table in program.dimension_tables.items():
+        subject = program.dimensions[name].alias or name
+        read = _origins(program, name) | {f'{subject}.{m}' for m in program.mappings_of(subject)}
+        if (
+            last is not None
+            and read <= set(kept)
+            and all(dimensions[dim] is last.dimensions[dim] for _, dim in table.columns)
+        ):
+            tables[name] = last.tables[name]
+            continue
         tables[name] = _table(program, name, tidy, dimensions).lazy()
         lap('attach', 'encode', name)
         lap('attach', 'content', name)
@@ -79,6 +95,14 @@ def encoded(
         program=program,
         given=given,
     )
+
+
+def _origins(program: Program, dim: str) -> set[str]:
+    """The sources the labels of *dim* come from: its own, the aliased dimension's, and each member's."""
+    declared = program.dimensions[dim]
+    if declared.alias is not None:
+        return _origins(program, declared.alias)
+    return {dim, *(name for member in declared.over for name in _origins(program, member))}
 
 
 def _encoded_parameter(

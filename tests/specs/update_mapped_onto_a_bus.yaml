@@ -1,0 +1,7 @@
+# Units mapped onto buses, each bus's load met by the units on it.
+dimensions: {unit: {dtype: str}, bus: {dtype: str}}
+mappings: {unit: {bus: {dim: bus}}}
+parameters: {load: {dims: [bus]}, cost: {dims: [unit]}}
+variables: {p: {dims: [unit], bounds: {lower: 0, upper: 10}}}
+constraints: {balance: {dims: [bus], expression: 'sum(p, over=unit, by=unit[bus]) >= load'}}
+objective: {sense: minimize, expression: sum(cost * p)}
