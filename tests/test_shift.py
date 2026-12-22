@@ -638,6 +638,33 @@ class TestEdgeCases:
                     'at the last snapshot the vacated successor contributes zero, not a wraparound'
                 )
 
+        @pytest.mark.parametrize(
+            ('expression', 'x'),
+            [
+                pytest.param('x >= shift(dt + 2 * dt, along=t, offset=1, edge=4)', [4.0, 3.0, 6.0], id='alone'),
+                pytest.param(
+                    'x >= 36 / shift(dt + 2 * dt, along=t, offset=1, edge=4)', [9.0, 12.0, 6.0], id='as-a-divisor'
+                ),
+            ],
+        )
+        def test_a_nonzero_edge_over_a_sum_is_written_once(self, expression: str, x: list[float]) -> None:
+            """Each term of the sum wrote the edge, so the vacated step read it once per term (#NNNN)."""
+            from tests.differential import differential
+
+            spec = override(
+                REINDEXED,
+                [
+                    {
+                        'variables': {'x': {'bounds': {'upper': 100}}},
+                        'constraints': {'c': {'dims': ['t'], 'expression': expression}},
+                        'objective': {'sense': 'minimize'},
+                    }
+                ],
+            )
+            sources = {'t': [0, 1, 2], 'dt': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})}
+            with differential(spec, sources, lp=True) as run:
+                assert in_coordinate_order(run.result.primal('x')) == pytest.approx(x, rel=1e-9, abs=1e-9), 'x by t'
+
         def test_an_operand_absent_at_every_coordinate_has_no_edge_to_fill(self) -> None:
             """With no coordinate the operand lacks its one line whole, as a wider operand lacks a line of its own, so no row reads the edge (#2310)."""
             from tests.differential import differential

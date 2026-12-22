@@ -527,6 +527,7 @@ class TestEdgeCases:
                         table('generator', 'c'),
                         'constant',
                         (Presence(table('generator', 'x2'), ('generator',)),),
+                        regions=(Presence(table('generator', 'r0'), ('generator',)),),
                     ),
                     Term(('generator',), table('generator', 'pq'), 'quadratic'),
                 )
@@ -540,6 +541,7 @@ class TestEdgeCases:
                     for where, frame in [
                         ('', p.table),
                         *((f'.presences[{j}]', x.table) for j, x in enumerate(p.presences)),
+                        *((f'.regions[{j}]', x.table) for j, x in enumerate(p.regions)),
                         *(
                             (f'.presences[{j}].unclaimed[{k}] on {u.keys}', u.table)
                             for j, x in enumerate(p.presences)
