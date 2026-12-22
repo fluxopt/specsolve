@@ -205,7 +205,7 @@ class TestContract:
                 pytest.param(None, ['match', 'capability', 'solver_instance', 'start'], id='a-first-load'),
                 pytest.param(NUMBERS, ['digest', 'match', 'capability', 'push', 'start'], id='new-numbers-pushed'),
                 pytest.param(
-                    TIMINGS_GROWN, ['digest', 'match', 'capability', 'solver_instance', 'start'], id='a-reload'
+                    TIMINGS_GROWN, ['digest', 'rows', 'match', 'capability', 'solver_instance', 'start'], id='a-reload'
                 ),
             ],
         )

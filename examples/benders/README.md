@@ -233,8 +233,7 @@ there ([glossary](../../docs/reference/glossary.md#the-chain)), so parsing, vali
 and the build are paid once per run rather than three times an iteration. The
 subproblem's `cap_hat` reaches its rows as a constant, so the solver keeps
 the model it holds and re-solves from the last basis. The master gains a row a
-step after its last one, so the loaded solver takes the new row and keeps its
-basis too, which is what the last two lines below count.
+step, so the loaded solver takes the new row and keeps its basis too, which is what the last two lines below count.
 
 Both cut families now come out of the *same* subproblem, its prices for one and
 its ray for the other, which is why there are two models here and not three.

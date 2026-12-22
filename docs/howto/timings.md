@@ -141,12 +141,14 @@ can take the model, `solver_instance` is a new solver instance taking it, and
 also imports the solver's package. There are as many `solver_instance` rows as
 `metrics().solver_instances` counts.
 
-A later solve keeps the solver it holds where only numbers moved, or rows came
-after its last, and `push`es them onto it; otherwise it closes it and takes a new `solver_instance`. A
+A later solve keeps the solver it holds where only numbers moved, or rows were
+added in any constraint, and `push`es them onto it; otherwise it closes it and takes a new `solver_instance`. A
 `digest`
 row comes only from an `update` that rebuilds the model while a solver is loaded:
-the loaded solver reads its fingerprint of its model before the rebuild. Two
-solves with no `update` between them log no `digest`.
+the loaded solver reads its fingerprint of its model before the rebuild. A
+`rows` row follows the rebuild: each row of the new build is matched by its
+constraint and coordinate to the row the loaded solver holds. Two solves with
+no `update` between them log neither.
 
 ## Each solve of a loop
 

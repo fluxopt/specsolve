@@ -695,6 +695,7 @@ class TestContract:
                 pytest.param({'cut': [2, 0, 1]}, 1, id='a-new-first-row-of-the-same-pattern-moves-numbers-only'),
                 pytest.param({'cut': [0, 2]}, 1, id='a-row-swapped-for-one-of-the-same-pattern-is-a-push'),
                 pytest.param({'cut': [1]}, 2, id='a-row-gone-is-a-load'),
+                pytest.param({'cut': [2, 3, 4]}, 2, id='two-rows-gone-beside-new-ones-of-their-pattern-is-a-load'),
             ],
         )
         def test_a_grown_master_answers_as_a_fresh_build(self, grow, instances):
@@ -702,7 +703,7 @@ class TestContract:
             master = named_spec('update_benders_master')
             labels = grow['cut']
             invest = pl.DataFrame({'generator': ['wind', 'gas'], 'value': grow.get('invest', [90.0, 30.0])})
-            slopes = {0: (-5.0, -1.0), 1: (-2.0, -7.0), 2: (-4.0, -3.0)}
+            slopes = {0: (-5.0, -1.0), 1: (-2.0, -7.0), 2: (-4.0, -3.0), 3: (-30.0, -30.0), 4: (-40.0, -40.0)}
 
             def cuts(at: list[int]) -> dict[str, pl.DataFrame]:
                 return {
@@ -737,8 +738,53 @@ class TestContract:
                 ), 'each cut is priced as in a fresh build'
                 assert model.metrics().solver_instances == instances, 'the solver is loaded again only where rows move'
 
-        def test_cuts_followed_by_another_constraint_load_again_and_answer_as_a_fresh_build(self):
-            """New cut rows land before `z_floor`'s, which no solver can add in place, so the solver is loaded again."""
+        @pytest.mark.parametrize(
+            ('was', 'now'),
+            [
+                pytest.param([1.0, 1.0, 0.0], [1.0, 1.0, 1.0], id='rows-a-condition-kept-now-built-everywhere'),
+                pytest.param([1.0, 1.0, 1.0], [0.0, 1.0, 1.0], id='rows-built-everywhere-now-kept-by-a-condition'),
+            ],
+        )
+        def test_a_floor_its_condition_now_settles_answers_as_a_fresh_build(self, was: list[float], now: list[float]):
+            """`z_floor` is built where `on` is positive, and the data settles that condition at every generator or none."""
+            generators = ['wind', 'gas', 'sun']
+            master = named_spec(
+                'update_benders_master',
+                {
+                    'parameters': {'on': {'dims': ['generator']}},
+                    'constraints': {
+                        'z_floor': {'dims': ['generator'], 'where': 'on > 0', 'expression': 'cap + theta >= 700'}
+                    },
+                },
+            )
+            first = {
+                'invest': pl.DataFrame({'generator': generators, 'value': [90.0, 30.0, 60.0]}),
+                'generator': generators,
+                'cut': [0],
+                'cut_const': pl.DataFrame({'cut': [0], 'value': [400.0]}),
+                'cut_slope': pl.DataFrame({'cut': [0, 0, 0], 'generator': generators, 'value': [-5.0, -1.0, -3.0]}),
+            }
+
+            def on(values: list[float]) -> dict[str, pl.DataFrame]:
+                return {'on': pl.DataFrame({'generator': generators, 'value': values})}
+
+            with sps.build(master, first | on(was)) as model, sps.solve(master, first | on(now)) as reference:
+                model.solve()
+                updated = model.update(on(now)).solve()
+                assert updated.objective == pytest.approx(reference.objective, rel=1e-9), (
+                    'the updated model costs what a fresh build costs'
+                )
+                assert updated.primal('cap').sort('generator').equals(reference.primal('cap').sort('generator'))
+
+        @pytest.mark.parametrize(
+            ('steps', 'instances'),
+            [
+                pytest.param([3, 5], 1, id='cuts-grown-twice-keep-the-solver'),
+                pytest.param([3, 1], 2, id='a-cut-gone-after-cuts-added-is-a-load'),
+            ],
+        )
+        def test_cuts_followed_by_another_constraint_answer_as_a_fresh_build(self, steps: list[int], instances: int):
+            """New cut rows land before `z_floor`'s, and HiGHS adds them after its own last; each answer is a fresh build's."""
             master = named_spec(
                 'update_benders_master',
                 {'constraints': {'z_floor': {'dims': ['generator'], 'expression': 'cap + theta >= 1'}}},
@@ -761,14 +807,20 @@ class TestContract:
                 'invest': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [90.0, 30.0]}),
                 'generator': ['wind', 'gas'],
             }
-            with sps.solve(master, first | cuts(3)) as reference, sps.build(master, first | cuts(2)) as model:
-                model.solve()
-                grown = model.update(cuts(3)).solve()
-
-                assert grown.objective == pytest.approx(reference.objective, rel=1e-9), (
-                    'the grown model costs what a fresh build costs'
-                )
-                assert model.metrics().solver_instances == 2, 'rows added before the last loaded row are a load'
+            with sps.build(master, first | cuts(2)) as model:
+                previous = model.solve(outputs={'basis'})
+                for n in steps:
+                    grown = model.update(cuts(n)).solve(start=previous, outputs={'basis'})
+                    with sps.solve(master, first | cuts(n)) as reference:
+                        assert grown.objective == pytest.approx(reference.objective, rel=1e-9), (
+                            'the grown model costs what a fresh build costs'
+                        )
+                        for name, by in (('optimality_cut', 'cut'), ('z_floor', 'generator')):
+                            assert grown.dual(name).sort(by)['value'].to_list() == pytest.approx(
+                                reference.dual(name).sort(by)['value'].to_list(), abs=1e-9
+                            ), 'each row is priced as in a fresh build, whichever row HiGHS holds it at'
+                    previous = grown
+                assert model.metrics().solver_instances == instances, 'the solver is loaded again only where a row goes'
 
         @pytest.mark.parametrize(
             ('spec', 'first', 'then'),

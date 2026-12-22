@@ -166,20 +166,26 @@ class SinkTables:
         member and each quadratic constraint whole are digested. Every vector
         read has an order contract, so two builds of one model agree.
         """
-        return self.structure_through(self.row_count)
+        return self.structure_of(None)
 
-    def structure_through(self, row_count: int) -> bytes:
-        """[`structure`][] of the model its first *row_count* rows make, so a model with rows added after them digests its old self.
+    def structure_of(self, rows: Ints | None) -> bytes:
+        """[`structure`][] of the model *rows* make, in that order, or every row where ``None``.
 
-        A quadratic row is digested whole wherever it stands, so a model with
-        one is never the old model with rows added.
+        The rows a solver loaded, read off a build that holds them in another
+        order or beside new ones, digest as the loaded build did. A quadratic
+        row is digested whole wherever it stands, so a model with one is never
+        another with rows added.
         """
         import hashlib
 
-        digest = hashlib.blake2b(f'{self.column_count} {row_count} {self.objective_sense}'.encode(), digest_size=16)
-        kept = self.rows
-        if row_count < self.row_count:
-            kept = self.rows.slice(0, int(np.searchsorted(self.rows[InternalColumn.ROW].to_numpy(), row_count)))
+        sense = self.dense_rows(0.0).sense
+        columns, starts = self.matrix[InternalColumn.COL].to_numpy(), self.row_starts
+        if rows is not None:
+            lengths = np.diff(starts)[rows]
+            columns, sense = columns[_spans(starts[rows], lengths)], sense[rows]
+            starts = np.concatenate([[0], np.cumsum(lengths)]).astype(self.row_starts.dtype)
+        count = self.row_count if rows is None else len(rows)
+        digest = hashlib.blake2b(f'{self.column_count} {count} {self.objective_sense}'.encode(), digest_size=16)
         for vector in (
             self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
             self.quad[InternalColumn.SMALLER_COL].to_numpy(),
@@ -188,16 +194,20 @@ class SinkTables:
             self.qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
             self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
             self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
-            kept.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
-            kept[InternalColumn.SENSE].to_physical().to_numpy(),
-            self.matrix[InternalColumn.COL].to_numpy()[
-                : self.matrix.height if row_count >= self.row_count else int(self.row_starts[row_count])
-            ],
-            self.row_starts[: row_count + 1],
+            self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
+            sense,
+            columns,
+            starts,
             *(self.sos[column].to_numpy() for column in self.sos.columns),
         ):
             digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
+
+    def rows_of(self, rows: Ints) -> tuple[pl.DataFrame, Ints]:
+        """Rows *rows*, in that order, as a solver's CSR API takes them, as [`row_chunk`][] gives a run of them."""
+        lengths = np.diff(self.row_starts)[rows]
+        coefficients = self.matrix[_spans(self.row_starts[rows], lengths)]
+        return coefficients, np.concatenate([[0], np.cumsum(lengths)])
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.
@@ -223,6 +233,12 @@ def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefl
     dense = np.full(count, absent, dtype=values.dtype)
     dense[at] = values
     return dense
+
+
+def _spans(starts: Ints, lengths: Ints) -> Ints:
+    """The indices of the runs ``starts[i] : starts[i] + lengths[i]``, one after another."""
+    ends = np.cumsum(lengths)
+    return np.repeat(starts - (ends - lengths), lengths) + np.arange(int(ends[-1]) if len(ends) else 0)
 
 
 def ranges(total: int, budget: int, width: float) -> Iterator[tuple[int, int]]:

@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
     from specsolve._inputs import Label, ReadSource, Source, SpecLike
+    from specsolve._sinks.tables import Ints
 
 
 def check(spec: SpecLike) -> Program:
@@ -269,6 +270,8 @@ class Model:
         self._measured = Measured()
         #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
+        #: Each row of ``_built``, its row in what ``_solver`` holds or ``-1``; ``None`` where each is its own.
+        self._solver_rows: Ints | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
         self._solved: SolveStatus | None = None
         self._build()
@@ -307,6 +310,9 @@ class Model:
                 return
             self._measured = Measured()
             self._built = Assembly(attached, self._measured, lap).run(standing, measured)
+            if self._solver is not None and standing is not None:
+                self._solver_rows = _solver_rows_of(self._solver_rows, standing, self._built)
+                lap('handoff', 'rows')
         except BaseException:
             self.close()
             raise
@@ -526,7 +532,8 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options)
+        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, self._solver_rows)
+        self._solver_rows = None
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
@@ -772,10 +779,11 @@ class Model:
         assumptions checked. An update logs a ``shape``, ``encode`` and
         ``content`` row only for a parameter it reads again. The
         handoff's steps are ``digest``, the loaded solver's fingerprint of its
-        model, read before a rebuild;
+        model, read before a rebuild; ``rows``, each row of the rebuilt model
+        matched to the loaded solver's;
         ``match``, the ``start=`` matched to this build; ``capability``, the
-        solver checked to take the model; ``push``, the loaded solver kept, any rows after
-        its last added to it, and the new numbers pushed onto it, or ``solver_instance``, a new solver instance
+        solver checked to take the model; ``push``, the loaded solver kept, any rows it
+        lacks added to it, and the new numbers pushed onto it, or ``solver_instance``, a new solver instance
         given the model, the loaded one closed, as
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances]
         counts them; and ``start``, the start given to the solver, or its last
@@ -1035,3 +1043,17 @@ def refuse_unknown_start(start: object, program: Program) -> None:
         declared = program.constraints if per == 'constraint' else program.variables
         if missing := next((name for name in tables if name not in declared), None):
             raise SpecsolveError(f'start= names under {reader!r} an {unknown_name_message(per, missing, declared)}')
+
+
+def _solver_rows_of(solver_rows: Ints | None, standing: BuiltModel, built: BuiltModel) -> Ints:
+    """Each row of *built*, its row in what the solver holds or ``-1``, through *standing*, the build before it, which *solver_rows* places.
+
+    A build with fewer rows than *standing* lost one, and a solver takes rows
+    added but none taken away, so no row is matched.
+    """
+    if built.tables.row_count < standing.tables.row_count:
+        return np.full(built.tables.row_count, -1, dtype=np.int64)
+    earlier = readback.earlier_rows(standing, built)
+    if solver_rows is None:
+        return earlier
+    return np.where(earlier >= 0, solver_rows[np.maximum(earlier, 0)], -1)

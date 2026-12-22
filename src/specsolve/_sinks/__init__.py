@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from specsolve._sinks.capabilities import Capability
+    from specsolve._sinks.tables import Ints
     from specsolve._sinks.writers import Names
 
 __all__ = ['SOLVERS', 'WRITERS', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
@@ -73,11 +74,14 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
+    previous: Ints | None = None,
 ) -> Solver:
     """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
     Where *tables* only [`extends`][specsolve._sinks.solver.Solver.extends]
-    what *current* holds, *current* takes the new rows and keeps its load.
+    what *current* holds, *current* takes the new rows and keeps its load;
+    *previous* gives each row of *tables* its row in what *current* holds, or
+    ``-1``, where the rows may have moved.
 
     Otherwise *current* is closed, after *name* is resolved, and it is closed
     too when the push raises.
@@ -85,9 +89,9 @@ def loaded(
     wanted = solver(name)
     if current is not None:
         kept = type(current) is wanted and current.keeps(tables, solver_options)
-        if kept or (type(current) is wanted and current.extends(tables, solver_options)):
+        if kept or (type(current) is wanted and current.extends(tables, solver_options, previous)):
             try:
-                current.push(tables) if kept else current.append(tables)
+                current.push(tables) if kept else current.append(tables, previous)
             except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
                 current.close()
                 raise

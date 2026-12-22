@@ -28,7 +28,7 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES, RowVectors
+from specsolve._sinks.tables import SENSE_CODES, RowVectors, _spans
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -71,6 +71,8 @@ class Highs(Solver):
     #: The column and row vectors the loaded model holds now, so [`_push`][] sends only what moved.
     _columns: ColumnVectors
     _rows: RowVectors
+    #: Each row of the last tables taken, its row in HiGHS, or ``None`` where every row is its own.
+    _solver_rows: Ints | None = None
 
     name = 'highs'
     requires = ('highspy',)
@@ -114,6 +116,7 @@ class Highs(Solver):
         )
 
         self._columns, self._rows = tables.dense_columns(inf), tables.dense_rows(inf)
+        self._solver_rows = None
         lower, upper = _row_bounds(self._rows, inf)
         sense = highspy.ObjSense.kMaximize if tables.objective_sense == 'maximize' else highspy.ObjSense.kMinimize
         empty_i, empty_f = np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64)
@@ -159,7 +162,7 @@ class Highs(Solver):
         h = self.handle
         if len(values):
             _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
-        for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
+        for row, col, value in zip(self._in_solver(rows).tolist(), cols.tolist(), values.tolist(), strict=True):
             _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
 
         inf = highspy.kHighsInf
@@ -171,52 +174,101 @@ class Highs(Solver):
         _accepted(h, h.changeColsBounds(len(at), at, columns.lb[at], columns.ub[at]), 'new bounds')
         at = np.flatnonzero((row_vectors.sense != had.sense) | (row_vectors.constant != had.constant)).astype(np.int32)
         lower, upper = _row_bounds(row_vectors, inf)
-        _accepted(h, h.changeRowsBounds(len(at), at, lower[at], upper[at]), 'new constants')
+        _accepted(
+            h,
+            h.changeRowsBounds(len(at), self._in_solver(at.astype(np.int64)).astype(np.int32), lower[at], upper[at]),
+            'new constants',
+        )
         self._columns, self._rows = columns, row_vectors
         _pass_hessian(h, tables)
 
-    def extends(self, tables: SinkTables, solver_options: Mapping[str, Any] | None) -> bool:
-        """``addRows`` takes rows after the last and keeps the basis, so a model with linear rows added extends this one."""
-        return (
-            self._options == dict(solver_options or {})
-            and np.array_equal(tables.row_starts[: self._row_count + 1], self._row_starts)
-            and tables.structure_through(self._row_count) == self.structure()
-        )
+    def extends(self, tables: SinkTables, solver_options: Mapping[str, Any] | None, previous: Ints | None) -> bool:
+        """``addRows`` takes rows after HiGHS's last and keeps the basis, so a model with linear rows added among the loaded ones extends this one."""
+        if self._options != dict(solver_options or {}):
+            return False
+        order = self._loaded_rows(tables, previous)
+        return order is not None and tables.structure_of(order) == self.structure()
 
-    def append(self, tables: SinkTables) -> None:
-        """``addRows`` for the rows after the last loaded, then [`push`][specsolve._sinks.solver.Solver.push] for every number that moved."""
+    def _loaded_rows(self, tables: SinkTables, previous: Ints | None) -> Ints | None:
+        """Each loaded row's row in *tables*, in the order the loaded model holds them, or ``None`` where *tables* lacks one.
+
+        *previous* comes from the build before *tables*, which is the loaded
+        model only where a solve came between them, so it is a guess: each
+        loaded row must be named, at its loaded length, and the digest in
+        [`extends`][] is what makes the answer right. A row the guess leaves
+        unnamed would read as the last row of *tables*, whose pattern the
+        digest may not tell apart.
+        """
+        if previous is None:
+            previous = np.where(np.arange(tables.row_count) < self._row_count, np.arange(tables.row_count), -1)
+        found = np.flatnonzero(previous >= 0)
+        order = np.full(self._row_count, -1, dtype=np.int64)
+        order[previous[found]] = found
+        if (order < 0).any() or not np.array_equal(np.diff(tables.row_starts)[order], np.diff(self._row_starts)):
+            return None
+        return order
+
+    def append(self, tables: SinkTables, previous: Ints | None) -> None:
+        """``addRows`` for the rows HiGHS does not hold, then [`push`][specsolve._sinks.solver.Solver.push] for every number that moved.
+
+        HiGHS adds rows only after its last, so a row of *tables* finds its
+        HiGHS row through [`_solver_rows`][]. The loaded vectors are put in the
+        order of *tables*, so the push compares like with like.
+        """
         import highspy
 
-        h, inf = self.handle, highspy.kHighsInf
-        first = self._row_count
-        coefficients, starts = tables.row_chunk(first, tables.row_count)
+        order = self._loaded_rows(tables, previous)
+        assert order is not None, 'append follows an extends that found every loaded row'
+        h, inf, count = self.handle, highspy.kHighsInf, tables.row_count
+        new = np.ones(count, dtype=bool)
+        new[order] = False
+        added = np.flatnonzero(new)
+        coefficients, starts = tables.rows_of(added)
         values = coefficients[InternalColumn.COEFFICIENT]
         _warn_dropped(h, values, values, 'constraint')
         every = tables.dense_rows(inf)
-        added = RowVectors(sense=every.sense[first:], constant=every.constant[first:])
-        lower, upper = _row_bounds(added, inf)
-        _accepted(
-            h,
-            h.addRows(
-                tables.row_count - first,
-                lower,
-                upper,
-                coefficients.height,
-                starts.astype(np.int32),
-                coefficients[InternalColumn.COL].to_numpy().astype(np.int32),
-                values.to_numpy(),
-            ),
-            'the new rows',
-        )
-        self._rows = RowVectors(
-            sense=np.concatenate([self._rows.sense, added.sense]),
-            constant=np.concatenate([self._rows.constant, added.constant]),
-        )
-        self._coefficients = np.concatenate([self._coefficients, values.to_numpy()])
-        self._row_count = tables.row_count
-        self._row_starts = tables.row_starts
-        self._structure = tables
+        lower, upper = _row_bounds(RowVectors(sense=every.sense[added], constant=every.constant[added]), inf)
+        if len(added):
+            _accepted(
+                h,
+                h.addRows(
+                    len(added),
+                    lower,
+                    upper,
+                    coefficients.height,
+                    starts.astype(np.int32),
+                    coefficients[InternalColumn.COL].to_numpy().astype(np.int32),
+                    values.to_numpy(),
+                ),
+                'the new rows',
+            )
+        solver_rows = np.empty(count, dtype=np.int64)
+        solver_rows[order] = np.arange(self._row_count) if self._solver_rows is None else self._solver_rows
+        solver_rows[added] = self._row_count + np.arange(len(added))
+        self._solver_rows = None if np.array_equal(solver_rows, np.arange(count)) else solver_rows
+        loaded = RowVectors(sense=every.sense.copy(), constant=every.constant.copy())
+        loaded.sense[order], loaded.constant[order] = self._rows.sense, self._rows.constant
+        coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy().copy()
+        coefficients[_spans(tables.row_starts[order], np.diff(tables.row_starts)[order])] = self._coefficients
+        self._rows, self._coefficients = loaded, coefficients
+        self._row_count, self._row_starts, self._structure = count, tables.row_starts, tables
         self.push(tables)
+
+    def _in_solver(self, rows: Ints) -> Ints:
+        """HiGHS's row for each of *rows*, rows of the last tables taken."""
+        return rows if self._solver_rows is None else self._solver_rows[rows]
+
+    def _of_solver_rows(self, rows: Ints) -> Ints:
+        """The row of the last tables taken that each HiGHS row of *rows* holds."""
+        if self._solver_rows is None:
+            return rows
+        of = np.empty(len(self._solver_rows), dtype=np.int64)
+        of[self._solver_rows] = np.arange(len(self._solver_rows))
+        return of[rows]
+
+    def _from_solver(self, values: Any) -> Any:  # pyrefly: ignore[explicit-any] — highspy hands back lists or arrays
+        """A value per HiGHS row, in the order of the rows of the last tables taken."""
+        return values if self._solver_rows is None else np.asarray(values)[self._solver_rows]
 
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.
@@ -237,7 +289,11 @@ class Highs(Solver):
         members = np.array([highspy.HighsBasisStatus(native[code]) for code in range(len(native))], dtype=object)
         hint = highspy.HighsBasis()
         hint.col_status = members[given.columns].tolist()
-        hint.row_status = members[given.rows].tolist()
+        rows = np.asarray(given.rows)
+        if self._solver_rows is not None:
+            rows = np.empty_like(rows)
+            rows[self._solver_rows] = given.rows
+        hint.row_status = members[rows].tolist()
         hint.valid = True
         _accepted(h, h.setBasis(hint), 'the basis')
 
@@ -284,14 +340,16 @@ class Highs(Solver):
         solution, read = h.getSolution(), h.getBasis() if basis else None
         objective = h.getInfo().objective_function_value + tables.objective_constant
         prices = solution.row_dual if dual and solution.dual_valid else None
-        read_back = SolutionVectors(objective, solution.col_value, solution.row_value, prices)
+        read_back = SolutionVectors(
+            objective, solution.col_value, self._from_solver(solution.row_value), self._from_solver(prices)
+        )
         if read is None or not read.valid:
             return read_back
         codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC)
         return replace(
             read_back,
             column_basis=recoded([s.value for s in read.col_status], codes),
-            row_basis=recoded([s.value for s in read.row_status], codes),
+            row_basis=self._from_solver(recoded([s.value for s in read.row_status], codes)),
         )
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
@@ -302,7 +360,7 @@ class Highs(Solver):
     def _dual_ray(self) -> Any:
         """``getDualRay``, whether or not presolve found the infeasibility."""
         _, has_ray, values = self.handle.getDualRay()
-        return values if has_ray else None
+        return self._from_solver(values) if has_ray else None
 
     def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``getIis``, kept only where HiGHS proved it irreducible; 1.15.1 searches without integrality."""
@@ -315,7 +373,7 @@ class Highs(Solver):
         columns = np.asarray(found.col_index_, dtype=np.int64)
         sides = np.asarray(found.col_bound_, dtype=np.int64)
         return InfeasibleSubsystemIndices(
-            rows=np.asarray(found.row_index_, dtype=np.int64),
+            rows=self._of_solver_rows(np.asarray(found.row_index_, dtype=np.int64)),
             lower=columns[np.isin(sides, [int(bound.kIisBoundStatusLower), int(bound.kIisBoundStatusBoxed)])],
             upper=columns[np.isin(sides, [int(bound.kIisBoundStatusUpper), int(bound.kIisBoundStatusBoxed)])],
         )

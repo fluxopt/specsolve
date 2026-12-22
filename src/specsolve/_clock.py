@@ -34,6 +34,7 @@ Step = Literal[
     'sink_tables',
     'kept',
     'digest',
+    'rows',
     'match',
     'capability',
     'push',

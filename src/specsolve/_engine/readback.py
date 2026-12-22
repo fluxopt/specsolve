@@ -278,6 +278,39 @@ def _as_labels[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSour
     return table.with_columns(decoded for d in dims if (decoded := attached.dimensions[d].decoded(d)) is not None)
 
 
+def earlier_rows(earlier: BuiltModel, model: BuiltModel) -> Ints:
+    """Each row of *model*, its row in *earlier* at the same constraint and coordinate, or ``-1`` where *earlier* has none.
+
+    Specializing keeps every constraint, under its name and over its
+    dimensions. Over the same dimension objects in both, the encoded
+    coordinates compare as they stand, and a run built at every coordinate,
+    or at the same coordinates, keeps its order, so it is matched without a
+    join. Otherwise coordinates are compared as labels, since a dimension that
+    gained a label may encode the ones it had at other positions.
+    """
+    matched = np.full(model.tables.row_count, -1, dtype=np.int64)
+    for name, placement in model.constraints.items():
+        was = earlier.constraints[name]
+        dims, row, before = list(placement.dims) or [InternalColumn.UNIT], InternalColumn.ROW, InternalColumn.POSITION
+        same = all(earlier.attached.dimensions[d] is model.attached.dimensions[d] for d in placement.dims)
+        run = slice(placement.start, placement.start + placement.height)
+        if same and placement.dense and was.dense:
+            matched[run] = np.arange(was.start, was.start + was.height)
+            continue
+        old, new = collected_all([was.table.select(*dims, row), placement.table.select(*dims, row)])
+        if same and old.height == new.height and old.select(dims).equals(new.select(dims)):
+            matched[run] = np.arange(was.start, was.start + was.height)
+            continue
+        if not same:
+            old, new = (
+                _as_labels(old, earlier.attached, placement.dims),
+                _as_labels(new, model.attached, placement.dims),
+            )
+        joined = new.join(old.rename({row: before}), on=dims, how='left', nulls_equal=True)
+        matched[joined[row].to_numpy()] = joined[before].fill_null(-1).to_numpy()
+    return matched
+
+
 def reordered(
     attached: AttachedSources, placements: Mapping[str, conditions.Placement], tables: Mapping[str, pl.DataFrame]
 ) -> pl.Series:
