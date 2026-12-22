@@ -29,6 +29,8 @@ import pytest
 from bench import comment, floor, plot, profile_build, report, results, tidy
 from bench import conftest as harness
 from bench import results as bench_results
+from bench.ab import bare
+from bench.ab.bare import SAME_OBJECTIVE, bare_ids
 from bench.ab.compare import (
     RAW_SCHEMA,
     Row,
@@ -2660,6 +2662,99 @@ def test_an_update_ab_reports_each_step_and_the_solver_it_took() -> None:
     assert row.base[0]['fingerprint'] == row.head[0]['fingerprint'], 'one checkout solved two different models'
     assert row.base[0]['loads'] is not None, 'an update cell says how many of its steps loaded a new solver'
     assert 'new solver per step' in table([row], []), 'and the table shows it'
+
+
+def _dense(lp: Any) -> np.ndarray:
+    """HiGHS's loaded matrix as a dense array, whichever way it holds it."""
+    a = lp.a_matrix_
+    dense = np.zeros((lp.num_row_, lp.num_col_))
+    starts, index, value = np.asarray(a.start_), np.asarray(a.index_), np.asarray(a.value_)
+    rowwise = a.format_ == type(a.format_).kRowwise
+    for outer in range(len(starts) - 1):
+        for at in range(starts[outer], starts[outer + 1]):
+            row, col = (outer, index[at]) if rowwise else (index[at], outer)
+            dense[row, col] = value[at]
+    return dense
+
+
+@pytest.mark.parametrize('cell_id', [c for c in bare_ids(['tiny']) if c.endswith(':highs')])
+def test_a_script_leaves_the_solver_holding_the_build_specsolve_made(cell_id: str) -> None:
+    """After its steps, HiGHS holds specsolve's last build row for row and column for column, in its own numbering."""
+    from bench.ab import worker
+    from specsolve._sinks.tables import SENSE_CODES
+
+    target = update_cell(cell_id)
+    standing = worker._ScriptStanding(target)
+    for step in standing.plans(target.model.changes[target.change], 3):
+        standing.script.apply(step)
+    lp, tables = standing.script.h.getLp(), standing.built.tables
+    rows, columns = standing.rows_at, standing.columns_at
+    assert (lp.num_row_, lp.num_col_) == (tables.row_count, tables.column_count), 'as many rows and columns'
+    expected = np.zeros((tables.row_count, tables.column_count))
+    entries = bare._entries(tables)
+    expected[rows[entries[0]], columns[entries[1]]] = entries[2]
+    assert np.array_equal(_dense(lp), expected), 'every coefficient where specsolve put it'
+    cols, dense_rows = tables.dense_columns(np.inf), tables.dense_rows(np.inf)
+    for name, loaded, built in (
+        ('cost', lp.col_cost_, cols.cost),
+        ('lower bound', lp.col_lower_, cols.lb),
+        ('upper bound', lp.col_upper_, cols.ub),
+    ):
+        assert np.array_equal(np.asarray(loaded)[columns], built), f'every {name}'
+    constant = np.where(
+        dense_rows.sense == SENSE_CODES['<='], np.asarray(lp.row_upper_)[rows], np.asarray(lp.row_lower_)[rows]
+    )
+    assert np.array_equal(constant, dense_rows.constant), "every row's constant"
+
+
+@pytest.mark.parametrize('cell_id', bare_ids(['tiny']))
+def test_a_script_reaches_the_objective_specsolve_reaches(cell_id: str) -> None:
+    """Both ways of stepping a cell solve the same models, so a script that misses a change is caught by its objective."""
+    from bench.ab import worker
+
+    target = update_cell(cell_id)
+    if target.solver == 'gurobi':
+        pytest.importorskip('gurobipy', reason='the gurobi cells need gurobipy')
+    scripted, updated = worker._bare(target), worker._update(target)
+    assert scripted.numbers()['status'][0] == updated.numbers()['status'][0] == 'ok', 'both solved'
+    assert scripted.numbers()['objective'][0] == pytest.approx(updated.numbers()['objective'][0], rel=SAME_OBJECTIVE), (
+        'the same objective at the same step'
+    )
+    assert scripted.outside > 0 and updated.outside > 0, 'each side spends some time outside its solve'
+    assert updated.outside < sum(updated.phases.values()), 'and specsolve leaves its solve out'
+
+
+def test_a_cell_names_its_solver_after_a_colon() -> None:
+    assert update_cell('update-rhs-plain-tiny').solver == 'highs', 'a cell with no solver is solved by HiGHS'
+    assert update_cell('update-rhs-plain-tiny:gurobi').solver == 'gurobi'
+    with pytest.raises(KeyError, match='no such update cell'):
+        update_cell('update-rhs-plain-tiny:cplex')
+
+
+def test_gurobi_cells_stay_inside_its_restricted_licence() -> None:
+    """The licence the bench runs on stops at 2000 rows and columns, which ``s`` passes."""
+    assert {c.rpartition('-')[2] for c in bare_ids(['tiny', 's']) if c.endswith(':gurobi')} == {'tiny:gurobi'}, (
+        'gurobi at tiny alone'
+    )
+
+
+def test_a_script_against_specsolve_reports_both_and_the_difference() -> None:
+    """One round of the A/B in its two workers: the script as base, specsolve as head, the verdict on the time outside the solve."""
+    [row] = compare(
+        ['update-rhs-plain-tiny:highs'],
+        AB_ROOT,
+        AB_ROOT,
+        rounds=1,
+        ops={'base': 'bare', 'head': 'update'},
+        metric='outside_seconds',
+        same_within=SAME_OBJECTIVE,
+    )
+    assert row.error is None, row.error
+    assert row.model != 'different', 'the two sides solved one model'
+    assert row.base[0]['phases'].keys() == {'update', 'solve'}, 'the script times its calls and its solve'
+    assert row.head[0]['iterations'] is not None, 'specsolve says how many iterations its solves took'
+    report = bare.table([row], [])
+    assert 'update-rhs-plain-tiny:highs' in report, 'the cell is in the report'
 
 
 def test_a_solve_cell_reports_the_size_of_the_model_it_solved() -> None:

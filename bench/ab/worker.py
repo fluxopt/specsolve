@@ -1,13 +1,14 @@
 """A process that measures cells for one checkout, one request per line on stdin.
 
-    python -m bench.ab.worker --tree <checkout> [--op solve|update] [--focus module:Class.method] [--memory]
+    python -m bench.ab.worker --tree <checkout> [--op solve|update|bare] [--focus module:Class.method] [--memory]
 
 Each request is a JSON line ``{"cell": <id>, "fingerprint": <path or null>}``, and each
 answer one JSON line: the seconds, the peak resident memory of the process, the
 model's size and, where asked, a digest of what the build or the solve
 produced. With ``--op update`` a measurement is one cell's steps on a model the
 worker keeps between measurements, and its seconds and phases are per step
-(`bench.ab.updates`). The numbers behind the digest are saved at the path, so that two
+(`bench.ab.updates`). With ``--op bare`` it is the same steps made by a script
+that changes the loaded solver in place (`bench.ab.bare`). The numbers behind the digest are saved at the path, so that two
 digests that differ can be compared number by number. The first request for a cell builds it once off the
 clock, so every timed build is a warm one. With ``--memory`` nothing runs off
 the clock, and the peak is that of a process asked once.
@@ -41,7 +42,7 @@ import numpy as np
 import polars as pl
 
 import specsolve as sps
-from bench.ab import updates
+from bench.ab import bare, updates
 from bench.ab.grid import Cell, cell
 from bench.arms.specsolve import _tables
 
@@ -49,7 +50,7 @@ from bench.arms.specsolve import _tables
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--tree', type=Path, required=True)
-    parser.add_argument('--op', choices=('build', 'solve', 'update'), default='build')
+    parser.add_argument('--op', choices=('build', 'solve', 'update', 'bare'), default='build')
     parser.add_argument('--focus')
     parser.add_argument('--memory', action='store_true')
     args = parser.parse_args()
@@ -58,8 +59,8 @@ def main() -> None:
     if not loaded.is_relative_to(args.tree.resolve()):
         raise SystemExit(f'specsolve was imported from {loaded}, not from the checkout under test {args.tree}')
 
-    run = {'build': _build, 'solve': _solve, 'update': _update}[args.op]
-    named = updates.update_cell if args.op == 'update' else cell
+    run = {'build': _build, 'solve': _solve, 'update': _update, 'bare': _bare}[args.op]
+    named = updates.update_cell if args.op in ('update', 'bare') else cell
     clock = _Clock(args.focus) if args.focus else None
     warm: set[str] = set()
     for line in sys.stdin:
@@ -100,13 +101,16 @@ def _measure(
     gc.collect()
     start = time.perf_counter()
     out = run(target)
-    seconds = time.perf_counter() - start
+    seconds = getattr(out, 'seconds', None) or time.perf_counter() - start
     steps = getattr(out, 'steps', 1)
     return {
         'seconds': (clock.seconds if clock else seconds) / steps,
         'calls': clock.calls if clock else None,
         'total_seconds': seconds / steps,
         'loads': getattr(out, 'loads', None),
+        'outside_seconds': getattr(out, 'outside', None),
+        'own_solve_seconds': getattr(out, 'own_solve', None),
+        'iterations': getattr(out, 'iterations', None),
         'peak_mb': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
         'phases': out.phases,
         **out.sizes,
@@ -226,9 +230,6 @@ def _solve(target: Cell) -> _Solved:
 #: moving to another cell closes it, so a worker holds one model at a time.
 _STANDING: dict[str, _Standing] = {}
 
-#: Every solve of an update cell: one thread, so a step's solve is the same work on both sides.
-ONE_THREAD = {'threads': 1}
-
 
 class _Standing:
     """An update cell's model, the sources it was built from, and the next step its change takes."""
@@ -236,7 +237,7 @@ class _Standing:
     def __init__(self, target: updates.UpdateCell) -> None:
         self.sources = target.model.sources(target.size)
         self.model = sps.build(target.model.spec, self.sources)
-        self.model.solve(solver_name='highs', solver_options=ONE_THREAD).close()
+        self.model.solve(solver_name=target.solver, solver_options=updates.SOLVERS[target.solver]).close()
         self.step = 0
 
 
@@ -247,7 +248,9 @@ class _Updated:
     solves another model differs.
     """
 
-    def __init__(self, standing: _Standing, laps: Any, steps: int, loads: int, status: str, objective: float) -> None:
+    def __init__(
+        self, standing: _Standing, laps: Any, steps: int, loads: int, status: str, objective: float, iterations: int
+    ) -> None:
         metrics = standing.model.metrics()
         self.sizes = {'columns': metrics.columns, 'rows': metrics.rows}
         self.steps = steps
@@ -257,6 +260,10 @@ class _Updated:
             for phase, seconds in laps.group_by('phase', maintain_order=True).agg(pl.col('seconds').sum()).iter_rows()
             if seconds
         }
+        self.outside = sum(s for phase, s in self.phases.items() if phase != 'solve')
+        inside = laps.filter(phase='solve', step='solver').get_column('seconds')
+        self.own_solve = self.phases['solve'] - inside.sum() / steps if inside.len() else None
+        self.iterations = iterations / steps
         self._last = (status, objective)
 
     def numbers(self) -> dict[str, np.ndarray]:
@@ -273,15 +280,96 @@ def _update(target: updates.UpdateCell) -> _Updated:
     standing = _STANDING[target.id]
     model, change, read = standing.model, target.model.changes[target.change], target.model.read
     laps_before, loads_before = model.timings().height, model.metrics().solver_instances
-    status, objective = '', float('nan')
+    status, objective, iterations = '', float('nan'), 0
     for _ in range(target.steps):
         model.update(change(standing.sources, standing.step))
-        with model.solve(solver_name='highs', solver_options=ONE_THREAD) as result:
+        with model.solve(solver_name=target.solver, solver_options=updates.SOLVERS[target.solver]) as result:
             status, objective = result.status, result.objective
             result.primal(read)
+        iterations += _ITERATIONS[target.solver](model._solver.handle)
         standing.step += 1
     loads = model.metrics().solver_instances - loads_before
-    return _Updated(standing, model.timings().slice(laps_before), target.steps, loads, status, objective)
+    laps = model.timings().slice(laps_before)
+    return _Updated(standing, laps, target.steps, loads, status, objective, iterations)
+
+
+#: The simplex iterations the last solve took, read off each solver's native model.
+_ITERATIONS = {
+    'highs': lambda native: int(native.getInfo().simplex_iteration_count),
+    'gurobi': lambda native: int(native.IterCount),
+}
+
+
+class _ScriptStanding:
+    """An update cell's script: the solver it changes in place, the specsolve model it takes each step's numbers from, and where each row and column of that model's last build lands in the solver."""
+
+    def __init__(self, target: updates.UpdateCell) -> None:
+        self.sources = target.model.sources(target.size)
+        self.model = sps.build(target.model.spec, self.sources)
+        self.built = self.model._built
+        self.script = bare.SCRIPTS[target.solver](self.built.tables)
+        self.script.solve()
+        self.rows_at = np.arange(self.built.tables.row_count, dtype=np.int64)
+        self.columns_at = np.arange(self.built.tables.column_count, dtype=np.int64)
+        self.step = 0
+
+    def plans(self, change: Any, steps: int) -> list[bare.Plan]:
+        """The next *steps* steps' plans, each from the build specsolve makes of its data and the one before it."""
+        planned = []
+        for _ in range(steps):
+            self.model.update(change(self.sources, self.step))
+            now = self.model._built
+            step, self.rows_at, self.columns_at = bare.plan(
+                self.built, now, self.rows_at, self.columns_at, self.script.infinity
+            )
+            planned.append(step)
+            self.built = now
+            self.step += 1
+        return planned
+
+
+class _Scripted:
+    """What one measurement of a script took per step: its calls before the solve, the solve, and the iterations."""
+
+    def __init__(
+        self, sizes: dict[str, int], steps: int, outside: float, inside: float, iterations: int, last: tuple[str, float]
+    ) -> None:
+        self.sizes = sizes
+        self.steps = steps
+        self.seconds = outside + inside
+        self.outside = outside / steps
+        self.iterations = iterations / steps
+        self.phases = {'update': outside / steps, 'solve': inside / steps}
+        self._last = last
+
+    def numbers(self) -> dict[str, np.ndarray]:
+        return {'status': np.array([self._last[0]]), 'objective': np.array([self._last[1]])}
+
+
+#: The script of the update cell a worker is on, kept between its measurements as `_STANDING` keeps a model.
+_SCRIPTED: dict[str, _ScriptStanding] = {}
+
+
+def _bare(target: updates.UpdateCell) -> _Scripted:
+    """*target*'s steps made by its script: every step planned off the clock, then each step's calls and its solve timed."""
+    if target.id not in _SCRIPTED:
+        _SCRIPTED.clear()
+        _SCRIPTED[target.id] = _ScriptStanding(target)
+    standing = _SCRIPTED[target.id]
+    planned = standing.plans(target.model.changes[target.change], target.steps)
+    script, outside, inside, iterations, last = standing.script, 0.0, 0.0, 0, ('', float('nan'))
+    gc.collect()
+    for step in planned:
+        start = time.perf_counter()
+        script.apply(step)
+        applied = time.perf_counter()
+        last = script.solve()
+        inside += time.perf_counter() - applied
+        outside += applied - start
+        iterations += script.iterations()
+    tables = standing.built.tables
+    sizes = {'columns': tables.column_count, 'rows': tables.row_count}
+    return _Scripted(sizes, target.steps, outside, inside, iterations, last)
 
 
 def _clocked(metrics: Any) -> dict[str, float]:

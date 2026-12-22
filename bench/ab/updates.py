@@ -335,14 +335,22 @@ def model(name: str) -> UpdateModel:
     return MODELS[name]
 
 
+#: The solvers a cell may name after a ``:``, each with the options that solve it on one thread.
+SOLVERS = {'highs': {'threads': 1}, 'gurobi': {'Threads': 1}}
+
+
 @dataclass(frozen=True)
 class UpdateCell:
-    """One change to one model at one size, named by its ``id``: ``update-<change>-<model>-<size>``."""
+    """One change to one model at one size, on one solver, named by its ``id``.
+
+    The id is ``update-<change>-<model>-<size>``, then ``:<solver>`` for a solver other than HiGHS.
+    """
 
     id: str
     change: str
     model_name: str
     size: str
+    solver: str = 'highs'
 
     @property
     def model(self) -> UpdateModel:
@@ -375,7 +383,10 @@ def update_cell(cell_id: str) -> UpdateCell:
     Raises:
         KeyError: A change, a model or a size this module does not have.
     """
-    rest = cell_id.removeprefix('update-')
+    named, _, solver = cell_id.partition(':')
+    if (solver or 'highs') not in SOLVERS:
+        raise KeyError(f'{cell_id}: no such update cell: {solver!r} is not {", ".join(SOLVERS)}')
+    rest = named.removeprefix('update-')
     change = max((c for c in CHANGES if rest.startswith(f'{c}-')), key=len, default=None)
     if change is None:
         raise KeyError(f'{cell_id}: no such update cell: it names none of the changes {", ".join(CHANGES)}')
@@ -386,4 +397,4 @@ def update_cell(cell_id: str) -> UpdateCell:
         raise KeyError(f'{cell_id}: no such update cell: {name!r} is not {", ".join(MODELS)} or grid-<shape>') from None
     if change not in taken or size not in STEPS:
         raise KeyError(f'{cell_id}: no such update cell: {name} takes {", ".join(taken)} at {", ".join(STEPS)}')
-    return UpdateCell(cell_id, change, name, size)
+    return UpdateCell(cell_id, change, name, size, solver or 'highs')
