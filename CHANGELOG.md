@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): an update that adds rows rebuilds only the constraints that read what it changed ([#2449](https://github.com/fluxopt/specsolve/pull/2449))
 - feat(data): a parameter over a dimension with members takes one column per member, a pandas MultiIndex with named levels, or pandas labels that are tuples ([#2446](https://github.com/fluxopt/specsolve/pull/2446))
 - feat(data): a pandas Series with a MultiIndex is read for any parameter, by the names of its levels ([#2452](https://github.com/fluxopt/specsolve/pull/2452))
 - perf(engine): an update that adds labels rebuilds only the parts of the model that read them ([#2447](https://github.com/fluxopt/specsolve/pull/2447))

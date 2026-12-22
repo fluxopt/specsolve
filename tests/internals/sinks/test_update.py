@@ -24,6 +24,7 @@ from tests.helpers import named_spec, port_sources
 from tests.models import (
     DISPATCH_YAML,
     KNAPSACK,
+    QUADRATIC_ROW,
     UPDATE_COORDINATES,
     UPDATE_GENERATORS,
     UPDATE_PLANTS,
@@ -772,15 +773,16 @@ class TestContract:
         @pytest.mark.parametrize(
             ('kinds', 'kept'),
             [
-                pytest.param(['cheap', 'dear'], 2, id='cuts-alone-keep-the-columns-and-the-objective'),
+                pytest.param(['cheap', 'dear'], 3, id='cuts-alone-keep-the-columns-the-other-rows-and-the-objective'),
                 pytest.param(['dear', 'cheap'], 0, id='a-new-mapping-builds-what-spans-its-dimension-again'),
             ],
         )
         def test_a_master_given_cuts_answers_as_a_fresh_build(self, kinds: list[str], kept: int):
-            """The objective prices each generator through the mapping to its kind, so a new mapping is a new objective."""
+            """The objective prices each generator through the mapping to its kind, so a new mapping is a new objective and new `z_floor` rows."""
             master = named_spec(
                 'update_benders_master',
                 {
+                    'constraints': {'z_floor': {'dims': ['generator'], 'expression': 'cap + theta >= 1'}},
                     'dimensions': {'kind': {'dtype': 'str'}},
                     'mappings': {'generator': {'kind': {'dim': 'kind'}}},
                     'parameters': {'price': {'dims': ['kind']}},
@@ -825,6 +827,9 @@ class TestContract:
                 assert grown.primal('cap').sort('generator')['value'].to_list() == pytest.approx(
                     reference.primal('cap').sort('generator')['value'].to_list(), abs=1e-9
                 ), 'each generator is bought as in a fresh build'
+                assert grown.dual('z_floor').sort('generator')['value'].to_list() == pytest.approx(
+                    reference.dual('z_floor').sort('generator')['value'].to_list(), abs=1e-9
+                ), 'a kept row, moved after the new cuts, is priced as in a fresh build'
                 assert laps.filter(pl.col('step') == 'kept').height == kept, 'only what read no new source is kept'
 
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
@@ -1548,6 +1553,93 @@ class TestEdgeCases:
                     'a fresh build answers alike'
                 )
                 assert model.metrics().solver_instances == 2, 'a quadratic row whose linear part changed was kept'
+
+        @pytest.mark.parametrize(
+            ('patch', 'change'),
+            [
+                pytest.param(
+                    {'constraints': {'balance': {'where': 'on > 0'}}},
+                    {'on': pl.DataFrame({'bus': ['n', 's'], 'value': [0.0, 1.0]})},
+                    id='its-condition-moved',
+                ),
+                pytest.param(
+                    {},
+                    {'unit.bus': pl.DataFrame({'unit': ['u1', 'u2'], 'bus': ['s', 'n']})},
+                    id='a-mapping-it-groups-a-variable-by-moved',
+                ),
+                pytest.param(
+                    {
+                        'parameters': {'load': None, 'cost': None},
+                        'variables': {'p': None, 'x': {'dims': ['bus'], 'bounds': {'lower': 0}}},
+                        'constraints': {
+                            'balance': {'expression': 'x >= sum(cap, over=unit, by=unit[bus])'},
+                            'reach': {'expression': 'sum(x, over=bus) >= lo'},
+                        },
+                        'objective': {'expression': 'sum(x)'},
+                    },
+                    {'unit.bus': pl.DataFrame({'unit': ['u1', 'u2'], 'bus': ['s', 'n']})},
+                    id='a-mapping-it-groups-a-parameter-by-moved',
+                ),
+            ],
+        )
+        def test_a_constraint_beside_rows_an_update_added_builds_as_a_fresh_build(
+            self, patch: dict[str, Any], change: dict[str, pl.DataFrame]
+        ):
+            """A rebuild that adds rows to `reach` takes `balance` only where nothing it reads moved."""
+            spec = override(
+                named_spec(
+                    'update_mapped_onto_a_bus',
+                    {
+                        'dimensions': {'k': {'dtype': 'int'}},
+                        'parameters': {'lo': {'dims': ['k']}, 'on': {'dims': ['bus']}, 'cap': {'dims': ['unit']}},
+                        'constraints': {'reach': {'dims': ['k'], 'expression': 'sum(p, over=unit) >= lo'}},
+                    },
+                ),
+                [patch],
+            )
+            first = {
+                'unit': ['u1', 'u2'],
+                'unit.bus': pl.DataFrame({'unit': ['u1', 'u2'], 'bus': ['n', 's']}),
+                'cost': pl.DataFrame({'unit': ['u1', 'u2'], 'value': [1.0, 2.0]}),
+                'cap': pl.DataFrame({'unit': ['u1', 'u2'], 'value': [1.0, 2.0]}),
+                'bus': ['n', 's'],
+                'load': pl.DataFrame({'bus': ['n', 's'], 'value': [3.0, 4.0]}),
+                'on': pl.DataFrame({'bus': ['n', 's'], 'value': [1.0, 0.0]}),
+            }
+            first = {name: value for name, value in first.items() if name not in patch.get('parameters', {})}
+
+            def reach(at: list[int]) -> dict[str, Any]:
+                return {'k': at, 'lo': pl.DataFrame({'k': at, 'value': [1.0 + i for i in at]})}
+
+            with (
+                sps.build(spec, first | reach([0])) as model,
+                sps.build(spec, first | change | reach([0, 1])) as reference,
+            ):
+                model.update(change | reach([0, 1]))
+                _same_tables(model._built.tables, reference._built.tables)
+
+        def test_a_quadratic_constraint_beside_rows_an_update_added_builds_as_a_fresh_build(self):
+            """A rebuild takes a linear constraint whose reads did not move, and builds a quadratic one in full."""
+            spec = override(
+                QUADRATIC_ROW.spec,
+                [
+                    {
+                        'dimensions': {'k': {'dtype': 'int'}},
+                        'parameters': {'lo': {'dims': ['k']}},
+                        'constraints': {'reach': {'dims': ['k'], 'expression': 'sum(p, over=g) >= lo'}},
+                    }
+                ],
+            )
+
+            def reach(at: list[int]) -> dict[str, Any]:
+                return {'k': at, 'lo': pl.DataFrame({'k': at, 'value': [1.0 + i for i in at]})}
+
+            with (
+                sps.build(spec, QUADRATIC_ROW.sources | reach([0])) as model,
+                sps.build(spec, QUADRATIC_ROW.sources | reach([0, 1])) as reference,
+            ):
+                model.update(reach([0, 1]))
+                _same_tables(model._built.tables, reference._built.tables)
 
     class TestWhatAnUpdateReadsAgain:
         def test_an_update_of_a_constant_reads_no_coefficient_again(self, update_model, monkeypatch):

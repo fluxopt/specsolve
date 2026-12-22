@@ -222,8 +222,10 @@ class Assembly:
 
         Where *standing* is the build before this one and *measured* what it
         measured, its columns are taken whole when no variable reads anything
-        attached anew ([`_columns_unmoved`][]), and its objective too when the
-        objective reads nothing attached anew; the lap is ``kept``.
+        attached anew ([`_columns_unmoved`][]). Beside them, a linear
+        constraint that reads nothing attached anew ([`_rows_unmoved`][]) takes
+        its rows from it, moved to where it starts now, and the objective too;
+        each lap is ``kept``.
         """
         variables = self.program.variables
         unmoved = standing is not None and measured is not None and _columns_unmoved(standing, self.attached)
@@ -245,7 +247,15 @@ class Assembly:
                 for name, s in self.program.sos.items()
             ]
             ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-            built = [self._timed('constraints', name, self._build_constraint, name, c) for name, c in ordered]
+            built = [
+                self._kept_constraint(standing, measured, name)
+                if unmoved
+                and standing is not None
+                and measured is not None
+                and _rows_unmoved(standing, self.attached, name)
+                else self._timed('constraints', name, self._build_constraint, name, c)
+                for name, c in ordered
+            ]
             o = self.program.objective
             if unmoved and _objective_unmoved(standing, self.attached):
                 assert standing is not None and measured is not None, 'unmoved only beside the build it keeps'
@@ -329,6 +339,27 @@ class Assembly:
         model = BuiltModel(self.attached, self.variables, self.constraints, spliced)
         self.lap('build', 'sink_tables', None)
         return model
+
+    def _kept_constraint(self, standing: BuiltModel, measured: Measured, name: str) -> _ConstraintShare:
+        """Constraint *name*'s share of *standing*, moved to start where this build's rows have reached; the lap is ``kept``.
+
+        Only a linear constraint is kept, so the share has no quadratic part.
+        """
+        was = standing.constraints[name]
+        lo, hi, moved = was.start, was.start + was.height, self.n_rows - was.start
+        tables = standing.tables
+        at = tables.rows.get_column(InternalColumn.ROW)
+        first, last = at.search_sorted(lo, 'left'), at.search_sorted(hi, 'left')
+        rows = tables.rows.slice(first, last - first)
+        matrix = tables.matrix_chunk(lo, hi).select(_SCHEMAS['matrix'])
+        row = pl.col(InternalColumn.ROW) + moved
+        self.constraints[name] = replace(was, table=was.table.with_columns(row), start=self.n_rows)
+        self.n_rows += was.height
+        for counts in ('omitted', 'coefficients', 'constant'):
+            if name in (earlier := getattr(measured, counts)):
+                getattr(self.measured, counts)[name] = earlier[name]
+        self.lap('build', 'kept', name)
+        return _ConstraintShare(rows.with_columns(row), matrix.with_columns(row), None)
 
     def _spliced_constraint(
         self, rows: pl.DataFrame, matrix: pl.DataFrame, starts: Ints, name: str, changed: Collection[str]
@@ -734,6 +765,23 @@ def _objective_unmoved(standing: BuiltModel | None, attached: AttachedSources) -
     nodes = list(program.walk(o.expression))
     dims = {d for node in nodes for d in getattr(node, 'dims', ())}
     return _same_reads(old, attached, dims, _names_read(o.expression) & attached.parameters.keys())
+
+
+def _rows_unmoved(standing: BuiltModel, attached: AttachedSources, name: str) -> bool:
+    """Whether constraint *name* of *attached* builds the rows *standing* holds, over columns [`_columns_unmoved`][] kept.
+
+    It must be linear and defined as *standing* built it, and every dimension
+    a node of it or its condition is over and every parameter it or its
+    condition reads must be the object *standing* read.
+    """
+    old = standing.attached
+    c, was = attached.program.constraints[name], old.program.constraints[name]
+    if c != was or declares_quadratic(c):
+        return False
+    nodes = list(program.walk(c.lhs, c.rhs))
+    dims = {*c.dims, *(d for node in nodes for d in getattr(node, 'dims', ()))}
+    names = _names_read(c.lhs, c.rhs) | (c.where.names_read if c.where else set())
+    return _same_reads(old, attached, dims, names & attached.parameters.keys())
 
 
 def _names_read(*expressions: program.Expression) -> set[str]:
