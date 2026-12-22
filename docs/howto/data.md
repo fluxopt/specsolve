@@ -83,9 +83,8 @@ whole in memory while the model lives, so what you read is what it holds.
 
 ## From linopy's shapes
 
-Pass a pandas Series over one dimension as it is, its index named after the
-dimension. `reset_index()` a Series over two dimensions, since a `MultiIndex`
-is refused. A `DataArray` becomes a Series with `.to_series()`:
+Pass a pandas Series as it is, each level of its index named after a
+dimension. A `DataArray` becomes a Series with `.to_series()`:
 
 ```python
 import pandas as pd

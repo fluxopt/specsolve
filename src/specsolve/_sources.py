@@ -152,7 +152,7 @@ def as_parameter_source(
     """
     owner = f"{kind} '{name}'"
     members = {d: program.dimensions[d].over for d in dims if program.dimensions[d].over}
-    if members and is_multi_indexed(obj):
+    if is_multi_indexed(obj):
         obj = _levels_as_columns(owner, cast('pd.Series', obj), [m for d in dims for m in members.get(d, (d,))])
     if (table := _as_table_or_path(owner, obj, [*dims, PublicColumn.VALUE], members)) is not None:
         return _with_members_packed(table, members) if members else table
@@ -185,7 +185,7 @@ def as_parameter_source(
 
 
 def _levels_as_columns(owner: str, series: pd.Series, names: Sequence[str]) -> pd.DataFrame:
-    """A pandas Series over a dimension with members, each level a column; refused where the levels are not *names*, in any order."""
+    """A pandas Series over several levels, each a column; refused where the levels are not *names*, in any order."""
     levels = list(series.index.names)
     if len(levels) != len(names) or set(levels) != set(names):
         raise DataError(
@@ -254,22 +254,22 @@ def _as_table_or_path(
 ) -> pl.LazyFrame | str | Path | None:
     """*obj* as a lazy table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`as_table`][specsolve._inputs.as_table] takes them.
 
-    An xarray array and a pandas Series over two levels are refused here,
-    whatever their entry: each says what it is over in a way no table reads.
+    An xarray array is refused here, and so is a pandas Series over two levels
+    where [`as_parameter_source`][] has not read it.
     """
     if isinstance(obj, (str, Path)):
         return obj
     if is_dense_array(obj):
         raise DataError(
             f'{owner}: an xarray.DataArray is not a source. specsolve reads tables — rows under named columns — and '
-            f'hands arrays back rather than taking them. Pass array.to_series().reset_index() for a tidy table, whose '
-            f'columns attach by name. Result.to_dataarray() is the way back out.'
+            f'hands arrays back rather than taking them. Pass array.to_series().reset_index(name={columns[-1]!r}) for a '
+            f'tidy table, whose columns attach by name. Result.to_dataarray() is the way back out.'
         )
     if is_multi_indexed(obj):
         raise DataError(
-            f'{owner}: a pandas Series with a MultiIndex is not a source. An index is a pandas idea with no '
-            f'counterpart in the tables a build reads, and its depth is a second claim about what it is over. Pass a '
-            f'tidy table carrying {list(columns)} — series.reset_index() is the whole change.'
+            f'{owner}: a pandas Series with a MultiIndex is read only for a parameter. Pass a table carrying '
+            f'{list(columns)}: series.reset_index(name={columns[-1]!r}) makes one of its levels and its values, and '
+            f'series.index.to_frame(index=False) of its levels alone.'
         )
     return as_table(obj, owner, members)
 

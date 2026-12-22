@@ -557,7 +557,7 @@ class TestTheLoaderTakesEveryShapeOfAParameter:
                     'y': [2],
                     'a': pd.DataFrame({'x': [1], 'y': [2], 'value': [1.0]}).set_index(['x', 'y'])['value'],
                 },
-                'a pandas Series with a MultiIndex is not a source',
+                'read by the names of its levels',
                 id='a-multi-indexed-series',
             ),
             pytest.param(
