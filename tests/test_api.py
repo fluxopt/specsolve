@@ -848,6 +848,50 @@ class TestRefusals:
             with pytest.raises(sps.errors.DataError, match='a sequence runs along one dimension'):
                 sps.build(TWO_DIMS, {'cap': series}).close()
 
+        def test_a_multi_index_is_read_by_the_names_of_its_levels(self):
+            """The levels attach by name, so their order is free."""
+            pd = pytest.importorskip('pandas')
+            levels = pd.MultiIndex.from_tuples([(1, 'a'), (2, 'a')], names=['t', 'g'])
+            tables = sps.tidy(TWO_DIMS, {'g': ['a'], 't': [1, 2], 'cap': pd.Series([3.0, 4.0], index=levels)})
+            assert tables['cap'].select('g', 't', 'value').rows() == [('a', 1, 3.0), ('a', 2, 4.0)], (
+                'each level is the column of its dimension'
+            )
+
+        @pytest.mark.parametrize(
+            'names',
+            [
+                pytest.param([None, None], id='unnamed'),
+                pytest.param(['g', None], id='one-unnamed'),
+                pytest.param(['g', 'g'], id='one-name-twice'),
+                pytest.param(['g', 'x'], id='a-name-of-no-dimension'),
+            ],
+        )
+        def test_a_multi_index_not_named_after_the_dimensions_is_refused(self, names):
+            pd = pytest.importorskip('pandas')
+            series = pd.Series([3.0], index=pd.MultiIndex.from_tuples([('a', 1)], names=names))
+            with pytest.raises(sps.errors.DataError, match='read by the names of its levels'):
+                sps.tidy(TWO_DIMS, {'g': ['a'], 't': [1, 2], 'cap': series})
+
+        def test_the_table_a_refused_array_is_told_to_become_attaches(self):
+            """The refusal advised a bare `reset_index()`, which names the values column after the array."""
+            pytest.importorskip('pandas')
+            xr = pytest.importorskip('xarray')
+            array = xr.DataArray([[3.0, 4.0]], coords={'g': ['a'], 't': [1, 2]}, dims=['g', 't'], name='cap')
+            labels = {'g': ['a'], 't': [1, 2]}
+            with pytest.raises(sps.errors.DataError, match=r"array\.to_series\(\)\.reset_index\(name='value'\)"):
+                sps.tidy(TWO_DIMS, {**labels, 'cap': array})
+            assert sps.tidy(TWO_DIMS, {**labels, 'cap': array.to_series().reset_index(name='value')})['cap'].height == 2
+
+        def test_a_mapping_given_as_a_multi_index_is_refused_with_the_table_to_pass(self):
+            """A mapping has a column of its own beside its key, which no level names."""
+            pd = pytest.importorskip('pandas')
+            spec = named_spec(
+                'over_g', {'dimensions': {'bus': {'dtype': 'str'}}, 'mappings': {'g': {'bus': {'dim': 'bus'}}}}
+            )
+            series = pd.Series(['n'], index=pd.MultiIndex.from_tuples([('a', 1)], names=['g', 'k']))
+            with pytest.raises(sps.errors.DataError, match=r"^mapping 'g.bus'.*series\.reset_index\(name='bus'\)"):
+                sps.tidy(spec, {'g': ['a'], 'bus': ['n'], 'g.bus': series})
+
         @pytest.mark.parametrize(('dtype', 'labels', 'match'), _MISREAD_LABELS)
         def test_labels_a_read_would_give_another_meaning_are_refused_as_they_arrive(self, dtype, labels, match):
             """Two types in one column, a gap written as NaN or NA, or a shape with labels in two places is refused rather than guessed."""

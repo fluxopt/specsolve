@@ -448,9 +448,9 @@ class TestContract:
                         'g': data_parity_tidy(g=['w', 's']),
                         'b': data_parity_tidy(b=['n', 'e']),
                     },
-                    'MultiIndex is not a source',
-                    "['g', 'value']",
-                    id='a-multi-indexed-series-restates-and-can-contradict-the-dimensions',
+                    'read by the names of its levels',
+                    "levels ['g', 'k'], not ['g']",
+                    id='a-multi-indexed-series-with-a-level-the-parameter-is-not-over',
                 ),
                 pytest.param(
                     named_spec(
