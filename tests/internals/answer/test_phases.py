@@ -38,7 +38,7 @@ WAIT = 0.1
 
 #: The calling thread's CPU time no phase holds. The laps tile each call, so
 #: what is left is the return from one call and the entry into the next: 0.41 ms
-#: at most, on a machine with every core busy (#PR).
+#: at most, on a machine with every core busy (#2468).
 SLACK = 0.001
 
 
