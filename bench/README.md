@@ -876,6 +876,36 @@ moves an update from one path to the other shows there. Its phase table splits
 a step into the tidy, the attach, the build, the handoff, the solve and the
 readback, so what specsolve costs a step is the total less the solve.
 
+**`ab/bare.py` times the same steps against a script that skips specsolve**,
+and answers how much slower an update through specsolve is than one made
+straight through the solver:
+
+```bash
+pixi run -e bench python -m bench.ab.bare claude/solver-keeps-shape --rounds 6 --out bare.md
+```
+
+It takes one ref, and runs the update cells of `plain` and `linked` two ways in
+two workers a round: through specsolve, as `--op update` does, and by a script
+that holds the solver and changes it in place. On HiGHS the script calls
+`deleteRows`, `deleteCols`, `addCols`, `addRows`, `changeCoeff` per
+coefficient, and `changeColsCost`, `changeColsBounds` and `changeRowsBounds`
+for the ones that moved. On Gurobi it calls `remove`, `addMVar`, `addMConstr`,
+`chgCoeff`, `setAttr` on the variables and constraints it changes, and one
+`update`. Both then solve and read the primal and the duals. **The script is
+given its numbers**: each step's arrays are computed off the clock from the two
+builds specsolve makes of the step's data, before and after. So it knows which
+rows and columns come and go and every new number before its step starts,
+which a real script has to work out itself. A cell is `<update cell>:<solver>`:
+HiGHS at `tiny` and `s`, and Gurobi at `tiny`, since its restricted licence
+stops at 2000 rows and columns. The verdict is on the time outside the solve:
+specsolve's laps without its `solve` phase, and the script's calls before
+`run` or `optimize`. The rounds, their order and the verdicts are `compare`'s,
+with the script as base and specsolve as head. The first round checks both
+reached the same objective, to `SAME_OBJECTIVE`. The table gives each side's
+milliseconds, their difference and ratio, each side's simplex iterations per
+step, so a cell where specsolve's solver starts colder shows, and how much of
+specsolve's `solve` phase is not the library's.
+
 **`--sizes pypsa` adds PyPSA's own `carbon_management`** as
 `pypsa-carbon_management`: 2,131,927 columns, 4,418,981 rows and 9,787,131
 nonzeros, #2130's count. It is the spec and data PyPSA hands specsolve,

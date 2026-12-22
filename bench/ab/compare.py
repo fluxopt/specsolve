@@ -56,7 +56,7 @@ from bench.ab.updates import UPDATE_SIZES, update_cell, update_ids
 from bench.conftest import BENCH_LOCK, refuse_unless_idle, take_lock
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -71,7 +71,17 @@ MIN_ROUNDS = 3
 LAST_BITS = 1e-12
 
 #: The numbers about a whole cell that [`raw`][] keeps from each measurement, beside each phase's seconds.
-RAW_METRICS = ('seconds', 'total_seconds', 'peak_mb', 'calls', 'columns', 'rows', 'loads')
+RAW_METRICS = (
+    'seconds',
+    'total_seconds',
+    'peak_mb',
+    'calls',
+    'columns',
+    'rows',
+    'loads',
+    'outside_seconds',
+    'iterations',
+)
 
 #: The raw table's columns, so a run that measured nothing still writes a table that pools.
 RAW_SCHEMA = {
@@ -257,6 +267,9 @@ def compare(
     op: str = 'build',
     focus: str | None = None,
     memory: bool = False,
+    ops: Mapping[str, str] | None = None,
+    metric: str = 'seconds',
+    same_within: float = LAST_BITS,
 ) -> list[Row]:
     """Every cell of *cells* measured *rounds* times on each side, ABBA, the first round fingerprinted.
 
@@ -264,12 +277,15 @@ def compare(
     what a process brings to its timings falls in one round and the rounds stay
     independent, as the t-test needs. With *memory*, every measurement gets
     a fresh process instead, which runs the cell once, and the verdict is on
-    its peak resident memory.
+    its peak resident memory. *ops* gives each side an op of its own, as
+    `bench.ab.bare` runs a script against specsolve; the verdict is on
+    *metric*, and two sides' floats are one model within *same_within*.
     """
     trees = {'base': base, 'head': head}
-    rows = {c: Row(c, metric='peak_mb' if memory else 'seconds') for c in cells}
+    rows = {c: Row(c, metric='peak_mb' if memory else metric) for c in cells}
+    ops = ops or {'base': op, 'head': op}
     with tempfile.TemporaryDirectory(prefix='ab-numbers-') as numbers:
-        _rounds(rows, trees, Path(numbers), rounds=rounds, op=op, focus=focus, memory=memory)
+        _rounds(rows, trees, Path(numbers), rounds=rounds, ops=ops, focus=focus, memory=memory, same_within=same_within)
     judge(list(rows.values()))
     return list(rows.values())
 
@@ -280,13 +296,14 @@ def _rounds(
     numbers: Path,
     *,
     rounds: int,
-    op: str,
+    ops: Mapping[str, str],
     focus: str | None,
     memory: bool,
+    same_within: float,
 ) -> None:
     """[`compare`][]'s rounds, the first saving each side's numbers under *numbers* and judging the model by them."""
     for i in range(rounds):
-        workers = {} if memory else {side: Worker(tree, op=op, focus=focus) for side, tree in trees.items()}
+        workers = {} if memory else {side: Worker(tree, op=ops[side], focus=focus) for side, tree in trees.items()}
         try:
             for row in rows.values():
                 if row.error:
@@ -294,11 +311,13 @@ def _rounds(
                 saved = {side: numbers / f'{row.cell}-{side}.npz' for side in trees} if i == 0 else {}
                 try:
                     for side in ('base', 'head') if i % 2 == 0 else ('head', 'base'):
-                        getattr(row, side).append(_ask(workers, trees, side, row.cell, op, focus, saved.get(side)))
+                        getattr(row, side).append(
+                            _ask(workers, trees, side, row.cell, ops[side], focus, saved.get(side))
+                        )
                 except RuntimeError as e:
                     row.error = str(e)
                 if saved and not row.error and row.base[0]['fingerprint'] != row.head[0]['fingerprint']:
-                    row.model = 'last bits' if same_model(saved['base'], saved['head']) else 'different'
+                    row.model = 'last bits' if same_model(saved['base'], saved['head'], same_within) else 'different'
                 if i == rounds - 1:
                     print(f'{row.cell:40} {row.verdict}', file=sys.stderr)
         finally:
@@ -306,8 +325,8 @@ def _rounds(
                 w.close()
 
 
-def same_model(base: Path, head: Path) -> bool:
-    """Whether two saved sets of numbers are one model: every name and shape alike, floats within [`LAST_BITS`][], the rest equal."""
+def same_model(base: Path, head: Path, within: float = LAST_BITS) -> bool:
+    """Whether two saved sets of numbers are one model: every name and shape alike, floats *within* of each other, the rest equal."""
     with np.load(base) as a, np.load(head) as b:
         if sorted(a.files) != sorted(b.files):
             return False
@@ -316,7 +335,7 @@ def same_model(base: Path, head: Path) -> bool:
             if x.shape != y.shape:
                 return False
             if np.issubdtype(x.dtype, np.floating):
-                if not np.allclose(x, y, rtol=LAST_BITS, atol=LAST_BITS * _largest(x, y), equal_nan=True):
+                if not np.allclose(x, y, rtol=within, atol=within * _largest(x, y), equal_nan=True):
                     return False
             elif not np.array_equal(x, y):
                 return False
