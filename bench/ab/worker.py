@@ -243,7 +243,7 @@ class _Standing:
         self.model = sps.build(target.model.spec, self.sources)
         self.model.solve(solver_name='highs', solver_options=ONE_THREAD).close()
         self.step = 0
-        self.twin: Any = None
+        self.native: Any = None
 
 
 class _Updated:
@@ -276,7 +276,7 @@ class _Updated:
 
 
 def _against_native(target: updates.UpdateCell) -> _Updated:
-    """[`_update`][], each step followed by the bare highspy calls that make the same change to a twin of the model."""
+    """[`_update`][], each step followed by the bare highspy calls that make the same change to a `highspy.Highs` of its own."""
     return _update(target, native=True)
 
 
@@ -290,10 +290,10 @@ def _update(target: updates.UpdateCell, *, native: bool = False) -> _Updated:
     standing = _STANDING[target.id]
     model, change, read = standing.model, target.model.changes[target.change], target.model.read
     laps_before, loads_before = model.timings().height, model.metrics().solver_instances
-    if native and standing.twin is None:
-        from bench.ab.native import Twin
+    if native and standing.native is None:
+        from bench.ab.native import NativeHighs
 
-        standing.twin = Twin(_tables(model), ONE_THREAD)
+        standing.native = NativeHighs(_tables(model), ONE_THREAD)
     status, objective, bare, stepping = '', float('nan'), 0.0, 0.0
     for _ in range(target.steps):
         moved = change(standing.sources, standing.step)
@@ -304,7 +304,7 @@ def _update(target: updates.UpdateCell, *, native: bool = False) -> _Updated:
             result.primal(read)
         stepping += time.perf_counter() - start
         if native:
-            bare += standing.twin.step(_tables(model), objective)
+            bare += standing.native.step(_tables(model), objective)
         standing.step += 1
     loads = model.metrics().solver_instances - loads_before
     updated = _Updated(standing, model.timings().slice(laps_before), target.steps, loads, status, objective)

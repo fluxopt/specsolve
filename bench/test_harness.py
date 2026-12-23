@@ -2715,19 +2715,19 @@ def test_the_bare_calls_solve_to_what_specsolve_does_at_every_step(change: str) 
     assert updated.native, 'a step whose objectives differ raises, so reaching here is the agreement'
 
 
-def test_a_twin_refuses_another_objective_and_another_shape() -> None:
+def test_the_native_model_refuses_another_objective_and_another_shape() -> None:
     import specsolve as sps
-    from bench.ab.native import Twin
+    from bench.ab.native import NativeHighs
 
     cell = update_cell('update-add-row-plain-tiny')
     sources = cell.model.sources('tiny')
     with sps.build(cell.model.spec, sources) as model:
-        twin = Twin(_tables(model), {'threads': 1})
+        bare = NativeHighs(_tables(model), {'threads': 1})
         with pytest.raises(ValueError, match='and specsolve to -1'):
-            twin.step(_tables(model), -1.0)
+            bare.step(_tables(model), -1.0)
         model.update(cell.model.changes['add-row'](sources, 0))
         with pytest.raises(ValueError, match='not numbers alone'):
-            twin.step(_tables(model), 0.0)
+            bare.step(_tables(model), 0.0)
 
 
 def test_a_solve_cell_reports_the_size_of_the_model_it_solved() -> None:
