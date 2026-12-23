@@ -1360,6 +1360,35 @@ class TestEdgeCases:
                     'a fresh build answers alike'
                 )
 
+        def test_an_update_of_numbers_hands_on_every_part_it_does_not_read_again(self):
+            """An entry that reads nothing new keeps its part, the same object, and an entry read again its structure."""
+            with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
+                before, structure = model._built.parts, model._built.tables.structure
+                model.update(_roles(eff=[2.0, 3.0]))
+                after = model._built.parts
+                assert after.variables['p'] is before.variables['p'], 'no bound reads eff'
+                assert after.objective is before.objective, 'no cost reads eff'
+                assert after.constraints['limit'] is not before.constraints['limit'], 'its coefficients read eff'
+                assert after.constraints['limit'].structure is before.constraints['limit'].structure, (
+                    'a coefficient at the same place keeps the structure'
+                )
+                assert model._built.tables.structure is structure, 'so the whole model has the structure it had'
+
+        def test_a_coefficient_that_leaves_changes_the_structure_of_its_constraint_alone(self):
+            """A zero has no place in the matrix, so the rows after it start earlier, as a fresh build has them."""
+            zeroed = _roles(eff=[0.0, 1.0])
+            with (
+                sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model,
+                sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA | zeroed) as fresh,
+            ):
+                model.solve()
+                structure = model._built.tables.structure
+                model.update(zeroed)
+                assert model._built.tables.structure is not structure, 'a coefficient fewer is another structure'
+                _same_tables(model._built.tables, fresh._built.tables)
+                assert model.solve().objective == pytest.approx(fresh.solve().objective), 'and it is solved as such'
+                assert model.metrics().solver_instances == 2, 'on a solver loaded again'
+
         def test_a_solve_that_is_never_rebuilt_never_hashes_the_model(self, update_model, monkeypatch):
             """One solve, no digest — the comparison it would feed does not exist (#1608)."""
             taken = _hashes(monkeypatch)

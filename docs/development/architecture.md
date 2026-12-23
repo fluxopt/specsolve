@@ -593,8 +593,8 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Splice**, **push** and **structure digest**
 : An update that changes only bounds, costs, constants and linear
-  coefficients splices them into the standing build's sink tables, in place
-  of a build (`Assembly.splice`). A loaded solver takes the same numbers
+  coefficients reads them again into new parts, in place of a build, and
+  splices those among the standing build's other parts (`Assembly.splice`). A loaded solver takes the same numbers
   pushed, in place of a reload, while the model's structure is the one it
   loaded, with each quadratic constraint's linear part within 1e-12 relative
   of the one it holds (`Solver.keeps`). A splice hands the same
@@ -612,6 +612,13 @@ The names the code uses for its own parts. The names a caller meets are in
   comparison, each column's type, every set and each quadratic constraint
   (`ModelStructure`). The numbers are the vectors an update may change: the
   bounds, costs, constants and coefficients (`ModelNumbers`).
+
+**Part**
+: One variable, constraint or the objective of a built model, with its own
+  structure and numbers, its rows counted from its own first (`ModelParts`,
+  `tables.py`). An update puts a new part in place of each one it reads again
+  and hands the others on as the same objects, so what did not change is
+  known without a comparison.
 
 **Answer** and **kind**
 : What one solve answered, as plain data: its record, its metrics, its tables
