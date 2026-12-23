@@ -1,10 +1,10 @@
 """Where each value of a parameter lands in the numbers of an entry, read off the entry's own queries.
 
-An entry that is linear in a parameter reads it as it reads a variable. So the
-queries that build an entry, run once with the parameter standing in as a
-variable of one column per value, give the map from its values to the entry's
-numbers as coefficients, sums and lookups and all. A later update of that
-parameter alone follows the map and runs no query.
+An entry that is linear in a parameter reads it as it reads a variable. So an
+update reads the entry with the changed parameter standing in as a variable of
+one column per value: its coefficients are the map from the values to the
+entry's numbers, sums and lookups and all, and the map gives the numbers. A
+later update of that parameter alone follows the map and runs no query.
 """
 
 from __future__ import annotations
@@ -53,12 +53,11 @@ class LinearMap:
         out[self.at] = landed
         return out
 
-    def beside(self, values: Floats, was: Floats) -> LinearMap:
-        """This map with the offsets that give the numbers *was* over *values*: what other terms add, zero up to rounding."""
-        landed, now = self.of(values), was[self.at]
-        offset = now - landed
-        offset[np.abs(offset) <= 1e-12 * (np.abs(now) + np.abs(landed))] = 0.0
-        return replace(self, offset=offset if offset.any() else None)
+    def beside(self, at: Ints, numbers: Floats) -> LinearMap:
+        """This map where each of *numbers* adds to the number at its place in *at*, if a value lands there."""
+        places = np.arange(self.at.start, self.at.stop) if isinstance(self.at, slice) else self.at
+        place, there = found_among(places, at)
+        return replace(self, offset=np.bincount(place[there], numbers[there], places.size)) if there.any() else self
 
 
 @dataclass(frozen=True)
@@ -71,8 +70,6 @@ class Landing:
     coefficients: LinearMap | None = None
     #: The coefficients the entry has no place for, as they were zero; any other value builds it again.
     dropped: LinearMap | None = None
-    #: Whether the maps are worked out: an entry not linear in the parameter stays without.
-    learned: bool = False
 
 
 class LandingBuilder(QueryBuilder):
@@ -142,3 +139,9 @@ def linear_map(at: Ints, source: Ints, scale: Floats) -> LinearMap | None:
     starts = None if first.all() else np.flatnonzero(first)
     one = float(scale[0]) if (scale == scale[0]).all() else scale
     return LinearMap(as_run(at if starts is None else at[starts]), as_run(source), one, starts)
+
+
+def found_among(places: Ints, at: Ints) -> tuple[Ints, np.ndarray[tuple[int], np.dtype[np.bool_]]]:
+    """Where each of *at* stands among the ascending *places*, at least one, and whether it is one of them."""
+    place = np.minimum(np.searchsorted(places, at), places.size - 1)
+    return place, places[place] == at
