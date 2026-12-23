@@ -6,7 +6,7 @@ import importlib.util
 import math
 import weakref
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.tables import ColumnVectors, Floats, Ints, Place, RowVectors, SinkTables, Vector
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -159,6 +159,10 @@ class InfeasibleSubsystemIndices:
 
 #: A table of a build that an update may put a new one in place of.
 type TableName = Literal['cols', 'obj', 'quad', 'rows', 'matrix']
+
+
+#: The numbers of each vector that moved, in runs of their indices and values.
+type Sent = dict[Vector, list[tuple[np.ndarray, Floats]]]
 
 
 class Taken:
@@ -431,6 +435,79 @@ class Solver(ABC):
         Integrality, and any constraint that is neither a row nor a bound, is
         left out.
         """
+
+
+class InPlace(Solver):
+    """A solver that is sent only the numbers that moved, as it keeps every vector the loaded model holds.
+
+    A member's [`_load`][Solver._load] sets the two, and its [`_send`][] writes to the library.
+    """
+
+    #: The column and row vectors the loaded model holds now.
+    _columns: ColumnVectors
+    _rows: RowVectors
+
+    def push(self, tables: SinkTables) -> None:
+        """As every solver's, but tables that [`renumbers`][specsolve._sinks.tables.Renumbered.renumbers] the ones taken last go through [`_write`][], which reads none of them."""
+        last = self._last
+        if isinstance(last, bytes) or not isinstance(tables, Renumbered) or not tables.renumbers(last):
+            super().push(tables)
+            return
+        self._write(tables, tables.moved_since(last))
+        self._taken, self._last = Taken(tables, 'quad'), tables
+
+    def _push(self, tables: SinkTables, changed: Ints) -> None:
+        """Each vector whose table is new, compared with the one loaded."""
+        loaded = self._vectors()
+        now: dict[Vector, Floats] = {}
+        if not self._taken.holds(tables, 'obj'):
+            now['cost'] = tables.dense_cost()
+        if not self._taken.holds(tables, 'cols'):
+            now['lb'], now['ub'] = tables.dense_bounds(self._infinity())
+        if not self._taken.holds(tables, 'rows'):
+            now['constant'] = tables.dense_rows(self._infinity()).constant
+        sent: Sent = {vector: [] for vector in loaded}
+        for vector, values in now.items():
+            at = np.flatnonzero(values != loaded[vector]).astype(np.int32)
+            if at.size:
+                sent[vector].append((at, values[at]))
+        whole = {**loaded, **now}
+        self._columns = replace(self._columns, cost=whole['cost'], lb=whole['lb'], ub=whole['ub'])
+        self._rows = replace(self._rows, constant=whole['constant'])
+        self._send(tables, tables.matrix[InternalColumn.COEFFICIENT].to_numpy(), changed, sent)
+
+    def _write(self, tables: Renumbered, numbers: Mapping[Place, Floats]) -> None:
+        """Each of *numbers* that differs from the one loaded, written into the solver's own vector in place."""
+        if not self._coefficients.flags.writeable:
+            self._coefficients = self._coefficients.copy()
+        vectors: dict[Vector, Floats] = {'coefficient': self._coefficients, **self._vectors()}
+        sent: Sent = {vector: [] for vector in vectors}
+        for place, values in numbers.items():
+            if place.vector not in vectors:
+                continue
+            new = np.flatnonzero(values != vectors[place.vector][place.at])
+            if new.size == values.size:
+                vectors[place.vector][place.at] = values
+                sent[place.vector].append((place.indices, values))
+            elif new.size:
+                at = place.indices[new]
+                vectors[place.vector][at] = values[new]
+                sent[place.vector].append((at, values[new]))
+        changed = np.concatenate([np.empty(0, dtype=np.int32), *(at for at, _ in sent.pop('coefficient'))])
+        self._send(tables, self._coefficients, changed, sent)
+
+    def _vectors(self) -> dict[Vector, Floats]:
+        """The vectors the loaded model holds, its coefficients aside."""
+        c = self._columns
+        return {'cost': c.cost, 'lb': c.lb, 'ub': c.ub, 'constant': self._rows.constant}
+
+    @abstractmethod
+    def _infinity(self) -> float:
+        """What the library reads as no bound."""
+
+    @abstractmethod
+    def _send(self, tables: SinkTables, coefficients: Floats, changed: np.ndarray, sent: Sent) -> None:
+        """The *coefficients* at *changed* and every number in *sent*, which ``_columns`` and ``_rows`` have already, then the quadratic objective where its table is new."""
 
 
 def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type

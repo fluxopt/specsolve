@@ -39,6 +39,7 @@ that evidence at the load; a member owns **the handoff**:
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
 | `_push(tables, changed)` | new bounds, costs and constants, each only where `self._taken` does not hold its table, and the coefficients `changed` names set to their new values |
+| `InPlace._send(tables, coefficients, changed, sent)` | HiGHS's and Gurobi's instead of `_push`: only the numbers that moved, which the base finds against the vectors it keeps |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=, basis=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
@@ -76,12 +77,14 @@ update that splices numbers hands the digest on (`SinkTables.with_numbers`)
 where the vectors under it are equal, so a loop of updates hashes one model
 once. What the solver took last it knows by identity (`Taken`): a table that is
 the same object is the same numbers, so it is neither compared nor pushed. The
-references are weak and pin no build. **A table that is new is re-pushed, not diffed**: linopy's persistent layer
+references are weak and pin no build. **A new table is compared with the vectors
+the solver keeps, never with the previous model**: linopy's persistent layer
 (`persistent/diff.py`) computes a delta against a snapshot of the previous
 model, where here the previous model is released before the new one exists, that
-release being what keeps an updated build at one model's peak. What a diff would
-need is exactly what is not kept. The one exception is the matrix's
-coefficients, which the solver keeps a copy of at its load: a linear row takes
+release being what keeps an updated build at one model's peak. An `InPlace`
+solver keeps its bounds, costs and constants, and sends the ones that moved;
+Xpress is sent the whole of a new table. Every solver keeps a copy of the
+matrix's coefficients: a linear row takes
 the ones that changed in place, and a quadratic constraint, loaded whole, is
 loaded again.
 

@@ -1,7 +1,7 @@
-"""The bare highspy call an update is held to: the numbers a step changed, sent from arrays that are ready.
+"""The bare solver call an update is held to: the numbers a step changed, sent from arrays that are ready.
 
 A [`Twin`][] holds the model an update cell stands on in a ``highspy.Highs`` of
-its own. After each step it takes the difference between the solver tables
+its own, and a [`GurobiTwin`][] in a ``gurobipy.Model``. After each step it takes the difference between the solver tables
 before and after, off the clock, and times only the calls that send it. It then
 solves, off the clock too, and refuses a step whose objective is not
 specsolve's. So the floor is the solver's own time for the same change, and a
@@ -46,12 +46,20 @@ class Twin:
     """One model in a ``highspy.Highs`` no specsolve code touches, stepped by the numbers that moved."""
 
     def __init__(self, tables: Any, options: Mapping[str, Any]) -> None:
+        self._open(options)
+        self._now = _arrays(tables)
+        self._pass(self._now)
+        self._solved()
+
+    def _open(self, options: Mapping[str, Any]) -> None:
         self._highs = highspy.Highs()
         for option, value in {'output_flag': False, 'small_matrix_value': 1e-12, **options}.items():
             self._highs.setOptionValue(option, value)
-        self._now = _arrays(tables)
-        self._pass(self._now)
+
+    def _solved(self) -> float:
+        """The objective of the model as it stands, its constant left out."""
         self._highs.run()
+        return self._highs.getInfo().objective_function_value
 
     def step(self, tables: Any, objective: float) -> float:
         """The seconds the bare calls took to put *tables*' numbers onto the model.
@@ -60,23 +68,24 @@ class Twin:
             ValueError: Another shape or sparsity than the twin holds, or an objective that is not *objective*.
         """
         now = _arrays(tables)
+        if any(self._now[k].shape != now[k].shape for k in now) or any(
+            (self._now[k] != now[k]).any() for k in ('starts', 'cols')
+        ):
+            raise ValueError('the update changed which rows, columns or coefficients there are, not numbers alone')
         calls = self._calls(self._now, now)
         start = time.perf_counter()
         for call in calls:
             call()
         seconds = time.perf_counter() - start
         self._now = now
-        self._highs.run()
-        found = self._highs.getInfo().objective_function_value + tables.objective_constant
+        found = self._solved() + tables.objective_constant
         if not math.isclose(found, objective, rel_tol=OBJECTIVE_RTOL, abs_tol=OBJECTIVE_RTOL):
-            raise ValueError(f'the bare highspy model solved to {found}, and specsolve to {objective}')
+            raise ValueError(f'the bare model solved to {found}, and specsolve to {objective}')
         return seconds
 
     def _calls(self, was: dict[str, np.ndarray], now: dict[str, np.ndarray]) -> list[Callable[[], object]]:
         """One call per kind of number that moved, every argument built."""
         h = self._highs
-        if any(was[k].shape != now[k].shape for k in now) or any((was[k] != now[k]).any() for k in ('starts', 'cols')):
-            raise ValueError('the update changed which rows, columns or coefficients there are, not numbers alone')
         calls: list[Callable[[], object]] = []
         if (at := _moved(was, now, 'cost')).size:
             cost = now['cost'][at]
@@ -137,6 +146,114 @@ class Twin:
         )
         if status == highspy.HighsStatus.kError:
             raise ValueError('highspy refused the model')
+
+
+class GurobiTwin(Twin):
+    """One model in a ``gurobipy.Model`` no specsolve code touches, stepped by the numbers that moved.
+
+    The choices are the ones that came out fastest on gurobipy 13: a list
+    rather than an array, a whole vector where more than a quarter of it moved,
+    and ``loadModel`` with the basis set back where many coefficients did.
+    ``getVars`` and ``getConstrs`` are read only where a call needs objects,
+    since every later whole vector takes twice as long once they were.
+    """
+
+    def _open(self, options: Mapping[str, Any]) -> None:
+        import gurobipy
+
+        self._environment = gurobipy.Env(params={'OutputFlag': 0, **options})
+
+    def _solved(self) -> float:
+        self._model.optimize()
+        return self._model.ObjVal
+
+    def _calls(self, was: dict[str, np.ndarray], now: dict[str, np.ndarray]) -> list[Callable[[], object]]:
+        m = self._model
+        was, now = {**was, 'rhs': _constants(was)}, {**now, 'rhs': _constants(now)}
+        calls: list[Callable[[], object]] = []
+        for name, attribute, objects in (
+            ('cost', 'Obj', m.getVars),
+            ('lb', 'LB', m.getVars),
+            ('ub', 'UB', m.getVars),
+            ('rhs', 'RHS', m.getConstrs),
+        ):
+            at = _moved(was, now, name)
+            if at.size * 4 > now[name].size:
+                calls.append(lambda attribute=attribute, whole=now[name]: m.setAttr(attribute, whole.tolist()))
+            elif at.size:
+                every = objects()
+                some, values = [every[i] for i in at.tolist()], now[name][at]
+                calls.append(
+                    lambda attribute=attribute, some=some, values=values: m.setAttr(attribute, some, values.tolist())
+                )
+        if (entries := _moved(was, now, 'values')).size:
+            calls.append(self._matrix_call(now, entries))
+        return [*calls, lambda: self._model.update()]
+
+    def _matrix_call(self, now: dict[str, np.ndarray], entries: np.ndarray) -> Callable[[], object]:
+        """``loadModel`` with the basis set back, or a ``chgCoeff`` each, by how many of *entries* moved."""
+        m = self._model
+        if entries.size > max(500, min(now['values'].size // 8, 20_000)):
+            columns = _by_column(now)
+
+            def whole() -> None:
+                basis = {name: m.getAttr(name) for name in ('VBasis', 'CBasis')}
+                self._pass(now, columns)
+                for name, values in basis.items():
+                    self._model.setAttr(name, values)
+                m.dispose()
+
+            return whole
+        rows, variables = m.getConstrs(), m.getVars()
+        at = (np.searchsorted(now['starts'], entries, side='right') - 1).tolist()
+        each = [
+            (rows[row], variables[col], value)
+            for row, col, value in zip(at, now['cols'][entries].tolist(), now['values'][entries].tolist(), strict=True)
+        ]
+
+        def one_by_one() -> None:
+            for row, col, value in each:
+                m.chgCoeff(row, col, value)
+
+        return one_by_one
+
+    def _pass(self, a: dict[str, np.ndarray], columns: Any = None) -> None:
+        import gurobipy
+
+        sense = np.where(a['lower'] == a['upper'], b'=', np.where(np.isneginf(a['lower']), b'<', b'>'))
+        self._model = gurobipy.loadModel(
+            env=self._environment,
+            numvars=a['cost'].size,
+            numconstrs=a['lower'].size,
+            modelsense=-1 if a['sense'][0] == int(highspy.ObjSense.kMaximize) else 1,
+            objcon=0.0,
+            obj=a['cost'],
+            lb=a['lb'],
+            ub=a['ub'],
+            vtype=np.where(a['integral'], 'I', 'C') if a['integral'].any() else None,
+            constr_csc=_by_column(a) if columns is None else columns,
+            sense=sense,
+            rhs=_constants(a),
+        )
+        self._model.update()
+
+
+#: The bare model an update is held to, by the solver the update goes to.
+TWINS = {'highs': Twin, 'gurobi': GurobiTwin}
+
+
+def _constants(a: dict[str, np.ndarray]) -> np.ndarray:
+    """Each row's constant, the side of it that is finite."""
+    return np.where(np.isneginf(a['lower']), a['upper'], a['lower'])
+
+
+def _by_column(a: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The matrix by column, as ``loadModel`` takes it."""
+    import scipy.sparse
+
+    matrix = scipy.sparse.csr_matrix((a['values'], a['cols'], a['starts']), shape=(a['lower'].size, a['cost'].size))
+    by_column = matrix.tocsc()
+    return by_column.data, by_column.indices, by_column.indptr
 
 
 def _moved(was: dict[str, np.ndarray], now: dict[str, np.ndarray], *names: str) -> np.ndarray:

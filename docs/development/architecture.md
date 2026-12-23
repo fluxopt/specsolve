@@ -312,7 +312,8 @@ builder cannot say as a linear term has no route: `UnroutableError` sends the
 update through the phases, as do a source that is not the last table with
 other values, a coefficient that falls to zero, and a dimension or a mapping
 read from a file. The tables the new numbers belong to are `Renumbered`, each
-made only when something reads it, and HiGHS takes the numbers without one.
+made only when something reads it, and a solver that is `InPlace`, HiGHS or
+Gurobi, takes the numbers without one.
 
 **What an update is passed decides the next fork** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its

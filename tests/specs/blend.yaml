@@ -1,0 +1,11 @@
+# A dense blend: `x` of each ingredient `i` meets the need of every requirement `r`, with one parameter in each role.
+dimensions: {i: {dtype: int}, r: {dtype: int}}
+parameters:
+  cap: {dims: [i]}
+  low: {dims: [i]}
+  price: {dims: [i]}
+  need: {dims: [r]}
+  use: {dims: [i, r]}
+variables: {x: {dims: [i], bounds: {lower: low, upper: cap}}}
+constraints: {meet: {dims: [r], expression: 'sum(x * use, over=i) >= need'}}
+objective: {sense: minimize, expression: sum(x * price)}

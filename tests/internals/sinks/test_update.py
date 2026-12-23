@@ -485,7 +485,12 @@ NEVER_FOLLOWED = {'piecewise', 'piecewise_lp', 'transport_pwl', 'tsp_mtz'}
 
 
 def _held(solver: Any) -> tuple[Any, ...]:
-    """Everything of the LP HiGHS holds: costs, bounds, sides, and its matrix as ``(row, column, value)`` in that order."""
+    """Everything of the LP *solver* holds: costs, bounds, sides, and its matrix as ``(row, column, value)`` in that order."""
+    if solver.name == 'gurobi':
+        a = solver.handle.getA().tocoo()
+        order = np.lexsort((a.col, a.row))
+        vectors = map(np.asarray, (solver.handle.getAttr(x) for x in ('Obj', 'LB', 'UB', 'RHS', 'ObjCon')))
+        return (*vectors, a.row[order], a.col[order], a.data[order])
     lp = solver.handle.getLp()
     a = lp.a_matrix_
     starts, index, value = np.asarray(a.start_), np.asarray(a.index_), np.asarray(a.value_)
@@ -1040,10 +1045,13 @@ class TestContract:
                 model.update({name: given[name] for name in moves})
                 assert _first_difference(model, first, tmp_path) is None, 'every number put back writes the first file'
 
+        @pytest.mark.parametrize('solver', ['highs', 'gurobi'])
         def test_a_run_of_random_updates_holds_what_a_fresh_build_loads(
-            self, port: dict[str, Any], followed: list[bool]
+            self, port: dict[str, Any], followed: list[bool], solver: str
         ) -> None:
-            """One to three tables shaken at a time: the same tables, the same diagnostics and the same LP inside HiGHS as a fresh build."""
+            """One to three tables shaken at a time: the same tables, the same diagnostics and the same LP inside the solver as a fresh build."""
+            if not SOLVERS[solver].is_available():
+                pytest.skip(f'{solver} is not installed here')
             spec, rng = to_spec(port['spec']).expand(), np.random.default_rng(2471)
             given = dict(port_sources(port['name']))
             floats = [
@@ -1053,7 +1061,7 @@ class TestContract:
             ]
             steps = 0
             with sps.build(spec, given) as model:
-                loads = sinks.refusal(model._built.tables, 'highs') is None
+                loads = sinks.refusal(model._built.tables, solver) is None
                 for step in range(8):
                     picked = rng.choice(floats, size=min(len(floats), int(rng.integers(1, 4))), replace=False)
                     change = {str(name): _shaken(given[name], rng) for name in picked}
@@ -1069,7 +1077,7 @@ class TestContract:
                         same_tables(model._built.tables, fresh._built.tables, rel_tol=1e-10)
                         _same_diagnostics(model, fresh, where, rel_tol=1e-10)
                         if loads and step % 3:
-                            both = [_held(m._handoff('highs', None)[0]) for m in (model, fresh)]
+                            both = [_held(m._handoff(solver, None)[0]) for m in (model, fresh)]
                             for got, want in zip(*both, strict=True):
                                 np.testing.assert_allclose(got, want, rtol=1e-10, atol=1e-12, err_msg=where)
             assert steps, 'every change was refused, so nothing was compared'

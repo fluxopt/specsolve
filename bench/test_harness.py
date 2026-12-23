@@ -2705,13 +2705,17 @@ def test_the_goal_is_the_larger_of_a_multiple_and_one_ms(bare: float, limit: flo
     assert goal(bare) == pytest.approx(limit), 'seconds in, seconds out'
 
 
+@pytest.mark.parametrize('solver', ['highs', 'gurobi'])
 @pytest.mark.parametrize('change', NUMBERS_ONLY)
-def test_the_bare_calls_solve_to_what_specsolve_does_at_every_step(change: str) -> None:
+def test_the_bare_calls_solve_to_what_specsolve_does_at_every_step(change: str, solver: str) -> None:
     from bench.ab import worker
+
+    if solver == 'gurobi':
+        pytest.importorskip('gurobipy', reason='the gurobi twin needs the [gurobi] extra')
 
     target = update_cell(f'update-{change}-linked-tiny')
     worker._STANDING.pop(target.id, None)
-    updated = worker._against_native(target)
+    updated = worker._against_native(target, solver=solver)
     assert updated.native, 'a step whose objectives differ raises, so reaching here is the agreement'
 
 
