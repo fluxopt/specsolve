@@ -53,6 +53,12 @@ class LinearMap:
         out[self.at] = landed
         return out
 
+    def beside(self, at: Ints, numbers: Floats) -> LinearMap:
+        """This map where each of *numbers* adds to the number at its place in *at*, if a value lands there."""
+        places = np.arange(self.at.start, self.at.stop) if isinstance(self.at, slice) else self.at
+        place, there = found_among(places, at)
+        return replace(self, offset=np.bincount(place[there], numbers[there], places.size)) if there.any() else self
+
 
 @dataclass(frozen=True)
 class Landing:
@@ -122,11 +128,8 @@ def values_of(table: pl.LazyFrame) -> Floats | None:
     return column.cast(pl.Float64).to_numpy() if column.dtype.is_numeric() else None
 
 
-def linear_map(at: Ints, source: Ints, scale: Floats, offset: Floats | None = None) -> LinearMap | None:
-    """The map of each value at *source*, times *scale*, onto the number *at* it, or ``None`` without a value.
-
-    *offset* has one number for each place in *at*, ascending and without repeats.
-    """
+def linear_map(at: Ints, source: Ints, scale: Floats) -> LinearMap | None:
+    """The map of each value at *source*, times *scale*, onto the number *at* it, or ``None`` without a value."""
     if not at.size:
         return None
     if (np.diff(at) < 0).any():
@@ -135,4 +138,10 @@ def linear_map(at: Ints, source: Ints, scale: Floats, offset: Floats | None = No
     first = np.diff(at, prepend=at[0] - 1) != 0
     starts = None if first.all() else np.flatnonzero(first)
     one = float(scale[0]) if (scale == scale[0]).all() else scale
-    return LinearMap(as_run(at if starts is None else at[starts]), as_run(source), one, starts, offset)
+    return LinearMap(as_run(at if starts is None else at[starts]), as_run(source), one, starts)
+
+
+def found_among(places: Ints, at: Ints) -> tuple[Ints, np.ndarray[tuple[int], np.dtype[np.bool_]]]:
+    """Where each of *at* stands among the ascending *places*, at least one, and whether it is one of them."""
+    place = np.minimum(np.searchsorted(places, at), places.size - 1)
+    return place, places[place] == at

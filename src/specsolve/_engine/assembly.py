@@ -36,6 +36,7 @@ from specsolve._engine.attaching import is_empty, relabelled
 from specsolve._engine.landings import (
     Landing,
     LandingBuilder,
+    found_among,
     is_linear_in,
     linear_map,
     values_of,
@@ -56,7 +57,6 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
-    from specsolve._engine.landings import LinearMap
     from specsolve._sinks.tables import Floats, Ints
 
 
@@ -438,12 +438,12 @@ class Assembly:
         if (alone := self._linear_query(placement, _within(terms.linear, self.n_cols))) is not None:
             value = pl.col(InternalColumn.COL).cast(pl.Int64) - self.n_cols
             rows, source, scale = _triples(alone.select(row, value, coefficient).pipe(collected))
-            others = None
-            if rows.size and terms.constant:
+            constants = linear_map(rows, source, -scale)
+            if constants is not None and terms.constant:
                 query, _ = constant_query(self.scope, placement.table, terms.constant, c)
                 built = conditions.in_position_order(query.pipe(collected), InternalColumn.ROW)
-                others = _numbers(built, InternalColumn.CONSTANT)[np.unique(rows)]
-            landing = replace(landing, constants=linear_map(rows, source, -scale, others))
+                constants = replace(constants, offset=_numbers(built, InternalColumn.CONSTANT)[constants.at])
+            landing = replace(landing, constants=constants)
         if (pairs := self._quadratic_query(placement, terms.quadratic)) is None:
             return landing
         value = pl.col(InternalColumn.LARGER_COL).cast(pl.Int64) - self.n_cols
@@ -560,9 +560,11 @@ class Assembly:
                 table = costs_of(_within(terms.linear, self.n_cols)).pipe(collected)
                 source, scale = (table.to_series(i).to_numpy() for i in range(2))
                 sums = [p.table.select(pl.col(InternalColumn.CONSTANT_TERM).sum()) for p in terms.constant]
-                others = np.array([sum(total.item() or 0.0 for total in collected_all(sums))])
-                at = np.zeros(source.size, dtype=np.int64)
-                landing = replace(landing, constants=linear_map(at, source - self.n_cols, scale, others))
+                constant = linear_map(np.zeros(source.size, dtype=np.int64), source - self.n_cols, scale)
+                if constant is not None:
+                    total = sum(total.item() or 0.0 for total in collected_all(sums))
+                    constant = replace(constant, offset=np.array([total]))
+                landing = replace(landing, constants=constant)
             pairs = [
                 _without_zeros(p.table)
                 .select(*_ordered_pair(), coefficient)
@@ -1304,30 +1306,19 @@ def _landing_among(
     *beside* has the place and the number of what else adds to a coefficient.
     """
     at, source, scale = coefficients
-    if not at.size:
-        return landing
-    adds = None
+    if not at.size or not places.size:
+        return replace(landing, dropped=linear_map(at, source, scale))
+    place, there = found_among(places, at)
+    built = linear_map(place[there], source[there], scale[there])
+    dropped = None if there.all() else linear_map(at[~there], source[~there], scale[~there])
     if beside is not None and (table := beside.pipe(collected)).height:
-        place, number = (table.to_series(i).to_numpy() for i in range(2))
-        adds = place, number
-    place = np.minimum(np.searchsorted(places, at), max(places.size - 1, 0))
-    there = places[place] == at if places.size else np.zeros(at.size, dtype=bool)
-
-    def mapped(among: np.ndarray, to: Ints) -> LinearMap | None:
-        return linear_map(
-            to[among], source[among], scale[among], None if adds is None else _added(np.unique(at[among]), *adds)
-        )
-
-    return replace(landing, coefficients=mapped(there, place), dropped=None if there.all() else mapped(~there, at))
-
-
-def _added(places: Ints, at: Ints, numbers: Floats) -> Floats | None:
-    """The sum of *numbers* at each of the ascending *places*, or ``None`` where none is *at* one."""
-    if not places.size:
-        return None
-    place = np.minimum(np.searchsorted(places, at), places.size - 1)
-    there = places[place] == at
-    return np.bincount(place[there], numbers[there], places.size) if there.any() else None
+        others, numbers = (table.to_series(i).to_numpy() for i in range(2))
+        if built is not None:
+            place, there = found_among(places, others)
+            built = built.beside(place[there], numbers[there])
+        if dropped is not None:
+            dropped = dropped.beside(others, numbers)
+    return replace(landing, coefficients=built, dropped=dropped)
 
 
 def _magnitudes(numbers: Floats) -> tuple[float, float] | None:
