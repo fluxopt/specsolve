@@ -132,17 +132,22 @@ def changed_names(before: AttachedSources, now: AttachedSources) -> set[str]:
 
 
 def relabelled(before: AttachedSources, now: AttachedSources) -> set[str]:
-    """The dimensions whose labels, or a mapping of them, differ between *before* and *now*."""
-    return {
+    """The dimensions whose labels, and the mappings whose own, differ between *before* and *now*.
+
+    A mapping has no entry read again that is over its subject and does not
+    read the mapping, so it counts under its own name.
+    """
+    differing = {
         d
         for d, dimension in now.dimensions.items()
-        if (dimension is not before.dimensions[d] and not dimension.holds_the_labels_of(before.dimensions[d]))
-        or (
-            d in now.tables
-            and now.tables[d] is not before.tables[d]
-            and not now.tables[d].pipe(collected).equals(before.tables[d].pipe(collected))
-        )
+        if dimension is not before.dimensions[d] and not dimension.holds_the_labels_of(before.dimensions[d])
     }
+    for d in now.tables:
+        if now.tables[d] is not before.tables[d]:
+            new, was = now.tables[d].pipe(collected), before.tables[d].pipe(collected)
+            mappings = now.program.mappings_of(now.program.dimensions[d].alias or d)
+            differing |= {c if c in mappings else d for c in new.columns if not new.select(c).equals(was.select(c))}
+    return differing
 
 
 def filled_parameters(compiled: program.Program) -> frozenset[str]:

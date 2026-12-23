@@ -315,6 +315,7 @@ changed, or where a parameter of the first has a row at other coordinates than
 before. A variable built at the coordinates it had counts as unchanged for the
 entries that read it. So a changed mask builds its variable and the entries that
 read that variable, and the rest are kept, whatever their new indices.
+A changed mapping counts under its own name, so an entry that is over its subject and does not read it is kept.
 **An entry whose numbers alone change notes where they land** (`Landing`,
 `landings.py`). The update reads it with each changed parameter as a variable,
 one column a value. Its coefficients are then the map from the values to the

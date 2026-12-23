@@ -1065,8 +1065,25 @@ class TestContract:
                 _same_placements(model._built, fresh._built)
                 assert model.solve().objective == pytest.approx(fresh.solve().objective), 'a fresh build answers alike'
 
-        def test_a_label_that_maps_to_another_builds_what_reads_the_mapping_again(self, built):
-            """A constraint that sums over a mapping has other coefficients once a label maps elsewhere, though no parameter changed."""
+        @pytest.mark.parametrize(
+            ('patch', 'rebuilt'),
+            [
+                pytest.param({}, ['zone'], id='a sum'),
+                pytest.param(
+                    {'constraints': {'north': {'dims': ['g'], 'where': "g[z] == 'n'", 'expression': 'x <= 7'}}},
+                    ['zone', 'north'],
+                    id='a condition as well',
+                ),
+                pytest.param(
+                    {'constraints': {'each': {'dims': ['g'], 'expression': 'x <= at(limit, by=g[z])'}}},
+                    ['zone', 'each'],
+                    id='a parameter read through it as well',
+                ),
+            ],
+        )
+        def test_a_label_that_maps_to_another_builds_only_what_reads_the_mapping_again(self, built, patch, rebuilt):
+            """A constraint that sums over a mapping has other coefficients once a label maps elsewhere, though no parameter changed, and `x` over its subject has none."""
+            spec = override(PER_ZONE, [patch]) if patch else PER_ZONE
             limit = pl.DataFrame({'z': ['n', 's'], 'value': [1.0, 2.0]})
             first = {
                 'g': ['a', 'b'],
@@ -1075,10 +1092,10 @@ class TestContract:
                 'g.z': pl.DataFrame({'g': ['a', 'b'], 'z': ['n', 's']}),
             }
             change = {'g.z': pl.DataFrame({'g': ['a', 'b'], 'z': ['s', 'n']})}
-            with sps.build(PER_ZONE, first) as model, sps.build(PER_ZONE, first | change) as fresh:
+            with sps.build(spec, first) as model, sps.build(spec, first | change) as fresh:
                 built.clear()
                 model.update(change)
-                assert 'zone' in built, 'the constraint that groups by the mapping'
+                assert built == rebuilt, 'the constraints that read the mapping, in the order they are declared'
                 same_tables(model._built.tables, fresh._built.tables)
 
         def test_variables_that_swap_places_leave_no_row_in_the_old_order(self):
