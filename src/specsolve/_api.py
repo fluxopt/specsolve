@@ -279,22 +279,23 @@ class Model:
         What the build read is kept for an archive, since a path may be
         rewritten by then. A change of numbers alone is spliced into the
         standing build ([`Assembly.splice`][specsolve._engine.assembly.Assembly.splice]).
-        The loaded solver reads its [`structure`][specsolve._sinks.solver.Solver.structure]
-        before the previous build is released, since that read lets go of its tables.
+        The loaded solver reads its [`digest`][specsolve._sinks.solver.Solver.digest]
+        before a whole new build, since that read lets go of the previous one's structure.
         """
         lap = self._clock.lap
         standing, measured = self._built, self._measured
         last = None if standing is None else (self._tidied, standing.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
-            if self._solver is not None:
-                self._solver.structure()
-                lap('handoff', 'digest')
             self._built = None
             self._solved = None
             if standing is not None and changed and numbers_only(self._program, standing, measured, attached, changed):
                 self._built = Assembly(attached, measured, lap).splice(standing, changed)
                 return
+            standing = None
+            if self._solver is not None:
+                self._solver.digest()
+                lap('handoff', 'digest')
             self._measured = Measured()
             self._built = Assembly(attached, self._measured, lap).run()
         except BaseException:

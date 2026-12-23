@@ -206,8 +206,8 @@ class TestContract:
                 assert first.is_ok
 
                 built = model._built
-                negated = replace(built.tables, obj=built.tables.obj.with_columns(-pl.col(InternalColumn.COEFFICIENT)))
-                model._built = replace(built, tables=negated)
+                negated = replace(built.tables.numbers, cost=-built.tables.numbers.cost)
+                model._built = replace(built, tables=replace(built.tables, numbers=negated))
                 second = model.solve()
 
                 assert not second.primal('p').sort(key).equals(before), 'the second solve really moved'

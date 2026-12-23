@@ -72,8 +72,8 @@ def required(tables: SinkTables) -> frozenset[Capability]:
     that take one.
     """
     built: dict[Capability, object] = {
-        'integrality': tables.has_integral,
-        'quadratic_objective': tables.quad.height,
+        'integrality': tables.structure.has_integral,
+        'quadratic_objective': tables.numbers.quadratic.size,
         'quadratic_constraint': tables.qmatrix.height,
         'sos': tables.sos.height,
     }

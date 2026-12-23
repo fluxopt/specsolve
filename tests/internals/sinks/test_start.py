@@ -224,10 +224,10 @@ HINTS = [
 
 
 def _sink_tables(lb: list[float], ub: list[float], senses: list[str]) -> Any:
-    """The two projections [`seated`][] reads, and nothing else."""
+    """The numbers and the comparisons [`seated`][] reads, and nothing else."""
     return SimpleNamespace(
-        dense_columns=lambda _: SimpleNamespace(lb=np.asarray(lb), ub=np.asarray(ub)),
-        dense_rows=lambda _: SimpleNamespace(sense=np.asarray([SENSE_CODES[s] for s in senses], dtype=np.int64)),
+        numbers=SimpleNamespace(lb=np.asarray(lb), ub=np.asarray(ub)),
+        structure=SimpleNamespace(sense_codes=np.asarray([SENSE_CODES[s] for s in senses], dtype=np.int64)),
     )
 
 

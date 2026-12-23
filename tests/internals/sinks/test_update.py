@@ -1409,27 +1409,27 @@ class TestEdgeCases:
             if count is None:
                 moved = _reach_tables(override(UPDATE_REACH, [edited]))
             else:
-                moved = replace(tables, **{count: getattr(tables, count) + 1})
-            assert moved.structure != tables.structure, (
+                moved = replace(tables, structure=replace(tables.structure, **{count: getattr(tables, count) + 1}))
+            assert moved.structure.digest != tables.structure.digest, (
                 'a model a re-solve may not be pushed onto has to hash differently'
             )
 
-        def test_a_pushed_update_pins_no_old_model(self, update_model):
-            """The solver compares the incoming model's digest with the outgoing one's, not the model itself (#1608)."""
+        def test_a_pushed_update_pins_no_old_numbers(self, update_model):
+            """The solver keeps the numbers it was given last, never the ones before them (#1608)."""
             update_model.solve()
-            released = weakref.ref(update_model._built.tables.rows)
+            released = weakref.ref(update_model._built.tables.numbers)
             update_model.update(_spliceable(_load(10.0, 20.0, 30.0, 40.0))).solve()
             gc.collect()
-            assert released() is None, "the rebuilt-over model's rows are still reachable, so the solver kept a model"
+            assert released() is None, 'the old numbers are still reachable, so the solver kept them'
             assert update_model.metrics().solver_instances == 1, 'a pushable update still takes the fast path'
 
         def test_a_push_that_raises_part_way_closes_and_drops_the_solver(self, monkeypatch, solver_name):
             """A solver whose push raised holds a stale copy, so it is closed once and the change undone pushes nothing."""
             member = SOLVERS[solver_name]
-            push, close, closed = member._push, member.close, []
+            send, close, closed = member._send, member.close, []
 
-            def stop_after_one(self, tables, changed):
-                push(self, tables, changed[:1])
+            def stop_after_one(self, tables, changes):
+                send(self, tables, {vector: at[:1] for vector, at in changes.items()})
                 raise KeyboardInterrupt
 
             def counted(self):
@@ -1442,7 +1442,7 @@ class TestEdgeCases:
             ):
                 model.solve(solver_name=solver_name)
                 with monkeypatch.context() as patched:
-                    patched.setattr(member, '_push', stop_after_one)
+                    patched.setattr(member, '_send', stop_after_one)
                     patched.setattr(member, 'close', counted)
                     with pytest.raises(KeyboardInterrupt):
                         model.update(_spliceable(_roles(eff=[2.0, 2.0]))).solve(solver_name=solver_name)
@@ -1460,8 +1460,8 @@ class TestEdgeCases:
                 f'a first solve has nothing to compare against, so it hashed {len(taken)} time(s) for nothing'
             )
 
-        def test_a_run_of_updates_hashes_one_model_once(self, update_model, monkeypatch):
-            """The digest read at the first splice is handed on by each later one whose structure is equal (#1608), and a followed update reads none."""
+        def test_a_run_of_updates_hashes_no_model(self, update_model, monkeypatch):
+            """An update of numbers alone hands the same structure on, which a solver need not compare."""
             taken = _hashes(monkeypatch)
             update_model.solve()
             for step in range(3):
@@ -1469,7 +1469,7 @@ class TestEdgeCases:
                 assert taken == [], f'{len(taken)} digests after {step + 1} updates that followed their routes'
             for step in range(3):
                 update_model.update(_spliceable(_load(10.0 + step, 20.0, 30.0, 40.0))).solve()
-                assert len(taken) == 1, f'{len(taken)} digests after {step + 1} updates that changed numbers alone'
+                assert taken == [], f'{len(taken)} digests after {step + 1} updates that changed numbers alone'
             assert update_model.metrics().solver_instances == 1, 'a pushable update still takes the fast path'
 
         def test_solving_the_same_model_twice_keeps_it_without_a_rebuild_between(self, update_model, monkeypatch):
@@ -1478,7 +1478,9 @@ class TestEdgeCases:
             update_model.solve()
             update_model.solve()
             assert update_model.metrics().solver_instances == 1, 'and keeping it means not loading it twice'
-            assert len(taken) == 1, f'the outgoing model is the incoming one, hashed once, not {len(taken)} times'
+            assert taken == [], (
+                f'the solver holds the very structure it is handed, so it hashed {len(taken)} times for nothing'
+            )
 
         @pytest.mark.parametrize(
             ('entries', 'change', 'holds'),
@@ -1496,7 +1498,7 @@ class TestEdgeCases:
                 pytest.param(
                     {'constraints': {'meet': {'expression': 'sum(p * p, over=generator) >= demand'}}},
                     {'demand': pl.DataFrame({'value': [9.0]})},
-                    False,
+                    True,
                     id='the constant of a quadratic constraint moved',
                 ),
                 pytest.param(
@@ -1518,11 +1520,16 @@ class TestEdgeCases:
                 sps.build(spec, UPDATE_ROLE_DATA | change) as fresh,
             ):
                 before = model._built.tables.structure
+                digest = before.digest
                 model.update(given_as(change))
                 assert spliced or followed, 'the update kept the build, or no digest was there to hand on'
-                assert ('structure' in vars(model._built.tables)) is holds, 'handed on exactly where nothing moved'
-                assert model._built.tables.structure == fresh._built.tables.structure, 'a fresh build hashes alike'
-                assert (model._built.tables.structure == before) is holds, 'the case moves the structure as it says'
+                assert (model._built.tables.structure is before) is holds, 'handed on exactly where nothing moved'
+                assert model._built.tables.structure.digest == fresh._built.tables.structure.digest, (
+                    'a fresh build hashes alike'
+                )
+                assert (model._built.tables.structure.digest == digest) is holds, (
+                    'the case moves the structure as it says'
+                )
 
         def test_updates_of_one_number_after_another_answer_what_fresh_builds_answer(self, solver_name):
             """A solver skips the tables it took last, so each role moves in turn, back again, and twice before one solve."""
@@ -1664,16 +1671,14 @@ class TestEdgeCases:
                 calls = model.timings().filter(run=1, phase='handoff', entry='passModel').height
             assert calls == sent, f'{calls} rows of passModel for a coefficient moved by {by} of itself'
 
-        def test_a_rebuild_leaves_the_held_solver_pinning_none_of_the_old_model(self, update_model):
-            """What outlives a build is the digest, never the rows a new `load` replaces (#1608), once an update stops following routes through it."""
+        def test_a_rebuild_leaves_the_held_solver_pinning_no_old_structure(self, update_model):
+            """What outlives a whole new build is the digest, never the structure it replaces (#1608)."""
             update_model.solve()
-            released = weakref.ref(update_model._built.tables.rows)
-            update_model.update(_load(1.0, 2.0, 3.0, 4.0)).solve()
-            update_model.update(_spliceable(_load(12.0, 22.0, 32.0, 42.0)))
+            released = weakref.ref(update_model._built.tables.structure)
+            fewer = UPDATE_SNAPSHOTS[:-1]
+            update_model.update({'snapshot': fewer, 'load': _load(12.0, 22.0, 32.0, 42.0)['load'].head(len(fewer))})
             gc.collect()
-            assert released() is None, (
-                "the rebuilt-over model's rows are still reachable, so the solver kept a whole model"
-            )
+            assert released() is None, 'the old structure is still reachable, so the solver kept it'
 
         def test_a_cost_falling_to_zero_shrinks_the_objective_and_keeps_the_solver(self):
             """The objective table may change height across an update, and the solver is not loaded again for it."""
@@ -1698,14 +1703,22 @@ class TestEdgeCases:
                     'the pushed cost vector disagrees with the one a cold build hands over'
                 )
 
-        def test_a_quadratic_constraint_whose_linear_part_changed_loads_again(self):
-            """A quadratic row goes to the solver whole, so a coefficient of its linear part loads the model again."""
+        @pytest.mark.parametrize(
+            'changed',
+            [
+                pytest.param(
+                    {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.5, 4.0]))}, id='a coefficient'
+                ),
+                pytest.param({'demand': pl.DataFrame({'value': [9.0]})}, id='the constant'),
+            ],
+        )
+        def test_a_quadratic_constraint_whose_linear_part_changed_loads_again(self, changed):
+            """A quadratic row goes to the solver whole, so a number of its linear part loads the model again."""
             pytest.importorskip('gurobipy', reason='only the gurobi sink takes a quadratic constraint')
             spec = override(
                 UPDATE_ROLES,
                 [{'constraints': {'meet': {'expression': 'sum(eff * p + p * p, over=generator) >= demand'}}}],
             )
-            changed = {'eff': UPDATE_ROLE_DATA['eff'].with_columns(pl.Series('value', [0.5, 4.0]))}
             with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | changed) as reference:
                 model.solve(solver_name='gurobi')
                 got = model.update(changed).solve(solver_name='gurobi').objective

@@ -83,7 +83,7 @@ class _Answering(Solver):
     def _load(self, tables: SinkTables) -> Loaded:
         return Loaded(None, lambda: None)
 
-    def _push(self, tables: SinkTables, changed: np.ndarray) -> None:
+    def _send(self, tables: SinkTables, changes: Any) -> None:
         pass
 
     def _start(self, given: Any) -> None:

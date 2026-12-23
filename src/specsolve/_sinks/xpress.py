@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.tables import Changes, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -85,25 +85,24 @@ class Xpress(Solver):
 
         p = self.timed(self.timed(xpress).problem())
         p.setControl({'outputlog': 0, **self._options})
-        cols = tables.dense_columns(xpress.infinity)
+        structure, numbers = tables.structure, tables.numbers
         p.addCols(
-            objcoef=cols.cost,
+            objcoef=numbers.cost,
             start=np.zeros(tables.column_count + 1, dtype=np.int64),
             rowind=np.empty(0, dtype=np.int64),
             rowcoef=np.empty(0, dtype=np.float64),
-            lb=cols.lb,
-            ub=cols.ub,
+            lb=numbers.lb,
+            ub=numbers.ub,
         )
-        if cols.integral.any():
-            at = np.flatnonzero(cols.integral)
+        if structure.has_integral:
+            at = np.flatnonzero(structure.integral)
             p.chgColType(at, ['I'] * at.size)
 
-        rows = tables.dense_rows(xpress.infinity)
-        linear = tables.linear_row_count
+        linear = structure.linear_row_count
         coefficients, starts = tables.row_chunk(0, linear)
         p.addRows(
-            rowtype=np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense[:linear]].tolist(),
-            rhs=rows.constant[:linear],
+            rowtype=np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[structure.sense_codes[:linear]].tolist(),
+            rhs=numbers.constant[:linear],
             start=starts,
             colind=coefficients[InternalColumn.COL].to_numpy(),
             rowcoef=coefficients[InternalColumn.COEFFICIENT].to_numpy(),
@@ -120,25 +119,20 @@ class Xpress(Solver):
             p.chgObj([-1], [-tables.objective_constant])
         return Loaded(p, p.reset)
 
-    def _push(self, tables: SinkTables, changed: Ints) -> None:
-        """``chgMCoef`` for every coefficient in one call, then each vector whose table is new, whole and by index."""
-        import xpress
-
-        p = self.handle
-        if changed.size:
-            p.chgMCoef(*tables.entries_at(changed))
-        every = np.arange(tables.column_count, dtype=np.int64)
-        if not self._taken.holds(tables, 'cols'):
-            p.chgBounds(
-                np.concatenate([every, every]),
-                ['L'] * tables.column_count + ['U'] * tables.column_count,
-                np.concatenate(tables.dense_bounds(xpress.infinity)),
-            )
-        if not self._taken.holds(tables, 'obj'):
-            p.chgObj(every, tables.dense_cost())
-        p.chgObj([-1], [-tables.objective_constant])
-        if not self._taken.holds(tables, 'rows'):
-            p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).constant)
+    def _send(self, tables: SinkTables, changes: Changes) -> None:
+        """One call per kind of number, each by index: ``chgMCoef``, ``chgBounds``, ``chgObj`` and ``chgRHS``."""
+        p, numbers = self.handle, tables.numbers
+        if (at := changes.get('coefficient')) is not None:
+            p.chgMCoef(*tables.structure.indices_at(at), numbers.coefficient[at])
+        for side, letter in (('lb', 'L'), ('ub', 'U')):
+            if (at := changes.get(side)) is not None:
+                p.chgBounds(at, [letter] * at.size, getattr(numbers, side)[at])
+        if (at := changes.get('cost')) is not None:
+            p.chgObj(at, numbers.cost[at])
+        if 'objective_constant' in changes:
+            p.chgObj([-1], [-tables.objective_constant])
+        if (at := changes.get('constant')) is not None:
+            p.chgRHS(at, numbers.constant[at])
 
     def _start(self, given: Any) -> None:
         """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.

@@ -33,14 +33,14 @@ from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.terms import Presence
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import Place, Renumbered
+from specsolve._sinks.tables import SinkTables, Write
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from specsolve._engine.assembly import Measured
     from specsolve._engine.terms import Term
-    from specsolve._sinks.tables import Floats, Ints, Vector
+    from specsolve._sinks.tables import Floats, Ints, VectorName
 
 #: The smallest and the largest magnitude, as [`Measured`][specsolve._engine.assembly.Measured] holds them.
 type MagnitudeRange = tuple[float, float] | None
@@ -56,11 +56,12 @@ class UnroutableError(Exception):
 
 @dataclass(frozen=True, eq=False)
 class Route:
-    """The numbers at *place*, each *fixed* plus its share of ``scale * values[source]``.
+    """The numbers of *vector* at the indices *at*, each *fixed* plus its share of ``scale * values[source]``.
 
     Attributes:
         entry: The variable or the constraint the numbers are of, ``None`` for the objective.
-        place: Where they stand.
+        vector: The solver vector they stand in.
+        at: Their indices in it, ascending, each once, none of a quadratic row.
         source: The values each reads, by their place in the routed parameters end to end.
         scale: What each value is multiplied by.
         onto: Which number each product adds to, ``None`` where each is one number.
@@ -70,7 +71,8 @@ class Route:
     """
 
     entry: str | None
-    place: Place
+    vector: VectorName
+    at: slice | Ints
     source: slice | Ints
     scale: float | Floats
     onto: Ints | None
@@ -84,7 +86,7 @@ class Route:
         if not isinstance(self.scale, float) or self.scale != 1.0:
             out = out * self.scale
         if self.onto is not None:
-            out = np.bincount(self.onto, weights=out, minlength=self.place.indices.size)
+            out = np.bincount(self.onto, weights=out)
         return out if self.fixed is None else out + self.fixed
 
 
@@ -100,11 +102,8 @@ class Routes:
                 or a coefficient that is zero now, which the matrix leaves out.
         """
         attached = standing.attached
-        if isinstance(standing.tables, Renumbered):
-            standing.tables.settle()
         _refuse_what_decides_more_than_numbers(compiled, standing, hot)
         self.hot = hot
-        self._base = standing.tables
         self._n_cols = standing.tables.column_count
         self._spans: dict[str, slice] = {}
         #: Each parameter's encoded table, as the build read it.
@@ -147,29 +146,29 @@ class Routes:
         values = parts[0] if len(parts) == 1 else np.concatenate(parts)
         with np.errstate(over='ignore', invalid='ignore'):
             numbers = {route: route.numbers(values) for route in self._routes if not route.reads.isdisjoint(given)}
-        if any(route.place.vector == 'coefficient' and not now.all() for route, now in numbers.items()):
+        if any(route.vector == 'coefficient' and not now.all() for route, now in numbers.items()):
             return None
         if not all(np.isfinite(now).all() for now in numbers.values()):
             return None
         self._values = values
         self._measure(measured, numbers)
-        tables = standing.tables
-        had = tables.numbers if isinstance(tables, Renumbered) else {}
-        written = {**had, **{route.place: now for route, now in numbers.items()}}
         parameters = dict(standing.attached.parameters)
         for name, column in given.items():
             parameters[name] = with_values(self._tables[name], column).lazy()
         return replace(
             standing,
             attached=replace(standing.attached, parameters=parameters),
-            tables=Renumbered(tables, self._base, written),
+            tables=SinkTables(
+                standing.tables.structure,
+                standing.tables.numbers.written(Write(route.vector, route.at, now) for route, now in numbers.items()),
+            ),
         )
 
     def _measure(self, measured: Measured, numbers: Mapping[Route, Floats]) -> None:
         """Bring *measured*'s ranges up to the new *numbers* of each route."""
         self._ranges |= {route: _joined_range(route.others, _range(now)) for route, now in numbers.items()}
         for route in numbers:
-            entry, vector = route.entry, route.place.vector
+            entry, vector = route.entry, route.vector
             if entry is None:
                 if vector == 'cost':
                     measured.objective_range = self._ranges[route]
@@ -178,7 +177,7 @@ class Routes:
             elif vector == 'coefficient':
                 measured.coefficients[entry] = self._ranges[route]
             else:
-                both = (r for x, r in self._ranges.items() if x.entry == entry and x.place.vector in ('lb', 'ub'))
+                both = (r for x, r in self._ranges.items() if x.entry == entry and x.vector in ('lb', 'ub'))
                 measured.bounds[entry] = _joined_range(*both)
 
     def _as_variable(self, standing: BuiltModel, name: str, table: pl.DataFrame) -> tuple[Placement, program.Variable]:
@@ -202,21 +201,18 @@ class Routes:
 
     def _through_bounds(self, standing: BuiltModel, scope: Scope) -> Iterable[Route | None]:
         """The routes into the columns' bounds."""
-        tables = standing.tables
+        numbers = standing.tables.numbers
         for name, v in standing.attached.program.variables.items():
             placement = standing.variables[name]
-            routed: dict[Vector, program.Expression] = {
+            routed: dict[VectorName, program.Expression] = {
                 side: e
                 for side, e in (('lb', v.lower), ('ub', v.upper))
                 if e is not None and program.parameters_of(e) & self.hot
             }
             if not placement.height or not routed:
                 continue
-            run = slice(placement.start, placement.start + placement.height)
-            built: dict[Vector, Floats] = {
-                'lb': tables.cols[InternalColumn.LB].to_numpy(),
-                'ub': tables.cols[InternalColumn.UB].to_numpy(),
-            }
+            run = placement.run
+            built: dict[VectorName, Floats] = {'lb': numbers.lb, 'ub': numbers.ub}
             beside = _joined_range(*(_range(vector[run]) for side, vector in built.items() if side not in routed))
             for side, e in routed.items():
                 if not isinstance(e, program.ParameterReference) or v.domain != 'continuous':
@@ -230,7 +226,7 @@ class Routes:
 
     def _through_constraints(self, standing: BuiltModel, builder: QueryBuilder) -> Iterable[Route | None]:
         """The routes into the rows' constants and the matrix."""
-        tables, scope = standing.tables, builder.scope
+        scope = builder.scope
         for name, c in standing.attached.program.constraints.items():
             placement = standing.constraints[name]
             if not placement.height or not program.parameters_of(c.lhs, c.rhs) & self.hot:
@@ -240,12 +236,10 @@ class Routes:
             left, right = (builder.expression(self._read(e), name, admits_quadratic=True) for e in (c.lhs, c.rhs))
             terms = left - right
             linear = [placed(scope, placement, p) for p in terms.linear]
-            run = slice(placement.start, placement.start + placement.height)
             products = self._products(linear, InternalColumn.ROW, InternalColumn.COL, sign=-1.0)
             query, _ = constant_query(scope, placement.table, terms.constant, c)
             fixed = _columns([query] if terms.constant else [], InternalColumn.ROW, InternalColumn.CONSTANT)
-            built = tables.rows[InternalColumn.CONSTANT].to_numpy()
-            yield self._route(name, 'constant', products, fixed, built, run)
+            yield self._route(name, 'constant', products, fixed, standing.tables.numbers.constant, placement.run)
             yield self._through_the_matrix(standing, name, placement, scope, linear, terms.quadratic)
 
     def _through_the_matrix(
@@ -262,7 +256,7 @@ class Routes:
         Raises:
             UnroutableError: A coefficient that is zero now.
         """
-        tables = standing.tables
+        structure = standing.tables.structure
         entry = pl.col(InternalColumn.ROW) * self._n_cols
         pairs = [
             placed(scope, placement, p)
@@ -276,16 +270,16 @@ class Routes:
             for table in linear
         ]
         fixed = _columns(alone, InternalColumn.ROW, InternalColumn.COEFFICIENT)
-        starts = tables.row_starts[placement.start : placement.start + placement.height + 1]
+        starts = structure.row_starts[placement.start : placement.start + placement.height + 1]
         run = slice(int(starts[0]), int(starts[-1]))
         rows = np.repeat(np.arange(placement.start, placement.start + placement.height), np.diff(starts))
-        entries = rows * self._n_cols + tables.matrix_columns[run]
-        built = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
+        entries = rows * self._n_cols + structure.matrix_columns[run]
+        built = standing.tables.numbers.coefficient
         return self._route(name, 'coefficient', products, fixed, built, run, entries=entries)
 
     def _through_the_objective(self, standing: BuiltModel, builder: QueryBuilder) -> Iterable[Route | None]:
         """The routes into the columns' costs and the objective's constant."""
-        o, tables = standing.attached.program.objective, standing.tables
+        o, numbers = standing.attached.program.objective, standing.tables.numbers
         if o is None or not program.parameters_of(o.expression) & self.hot:
             return
         if program.is_quadratic(o.expression):
@@ -296,12 +290,11 @@ class Routes:
         products = self._products([t.with_columns(first) for t in linear], InternalColumn.ROW, InternalColumn.COL)
         constants = [p.table.with_columns(first) for p in terms.constant]
         fixed = _columns(constants, InternalColumn.ROW, InternalColumn.CONSTANT_TERM)
-        built = np.array([tables.objective_constant])
-        yield self._route(None, 'objective_constant', products, fixed, built, slice(0, 1))
+        yield self._route(None, 'objective_constant', products, fixed, numbers.objective_constant, slice(0, 1))
         pairs = [without_zeros(p.table).select(*ordered_pair(), InternalColumn.COEFFICIENT) for p in terms.quadratic]
         products = self._products(pairs, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
         fixed = _columns(linear, InternalColumn.COL, InternalColumn.COEFFICIENT)
-        yield self._route(None, 'cost', products, fixed, tables.dense_cost(), slice(0, self._n_cols))
+        yield self._route(None, 'cost', products, fixed, numbers.cost, slice(0, self._n_cols))
 
     def _read(self, e: Any) -> Any:  # pyrefly: ignore[explicit-any] — a node in, the same kind of node out
         """*e* with each parameter of *hot* read as the variable of its name.
@@ -349,7 +342,7 @@ class Routes:
     def _route(
         self,
         entry: str | None,
-        vector: Vector,
+        vector: VectorName,
         products: tuple[Ints, Ints, Floats],
         fixed: tuple[Ints, Floats],
         built: Floats,
@@ -393,7 +386,8 @@ class Routes:
         others[at - run.start] = False
         route = Route(
             entry,
-            Place(vector, _as_run(at)),
+            vector,
+            _as_run(at),
             _as_run(source),
             float(scale[0]) if (scale == scale[0]).all() else scale,
             onto,

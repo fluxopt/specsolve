@@ -245,10 +245,9 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
     def summed(cols: pl.Series, weights: np.ndarray) -> np.ndarray:
         return np.bincount(cols.to_numpy(), weights=weights, minlength=tables.column_count)
 
-    obj, quad, matrix, qmatrix = tables.obj, tables.quad, tables.matrix, tables.qmatrix
+    quad, matrix, qmatrix = tables.quad, tables.matrix, tables.qmatrix
     coefficient_rows = np.repeat(np.arange(tables.row_count), np.diff(tables.row_starts))
-    reduced = np.zeros(tables.column_count, dtype=np.float64)
-    reduced += summed(obj[InternalColumn.COL], obj[InternalColumn.COEFFICIENT].to_numpy())
+    reduced = tables.numbers.cost.copy()
     reduced -= summed(matrix[InternalColumn.COL], matrix[InternalColumn.COEFFICIENT].to_numpy() * y[coefficient_rows])
     for table, weights in (
         (quad, quad[InternalColumn.COEFFICIENT].to_numpy()),
@@ -261,9 +260,8 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
 
 def slacks(tables: SinkTables, activity: pl.Series) -> pl.Series:
     """Each row's distance to binding at *activity*, non-negative wherever it holds and ``-|gap|`` for ``==``."""
-    rows = tables.dense_rows(np.inf)
-    gap = rows.constant - activity.to_numpy()
-    sense = rows.sense
+    gap = tables.numbers.constant - activity.to_numpy()
+    sense = tables.structure.sense_codes
     slack = np.where(sense == SENSE_CODES['<='], gap, np.where(sense == SENSE_CODES['>='], -gap, -np.abs(gap)))
     return pl.Series(PublicColumn.VALUE, slack, dtype=pl.Float64)
 
@@ -638,7 +636,7 @@ def matched_start(
             *solver_name* cannot take.
     """
     given = start._start() if isinstance(start, Result) else start
-    discrete = model.tables.is_discrete
+    discrete = model.tables.structure.is_discrete
     if not discrete and (given.get('variable_basis') or given.get('constraint_basis')):
         return _matched_basis(model, given.get('variable_basis', {}), given.get('constraint_basis', {}))
     if not given.get('primal'):

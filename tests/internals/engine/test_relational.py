@@ -1498,22 +1498,6 @@ class TestEdgeCases:
                 widest = max(hi - lo for lo, hi in got)
                 assert widest * max(1.0, width) <= max(budget, max(1.0, width)), 'a chunk exceeded the budget'
 
-        def test_dense_columns_does_not_edit_the_model_it_projects(self):
-            """Two solvers spell infinity differently, and replacing one in place would hand the second the first's."""
-            with sps.build(RHS_SPEC, {'t': [0, 1], 'rhs': pl.DataFrame({'t': [0, 1], 'value': [1.0, 2.0]})}) as model:
-                tables = model._built.tables
-                first = tables.dense_columns(1e30).lb
-                ub_after_first = tables.cols[InternalColumn.UB].to_list()
-
-                second_ub = tables.dense_columns(1e100).ub
-
-                assert ub_after_first == tables.cols[InternalColumn.UB].to_list(), 'the projection edited the model'
-                assert all(v == float('inf') for v in tables.cols[InternalColumn.UB].to_list()), (
-                    'the table lost its infinities'
-                )
-                assert list(second_ub) == [1e100, 1e100], "the second solver got the first solver's infinity"
-                assert list(first) == [0.0, 0.0], "the first solver's lower bounds are the zeros the model holds"
-
         @pytest.mark.parametrize('where', [None, 'cap > 0'])
         def test_cols_is_positional_so_a_row_index_is_its_solver_column(self, where):
             """Every row of `cols` sits at its own column index, with a `where` or without, over two dimensions."""

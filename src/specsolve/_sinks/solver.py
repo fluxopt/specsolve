@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib.util
 import math
-import weakref
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from time import perf_counter
@@ -14,8 +13,8 @@ import numpy as np
 import polars as pl
 
 from specsolve._clock import Tally
-from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, Renumbered
+from specsolve._names import PublicColumn
+from specsolve._sinks.tables import SENSE_CODES, Write
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -23,7 +22,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import ColumnVectors, Floats, Ints, Place, RowVectors, SinkTables, Vector
+    from specsolve._sinks.tables import Changes, Floats, Ints, ModelNumbers, ModelStructure, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -157,30 +156,6 @@ class InfeasibleSubsystemIndices:
     upper: Ints
 
 
-#: A table of a build that an update may put a new one in place of.
-type TableName = Literal['cols', 'obj', 'quad', 'rows', 'matrix']
-
-
-#: The numbers of each vector that moved, in runs of their indices and values.
-type Sent = dict[Vector, list[tuple[np.ndarray, Floats]]]
-
-
-class Taken:
-    """Which tables of a build a solver took last, by weak reference, so it pins none of them.
-
-    A table is never written to once built and an update puts a new one in its
-    place, so the same object is the same numbers.
-    """
-
-    def __init__(self, tables: SinkTables, *names: TableName) -> None:
-        """The tables called *names* of *tables*."""
-        self._tables = {name: weakref.ref(getattr(tables, name)) for name in names}
-
-    def holds(self, tables: SinkTables, *names: TableName) -> bool:
-        """Whether each of *names* in *tables* is the table the solver took."""
-        return all(name in self._tables and self._tables[name]() is getattr(tables, name) for name in names)
-
-
 class Solver(ABC):
     """One solver holding one model, subclassed once per member of ``SOLVERS``.
 
@@ -225,14 +200,14 @@ class Solver(ABC):
         loaded = self._load(tables)
         self.handle = loaded.handle
         self._release: Callable[[], object] | None = loaded.release
-        #: The tables taken last, or their digest once [`structure`][] let go of them.
-        self._last: SinkTables | bytes = tables
-        self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
-        self._taken = Taken(tables, 'cols', 'obj', 'quad', 'rows', 'matrix')
+        #: What is loaded, or its digest once [`digest`][] let go of it.
+        self._structure: ModelStructure | bytes = tables.structure
+        #: The numbers the loaded model has now.
+        self._numbers = tables.numbers
         self._column_count = tables.column_count
         self._row_count = tables.row_count
         #: Every rule that depends on it reads this, never the solver's own attribute.
-        self._is_discrete = tables.is_discrete
+        self._is_discrete = tables.structure.is_discrete
 
     def timed(self, native: Any, under: str | None = None) -> Timed:  # pyrefly: ignore[explicit-any] — any library's object
         """*native* behind a [`Timed`][] proxy, its time added to the tally this solver was given.
@@ -245,49 +220,35 @@ class Solver(ABC):
         """
         return Timed(native, self._tally, under)
 
-    def structure(self) -> bytes:
-        """The loaded model's digest, read off the tables taken last, which are then let go."""
-        if not isinstance(self._last, bytes):
-            self._last = self._last.structure
-        return self._last
+    def digest(self) -> bytes:
+        """The loaded model's [`digest`][specsolve._sinks.tables.ModelStructure.digest], after which this solver lets go of its structure."""
+        if not isinstance(self._structure, bytes):
+            self._structure = self._structure.digest
+        return self._structure
 
     def keeps(self, tables: SinkTables, solver_options: Mapping[str, Any] | None) -> bool:
         """Whether this solver may keep its load and take *tables* by value.
 
-        The same options and [`structure`][], and each quadratic constraint's
-        linear coefficients as loaded: a sink loads that row whole, so only a
-        linear row takes a coefficient in place. Tables that
-        [`renumbers`][specsolve._sinks.tables.Renumbered.renumbers] the
-        ones it holds have both, so nothing is hashed for them.
+        The same options and structure, and the numbers of each quadratic
+        constraint as loaded: a sink loads that row whole, so only a linear
+        row takes a number in place.
         """
+        structure, now, was = tables.structure, tables.numbers, self._numbers
         if self._options != dict(solver_options or {}):
             return False
-        if isinstance(tables, Renumbered) and tables.renumbers(self._last):
-            return True
-        if self.structure() != tables.structure:
+        if structure is not self._structure and structure.digest != self.digest():
             return False
-        if self._taken.holds(tables, 'matrix'):
-            return True
-        tail = int(tables.row_starts[tables.linear_row_count])
-        return bool(
-            _moved(tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[tail:], self._coefficients[tail:]).size == 0
+        row, entry = structure.linear_row_count, int(structure.row_starts[structure.linear_row_count])
+        return np.array_equal(now.constant[row:], was.constant[row:]) and bool(
+            _alike(now.coefficient[entry:], was.coefficient[entry:]).all()
         )
 
     def push(self, tables: SinkTables) -> None:
-        """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes.
-
-        A table [`Taken`][] at the last push is not read again.
-        """
-        same = self._taken.holds(tables, 'matrix')
-        new = self._coefficients if same else tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
-        changed = np.empty(0, dtype=np.int64) if same else _moved(new, self._coefficients)
-        self._push(tables, changed)
-        if changed.size:
-            coefficients = self._coefficients.copy()
-            coefficients[changed] = new[changed]
-            self._coefficients = coefficients
-        self._taken = Taken(tables, 'cols', 'obj', 'quad', 'rows', 'matrix')
-        self._last = tables
+        """*tables*' numbers onto the loaded model, where they differ from the ones it has, once [`keeps`][] said yes."""
+        numbers = _without_rounding(tables.numbers, self._numbers)
+        changes = numbers.changes_since(self._numbers)
+        self._send(replace(tables, numbers=numbers), changes)
+        self._structure, self._numbers = tables.structure, numbers
 
     @classmethod
     def is_available(cls) -> bool:
@@ -394,12 +355,8 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _push(self, tables: SinkTables, changed: Ints) -> None:
-        """*tables*' bounds, costs and constants onto the loaded model, and each coefficient *changed* names, which [`entries_at`][specsolve._sinks.tables.SinkTables.entries_at] reads.
-
-        ``self._taken`` still names the tables the model holds, so a member
-        skips what they have in common with *tables*.
-        """
+    def _send(self, tables: SinkTables, changes: Changes) -> None:
+        """The numbers of *tables* at each index of *changes* onto the loaded model, which has every other one."""
 
     @abstractmethod
     def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]] | None) -> None:
@@ -437,79 +394,6 @@ class Solver(ABC):
         """
 
 
-class InPlace(Solver):
-    """A solver that is sent only the numbers that moved, as it keeps every vector the loaded model holds.
-
-    A member's [`_load`][Solver._load] sets the two, and its [`_send`][] writes to the library.
-    """
-
-    #: The column and row vectors the loaded model holds now.
-    _columns: ColumnVectors
-    _rows: RowVectors
-
-    def push(self, tables: SinkTables) -> None:
-        """As every solver's, but tables that [`renumbers`][specsolve._sinks.tables.Renumbered.renumbers] the ones taken last go through [`_write`][], which reads none of them."""
-        last = self._last
-        if isinstance(last, bytes) or not isinstance(tables, Renumbered) or not tables.renumbers(last):
-            super().push(tables)
-            return
-        self._write(tables, tables.moved_since(last))
-        self._taken, self._last = Taken(tables, 'quad'), tables
-
-    def _push(self, tables: SinkTables, changed: Ints) -> None:
-        """Each vector whose table is new, compared with the one loaded."""
-        loaded = self._vectors()
-        now: dict[Vector, Floats] = {}
-        if not self._taken.holds(tables, 'obj'):
-            now['cost'] = tables.dense_cost()
-        if not self._taken.holds(tables, 'cols'):
-            now['lb'], now['ub'] = tables.dense_bounds(self._infinity())
-        if not self._taken.holds(tables, 'rows'):
-            now['constant'] = tables.dense_rows(self._infinity()).constant
-        sent: Sent = {vector: [] for vector in loaded}
-        for vector, values in now.items():
-            at = np.flatnonzero(values != loaded[vector]).astype(np.int32)
-            if at.size:
-                sent[vector].append((at, values[at]))
-        whole = {**loaded, **now}
-        self._columns = replace(self._columns, cost=whole['cost'], lb=whole['lb'], ub=whole['ub'])
-        self._rows = replace(self._rows, constant=whole['constant'])
-        self._send(tables, tables.matrix[InternalColumn.COEFFICIENT].to_numpy(), changed, sent)
-
-    def _write(self, tables: Renumbered, numbers: Mapping[Place, Floats]) -> None:
-        """Each of *numbers* that differs from the one loaded, written into the solver's own vector in place."""
-        if not self._coefficients.flags.writeable:
-            self._coefficients = self._coefficients.copy()
-        vectors: dict[Vector, Floats] = {'coefficient': self._coefficients, **self._vectors()}
-        sent: Sent = {vector: [] for vector in vectors}
-        for place, values in numbers.items():
-            if place.vector not in vectors:
-                continue
-            new = np.flatnonzero(values != vectors[place.vector][place.at])
-            if new.size == values.size:
-                vectors[place.vector][place.at] = values
-                sent[place.vector].append((place.indices, values))
-            elif new.size:
-                at = place.indices[new]
-                vectors[place.vector][at] = values[new]
-                sent[place.vector].append((at, values[new]))
-        changed = np.concatenate([np.empty(0, dtype=np.int32), *(at for at, _ in sent.pop('coefficient'))])
-        self._send(tables, self._coefficients, changed, sent)
-
-    def _vectors(self) -> dict[Vector, Floats]:
-        """The vectors the loaded model holds, its coefficients aside."""
-        c = self._columns
-        return {'cost': c.cost, 'lb': c.lb, 'ub': c.ub, 'constant': self._rows.constant}
-
-    @abstractmethod
-    def _infinity(self) -> float:
-        """What the library reads as no bound."""
-
-    @abstractmethod
-    def _send(self, tables: SinkTables, coefficients: Floats, changed: np.ndarray, sent: Sent) -> None:
-        """The *coefficients* at *changed* and every number in *sent*, which ``_columns`` and ``_rows`` have already, then the quadratic objective where its table is new."""
-
-
 def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
     """One quantity a solver produced, in its own index, as a float column; ``None`` where it produced none."""
     return None if values is None else pl.Series(PublicColumn.VALUE, values, dtype=pl.Float64)
@@ -529,14 +413,13 @@ def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:
     else is ``superbasic`` (free, at zero), and is ``fixed`` where its bounds
     are equal. A row's bound follows from its sense.
     """
-    cols = tables.dense_columns(np.inf)
-    lb, ub = cols.lb, cols.ub
+    lb, ub = tables.numbers.lb, tables.numbers.ub
     lower, upper = np.isfinite(lb), np.isfinite(ub)
     side = np.where(upper & ((columns == AT_UPPER) | ~lower), AT_UPPER, np.where(lower, AT_LOWER, SUPERBASIC))
     side = np.where(lb == ub, FIXED, side)
     columns = np.where(np.isin(columns, (AT_LOWER, AT_UPPER, FIXED)), side, columns)
     bound = np.asarray([{'<=': AT_UPPER, '>=': AT_LOWER, '==': FIXED}[sense] for sense in SENSE_CODES])
-    rows = np.where(np.isin(rows, (BASIC, SUPERBASIC)), rows, bound[tables.dense_rows(np.inf).sense])
+    rows = np.where(np.isin(rows, (BASIC, SUPERBASIC)), rows, bound[tables.structure.sense_codes])
     return Basis(columns.astype(np.int8), rows.astype(np.int8))
 
 
@@ -545,9 +428,16 @@ def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray
     return np.asarray([table[value] for value in range(len(table))], dtype=np.int64)[np.asarray(values, dtype=np.int64)]
 
 
-def _moved(
-    new: np.ndarray[tuple[int], np.dtype[np.float64]], previous: np.ndarray[tuple[int], np.dtype[np.float64]]
-) -> Ints:
-    """Where *new* is more than 1e-12 relative from *previous*: a coefficient summed over rows in another order moves in its last bits."""
-    differs = np.flatnonzero(new != previous)
-    return differs[~np.isclose(new[differs], previous[differs], rtol=1e-12, atol=0.0)]
+def _alike(new: Floats, last: Floats) -> np.ndarray[tuple[int, ...], np.dtype[np.bool_]]:
+    """Where *new* is within 1e-12 relative of *last*: a coefficient summed over rows in another order moves in its last bits."""
+    return np.abs(new - last) <= 1e-12 * np.abs(last)
+
+
+def _without_rounding(numbers: ModelNumbers, last: ModelNumbers) -> ModelNumbers:
+    """*numbers* with each matrix coefficient that is [`_alike`][] *last*'s put back to it, so it is not sent."""
+    new, had = numbers.coefficient, last.coefficient
+    if new is had:
+        return numbers
+    moved = np.flatnonzero(new != had)
+    alike = moved[_alike(new[moved], had[moved])]
+    return numbers.written([Write('coefficient', alike, had[alike])]) if alike.size else numbers

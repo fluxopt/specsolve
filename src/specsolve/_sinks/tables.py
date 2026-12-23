@@ -6,9 +6,9 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from typing import TYPE_CHECKING, Literal, NamedTuple, get_args
 
 import numpy as np
 import polars as pl
@@ -17,7 +17,7 @@ from mathspec import program
 from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
 
 #: A solver index array.
@@ -40,81 +40,67 @@ SENSE_LETTERS: Mapping[str, str] = {sense: {'<=': 'L', '>=': 'G', '==': 'E'}[sen
 #: Whether a ``cols`` row takes whole values: every domain but ``continuous`` does.
 IS_INTEGRAL = pl.col(InternalColumn.DOMAIN) != 'continuous'
 
-#: The fields of [`SinkTables`][] its digest reads, in its order; ``qmatrix`` and ``sos`` whole.
-_STRUCTURAL = ('cols', 'quad', 'qmatrix', 'rows', 'matrix', 'row_starts', 'sos')
+#: A vector of [`ModelNumbers`][].
+type VectorName = Literal['lb', 'ub', 'cost', 'constant', 'coefficient', 'quadratic', 'objective_constant']
+
+#: The indices at which each vector moved, for the ones that did.
+type Changes = dict[VectorName, np.ndarray[tuple[int, ...], np.dtype[np.int32]]]
 
 
-@dataclass(frozen=True)
-class ColumnVectors:
-    """The per-column vectors a solver sink is handed, each as long as the model has columns."""
+class Write(NamedTuple):
+    """*values* for the vector *vector* at the indices *at*, each index once."""
 
-    lb: Floats
-    ub: Floats
-    cost: Floats
-    integral: np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
+    vector: VectorName
+    at: slice | Ints
+    values: Floats
 
 
-@dataclass(frozen=True)
-class RowVectors:
-    """A [`SENSE_CODES`][] byte and a constant, each as long as the model has rows."""
+@dataclass(frozen=True, eq=False)
+class ModelStructure:
+    """What a loaded solver keeps through an update: every index, type and comparison of a model, and none of its numbers.
 
-    sense: np.ndarray[tuple[int, ...], np.dtype[np.uint8]]
-    constant: Floats
+    An update that moves numbers alone hands the same object on, so a solver
+    that holds it has nothing to compare.
 
-
-@dataclass(frozen=True)
-class SinkTables:
-    r"""The built model, as a sink sees it.
-
-    ``cols`` ``(LB, UB, DOMAIN)``, ``obj`` ``(COL, COEFFICIENT)``, ``rows``
-    ``(ROW, SENSE, CONSTANT)`` and ``matrix`` in CSR: ``(COL, COEFFICIENT)`` in
-    row-major order, each an [`InternalColumn`][specsolve._names.InternalColumn]
-    member, row ``r`` owning ``row_starts[r] : row_starts[r + 1]``. ``cols``,
-    ``rows`` and ``matrix`` arrive in the solver's own order and ``COL`` and
-    ``ROW`` are contiguous ``0..n-1``, so they *are* the solver's indices and
-    no sink builds a mapping. **``cols`` carries no ``COL`` and ``matrix`` no
-    ``ROW``**: [`matrix_chunk`][] spells them back out. ``obj`` is sparse and
-    **carries no order contract**, differing between two builds of one model,
-    so a reader scatters it over the column index, as [`dense_columns`][]
-    does.
-
-    ``quad`` is the objective's quadratic part, ``(SMALLER_COL, LARGER_COL,
-    COEFFICIENT)`` in that order, one row per **unordered pair** of columns:
-    the objective contains ``COEFFICIENT · x[SMALLER_COL] · x[LARGER_COL]``
-    whole. A Hessian is :math:`\frac12 x^\top Q x`, the LP section is divided
-    by two, Gurobi takes :math:`x^\top Q x`, so the conversion belongs to
-    whoever loads it.
-
-    ``qmatrix`` is the same form for the rows that carry one, ``(ROW,
-    SMALLER_COL, LARGER_COL, COEFFICIENT)``. Its rows are a **contiguous tail**
-    of the row indices from [`linear_row_count`][], so a sink holding linear
-    and quadratic rows in different objects reads its answer back as two runs.
-    A row of the tail may own no pair, where every one it had summed to zero.
-
-    ``sos`` is ``(SOS_SET, SOS_TYPE, COL, SOS_WEIGHT)`` in ``(SOS_SET,
-    SOS_WEIGHT)`` order, one row
-    per member.
+    Attributes:
+        column_count: How many columns the model has.
+        row_count: How many rows it has.
+        objective_sense: ``None`` for a feasibility problem. A sink whose
+            format needs a keyword picks one at its own edge: over an empty
+            objective every direction agrees.
+        domains: Each column's domain.
+        senses: Each row's comparison, a [`SENSE`][] value.
+        row_starts: Row ``r`` owns the matrix coefficients
+            ``row_starts[r] : row_starts[r + 1]``.
+        matrix_columns: The column of each matrix coefficient, in ``(row, column)`` order.
+        quad_pairs: The ``(SMALLER_COL, LARGER_COL)`` of each quadratic
+            coefficient of the objective, in that order.
+        qmatrix: The quadratic constraints whole, ``(ROW, SMALLER_COL,
+            LARGER_COL, COEFFICIENT)``, as no solver takes a number of one in
+            place. Their rows are a contiguous tail of the row indices.
+        sos: ``(SOS_SET, SOS_TYPE, COL, SOS_WEIGHT)`` in ``(SOS_SET, SOS_WEIGHT)`` order, one row per member.
     """
 
-    cols: pl.DataFrame
-    obj: pl.DataFrame
-    quad: pl.DataFrame
-    qmatrix: pl.DataFrame
-    rows: pl.DataFrame
-    matrix: pl.DataFrame
-    sos: pl.DataFrame
-    row_starts: Ints
     column_count: int
     row_count: int
-    #: ``None`` for a feasibility problem. A sink whose format needs a keyword
-    #: picks one at its own edge: over an empty objective every direction agrees.
     objective_sense: program.ObjectiveSense | None
-    objective_constant: float
+    domains: pl.Series
+    senses: pl.Series
+    row_starts: Ints
+    matrix_columns: np.ndarray[tuple[int, ...], np.dtype[np.int32]]
+    quad_pairs: pl.DataFrame
+    qmatrix: pl.DataFrame
+    sos: pl.DataFrame
+
+    @cached_property
+    def integral(self) -> np.ndarray[tuple[int, ...], np.dtype[np.bool_]]:
+        """Whether each column takes whole values ([`IS_INTEGRAL`][])."""
+        return self.domains.to_frame(InternalColumn.DOMAIN).select(IS_INTEGRAL).to_series().to_numpy()
 
     @cached_property
     def has_integral(self) -> bool:
-        """Whether a column takes whole values ([`IS_INTEGRAL`][])."""
-        return bool(self.cols.select(IS_INTEGRAL.any()).item())
+        """Whether a column takes whole values."""
+        return bool(self.integral.any())
 
     @cached_property
     def is_discrete(self) -> bool:
@@ -126,122 +112,181 @@ class SinkTables:
         """How many rows a sink may load as linear constraints: where the quadratic tail starts, or every row."""
         return int(self.qmatrix[InternalColumn.ROW][0]) if self.qmatrix.height else self.row_count
 
-    def dense_columns(self, infinity: float) -> ColumnVectors:
-        """The column vectors over the column index, each fresh; a bound beyond *infinity* is absent."""
-        lb, ub = self.dense_bounds(infinity)
-        return ColumnVectors(
-            lb=lb,
-            ub=ub,
-            cost=self.dense_cost(),
-            integral=self.cols.select(IS_INTEGRAL).to_series().to_numpy(),
-        )
+    @cached_property
+    def sense_codes(self) -> np.ndarray[tuple[int, ...], np.dtype[np.uint8]]:
+        """Each row's comparison as its [`SENSE_CODES`][] byte."""
+        return self.senses.to_physical().cast(pl.UInt8).to_numpy()
 
-    def dense_bounds(self, infinity: float) -> tuple[Floats, Floats]:
-        """Each column's lower and upper bound, one beyond *infinity* absent."""
-        return (
-            np.clip(self.cols[InternalColumn.LB].to_numpy(), -infinity, infinity),
-            np.clip(self.cols[InternalColumn.UB].to_numpy(), -infinity, infinity),
-        )
-
-    def dense_cost(self) -> Floats:
-        """Each column's linear cost, zero where the objective has none."""
-        return _scattered(
-            self.column_count,
-            self.obj[InternalColumn.COL].to_numpy(),
-            self.obj[InternalColumn.COEFFICIENT].to_numpy(),
-            0.0,
-        )
-
-    @property
-    def matrix_columns(self) -> Ints:
-        """The column of each matrix coefficient, by its place in ``matrix``."""
-        return self.matrix[InternalColumn.COL].to_numpy()
-
-    def indices_at(self, at: Ints) -> tuple[Ints, Ints]:
-        """The row and the column of each matrix coefficient *at* names by its place in ``matrix``."""
+    def indices_at(self, at: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The row and the column of each matrix coefficient *at* names by its place in the matrix."""
         return np.searchsorted(self.row_starts, at, side='right') - 1, self.matrix_columns[at]
 
-    def entries_at(self, at: Ints) -> tuple[Ints, Ints, Floats]:
-        """The row, the column and the value of each matrix coefficient *at* names by its place in ``matrix``."""
-        return (*self.indices_at(at), self.matrix[InternalColumn.COEFFICIENT].to_numpy()[at])
-
-    def dense_rows(self, infinity: float) -> RowVectors:
-        """The row vectors over the row index, the constant fresh.
-
-        A row absent from ``rows`` gets ``>=`` against ``-infinity``, which
-        nothing can fail, rather than an ``== 0`` the model never stated.
-        """
-        sense = self.rows[InternalColumn.SENSE].to_physical().cast(pl.UInt8).to_numpy()
-        constant = self.rows[InternalColumn.CONSTANT].to_numpy(writable=True)
-        if self.rows.height == self.row_count:
-            return RowVectors(sense=sense, constant=constant)
-        at = self.rows[InternalColumn.ROW].to_numpy()
-        return RowVectors(
-            sense=_scattered(self.row_count, at, sense, SENSE_CODES['>=']),
-            constant=_scattered(self.row_count, at, constant, -infinity),
-        )
-
     @cached_property
-    def structure(self) -> bytes:
-        """A 16-byte digest of everything a re-solve may **not** change, so a model whose digest moved is loaded again.
+    def digest(self) -> bytes:
+        """16 bytes that differ between two structures that do, so a solver compares a rebuilt model's with its own without keeping the old one.
 
-        Bounds, costs, constants, a linear row's coefficients and the quadratic
-        objective's coefficients are pushed
-        ([`push`][specsolve._sinks.solver.Solver.push]); a quadratic
-        constraint's linear part is the solver's question
-        ([`keeps`][specsolve._sinks.solver.Solver.keeps]). The counts, the
-        sparsity pattern, each row's comparison, each column's type, every SOS
-        member and each quadratic constraint whole are digested. Every vector
-        read has an order contract, so two builds of one model agree.
+        Every vector read has an order contract, so two builds of one model agree.
         """
         import hashlib
 
         digest = hashlib.blake2b(
             f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(), digest_size=16
         )
-        for name in _STRUCTURAL:
-            for vector in self._structural_vectors(name):
-                digest.update(np.ascontiguousarray(vector).data)
+        tables = (self.quad_pairs, self.qmatrix, self.sos)
+        for vector in (
+            self.domains.to_physical().to_numpy(),
+            self.sense_codes,
+            self.row_starts,
+            self.matrix_columns,
+            *(column.to_numpy() for table in tables for column in table),
+        ):
+            digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
 
-    def _structural_vectors(self, name: str) -> tuple[np.ndarray, ...]:
-        """Every vector [`structure`][] digests of the field *name*, one of [`_STRUCTURAL`][]."""
-        match name:
-            case 'cols':
-                return (self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),)
-            case 'quad':
-                return tuple(self.quad[c].to_numpy() for c in (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL))
-            case 'rows':
-                senses = self.rows[InternalColumn.SENSE].to_physical().to_numpy()
-                if not self.qmatrix.height:
-                    return (senses,)
-                tail = self.rows[InternalColumn.ROW].search_sorted(self.linear_row_count, 'left')
-                return senses, self.rows[InternalColumn.CONSTANT].slice(tail).to_numpy()
-            case 'matrix':
-                return (self.matrix[InternalColumn.COL].to_numpy(),)
-            case 'row_starts':
-                return (self.row_starts,)
-            case _:
-                table = getattr(self, name)
-                return tuple(table[column].to_numpy() for column in table.columns)
 
-    def with_numbers(self, **numbers: Any) -> SinkTables:  # pyrefly: ignore[explicit-any] — each field's own type
-        """These tables with *numbers*, by field, in place of their own, and the digest kept where it still holds.
+@dataclass(frozen=True, eq=False)
+class ModelNumbers:
+    r"""What an update may move on a loaded solver, a vector per kind of number, none of them ever written to again.
 
-        A [`structure`][] read already is carried over where every vector it
-        digests of a new field is equal, so a run of updates hashes one model
-        once. The vectors are compared, never assumed: a coefficient that falls
-        to zero moves the pattern.
+    A changed vector is a new array and an unchanged one the same object, so
+    whoever holds an earlier one may keep reading it, and [`changes_since`][]
+    compares only the vectors that are new.
+
+    Attributes:
+        lb: Each column's lower bound.
+        ub: Each column's upper bound.
+        cost: Each column's linear cost.
+        constant: What each row is compared with.
+        coefficient: Each matrix coefficient, in the order of ``matrix_columns``.
+        quadratic: The objective's coefficient on each of ``quad_pairs``,
+            whole: the objective contains ``quadratic · x[smaller] · x[larger]``.
+            A Hessian is :math:`\frac12 x^\top Q x`, the LP section is divided
+            by two and Gurobi takes :math:`x^\top Q x`, so the conversion
+            belongs to whoever loads it.
+        objective_constant: One number.
+    """
+
+    lb: Floats
+    ub: Floats
+    cost: Floats
+    constant: Floats
+    coefficient: Floats
+    quadratic: Floats
+    objective_constant: Floats
+
+    def __post_init__(self) -> None:
+        for name in get_args(VectorName.__value__):
+            getattr(self, name).flags.writeable = False
+
+    def written(self, writes: Iterable[Write]) -> ModelNumbers:
+        """These numbers with each of *writes* in a copy of its vector, one copy however many land there.
+
+        The values are copied too: polars reads a caller's numpy array in
+        place, and a caller may write to theirs before the next update.
         """
-        new = SinkTables(**{f.name: getattr(self, f.name) for f in fields(SinkTables)} | numbers)
-        if 'structure' in vars(self) and all(
-            np.array_equal(was, now)
-            for name in _STRUCTURAL
-            if getattr(new, name) is not getattr(self, name)
-            for was, now in zip(self._structural_vectors(name), new._structural_vectors(name), strict=True)
-        ):
-            vars(new)['structure'] = self.structure
-        return new
+        new: dict[VectorName, Floats] = {}
+        for vector, at, values in writes:
+            if vector not in new:
+                new[vector] = getattr(self, vector).copy()
+            new[vector][at] = values
+        return replace(self, **new)
+
+    def changes_since(self, last: ModelNumbers) -> Changes:
+        """Where each vector differs from *last*'s, of the same structure; a vector that is the same object is not read."""
+        changes: Changes = {}
+        for name in get_args(VectorName.__value__):
+            now, was = getattr(self, name), getattr(last, name)
+            if now is not was and (at := np.flatnonzero(now != was)).size:
+                changes[name] = at.astype(np.int32)
+        return changes
+
+
+@dataclass(frozen=True, eq=False)
+class SinkTables:
+    """The built model, as a sink sees it: its [`ModelStructure`][] and its [`ModelNumbers`][].
+
+    ``cols``, ``rows``, ``matrix``, ``obj`` and ``quad`` are the two side by
+    side, as the file writers and a readback join them, each made on its first
+    read. A row's position in ``cols`` is its column, and ``matrix`` is in
+    ``(row, column)`` order: [`matrix_chunk`][] spells its rows out.
+    """
+
+    structure: ModelStructure
+    numbers: ModelNumbers
+
+    @property
+    def column_count(self) -> int:
+        """How many columns the model has."""
+        return self.structure.column_count
+
+    @property
+    def row_count(self) -> int:
+        """How many rows the model has."""
+        return self.structure.row_count
+
+    @property
+    def objective_sense(self) -> program.ObjectiveSense | None:
+        """Which way the objective goes, ``None`` without one."""
+        return self.structure.objective_sense
+
+    @property
+    def objective_constant(self) -> float:
+        """What the objective holds beside its variables."""
+        return float(self.numbers.objective_constant[0])
+
+    @property
+    def row_starts(self) -> Ints:
+        """Where each row's coefficients start in ``matrix``."""
+        return self.structure.row_starts
+
+    @property
+    def qmatrix(self) -> pl.DataFrame:
+        """The quadratic constraints' pairs."""
+        return self.structure.qmatrix
+
+    @property
+    def sos(self) -> pl.DataFrame:
+        """The special-ordered sets' members."""
+        return self.structure.sos
+
+    @cached_property
+    def cols(self) -> pl.DataFrame:
+        """``(LB, UB, DOMAIN)`` per column."""
+        n = self.numbers
+        return pl.DataFrame(
+            {InternalColumn.LB: n.lb, InternalColumn.UB: n.ub, InternalColumn.DOMAIN: self.structure.domains}
+        )
+
+    @cached_property
+    def rows(self) -> pl.DataFrame:
+        """``(ROW, SENSE, CONSTANT)`` per row."""
+        return pl.DataFrame(
+            {
+                InternalColumn.ROW: np.arange(self.row_count, dtype=np.int64),
+                InternalColumn.SENSE: self.structure.senses,
+                InternalColumn.CONSTANT: self.numbers.constant,
+            }
+        )
+
+    @cached_property
+    def matrix(self) -> pl.DataFrame:
+        """``(COL, COEFFICIENT)`` per matrix coefficient."""
+        return pl.DataFrame(
+            {InternalColumn.COL: self.structure.matrix_columns, InternalColumn.COEFFICIENT: self.numbers.coefficient}
+        )
+
+    @cached_property
+    def obj(self) -> pl.DataFrame:
+        """``(COL, COEFFICIENT)`` per column the objective has a linear cost for."""
+        at = np.flatnonzero(self.numbers.cost)
+        return pl.DataFrame(
+            {InternalColumn.COL: at.astype(np.int32), InternalColumn.COEFFICIENT: self.numbers.cost[at]}
+        )
+
+    @cached_property
+    def quad(self) -> pl.DataFrame:
+        """``(SMALLER_COL, LARGER_COL, COEFFICIENT)`` per unordered pair of the objective."""
+        return self.structure.quad_pairs.with_columns(pl.Series(InternalColumn.COEFFICIENT, self.numbers.quadratic))
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.
@@ -262,134 +307,8 @@ class SinkTables:
         return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
 
 
-def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's
-    """*values* at the indices *at*, *absent* elsewhere."""
-    dense = np.full(count, absent, dtype=values.dtype)
-    dense[at] = values
-    return dense
-
-
 def ranges(total: int, budget: int, width: float) -> Iterator[tuple[int, int]]:
     """Half-open ``[lo, hi)`` ranges covering ``[0, total)``, each about ``budget`` elements where one unit weighs ``width``, at least 1."""
     per_chunk = max(1, int(budget // max(1.0, width)))
     for lo in range(0, total, per_chunk):
         yield lo, min(lo + per_chunk, total)
-
-
-#: A vector of numbers a solver holds, which an update may write into.
-type Vector = Literal['lb', 'ub', 'cost', 'constant', 'coefficient', 'objective_constant']
-
-#: Which vectors each table of [`SinkTables`][] holds.
-_VECTORS: Mapping[str, tuple[Vector, ...]] = {
-    'cols': ('lb', 'ub'),
-    'obj': ('cost',),
-    'rows': ('constant',),
-    'matrix': ('coefficient',),
-}
-
-
-@dataclass(frozen=True, eq=False)
-class Place:
-    """Where one entry's numbers stand in *vector*: at the indices *at*, ascending, each once, none of a quadratic row."""
-
-    vector: Vector
-    at: slice | Ints
-
-    @cached_property
-    def indices(self) -> np.ndarray[tuple[int, ...], np.dtype[np.int32]]:
-        """*at* as the array a solver takes."""
-        if isinstance(self.at, slice):
-            return np.arange(self.at.start, self.at.stop, dtype=np.int32)
-        return self.at.astype(np.int32)
-
-
-class Renumbered(SinkTables):
-    """*base* with *numbers* written over its own, each table made when it is first read.
-
-    A table no number of which differs from *standing*'s is *standing*'s own,
-    so a sink that asks whether it took a table already is told so.
-
-    Attributes:
-        base: The tables under the numbers, or ``None`` once [`settle`][] has made every table.
-        numbers: The numbers at each place written since *base*.
-    """
-
-    base: SinkTables | None
-    numbers: Mapping[Place, Floats]
-
-    def __init__(self, standing: SinkTables, base: SinkTables, numbers: Mapping[Place, Floats]) -> None:
-        shared = {
-            'has_integral': base.has_integral,
-            'linear_row_count': base.linear_row_count,
-            **{name: value for name, value in vars(base).items() if name not in _VECTORS},
-        }
-        constant = next((float(v[0]) for p, v in numbers.items() if p.vector == 'objective_constant'), None)
-        if constant is not None:
-            shared['objective_constant'] = constant
-        vars(self).update(shared, base=base, numbers=numbers)
-        moved = {place.vector for place in self.moved_since(standing)}
-        vars(self).update(
-            {t: getattr(standing, t) for t in _VECTORS.keys() & vars(standing) if moved.isdisjoint(_VECTORS[t])}
-        )
-
-    def renumbers(self, last: object) -> bool:
-        """Whether these tables differ from *last* in nothing but [`moved_since`][]."""
-        return self.base is not None and (
-            self.base is last or (isinstance(last, Renumbered) and last.base is self.base)
-        )
-
-    def moved_since(self, last: SinkTables) -> dict[Place, Floats]:
-        """The numbers at each place written since *last*, which these tables [`renumbers`][]."""
-        had: Mapping[Place, Floats] = last.numbers if isinstance(last, Renumbered) else {}
-        return {place: values for place, values in self.numbers.items() if had.get(place) is not values}
-
-    def settle(self) -> None:
-        """Make every table and let go of *base*, so that later numbers are written over these tables."""
-        for name in _VECTORS:
-            getattr(self, name)
-        vars(self).update(base=None, numbers={})
-
-    def __getattr__(self, name: str) -> pl.DataFrame:
-        """One of the four tables an update writes into, made on its first read and then kept."""
-        if name not in _VECTORS:
-            raise AttributeError(name)
-        table = vars(self)[name] = self._written(name)
-        return table
-
-    def _written(self, name: str) -> pl.DataFrame:
-        """The base's table *name* with the numbers written in, the base's own where none is in it."""
-        base = self.base
-        assert base is not None, 'settled tables are all made'
-        vectors = {place.vector for place in self.numbers}.intersection(_VECTORS[name])
-        if not vectors:
-            return getattr(base, name)
-        if name == 'obj':
-            cost = self._over('cost', base.dense_cost())
-            at = np.flatnonzero(cost)
-            return pl.DataFrame({InternalColumn.COL: at.astype(np.int32), InternalColumn.COEFFICIENT: cost[at]})
-        table = getattr(base, name)
-        return table.with_columns(
-            pl.Series(_COLUMN[vector], self._over(vector, table[_COLUMN[vector]].to_numpy(writable=True)))
-            for vector in vectors
-        )
-
-    def _over(self, vector: Vector, own: Floats) -> Floats:
-        """*own*, a fresh copy of the base's *vector*, with its numbers written in place."""
-        for place, values in self.numbers.items():
-            if place.vector == vector:
-                own[place.at] = values
-        return own
-
-    @property
-    def matrix_columns(self) -> Ints:
-        """Read off the base, whose pattern this is."""
-        return (self if self.base is None else self.base).matrix[InternalColumn.COL].to_numpy()
-
-
-#: The column of its table each vector is, the cost apart, which is sparse.
-_COLUMN: Mapping[Vector, InternalColumn] = {
-    'lb': InternalColumn.LB,
-    'ub': InternalColumn.UB,
-    'constant': InternalColumn.CONSTANT,
-    'coefficient': InternalColumn.COEFFICIENT,
-}

@@ -26,7 +26,7 @@ below, and sharing through it is what stops one member importing another.
 
 The split is by who can answer. `loaded(current, name, …)` is the whole of
 **reuse or load again**: it keeps a loaded solver exactly when it is the named
-class whose recorded digest and options match the new tables — and then pushes
+class whose structure and options match the new tables — and then pushes
 the new numbers onto it — closing and replacing it otherwise. The base records
 that evidence at the load; a member owns **the handoff**:
 
@@ -35,11 +35,10 @@ that evidence at the load; a member owns **the handoff**:
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
-| `Solver.push(tables)` | only after `keeps` matched the digest: the coefficients that changed, read only where the matrix is a new table, then `_push` |
+| `Solver.push(tables)` | only after `keeps` matched the structure: finds where the numbers differ from the ones the solver has, then `_send` |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
-| `_push(tables, changed)` | new bounds, costs and constants, each only where `self._taken` does not hold its table, and the coefficients `changed` names set to their new values |
-| `InPlace._send(tables, coefficients, changed, sent)` | HiGHS's and Gurobi's instead of `_push`: only the numbers that moved, which the base finds against the vectors it keeps |
+| `_send(tables, changes)` | the numbers at the indices `changes` names onto the loaded model, which has every other one |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=, basis=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
@@ -71,22 +70,15 @@ coordinate (`readback.matched_start`), so a cutting-plane master that gained a
 way: an incumbent to a mixed-integer solve, and a primal to an LP where the
 member's `lp_values` says it takes one.
 
-The guard is `SinkTables.structure` — a digest of everything a re-solve may
-not change, recorded by the solver at its load and cached on the tables. An
-update that splices numbers hands the digest on (`SinkTables.with_numbers`)
-where the vectors under it are equal, so a loop of updates hashes one model
-once. What the solver took last it knows by identity (`Taken`): a table that is
-the same object is the same numbers, so it is neither compared nor pushed. The
-references are weak and pin no build. **A new table is compared with the vectors
-the solver keeps, never with the previous model**: linopy's persistent layer
-(`persistent/diff.py`) computes a delta against a snapshot of the previous
-model, where here the previous model is released before the new one exists, that
-release being what keeps an updated build at one model's peak. An `InPlace`
-solver keeps its bounds, costs and constants, and sends the ones that moved;
-Xpress is sent the whole of a new table. Every solver keeps a copy of the
-matrix's coefficients: a linear row takes
-the ones that changed in place, and a quadratic constraint, loaded whole, is
-loaded again.
+The guard is `ModelStructure`: everything a re-solve may not change. An update
+that moves numbers alone hands the same object on, and the solver that holds it
+compares nothing. Before a whole new build the solver swaps its structure for
+the 16-byte `digest`, which releases the previous model's, and compares that
+with the new build's. The solver keeps the `ModelNumbers` it has: a vector that
+is the same array is the same numbers, so it is neither compared nor sent, and a
+new array is compared element by element. Those arrays are the build's own, so
+keeping them copies nothing. A linear row takes the coefficients that changed in
+place, and a quadratic constraint, loaded whole, is loaded again.
 
 Neither family imports the other and no member imports a sibling —
 `tests/test_architecture.py` reads all of that off the path, which is what
@@ -94,22 +86,22 @@ keeps `gurobipy` off the import path of a caller who solves with HiGHS.
 
 ## The contract
 
-A sink takes a `SinkTables` and nothing else: the tables `cols`
-(`LB`, `UB`, `DOMAIN`), `obj` (`COL`, `COEFFICIENT`), `rows` (`ROW`, `SENSE`,
-`CONSTANT`), `matrix` (`COL`, `COEFFICIENT`) in CSR with its row starts, `quad`
+A sink takes a `SinkTables` and nothing else. A solver reads its `structure`
+and its `numbers`, arrays as a solver's API takes them. A writer reads the two
+side by side as polars tables, each made on its first read: `cols` (`LB`, `UB`,
+`DOMAIN`), `obj` (`COL`, `COEFFICIENT`), `rows` (`ROW`, `SENSE`, `CONSTANT`),
+`matrix` (`COL`, `COEFFICIENT`) in CSR with its row starts, `quad`
 (`SMALLER_COL`, `LARGER_COL`, `COEFFICIENT`), `qmatrix` (`ROW`, `SMALLER_COL`,
 `LARGER_COL`, `COEFFICIENT`) and `sos` (`SOS_SET`, `SOS_TYPE`, `COL`,
-`SOS_WEIGHT`), each column a member of `_names.InternalColumn`, plus
-the counts it chunks by and the objective's sense and constant — those last
-two live outside the tables because a constant has no column to attach to.
+`SOS_WEIGHT`), each column a member of `_names.InternalColumn`, plus the counts
+it chunks by and the objective's sense and constant.
 
 A sink never learns how the tables were filled, and the engine never learns
 how they are read. That is the point: the MPS writer is a function beside the
 LP writer, not another branch of the build.
 
 The one thing sinks may share is a *projection* of those tables, never a step
-of the work — `SinkTables.dense_columns`, which every solver reads — or a
-family's shared code, which holds no member's own answer: `solver.py` is the
+of the work, or a family's shared code, which holds no member's own answer: `solver.py` is the
 lifecycle without a solver in it, and `writers.py` renders a number, an index
 and a name one way for both formats.
 

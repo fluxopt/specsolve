@@ -62,10 +62,10 @@ class TestEdgeCases:
             with sps.build(first, QUADRATIC_ROW.sources) as model:
                 tables = model._built.tables
                 assert model._built.constraints['cap'].start == 0, 'the linear entry is built first'
-                assert list(range(tables.linear_row_count, tables.row_count)) == [1, 2], (
+                assert list(range(tables.structure.linear_row_count, tables.row_count)) == [1, 2], (
                     'the quadratic rows are the tail, however the file was written'
                 )
-                assert tables.linear_row_count == 1
+                assert tables.structure.linear_row_count == 1
 
         def test_a_quadratic_row_keeps_its_own_pair_beside_a_row_with_no_term(self):
             """A row the data leaves with no term is built, and every quadratic coefficient stays on its own row."""
@@ -98,10 +98,12 @@ class TestEdgeCases:
         def test_the_pair_a_row_holds_is_structure_even_at_the_same_coefficient(self):
             """No data change reaches this, so the tables are edited: a coefficient at another column changes the digest."""
             with sps.build(*QUADRATIC_ROW.inputs) as model:
-                tables = model._built.tables
-                assert tables.qmatrix.height, 'the model under test carries a quadratic row'
-                moved = replace(tables, qmatrix=tables.qmatrix.with_columns(pl.col(InternalColumn.LARGER_COL) + 1))
-                assert moved.structure != tables.structure, (
+                structure = model._built.tables.structure
+                assert structure.qmatrix.height, 'the model under test carries a quadratic row'
+                moved = replace(
+                    structure, qmatrix=structure.qmatrix.with_columns(pl.col(InternalColumn.LARGER_COL) + 1)
+                )
+                assert moved.digest != structure.digest, (
                     'the same coefficient on a different pair is a different row, and a digest that '
                     'missed it would push new numbers onto a solver holding the old constraint'
                 )

@@ -149,7 +149,7 @@ def _row_lines(tables: SinkTables, lo: int, hi: int, names: Names) -> pl.LazyFra
     them. A pair is not doubled: the format divides only the objective's
     bracket by two.
     """
-    width, tail = tables.cols.height, tables.linear_row_count
+    width, tail = tables.cols.height, tables.structure.linear_row_count
     stride = width + tables.qmatrix.height + 4
     rows = tables.rows.lazy().filter(pl.col(InternalColumn.ROW).is_between(lo, hi, closed='left'))
     linear, quadratic = rows.filter(pl.col(InternalColumn.ROW) < tail), rows.filter(pl.col(InternalColumn.ROW) >= tail)

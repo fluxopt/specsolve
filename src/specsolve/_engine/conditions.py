@@ -457,6 +457,11 @@ class Placement:
         """Whether the entry is built at every coordinate, so its index is ``start`` plus its row-major position."""
         return self.present is None
 
+    @property
+    def run(self) -> slice:
+        """The solver indices the entry owns."""
+        return slice(self.start, self.start + self.height)
+
     def by_coordinate(self, values: pl.Series) -> pl.LazyFrame:
         """``(dims…, values.name)``: each coordinate beside its share of the solver vector *values*, in index order.
 

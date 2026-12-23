@@ -288,9 +288,7 @@ class TestContract:
             [
                 pytest.param(None, ['match', 'capability', 'solver_instance', 'solver', 'start'], id='a-first-load'),
                 pytest.param(NUMBERS, ['match', 'capability', 'push', 'solver', 'start'], id='new-numbers-followed'),
-                pytest.param(
-                    LAZY_NUMBERS, ['digest', 'match', 'capability', 'push', 'solver', 'start'], id='new-numbers-pushed'
-                ),
+                pytest.param(LAZY_NUMBERS, ['match', 'capability', 'push', 'solver', 'start'], id='new-numbers-pushed'),
                 pytest.param(
                     TIMINGS_GROWN,
                     ['digest', 'match', 'capability', 'solver_instance', 'solver', 'start'],

@@ -6,6 +6,7 @@ import gc
 import weakref
 from typing import Any
 
+import numpy as np
 import polars as pl
 import pytest
 from mathspec import override
@@ -364,20 +365,32 @@ class TestEdgeCases:
             assert_frame_equal(sps.read_inputs(tmp_path / 'one.zip').sources['cap'], cap)
 
     class TestWhatAFollowedUpdateHolds:
-        def test_a_run_of_updates_keeps_the_first_build_and_the_last_numbers(self):
-            """The tables the routes run through stay, and no table made for an update in between does."""
+        def test_a_run_of_updates_keeps_one_structure_and_the_last_numbers(self):
+            """Every update of the run has the structure built first, and a vector no update moved is still the same array."""
             with sps.build(ROLES, DATA) as model:
-                first = weakref.ref(model._built.tables.cols)
-                between = []
+                first = model._built.tables
+                numbers = []
                 for step in range(3):
                     model.update({'cap': _by_generator(5.0 + step, 7.0)}).solve()
-                    between.append(weakref.ref(model._built.tables.cols))
+                    numbers.append(weakref.ref(model._built.tables.numbers))
+                    assert model._built.tables.structure is first.structure, 'no index moved'
+                    assert model._built.tables.numbers.cost is first.numbers.cost, 'no cost moved'
                 gc.collect()
-                assert first() is not None, 'the numbers are written over the first build'
-                assert [table() is None for table in between] == [True, True, False], 'the last tables alone'
-                model.update({'demand': _scalar(7.0)})
-                gc.collect()
-                assert first() is None, 'new routes run through the tables as they stand'
+                assert [held() is None for held in numbers] == [True, True, False], 'the last numbers alone'
+
+        @pytest.mark.parametrize(
+            'given', [pl.DataFrame, lambda table: pl.DataFrame(table).lazy()], ids=['table', 'lazy']
+        )
+        def test_an_array_written_to_between_two_updates_reaches_the_solver(self, given):
+            """Polars reads a caller's array in place, so numbers that shared it would change under the solver's own."""
+            cap = np.array([10.0, 12.0])
+            with sps.build(ROLES, DATA) as model:
+                model.solve()
+                for factor in (0.9, 1.5, 0.8):
+                    cap *= factor
+                    model.update({'cap': given({'generator': GENERATORS, 'value': cap})}).solve()
+                    held = model._solver.handle.getLp().col_upper_
+                    assert list(held) == cap.tolist(), 'the solver has the bounds the update gave'
 
         def test_a_number_written_with_an_error_closes_and_drops_the_solver(self, monkeypatch):
             """HiGHS stopped part-way holds some new numbers, so the next solve loads one that holds them all."""

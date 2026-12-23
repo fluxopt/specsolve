@@ -185,7 +185,7 @@ flowchart TB
 
     subgraph HANDOFF["handoff · Model._handoff"]
         direction TB
-        DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
+        DIGEST["<b>digest</b> · in an update that builds whole, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
@@ -311,9 +311,8 @@ the routes. **No operator has a second implementation there**, and what the
 builder cannot say as a linear term has no route: `UnroutableError` sends the
 update through the phases, as do a source that is not the last table with
 other values, a coefficient that falls to zero, and a dimension or a mapping
-read from a file. The tables the new numbers belong to are `Renumbered`, each
-made only when something reads it, and a solver that is `InPlace`, HiGHS or
-Gurobi, takes the numbers without one.
+read from a file. The update hands the same `ModelStructure` on with new
+`ModelNumbers`, and a polars table of them is made only when something reads it.
 
 **What an update is passed decides the next fork** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its
@@ -442,8 +441,10 @@ a formulation out.
 **A table is the boundary in both directions.** `_inputs.py` reads a caller's
 table through the Arrow PyCapsule protocol, and a `Result` hands back polars.
 
-**Sinks read the sink tables** (`SinkTables`): `cols`, `obj`, `rows` and the
-matrix in CSR, with `quad`, `qmatrix` and `sos` where a model has them. A sink
+**Sinks read the sink tables** (`SinkTables`): what an update keeps
+(`ModelStructure`) and the numbers it may move (`ModelNumbers`), or the two
+side by side as `cols`, `obj`, `rows` and the matrix in CSR, with `quad`,
+`qmatrix` and `sos` where a model has them. A sink
 declares what it can ingest (`Capabilities`, `_sinks/capabilities.py`). A solver is chosen by
 name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 
@@ -612,23 +613,29 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Splice**, **push** and **structure digest**
 : An update that changes only bounds, costs, constants and linear
-  coefficients splices them into the standing build's sink tables, in place
+  coefficients splices them into the standing build's numbers, in place
   of a build (`Assembly.splice`). A loaded solver takes the same numbers
-  pushed, in place of a reload, while the structure digest holds: a digest of
-  everything a re-solve may not change, with each quadratic constraint's
-  linear part within 1e-12 relative of the one it holds (`Solver.keeps`).
+  pushed, in place of a reload, while it holds the same structure, by identity
+  or by digest (`ModelStructure.digest`), with each quadratic constraint's
+  constant as it holds it and its linear part within 1e-12 relative
+  (`Solver.keeps`).
 
 **Route**
 : What one parameter's values, or several's, do to the numbers one entry has in
   one solver vector: each number is a fixed part plus a factor times each value
   it reads (`Route`, `routes.py`). An update of values alone follows the routes
-  in place of the phases. The numbers a route gives stand at one `Place`, over
-  the tables of the build it runs through (`Renumbered`, `tables.py`).
+  in place of the phases, and each route's numbers are one `Write` into a copy
+  of its vector (`ModelNumbers.written`, `tables.py`).
 
 **Sink tables**
-: Everything a sink reads of a built model, and nothing more: the tables, the
-  column and row vectors, the matrix a chunk at a time (`SinkTables`,
-  `tables.py`).
+: Everything a sink reads of a built model, and nothing more (`SinkTables`,
+  `tables.py`). The **structure** is what a loaded solver keeps through an
+  update: the counts, the matrix's pattern, each row's comparison and each
+  column's domain, the quadratic constraints and the sets (`ModelStructure`).
+  The **numbers** are what an update may move: the bounds, costs, constants
+  and coefficients, one array each and none ever written to again, so the same
+  array is the same numbers (`ModelNumbers`). The **changes** are the indices
+  at which each vector moved (`Changes`).
 
 **Answer** and **kind**
 : What one solve answered, as plain data: its record, its metrics, its tables

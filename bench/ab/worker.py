@@ -166,6 +166,11 @@ def _column(table: Any, spellings: tuple[str, ...]) -> Any:
     return table[next(name for s in spellings for name in (s, f'specsolve_{s}') if name in table.columns)]
 
 
+def _digest(tables: Any) -> bytes:
+    """The digest of *tables*' structure, which a ref before `ModelStructure` spells as the attribute itself."""
+    return getattr(tables.structure, 'digest', tables.structure)
+
+
 def _dense_cost(tables: Any) -> np.ndarray:
     """The objective's linear coefficient per column, zero for a column in no term."""
     cost = np.zeros(tables.column_count)
@@ -195,7 +200,7 @@ class _Built:
             ('rows', ('constant',)),
         )
         return {
-            'structure': np.frombuffer(tables.structure, dtype=np.uint8),
+            'structure': np.frombuffer(_digest(tables), dtype=np.uint8),
             'objective_constant': np.array([tables.objective_constant], dtype=np.float64),
             'cost': _dense_cost(tables),
             **{f'{table}.{names[0]}': _column(getattr(tables, table), names).to_numpy() for table, names in fields},

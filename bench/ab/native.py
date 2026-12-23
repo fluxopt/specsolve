@@ -267,16 +267,16 @@ def _arrays(tables: Any) -> dict[str, np.ndarray]:
     from specsolve._sinks.tables import SENSE_CODES
 
     inf = highspy.kHighsInf
-    columns, rows = tables.dense_columns(inf), tables.dense_rows(inf)
+    structure, numbers = tables.structure, tables.numbers
     code = {sense: i for i, sense in enumerate(SENSE_CODES)}
     maximize = tables.objective_sense == 'maximize'
     return {
-        'cost': columns.cost.copy(),
-        'lb': columns.lb.copy(),
-        'ub': columns.ub.copy(),
-        'integral': columns.integral.astype(np.int32),
-        'lower': np.where(rows.sense == code['<='], -inf, rows.constant),
-        'upper': np.where(rows.sense == code['>='], inf, rows.constant),
+        'cost': numbers.cost.copy(),
+        'lb': numbers.lb.copy(),
+        'ub': numbers.ub.copy(),
+        'integral': structure.integral.astype(np.int32),
+        'lower': np.where(structure.sense_codes == code['<='], -inf, numbers.constant),
+        'upper': np.where(structure.sense_codes == code['>='], inf, numbers.constant),
         'starts': tables.row_starts.astype(np.int32),
         'cols': _column(tables.matrix, 'col').astype(np.int32),
         'values': _column(tables.matrix, 'coefficient').copy(),
