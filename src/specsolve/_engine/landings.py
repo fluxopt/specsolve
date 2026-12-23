@@ -19,7 +19,6 @@ from mathspec import program
 from specsolve._collect import collected
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import as_run
 
 if TYPE_CHECKING:
     from specsolve._engine.terms import Term
@@ -28,36 +27,38 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class LinearMap:
-    """The numbers at *at*, each *offset* plus every value at *source* that lands there times its *scale*."""
+    """The numbers at *at*, ascending, each *offset* plus every value at *source* that lands there times its *scale*."""
 
     at: Ints | slice
     source: Ints | slice
     scale: Floats | float
     #: Where the values of each number start in *source*, or ``None`` where each number has one.
     starts: Ints | None
-    offset: Floats | None = None
+    offset: Floats | float
+
+    @classmethod
+    def read(cls, landed: pl.LazyFrame | None, beside: pl.LazyFrame | None) -> LinearMap | None:
+        """The map of each value in *landed*, ``(at, source, scale)``, with *beside*, ``(at, number)``, what else adds there; ``None`` without a value."""
+        if landed is None or not (table := landed.pipe(collected)).height:
+            return None
+        at, source, scale = (table.to_series(i).to_numpy() for i in range(3))
+        if (np.diff(at) < 0).any():
+            order = np.argsort(at, kind='stable')
+            at, source, scale = at[order], source[order], scale[order]
+        first = np.diff(at, prepend=at[0] - 1) != 0
+        starts = None if first.all() else np.flatnonzero(first)
+        at = at if starts is None else at[starts]
+        offset: Floats | float = 0.0
+        if beside is not None:
+            others, numbers = (beside.pipe(collected).to_series(i).to_numpy() for i in range(2))
+            place, there = found_among(at, others)
+            offset = np.bincount(place[there], numbers[there], at.size)
+        return cls(at, _as_run(source), float(scale[0]) if (scale == scale[0]).all() else scale, starts, offset)
 
     def of(self, values: Floats) -> Floats:
         """The numbers *values* give, one per place in *at*."""
         landed = values[self.source] * self.scale
-        if self.starts is not None:
-            landed = np.add.reduceat(landed, self.starts)
-        return landed if self.offset is None else landed + self.offset
-
-    def over(self, values: Floats, was: Floats) -> Floats:
-        """*was* with the numbers *values* give."""
-        landed = self.of(values)
-        if landed.size == was.size:
-            return landed
-        out = was.copy()
-        out[self.at] = landed
-        return out
-
-    def beside(self, at: Ints, numbers: Floats) -> LinearMap:
-        """This map where each of *numbers* adds to the number at its place in *at*, if a value lands there."""
-        places = np.arange(self.at.start, self.at.stop) if isinstance(self.at, slice) else self.at
-        place, there = found_among(places, at)
-        return replace(self, offset=np.bincount(place[there], numbers[there], places.size)) if there.any() else self
+        return (landed if self.starts is None else np.add.reduceat(landed, self.starts)) + self.offset
 
 
 @dataclass(frozen=True)
@@ -66,10 +67,38 @@ class Landing:
 
     parameter: str
     #: The entry's constants or constant, and its coefficients or costs; ``None`` where the parameter is in none of them.
-    constants: LinearMap | None = None
-    coefficients: LinearMap | None = None
-    #: The coefficients the entry has no place for, as they were zero; any other value builds it again.
-    dropped: LinearMap | None = None
+    constants: LinearMap | None
+    coefficients: LinearMap | None
+    #: Which numbers of ``coefficients`` the entry has a coefficient for, as it has none for a zero.
+    built: Ints | slice = slice(None)
+
+    @classmethod
+    def among(
+        cls, parameter: str, constants: LinearMap | None, coefficients: LinearMap | None, places: Ints
+    ) -> Landing:
+        """The landing of *parameter* whose *coefficients* are at places of their own, by where those stand among the entry's ascending *places*."""
+        if coefficients is None:
+            return cls(parameter, constants, None)
+        assert not isinstance(coefficients.at, slice), 'a map just read has its places listed'
+        place, there = found_among(places, coefficients.at)
+        return cls(
+            parameter, constants, replace(coefficients, at=_as_run(place[there])), _as_run(np.flatnonzero(there))
+        )
+
+    def over(
+        self, values: Floats, constants: Floats, coefficients: Floats
+    ) -> tuple[Floats | None, Floats | None] | None:
+        """*constants* and *coefficients* with the numbers *values* give, each ``None`` where none lands; ``None`` for both where another coefficient is zero."""
+        new = None
+        if self.coefficients is not None:
+            landed = self.coefficients.of(values)
+            built = landed[self.built]
+            if not built.all() or np.count_nonzero(landed) != built.size:
+                return None
+            new = _written(coefficients, self.coefficients.at, built)
+        return None if self.constants is None else _written(
+            constants, self.constants.at, self.constants.of(values)
+        ), new
 
 
 class LandingBuilder(QueryBuilder):
@@ -128,20 +157,25 @@ def values_of(table: pl.LazyFrame) -> Floats | None:
     return column.cast(pl.Float64).to_numpy() if column.dtype.is_numeric() else None
 
 
-def linear_map(at: Ints, source: Ints, scale: Floats) -> LinearMap | None:
-    """The map of each value at *source*, times *scale*, onto the number *at* it, or ``None`` without a value."""
-    if not at.size:
-        return None
-    if (np.diff(at) < 0).any():
-        order = np.argsort(at, kind='stable')
-        at, source, scale = at[order], source[order], scale[order]
-    first = np.diff(at, prepend=at[0] - 1) != 0
-    starts = None if first.all() else np.flatnonzero(first)
-    one = float(scale[0]) if (scale == scale[0]).all() else scale
-    return LinearMap(as_run(at if starts is None else at[starts]), as_run(source), one, starts)
-
-
 def found_among(places: Ints, at: Ints) -> tuple[Ints, np.ndarray[tuple[int], np.dtype[np.bool_]]]:
-    """Where each of *at* stands among the ascending *places*, at least one, and whether it is one of them."""
+    """Where each of *at* stands among the ascending *places*, and whether it is one of them."""
+    if not places.size:
+        return np.zeros(at.size, dtype=np.int64), np.zeros(at.size, dtype=np.bool_)
     place = np.minimum(np.searchsorted(places, at), places.size - 1)
     return place, places[place] == at
+
+
+def _written(numbers: Floats, at: Ints | slice, new: Floats) -> Floats:
+    """*numbers* with *new* at the places *at*."""
+    if new.size == numbers.size:
+        return new
+    written = numbers.copy()
+    written[at] = new
+    return written
+
+
+def _as_run(indices: Ints) -> Ints | slice:
+    """*indices* as a slice where they are consecutive, which numpy reads and writes without a copy."""
+    if indices.size and (np.diff(indices) == 1).all():
+        return slice(int(indices[0]), int(indices[-1]) + 1)
+    return indices

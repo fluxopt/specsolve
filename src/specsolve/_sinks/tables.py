@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -125,8 +125,6 @@ class SinkTables:
     #: picks one at its own edge: over an empty objective every direction agrees.
     objective_sense: program.ObjectiveSense | None
     objective_constant: float
-    #: One object for as long as updates leave every index, comparison and type in place.
-    pattern: object = field(default_factory=object, compare=False, repr=False)
 
     @cached_property
     def has_integral(self) -> bool:
@@ -143,31 +141,18 @@ class SinkTables:
         """How many rows a sink may load as linear constraints: where the quadratic tail starts, or every row."""
         return int(self.qmatrix[InternalColumn.ROW][0]) if self.qmatrix.height else self.row_count
 
-    def dense_columns(self, infinity: float, like: tuple[SinkTables, ColumnVectors] | None = None) -> ColumnVectors:
-        """The column vectors over the column index; a bound beyond *infinity* is absent.
-
-        Each is fresh, but for one that reads a table this shares with the
-        tables in *like*, which have its structure: that one is taken from the
-        vectors beside them.
-        """
-        same_cols, same_obj = (False, False) if like is None else (self.cols is like[0].cols, self.obj is like[0].obj)
-        had = None if like is None else like[1]
+    def dense_columns(self, infinity: float) -> ColumnVectors:
+        """The column vectors over the column index, each fresh; a bound beyond *infinity* is absent."""
         return ColumnVectors(
-            lb=had.lb
-            if had is not None and same_cols
-            else np.clip(self.cols[InternalColumn.LB].to_numpy(), -infinity, infinity),
-            ub=had.ub
-            if had is not None and same_cols
-            else np.clip(self.cols[InternalColumn.UB].to_numpy(), -infinity, infinity),
-            cost=had.cost
-            if had is not None and same_obj
-            else _scattered(
+            lb=np.clip(self.cols[InternalColumn.LB].to_numpy(), -infinity, infinity),
+            ub=np.clip(self.cols[InternalColumn.UB].to_numpy(), -infinity, infinity),
+            cost=_scattered(
                 self.column_count,
                 self.obj[InternalColumn.COL].to_numpy(),
                 self.obj[InternalColumn.COEFFICIENT].to_numpy(),
                 0.0,
             ),
-            integral=had.integral if had is not None else self.cols.select(IS_INTEGRAL).to_series().to_numpy(),
+            integral=self.cols.select(IS_INTEGRAL).to_series().to_numpy(),
         )
 
     def dense_rows(self, infinity: float) -> RowVectors:
@@ -202,9 +187,6 @@ class SinkTables:
         ):
             return False
         pairs = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
-        if self.pattern is other.pattern and self.qmatrix is other.qmatrix:
-            quadratic_rows = _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT)
-            return quadratic_rows and _same(self.quad, other.quad, *pairs)
         return (
             _same(self.cols, other.cols, InternalColumn.DOMAIN)
             and _same(self.rows, other.rows, InternalColumn.SENSE)
@@ -263,9 +245,3 @@ def ranges(total: int, budget: int, width: float) -> Iterator[tuple[int, int]]:
     per_chunk = max(1, int(budget // max(1.0, width)))
     for lo in range(0, total, per_chunk):
         yield lo, min(lo + per_chunk, total)
-
-
-def as_run(indices: Ints) -> Ints | slice:
-    """*indices*, ascending and at least one, as a slice where they are consecutive, which numpy reads and writes without a copy."""
-    first, last = int(indices[0]), int(indices[-1])
-    return slice(first, last + 1) if last - first == indices.size - 1 and (np.diff(indices) == 1).all() else indices

@@ -34,7 +34,7 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from specsolve._sinks.tables import ColumnVectors, Ints, MovedNumbers, SinkTables
+    from specsolve._sinks.tables import ColumnVectors, MovedNumbers, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -70,7 +70,6 @@ class Highs(Solver):
 
     name = 'highs'
     requires = ('highspy',)
-    loads_past = 16
     recorded_options = frozenset(
         {
             'time_limit',
@@ -157,7 +156,7 @@ class Highs(Solver):
         import highspy
 
         h, columns, rows = self.handle, moved.columns, moved.rows
-        if moved.coefficients.size > tables.matrix.height // self.loads_past:
+        if moved.coefficients.size * 16 > tables.matrix.height:
             basis = h.getBasis()
             self._pass_model(h, tables, columns, rows)
             if basis.valid:
@@ -167,18 +166,15 @@ class Highs(Solver):
             values = tables.matrix[InternalColumn.COEFFICIENT].gather(moved.coefficients)
             _warn_dropped(h, values, values, 'constraint')
             at_rows, at_columns = tables.coordinates(moved.coefficients)
-            _change_coefficients(h, at_rows.tolist(), at_columns.tolist(), values.to_list())
-        if (at := moved.costs).size:
-            _accepted(h, h.changeColsCost(at.size, at.astype(np.int32), columns.cost[_run_of(at)]), 'new costs')
-        if (at := moved.bounds).size:
-            run = _run_of(at)
-            _accepted(
-                h, h.changeColsBounds(at.size, at.astype(np.int32), columns.lb[run], columns.ub[run]), 'new bounds'
-            )
-        if (at := moved.constants).size:
-            run = _run_of(at)
-            lower, upper = _row_bounds(RowVectors(rows.sense[run], rows.constant[run]), highspy.kHighsInf)
-            _accepted(h, h.changeRowsBounds(at.size, at.astype(np.int32), lower, upper), 'new constants')
+            for row, col, value in zip(at_rows.tolist(), at_columns.tolist(), values.to_list(), strict=True):
+                _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
+        if (at := moved.costs.astype(np.int32)).size:
+            _accepted(h, h.changeColsCost(at.size, at, columns.cost[at]), 'new costs')
+        if (at := moved.bounds.astype(np.int32)).size:
+            _accepted(h, h.changeColsBounds(at.size, at, columns.lb[at], columns.ub[at]), 'new bounds')
+        if (at := moved.constants.astype(np.int32)).size:
+            lower, upper = _row_bounds(RowVectors(rows.sense[at], rows.constant[at]), highspy.kHighsInf)
+            _accepted(h, h.changeRowsBounds(at.size, at, lower, upper), 'new constants')
         if moved.quadratic:
             _pass_hessian(h, tables)
 
@@ -353,14 +349,6 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
     )
 
 
-def _change_coefficients(h: Any, rows: list[int], columns: list[int], values: list[float]) -> None:
-    """``changeCoeff`` at each place, its statuses checked once at the end."""
-    import highspy
-
-    statuses = set(map(h.changeCoeff, rows, columns, values))
-    _accepted(h, highspy.HighsStatus.kError if highspy.HighsStatus.kError in statuses else None, 'new coefficients')
-
-
 def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: str) -> None:
     """Warn of the nonzero *compared* values at or below *h*'s ``small_matrix_value``, which HiGHS drops on loading.
 
@@ -387,12 +375,6 @@ def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: st
         SpecsolveWarning,
         skip_file_prefixes=(str(Path(__file__).parents[1]),),
     )
-
-
-def _run_of(at: Ints) -> Ints | slice:
-    """*at*, ascending with no repeat, as a slice where it leaves no gap."""
-    first, last = int(at[0]), int(at[-1])
-    return slice(first, last + 1) if last - first == at.size - 1 else at
 
 
 def _row_bounds(rows: RowVectors, inf: float) -> tuple[Any, Any]:
