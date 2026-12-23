@@ -349,8 +349,7 @@ class Assembly:
             if not _at_the_same_coordinates(self.variables[name], was):
                 self.changed.add(name)
                 self.moved.add(name)
-                return share
-            return _Kept(was, self.variables[name], {('cols', c): _numbers(share, c) for c in _BOUNDS})
+            return share
         placement = self.variables[name] = _renumbered(was, InternalColumn.COL, self.n_cols)
         self.n_cols += placement.height
         if placement.height and reads.arithmetic & self.changed:
@@ -364,10 +363,7 @@ class Assembly:
         """Constraint *name*'s share: kept, its constants or its coefficients too as the data has them now where they changed, or built where its rows may have."""
         standing, reads = self.standing, self._reads('constraint', name, c)
         if standing is None or c != standing.attached.program.constraints[name] or not self._is_placed_as_before(reads):
-            share = self._timed('constraints', name, self._build_constraint, name, c)
-            if standing is None or not _at_the_same_coordinates(self.constraints[name], standing.constraints[name]):
-                return share
-            return self._as_kept(share, _Kept(standing.constraints[name], self.constraints[name]))
+            return self._timed('constraints', name, self._build_constraint, name, c)
         was = standing.constraints[name]
         placement = self.constraints[name] = _renumbered(was, InternalColumn.ROW, self.n_rows)
         self.n_rows += placement.height
@@ -409,22 +405,9 @@ class Assembly:
         terms = self._lhs_minus_rhs(name, c)
         share = self._constant_and_coefficients(name, c, kept.now, terms if scales else ExpressionTerms(terms.constant))
         if scales:
-            return self._as_kept(share, kept)
+            return share
         constant = InternalColumn.CONSTANT
         return replace(kept, numbers={('rows', constant): _numbers(share.rows, constant)})
-
-    def _as_kept(self, share: _ConstraintShare, kept: _Kept) -> _Kept | _ConstraintShare:
-        """*share* as new numbers for the *kept* constraint at the same coordinates, or itself where its coefficients are at other places."""
-        before = self._kept_rows(kept)
-        if not (
-            np.array_equal(share.row_sizes, before.row_sizes)
-            and share.matrix.get_column(InternalColumn.COL).equals(before.matrix.get_column(InternalColumn.COL))
-            and share.quadratic.equals(before.quadratic)
-        ):
-            return share
-        places = (('rows', InternalColumn.CONSTANT), ('matrix', InternalColumn.COEFFICIENT))
-        numbers = (_numbers(share.rows, places[0][1]), _numbers(share.matrix, places[1][1]))
-        return replace(kept, numbers=dict(zip(places, numbers, strict=True)))
 
     def _landing_in(self, parameter: str, name: str, c: program.Constraint, kept: _Kept, at: slice) -> Landing:
         """Where *parameter* lands in the *kept* constraint *name*, whose coefficients are *at* that slice of the standing matrix.
