@@ -411,9 +411,9 @@ class TestEdgeCases:
         def test_a_file_is_applied(self, applied, tmp_path):
             """Its rows are read and checked, and then the numbers alone moved."""
             path = tmp_path / 'cap.parquet'
-            _by_generator(5.0, 7.0).write_parquet(path)
-            _agrees(ROLES, [{'cap': path}, {'demand': _scalar(7.0)}])
-            assert len(applied) == 2, 'both updates were applied'
+            _by_generator(5.0, 7.0)[::-1].write_parquet(path)
+            _agrees(ROLES, [{'cap': path}, {'demand': _scalar(7.0)}, {'cap': _by_generator(6.0, 8.0)[::-1]}])
+            assert len(applied) == 3, 'every update was applied, each table in the order of the file'
 
         @pytest.mark.parametrize(
             'written',
