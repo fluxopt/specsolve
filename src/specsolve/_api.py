@@ -814,9 +814,10 @@ def build(spec: SpecLike, sources: Mapping[str, Source]) -> Model:
             or a bare sequence — wherever the YAML declares none. The shapes a
             value may take, and what attaching refuses, are
             [the data contract](https://specsolve.readthedocs.io/en/latest/reference/data/).
-            Each is read once and kept without a copy, so it must not change
-            while the model or its answers are in use; change data through
-            [`Model.update`][].
+            Each is copied, so writing into one later changes nothing; change
+            data through [`Model.update`][]. A polars ``LazyFrame`` is a query
+            instead, so what it reads must not change while the model or its
+            answers are in use.
 
     Returns:
         The built model.

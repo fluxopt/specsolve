@@ -27,6 +27,7 @@ from specsolve._inputs import (
     is_multi_indexed,
     is_pandas_series,
     mapping_source,
+    own_memory,
     read_column,
     read_table,
     read_tuples,
@@ -120,8 +121,9 @@ def as_sources(program: Program, sources: Mapping[str, Source]) -> dict[str, Rea
 
     A table of any library becomes a polars one, and a sequence of any kind
     one column, by [`read_column`][specsolve._inputs.read_column]'s rule, so each is
-    converted once however often it is read. A path stays one until
-    [`tidy_sources`][] reads it. What a source's kind alone refuses is refused
+    converted once however often it is read, into memory the caller does not
+    write to. A path stays one until [`tidy_sources`][] reads it, and a lazy
+    table a query. What a source's kind alone refuses is refused
     here, naming the type the caller passed; what needs a dimension's labels
     is left to [`tidy_sources`][].
 
@@ -177,7 +179,7 @@ def as_parameter_source(
         if dims[0] in members:
             keys = read_tuples(list(obj), dims[0], members[dims[0]], owner)
             return pl.LazyFrame({dims[0]: keys, PublicColumn.VALUE: list(obj.values())})
-        return cast('Mapping[Label, float]', obj)
+        return dict(cast('Mapping[Label, float]', obj))
     raise DataError(
         f'{owner}: cannot adapt {type(obj).__name__} to a tidy table — pass any table polars can read with columns '
         f'{[*dims, PublicColumn.VALUE]} (polars, pyarrow, pandas), a parquet path, or the plain-Python shapes: a '
@@ -272,7 +274,7 @@ def _as_table_or_path(
             f'{list(columns)}: series.reset_index(name={columns[-1]!r}) makes one of its levels and its values, and '
             f'series.index.to_frame(index=False) of its levels alone.'
         )
-    return read_table(obj, owner, members)
+    return read_table(obj, owner, columns, members)
 
 
 def _is_sequence(obj: object) -> bool:
@@ -281,9 +283,9 @@ def _is_sequence(obj: object) -> bool:
 
 
 def _sequence(owner: str, obj: Source) -> pl.Series:
-    """A sequence as one column: a polars Series as it is, a numpy array of one dimension by [`read_column`][specsolve._inputs.read_column]'s rule."""
+    """A sequence as one column: a copy of a polars Series, a numpy array of one dimension by [`read_column`][specsolve._inputs.read_column]'s rule."""
     if isinstance(obj, pl.Series):
-        return obj
+        return own_memory(obj)
     if isinstance(obj, np.ndarray) and obj.ndim != 1:
         raise DataError(
             f'{owner}: a numpy array of shape {obj.shape} is not a source. A sequence runs along one dimension; '

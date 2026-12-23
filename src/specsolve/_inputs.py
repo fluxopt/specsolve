@@ -214,8 +214,30 @@ def as_table(source: ReadSource) -> pl.LazyFrame | None:
     return source.lazy() if isinstance(source, pl.DataFrame) else None
 
 
-def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) -> pl.LazyFrame | None:
+def own_memory(column: pl.Series) -> pl.Series:
+    """*column* in memory of its own, since polars may hold a caller's numpy array without a copy.
+
+    A string or a boolean column never shares one, and is handed back as it is.
+    The first row is put behind the last and cut off again because polars
+    merges two chunks by copying both, and hands one chunk back uncopied.
+    """
+    if not (column.dtype.is_numeric() or column.dtype.is_temporal() or column.dtype.is_nested()):
+        return column
+    return pl.concat([column, column.head(1)], rechunk=True).head(len(column))
+
+
+def _with_own_memory(table: pl.DataFrame, columns: Collection[str]) -> pl.DataFrame:
+    """*table* with each of *columns* copied by [`own_memory`][]; one its entry does not read is left where it is."""
+    return pl.DataFrame([own_memory(column) if column.name in columns else column for column in table])
+
+
+def read_table(
+    obj: Source, owner: str, columns: Collection[str], members: Mapping[str, Sequence[str]]
+) -> pl.LazyFrame | None:
     """A caller's table of any library as a lazy one, or ``None`` for any other shape.
+
+    Its *columns*, and those of *members*, are copied out of the caller's
+    memory; a lazy table is a query, and reads that memory when it runs.
 
     Only [`as_sources`][specsolve._sources.as_sources] and
     [`as_parameter_source`][specsolve._sources.as_parameter_source] read what a
@@ -224,8 +246,11 @@ def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) ->
     and *members* are for. A polars or pandas Series is no table, whatever
     Arrow interface it exposes: it is a sequence.
     """
-    if isinstance(obj, (pl.LazyFrame, pl.DataFrame)):
-        return obj.lazy()
+    entry = {*columns, *(m for over in members.values() for m in over)}
+    if isinstance(obj, pl.LazyFrame):
+        return obj
+    if isinstance(obj, pl.DataFrame):
+        return _with_own_memory(obj, entry).lazy()
     if isinstance(obj, pl.Series):
         return None
     if 'pandas' in sys.modules:
@@ -235,7 +260,7 @@ def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) ->
             return from_pandas(obj, owner, members)
     if isinstance(obj, ArrowTable):
         try:
-            return pl.DataFrame(obj).lazy()
+            return _with_own_memory(pl.DataFrame(obj), entry).lazy()
         except (TypeError, ValueError, pl.exceptions.PolarsError):
             return None
     return None
@@ -303,7 +328,7 @@ def read_column(values: object, owner: str) -> pl.Series:
 
     A missing value is a null, whichever way it was written: ``None``,
     ``NaN``, ``NaT`` or a pandas ``NA``. A numpy array of numbers, booleans,
-    strings or datetimes is read off its buffer, a datetime coarser than a
+    strings or datetimes is read off a copy of its buffer, a datetime coarser than a
     millisecond cast to microseconds. A pandas column is read as the numpy
     array it holds, so a categorical as its values. An object array or a plain
     sequence is read strictly, so values of two types are refused rather than
@@ -324,12 +349,12 @@ def read_column(values: object, owner: str) -> pl.Series:
 
 
 def _numpy_column(values: np.ndarray, owner: str) -> pl.Series:
-    """A one-dimensional numpy array, read off its buffer unless it holds Python objects."""
+    """A one-dimensional numpy array, read off a copy of its buffer unless it holds Python objects."""
     if values.dtype.kind == 'O':
         return _objects(values.tolist(), owner)
     if values.dtype.kind == 'M' and values.dtype.name not in _POLARS_DATETIMES:
         values = values.astype('datetime64[us]')
-    return pl.Series(values, nan_to_null=True)
+    return pl.Series(values.copy(), nan_to_null=True)
 
 
 def _objects(values: list[object], owner: str) -> pl.Series:

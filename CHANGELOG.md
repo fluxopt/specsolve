@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(data): overwriting an array a model was built from no longer changes what the model solves after an update, as the model copies the data it is given ([#PRNUM](https://github.com/fluxopt/specsolve/pull/PRNUM))
 - fix(data): a pandas table with a column whose name is not a string is read, and that column is ignored ([#2468](https://github.com/fluxopt/specsolve/pull/2468))
 - fix(engine): a shift or a lookup of a named expression whose cases are all zero keeps the value given for what it cannot read ([#2462](https://github.com/fluxopt/specsolve/pull/2462))
 - fix(engine): a named expression with cases reads the right case when it is shifted, looked up or summed over a window ([#2457](https://github.com/fluxopt/specsolve/pull/2457))

@@ -115,6 +115,20 @@ _LABEL_SHAPES = [
     pytest.param('int', lambda pd: iter([3, 1]), id='an-iterator'),
 ]
 
+#: A source of the values over ``t`` that reads the caller's array where it lies, by its shape.
+_SHARING_AN_ARRAY = [
+    pytest.param(lambda values: values, id='a-numpy-array'),
+    pytest.param(lambda values: pl.Series(values), id='a-polars-series'),
+    pytest.param(lambda values: pl.DataFrame({'t': [0, 1], 'value': values}), id='a-polars-table'),
+    pytest.param(
+        lambda values: pytest.importorskip('pandas').Series(values, index=[0, 1], copy=False), id='a-pandas-series'
+    ),
+    pytest.param(
+        lambda values: (pa := pytest.importorskip('pyarrow')).table({'t': [0, 1], 'value': pa.array(values)}),
+        id='a-pyarrow-table',
+    ),
+]
+
 #: A model whose variables `p` and `P` differ only by case.
 CASE_PAIR = override(LP.spec, [{'variables': {'P': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 100}}}}])
 
@@ -437,6 +451,77 @@ class TestContract:
                     assert after.evaluate('sum(p * cost)')['value'].sum() == pytest.approx(
                         before.evaluate('sum(p * cost)')['value'].sum(), rel=1e-9
                     ), 'and so does an expression read after the solve'
+
+        @pytest.mark.parametrize(
+            'changed',
+            [
+                pytest.param({'extra': 5.0}, id='another-parameter'),
+                pytest.param({'t': [0, 1]}, id='the-labels'),
+            ],
+        )
+        @pytest.mark.parametrize('shape', _SHARING_AN_ARRAY)
+        def test_an_array_overwritten_after_the_build_leaves_the_model_its_numbers(self, shape, changed) -> None:
+            """A model copies its data, so an update of something else does not read an overwritten array (#2481)."""
+            spec = named_spec(
+                'lp',
+                {
+                    'parameters': {'extra': {'dims': ['t']}},
+                    'constraints': {'meet': {'expression': 'p >= load + extra'}},
+                },
+            )
+            load = np.array([10.0, 20.0])
+            sources = {'t': [0, 1], 'price': 1.0, 'extra': 0.0}
+            with sps.build(spec, sources | {'load': shape(load)}) as model:
+                load[:] = 50.0
+                with model.update(changed).solve() as after:
+                    assert after.objective == pytest.approx(30.0 + 2 * changed.get('extra', 0.0), rel=1e-9), (
+                        'the load is the one the model was built from'
+                    )
+                    assert after.evaluate('sum(load)')['value'].sum() == pytest.approx(30.0, rel=1e-9), (
+                        'and so it is where the answer reads it'
+                    )
+
+        @pytest.mark.parametrize(
+            'keys',
+            [
+                pytest.param(lambda pairs: pairs, id='a-column-per-member'),
+                pytest.param(lambda pairs: pairs.select(cover=pl.struct('start', 'snapshot')), id='a-struct'),
+            ],
+        )
+        def test_labels_and_members_overwritten_after_they_are_read_leave_the_tables_as_they_were(self, keys) -> None:
+            """The label columns are copied too, however the labels of a dimension with members are written (#2481)."""
+            spec = named_spec('dimension_tables_two_roles', {'parameters': {'w': {'dims': ['cover']}}})
+            labels = np.array([1, 2])
+            pairs = pl.DataFrame({'start': labels, 'snapshot': labels})
+            sources = {'snapshot': labels, 'cover': pairs, 'cost': 1.0, 'w': keys(pairs).with_columns(value=1.0)}
+            tables = sps.tidy(spec, sources)
+            labels[:] = 9
+            held = [
+                tables['snapshot']['snapshot'],
+                *tables['cover'].select('start', 'snapshot'),
+                *tables['w']['cover'].struct.unnest().select('start', 'snapshot'),
+            ]
+            assert [column.to_list() for column in held] == [[1, 2]] * 5, (
+                'the labels, the tuples and the struct packed from them are all as they were given'
+            )
+
+        def test_datetime_labels_overwritten_after_they_are_read_leave_the_table_as_it_was(self) -> None:
+            """pyarrow hands polars a numpy array of datetimes without a copy, which polars alone does not (#2481)."""
+            pa = pytest.importorskip('pyarrow')
+            days = np.array(['2030-01-01', '2030-01-02'], dtype='datetime64[us]')
+            given = days.tolist()
+            tables = sps.tidy(named_spec('data_parity_capped_datetime'), {'d': pa.table({'d': days}), 'cap': 1.0})
+            days[:] = np.datetime64('1999-01-01')
+            assert tables['d']['d'].to_list() == given, 'the labels are the ones given, in their order'
+
+        def test_a_dict_changed_after_the_build_leaves_the_model_its_numbers(self) -> None:
+            """An update of the labels reads a dict again, so the model keeps a dict of its own (#2481)."""
+            load = {0: 10.0, 1: 20.0}
+            with sps.build(LP.spec, {'t': [0, 1], 'price': 1.0, 'load': load}) as model:
+                load[0] = 50.0
+                assert model.update({'t': [0, 1]}).solve().objective == pytest.approx(30.0, rel=1e-9), (
+                    'the load is the one the model was built from'
+                )
 
     class TestCheckAndTheErrorTree:
         """What is wrong with a model or a call is said before data is read, in one tree of errors."""

@@ -223,8 +223,11 @@ A table read back from an archive attaches as the original did.
 **[`update`](api.md#specsolve.types.Model.update) and
 [`solve_over`](sweeps.md) attach through the rules above.**
 
-**Do not write into data while a model or its answers are in use.** A model
-keeps tables without a copy, so writing into the numpy array under a polars
-table changes what [`evaluate`](api.md#specsolve.types.Result.evaluate) reads
-and what a save records. A parquet path is read once. Change data through
-`update`, or pass a copy.
+**A model keeps its own copy of the data.** Writing into a numpy array, or into
+the array under a table, changes neither the model nor its answers. Change data
+through `update`. A parquet path is read once.
+
+**A polars `LazyFrame` is not copied.** It is a query, which the model runs when
+it needs the data and may run again on an `update`. Do not write into an array
+under one while the model or its answers are in use: collect it first, and the
+model copies the result.
