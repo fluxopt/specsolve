@@ -16,7 +16,7 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
@@ -31,14 +31,17 @@ from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
+from specsolve._collect import collected, in_memory
 from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
-from specsolve._engine.assembly import Assembly, Measured, numbers_only
+from specsolve._engine.assembly import Assembly, Measured, quadratic_row_parameters, structural_parameters
 from specsolve._engine.attaching import attach
+from specsolve._engine.plans import UpdatePlan, attached_with, moved_values, values_in_place, with_values
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
+from specsolve._names import PublicColumn
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, tidy_sources
+from specsolve._sources import as_sources, labels_of, parameter_table, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -251,6 +254,8 @@ class Model:
         self._built: BuiltModel | None = None
         #: Outlives ``_built``.
         self._measured = Measured()
+        #: How the numbers of ``_built`` follow from the parameters, for each entry an update has reached.
+        self._plan = UpdatePlan()
         #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
@@ -271,26 +276,25 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive, since a path may be
-        rewritten by then. A change of numbers alone is spliced into the
-        standing build ([`Assembly.splice`][specsolve._engine.assembly.Assembly.splice]).
+        rewritten by then. A change of numbers alone is applied to the
+        standing build ([`UpdatePlan`][specsolve._engine.plans.UpdatePlan]).
         Before any other build the loaded solver keeps its structure as a
         digest alone ([`forget_structure`][specsolve._sinks.solver.Solver.forget_structure]),
         so the previous build is released.
         """
         lap = self._clock.lap
-        standing, measured = self._built, self._measured
-        last = None if standing is None else (self._tidied, standing.attached)
+        standing, before = self._built, self._tidied
+        last = None if standing is None else (before, standing.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
-            if standing is not None and changed and numbers_only(self._program, standing, measured, attached, changed):
-                self._built = self._solved = None
-                self._built = Assembly(attached, measured, lap).splice(standing, changed)
+            if standing is not None and self._apply_attached(standing, attached, changed, before):
                 return
             if self._solver is not None:
                 self._solver.forget_structure()
                 lap('handoff', 'digest')
-            self._built = None
-            self._solved = None
+            standing = last = None
+            self._built = self._solved = None
+            self._plan = UpdatePlan()
             self._measured = Measured()
             self._built = Assembly(attached, self._measured, lap).run()
         except BaseException:
@@ -335,8 +339,99 @@ class Model:
         """
         self._clock.start()
         self._sources |= as_sources(self._program, sources)
-        self._build(sources.keys())
+        try:
+            applied = self._apply_given(sources)
+        except BaseException:
+            self.close()
+            raise
+        if not applied:
+            self._build(sources.keys())
         return self
+
+    def _apply_given(self, sources: Mapping[str, Source]) -> bool:
+        """Apply *sources* without attaching any, where each is a parameter in memory with nothing but its values moved.
+
+        A file may have been rewritten since it was read, so a model that
+        reads a dimension or a mapping from one is attached again.
+        """
+        standing, parameters = self._built, self._program.parameters
+        if standing is None or not sources.keys() <= parameters.keys() - standing.attached.given.keys():
+            return False
+        if any(isinstance(source, str | Path) for name, source in self._sources.items() if name not in parameters):
+            return False
+        if not self._read_whole.isdisjoint(sources):
+            return False
+        moved: dict[str, pl.Series] = {}
+        for name, given in sources.items():
+            table = self._as_given(name, given)
+            if table is None or (values := values_in_place(parameters[name], table, self._tidied[name])) is None:
+                return False
+            moved[name] = values
+            self._clock.lap('tidy', 'shape', name)
+        given = {name: values.to_numpy().astype(np.float64, copy=False) for name, values in moved.items()}
+        if not self._apply(standing, attached_with(standing.attached, moved), given):
+            return False
+        self._tidied |= {name: with_values(self._tidied[name], values) for name, values in moved.items()}
+        return True
+
+    def _apply_attached(
+        self,
+        standing: BuiltModel,
+        attached: AttachedSources,
+        changed: Collection[str],
+        before: Mapping[str, pl.DataFrame],
+    ) -> bool:
+        """Apply the values *attached* has for *changed*, or say that a coordinate moved or a quadratic constraint reads one."""
+        if not quadratic_row_parameters(self._program).isdisjoint(changed):
+            return False
+        moved = moved_values(self._program, standing, attached, changed)
+        if moved is None:
+            return False
+        tables = {name: table for name, (table, _) in moved.items()}
+        attached = replace(attached, parameters={**attached.parameters, **tables})
+        if not self._apply(standing, attached, {name: values for name, (_, values) in moved.items()}):
+            return False
+        for name in tables.keys() - attached.given.keys():
+            values = collected(tables[name]).get_column(PublicColumn.VALUE)
+            self._tidied[name] = with_values(before[name], values)
+        return True
+
+    def _apply(self, standing: BuiltModel, attached: AttachedSources, given: Mapping[str, np.ndarray]) -> bool:
+        """Put the values *given*, which *attached* holds, into *standing* by the plan, or say that a full build has to answer."""
+        built = self._plan.apply(standing, attached, given, self._clock.lap)
+        if built is None:
+            return False
+        self._built, self._solved = built, None
+        return True
+
+    @cached_property
+    def _read_whole(self) -> frozenset[str]:
+        """The parameters an assumption, a condition, an amount or a quadratic constraint's row reads, so that new values are attached first."""
+        assumed = {
+            name
+            for a in self._program.assumptions.values()
+            for condition in (a.holds, a.where)
+            if condition is not None
+            for name in condition.names_read
+        }
+        return structural_parameters(self._program) | quadratic_row_parameters(self._program) | assumed
+
+    def _as_given(self, name: str, given: Source) -> pl.DataFrame | None:
+        """The table of parameter *name* that *given* says, or ``None`` for a file or a lazy table, which only a full read collects.
+
+        Raises:
+            DataError: A column with another count of values than its dimension has labels.
+        """
+        if isinstance(given, pl.DataFrame):
+            return given
+        if isinstance(given, pl.LazyFrame):
+            return given.pipe(collected)
+        if isinstance(given, str | Path):
+            return None
+        p = self._program.parameters[name]
+        labels = {d: labels_of(self._program, self._tidied, d) for d in p.dims}
+        with in_memory():
+            return parameter_table(name, p, self._sources[name], labels).pipe(collected)
 
     def solve(
         self,
@@ -524,7 +619,7 @@ class Model:
 
     def _metrics(self, run: int | None = None) -> Metrics:
         """The last build's sizes with the clocks over the whole life or over *run*."""
-        measured = self._measured
+        measured = self._measured_now()
         return self._clock.metrics(measured.columns, measured.rows, measured.nonzeros, run)
 
     def _with_record_fields(
@@ -740,7 +835,9 @@ class Model:
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
         entries build in another order. An update that gives only new numbers
-        logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
+        logs ``plan``, how the entries' numbers follow from the parameters, the
+        entries whose numbers are worked out again, and ``sink_tables``. The
+        tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, mapping and
         parameter, each shaped to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
@@ -753,7 +850,8 @@ class Model:
         ``specialize``, each condition the data decides read once and the
         program rewritten with them; and ``assumptions``, the spec's
         assumptions checked. An update logs a ``shape``, ``encode`` and
-        ``content`` row only for a parameter it reads again. The
+        ``content`` row only for a parameter it reads again, and one that gives
+        only new numbers from memory logs the ``shape`` rows alone. The
         handoff's steps are ``digest``, the loaded solver's fingerprint of its
         model, read before a rebuild;
         ``match``, the ``start=`` matched to this build; ``capability``, the
@@ -780,10 +878,17 @@ class Model:
         leaves the sizes at zero, since they are taken once a model is whole,
         and everything measured before it stands.
         """
-        return self._measured.diagnostics()
+        return self._measured_now().diagnostics()
+
+    def _measured_now(self) -> Measured:
+        """What the build measured, brought up to the last update."""
+        if self._built is not None:
+            self._plan.measure(self._measured, self._built)
+        return self._measured
 
     def close(self) -> None:
         """Release the built model, and any solver still holding it. A [`Result`][] keeps its own tables."""
+        self._measured_now()
         if self._solver is not None:
             self._solver.close()
             self._solver = None

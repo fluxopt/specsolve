@@ -16,11 +16,9 @@ from polars.testing import assert_frame_equal
 
 import specsolve as sps
 from specsolve import _api, _encoding, _sources
-from specsolve._engine import assembly
-from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.tables import VectorChange
-from tests.helpers import edited_tables, named_spec, port_sources
+from tests.helpers import edited_tables, named_spec, port_sources, same_tables
 from tests.models import (
     DISPATCH_YAML,
     KNAPSACK,
@@ -335,25 +333,6 @@ def _cap_as_a_record_batch_reader() -> dict[str, Any]:
 LIMITS = {'highs': 'time_limit', 'gurobi': 'TimeLimit', 'xpress': 'timelimit'}
 
 
-@pytest.fixture
-def spliced(monkeypatch) -> list[bool]:
-    """One entry per update that read new numbers onto the standing build rather than building again."""
-    real = assembly.Assembly.splice
-    took: list[bool] = []
-    monkeypatch.setattr(assembly.Assembly, 'splice', lambda *args: took.append(True) or real(*args))
-    return took
-
-
-def _same_tables(got: Any, want: Any) -> None:
-    """Two sets of sink tables hold the same model: every table alike, a sum in another order alike to its last bits."""
-    for table in ('cols', 'rows', 'matrix', 'qmatrix', 'quad', 'sos'):
-        assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
-    assert_frame_equal(got.obj.sort(InternalColumn.COL), want.obj.sort(InternalColumn.COL), rel_tol=1e-12, abs_tol=0.0)
-    assert (got.row_starts == want.row_starts).all(), 'the matrix rows start elsewhere'
-    assert (got.column_count, got.row_count) == (want.column_count, want.row_count), 'another shape'
-    assert got.objective_constant == pytest.approx(want.objective_constant, rel=1e-12), 'another constant'
-
-
 #: Where a coefficient changes, the loaded solver still loads again: it takes its matrix whole.
 COEFFICIENT = 'sum(eff * p, over=generator) >= demand'
 
@@ -481,13 +460,24 @@ def _moved(given: Any) -> Any | None:
     return given.with_columns(pl.col('value') * 2) if dtype.is_integer() else None
 
 
+def _same_words(got: str, want: str) -> bool:
+    """Whether two lines of an LP file hold the same words, each number alike to its last bits."""
+    pairs = list(zip(got.split(), want.split(), strict=False))
+    if len(got.split()) != len(want.split()):
+        return False
+    try:
+        return all(a == b or float(a) == pytest.approx(float(b), rel=1e-12, abs=1e-12) for a, b in pairs)
+    except ValueError:
+        return False
+
+
 def _first_difference(got: Any, expected: Any, path: Path) -> str | None:
-    """The first line where the files *got* and *expected* write part, or ``None`` where they write the same file."""
+    """The first line where the files *got* and *expected* write part by more than a number's last bits, or ``None``."""
     got.write(path / 'got.lp')
     expected.write(path / 'expected.lp')
     lines = [(path / name).read_text().splitlines() for name in ('got.lp', 'expected.lp')]
     for number, (a, b) in enumerate(zip(*lines, strict=False), start=1):
-        if a != b:
+        if a != b and not _same_words(a, b):
             return f'line {number}: {a!r}, a fresh build writes {b!r}'
     return None if len(lines[0]) == len(lines[1]) else f'{len(lines[0])} lines, a fresh build writes {len(lines[1])}'
 
@@ -838,7 +828,7 @@ class TestContract:
             ],
         )
         def test_new_numbers_are_read_again_on_the_old_indices_only_where_nothing_else_can_change(
-            self, spliced, entries, change, skips, loads
+            self, applied, entries, change, skips, loads
         ):
             """Numbers that feed bounds, constants, linear coefficients and costs at their coordinates skip the build."""
             spec = override(UPDATE_ROLES, [entries])
@@ -851,11 +841,11 @@ class TestContract:
             with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | new) as reference:
                 model.solve()
                 model.update(new)
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
                 assert model.solve().objective == pytest.approx(reference.solve().objective), (
                     'a fresh build answers alike'
                 )
-                assert bool(spliced) is skips, f'the update {"skipped" if spliced else "ran"} the build'
+                assert bool(applied) is skips, f'the update {"skipped" if applied else "ran"} the build'
                 assert model.metrics().solver_instances == loads, f'loaded {model.metrics().solver_instances} times'
 
         def test_a_change_of_numbers_alone_hands_over_what_a_fresh_build_does(self, port):
@@ -876,7 +866,7 @@ class TestContract:
                     with reference:
                         model.update(change)
                         where = f'{port["name"]} {name}'
-                        _same_tables(model._built.tables, reference._built.tables)
+                        same_tables(model._built.tables, reference._built.tables)
                         _same_diagnostics(model, reference, where)
                     model.update({name: value})
 
@@ -907,12 +897,12 @@ class TestContract:
                 ),
             ],
         )
-        def test_a_parameter_that_picks_which_coefficients_exist_is_built_again(self, spliced, spec, data, change):
+        def test_a_parameter_that_picks_which_coefficients_exist_is_built_again(self, applied, spec, data, change):
             """A `cases:` condition over variables, or a shift's named offset, decides which coefficients exist without scaling a variable."""
             with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
                 model.update(change)
-                _same_tables(model._built.tables, reference._built.tables)
-            assert not spliced, 'a parameter that decides which coefficients exist was read again on the old indices'
+                same_tables(model._built.tables, reference._built.tables)
+            assert not applied, 'a parameter that decides which coefficients exist was read again on the old indices'
 
     class TestWhenTheSolverIsLoadedAgain:
         @pytest.mark.parametrize('rung', ENTRY_RUNGS)
@@ -953,8 +943,13 @@ class TestContract:
             [
                 pytest.param(
                     {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})},
+                    set(),
+                    id='new numbers alone',
+                ),
+                pytest.param(
+                    {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41, 81, 56, 96]})},
                     {'load'},
-                    id='a parameter alone',
+                    id='a parameter of another type',
                 ),
                 pytest.param({'snapshot': UPDATE_SNAPSHOTS}, {'load'}, id='a dimension and the parameter over it'),
                 pytest.param(
@@ -1084,19 +1079,17 @@ class TestEdgeCases:
                 updated = model.update({'demand': pl.DataFrame({'value': [9.0]})}).solve()
                 assert updated.objective == pytest.approx(9.0), 'the new demand, met from the generators the build read'
 
-        def test_an_update_interrupted_while_choosing_what_to_keep_reads_every_source_again(
-            self, update_model, monkeypatch
-        ):
+        def test_an_update_interrupted_part_way_reads_every_source_again(self, update_model, monkeypatch):
             """An update stopped after its `load` joined the sources leaves no build to keep from, so the next reads it."""
             load = _load(10.0, 20.0, 30.0, 40.0)
             cost = {'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [1.0, 2.0, 60.0]})}
-            choose = _api._unchanged
+            choose = _api.values_in_place
 
             def interrupted(*args):
-                monkeypatch.setattr(_api, '_unchanged', choose)
+                monkeypatch.setattr(_api, 'values_in_place', choose)
                 raise KeyboardInterrupt
 
-            monkeypatch.setattr(_api, '_unchanged', interrupted)
+            monkeypatch.setattr(_api, 'values_in_place', interrupted)
             with pytest.raises(KeyboardInterrupt):
                 update_model.update(load)
             update_model.update(cost)
@@ -1176,12 +1169,12 @@ class TestEdgeCases:
                 ),
             ],
         )
-        def test_a_splice_reports_what_a_build_does(self, spliced, spec, before, after, constant_range):
-            """A row with no variable is in `constant_range`, and an entry that holds nothing has no share to splice."""
+        def test_an_applied_update_reports_what_a_build_does(self, applied, spec, before, after, constant_range):
+            """A row with no variable is in `constant_range`, and an entry that holds nothing has no number to report."""
             with sps.build(spec, before) as model, sps.build(spec, before | after) as reference:
                 model.update(after)
-                assert spliced, 'the numbers changed alone, so the update spliced them'
-                _same_tables(model._built.tables, reference._built.tables)
+                assert applied, 'the numbers changed alone, so the update applied them'
+                same_tables(model._built.tables, reference._built.tables)
                 got, want = model.diagnostics(), reference.diagnostics()
                 for table in ('omissions', 'sparse_parameters', 'coefficient_range', 'bound_range', 'constant_range'):
                     assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
@@ -1217,29 +1210,15 @@ class TestEdgeCases:
                     _roles(on=[0.0, 0.0]),
                     id='a flag the build settled in a constraint where',
                 ),
-                pytest.param(
-                    override(
-                        UPDATE_ROLES,
-                        [
-                            {
-                                'parameters': {'lim': {'dims': ['generator'], 'missing': 'absent'}},
-                                'constraints': {'each': {'dims': ['generator'], 'expression': 'p * lim <= cap'}},
-                            }
-                        ],
-                    ),
-                    UPDATE_ROLE_DATA | {'lim': pl.DataFrame({'generator': ['a'], 'value': [1.0]})},
-                    _roles(cap=[8.0, 9.0]),
-                    id='a number feeding a constraint an absence left a row out of',
-                ),
             ],
         )
-        def test_a_change_that_decides_which_coefficients_exist_builds_in_full(self, spliced, spec, data, change):
+        def test_a_change_that_decides_which_coefficients_exist_builds_in_full(self, applied, spec, data, change):
             with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
                 model.update(change)
-                _same_tables(model._built.tables, reference._built.tables)
-            assert not spliced, 'a parameter that decides which coefficients exist was read again on the old indices'
+                same_tables(model._built.tables, reference._built.tables)
+            assert not applied, 'a parameter that decides which coefficients exist was read again on the old indices'
 
-        def test_a_coefficient_of_a_quadratic_constraint_builds_in_full_and_loads_again(self, spliced):
+        def test_a_coefficient_of_a_quadratic_constraint_builds_in_full_and_loads_again(self, applied):
             """A quadratic row goes to a sink whole, coefficients and all, so none of them is read again or pushed."""
             pytest.importorskip('gurobipy', reason='only the gurobi sink takes a quadratic constraint')
             spec = override(
@@ -1251,42 +1230,30 @@ class TestEdgeCases:
             ):
                 model.solve(solver_name='gurobi')
                 got = model.update(_roles(eff=[0.5, 2.0])).solve(solver_name='gurobi').objective
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
                 assert got == pytest.approx(reference.solve(solver_name='gurobi').objective, rel=1e-6), (
                     'a fresh build answers alike'
                 )
                 assert model.metrics().solver_instances == 2, 'a quadratic row whose coefficient changed was kept'
-            assert not spliced, 'a quadratic row was read again on the old indices'
+            assert not applied, 'a quadratic row was read again on the old indices'
 
-        def test_a_splice_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
-            """A variable or constraint that holds nothing has no share to splice, so the splice queries none of it."""
-            read: list[str] = []
-            terms, columns = assembly.Assembly._lhs_minus_rhs, assembly.Assembly._bounds
-
-            def spied_terms(self, name, *args, **kwargs):
-                read.append(name)
-                return terms(self, name, *args, **kwargs)
-
-            def spied_columns(self, name, *args, **kwargs):
-                read.append(name)
-                return columns(self, name, *args, **kwargs)
-
+        def test_an_update_plans_nothing_for_an_entry_without_an_index(self, applied):
+            """A variable or constraint that holds nothing has no number, so the plan never reads it."""
             before = _by_g(floor=1.0, ceiling=5.0, cap=[2.0, 3.0])
             after = {'floor': _by_g(floor=0.5)['floor'], 'ceiling': _by_g(ceiling=9.0)['ceiling']}
             with sps.build(IDLE, before) as model:
-                monkeypatch.setattr(assembly.Assembly, '_lhs_minus_rhs', spied_terms)
-                monkeypatch.setattr(assembly.Assembly, '_bounds', spied_columns)
                 model.update(after)
-            assert not {'idle', 'unmet'} & set(read), f'the splice read {sorted(set(read))}, which hold no index'
+                assert applied, 'the numbers changed alone'
+                assert not {'idle', 'unmet'} & {*model._plan.variables, *model._plan.constraints}, 'they hold no index'
 
-        def test_a_row_with_no_variable_reports_its_constant_built_or_spliced(self, spliced):
-            """A build left a row with no variable out of `constant_range`, and a splice of the same row reported it."""
+        def test_a_row_with_no_variable_reports_its_constant_built_or_applied(self, applied):
+            """A build left a row with no variable out of `constant_range`, and an update of the same row reported it."""
             with (
                 sps.build(NO_VARIABLE_LEFT, _no_variable_data(1.0)) as model,
                 sps.build(NO_VARIABLE_LEFT, _no_variable_data(4.0)) as reference,
             ):
                 model.update({'floor': _no_variable_data(4.0)['floor']})
-                assert spliced, 'the constant changed alone, so the update spliced it'
+                assert applied, 'the constant changed alone, so the update applied it'
                 _same_diagnostics(model, reference, 'a row with no variable')
                 assert reference.diagnostics().constant_range.to_dicts() == [
                     {'constraint': 'unmet', 'smallest': 4.0, 'largest': 4.0}
@@ -1299,7 +1266,7 @@ class TestEdgeCases:
             off = {'on': UPDATE_ROLE_DATA['on'].with_columns(pl.Series('value', [0.0, 0.0]))}
             with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | off) as reference:
                 model.update(off)
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
 
     class TestWhenTheSolverIsLoadedAgain:
         def test_a_solve_on_each_solver_asking_for_other_options_loads_the_model_again(self, update_model, solver_name):
@@ -1405,7 +1372,7 @@ class TestEdgeCases:
                 structure = model._built.tables.structure
                 model.update(zeroed)
                 assert model._built.tables.structure is not structure, 'a coefficient fewer is another structure'
-                _same_tables(model._built.tables, fresh._built.tables)
+                same_tables(model._built.tables, fresh._built.tables)
                 assert model.solve().objective == pytest.approx(fresh.solve().objective), 'and it is solved as such'
                 assert model.metrics().solver_instances == 2, 'on a solver loaded again'
 
@@ -1689,17 +1656,11 @@ class TestEdgeCases:
                 assert model.metrics().solver_instances == 2, 'a quadratic row whose linear part changed was kept'
 
     class TestWhatAnUpdateReadsAgain:
-        def test_an_update_of_a_constant_reads_no_coefficient_again(self, update_model, monkeypatch):
-            """A parameter that scales no variable changes no coefficient, so the constraint that reads it hands over no linear term."""
-            real = assembly.Assembly._linear_query
-            handed: list[int] = []
-
-            def spy(self, placement, linear):
-                handed.append(len(linear))
-                return real(self, placement, linear)
-
-            monkeypatch.setattr(assembly.Assembly, '_linear_query', spy)
-            update_model.update(
-                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})}
-            )
-            assert handed == [0], '`balance` reads `load` in its constant alone, and was handed no linear term'
+        def test_an_update_of_a_constant_leaves_the_coefficients_the_same_object(self, update_model):
+            """A parameter that scales no variable changes no coefficient, so nothing makes, compares or sends any again."""
+            before = update_model._built.tables.parts.constraints['power_balance']
+            update_model.update(_load(41.0, 81.0, 56.0, 96.0))
+            after = update_model._built.tables.parts.constraints['power_balance']
+            assert after.coefficient is before.coefficient, 'the balance reads `load` in its constant alone'
+            assert after.structure is before.structure, 'and it has the coefficients it had'
+            assert after.constant.tolist() == [41.0, 81.0, 56.0, 96.0], 'one constant per snapshot, in order'

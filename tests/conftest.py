@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import specsolve as sps
+from specsolve._engine import plans
 from specsolve._sinks import SOLVERS
 from tests.helpers import PORT_REFERENCES, port_spec
 from tests.models import (
@@ -60,6 +61,21 @@ def solver_name(request: pytest.FixtureRequest) -> str:
     if not SOLVERS[request.param].is_available():
         pytest.skip(f'{request.param} is not installed here')
     return str(request.param)
+
+
+@pytest.fixture
+def applied(monkeypatch) -> list[bool]:
+    """One entry per update whose numbers the plan worked out, rather than a build."""
+    real = plans.UpdatePlan.apply
+    took: list[bool] = []
+
+    def spied(*args: Any) -> Any:
+        built = real(*args)
+        took.extend([True] * (built is not None))
+        return built
+
+    monkeypatch.setattr(plans.UpdatePlan, 'apply', spied)
+    return took
 
 
 @pytest.fixture

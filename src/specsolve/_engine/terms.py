@@ -128,6 +128,9 @@ class Term:
     parameters: frozenset[str] = frozenset()
     """The parameters the coverage check asks of: none under a variable, where a gap is a zero coefficient."""
 
+    places: tuple[tuple[str, str], ...] = ()
+    """For an update plan, each factor left out of the value: the column that holds its place in an input, and that input's name."""
+
     _signed_variable: tuple[pl.LazyFrame, str, float] | None = None
 
     @property
@@ -164,7 +167,7 @@ class Term:
             'quadratic': [InternalColumn.COL, InternalColumn.SECOND_COL],
             'constant': [],
         }[self.kind]
-        return [*indices, self.value_column]
+        return [*indices, *(column for column, _ in self.places), self.value_column]
 
 
 def refuse_a_term_without_the_dims(p: Term, dims: Sequence[str], context: str, operator: str) -> None:
@@ -358,13 +361,22 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
         if quadratic
         else {InternalColumn.CONSTANT_TERM: operand}
     )
+    taken = {column for column, _ in a.places}
+    apart = {column: f'{column} {len(a.places)}' for column, _ in b.places if column in taken}
+    right = right.rename(apart)
+    places = (*a.places, *((apart.get(column, column), read) for column, read in b.places))
     joined = join_on(a.table, right, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
     if op == '/':
         joined = where_present(joined, b.presences)
     dims = a.dims + tuple(d for d in b.dims if d not in a.dims)
     value, other = pl.col(a.value_column), pl.col(operand)
     result = {'*': value * other, '/': value / other, '**': value.pow(other)}[op]
-    columns = [InternalColumn.COL, InternalColumn.SECOND_COL, InternalColumn.COEFFICIENT] if quadratic else a.carried
+    indices = (
+        [InternalColumn.COL, InternalColumn.SECOND_COL] if quadratic else [InternalColumn.COL] * (a.kind != 'constant')
+    )
+    if a.kind == 'quadratic':
+        indices = [InternalColumn.COL, InternalColumn.SECOND_COL]
+    columns = [*indices, *(column for column, _ in places), a.value_column]
     return Term(
         dims,
         joined.with_columns(result.alias(a.value_column)).select(*dims, *columns),
@@ -372,6 +384,7 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
         presences=a.presences + b.presences,
         regions=a.regions + b.regions if a.kind == 'constant' else (),
         parameters=_parameters_to_cover(a, b, op),
+        places=places,
     )
 
 
