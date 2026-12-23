@@ -166,8 +166,7 @@ class Highs(Solver):
             values = tables.matrix[InternalColumn.COEFFICIENT].gather(moved.coefficients)
             _warn_dropped(h, values, values, 'constraint')
             at_rows, at_columns = tables.coordinates(moved.coefficients)
-            for row, col, value in zip(at_rows.tolist(), at_columns.tolist(), values.to_list(), strict=True):
-                _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
+            _change_coefficients(h, at_rows.tolist(), at_columns.tolist(), values.to_list())
         if (at := moved.costs.astype(np.int32)).size:
             _accepted(h, h.changeColsCost(at.size, at, columns.cost[at]), 'new costs')
         if (at := moved.bounds.astype(np.int32)).size:
@@ -347,6 +346,14 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
         ),
         'the quadratic objective',
     )
+
+
+def _change_coefficients(h: Any, rows: list[int], columns: list[int], values: list[float]) -> None:
+    """``changeCoeff`` at each place, its statuses checked once at the end."""
+    import highspy
+
+    statuses = set(map(h.changeCoeff, rows, columns, values))
+    _accepted(h, highspy.HighsStatus.kError if highspy.HighsStatus.kError in statuses else None, 'new coefficients')
 
 
 def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: str) -> None:

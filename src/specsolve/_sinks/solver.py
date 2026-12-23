@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.tables import Floats, Ints, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -163,21 +163,20 @@ class Solver(ABC):
         if loaded is None or self._options != dict(solver_options or {}) or not tables.same_structure(loaded):
             return False
         linear = int(tables.row_starts[tables.linear_row_count])
-        return bool((_moved_coefficients(tables, loaded) < linear).all())
+        return tables.matrix is loaded.matrix or not _moved_coefficients(tables, loaded, linear).size
 
     def push(self, tables: SinkTables) -> None:
         """The numbers of *tables* that moved onto the loaded model, once [`keeps`][] said yes."""
         was, loaded = self._columns, self._tables
         assert loaded is not None, 'a closed solver keeps no load, so nothing is pushed onto it'
-        same_columns = tables.cols is loaded.cols and tables.obj is loaded.obj
-        columns = was if same_columns else tables.dense_columns(self._infinity())
+        columns = tables.dense_columns(self._infinity(), like=(loaded, was))
         rows = self._rows if tables.rows is loaded.rows else tables.dense_rows(self._infinity())
         moved = MovedNumbers(
             columns=columns,
             rows=rows,
-            costs=np.flatnonzero(columns.cost != was.cost),
-            bounds=np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)),
-            constants=np.flatnonzero(rows.constant != self._rows.constant),
+            costs=_moved((columns.cost, was.cost)),
+            bounds=_moved((columns.lb, was.lb), (columns.ub, was.ub)),
+            constants=_moved((rows.constant, self._rows.constant)),
             coefficients=_moved_coefficients(tables, loaded),
             quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
         )
@@ -368,14 +367,25 @@ def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray
     return np.asarray([table[value] for value in range(len(table))], dtype=np.int64)[np.asarray(values, dtype=np.int64)]
 
 
-def _moved_coefficients(tables: SinkTables, loaded: SinkTables) -> Ints:
-    """The positions in ``matrix`` where *tables* has another coefficient than *loaded*, which has its structure.
+def _moved(*pairs: tuple[Floats, Floats]) -> Ints:
+    """The positions where a vector differs from what it was, for any of *pairs*, each now and before."""
+    differ = [now != was for now, was in pairs if now is not was]
+    return np.flatnonzero(np.logical_or.reduce(differ)) if differ else np.empty(0, dtype=np.int64)
+
+
+def _moved_coefficients(tables: SinkTables, loaded: SinkTables, first: int = 0) -> Ints:
+    """The positions in ``matrix`` from *first* where *tables* has another coefficient than *loaded*, which has its structure.
 
     One within 1e-12 relative is the same: a coefficient summed over rows in
-    another order moves in its last bits.
+    another order moves in its last bits. Compared a block at a time, which
+    keeps every intermediate vector in the cache.
     """
     if tables.matrix is loaded.matrix:
         return np.empty(0, dtype=np.int64)
     new, was = (t.matrix[InternalColumn.COEFFICIENT].to_numpy() for t in (tables, loaded))
-    differ = np.flatnonzero(new != was)
-    return differ[np.abs(new[differ] - was[differ]) > 1e-12 * np.abs(was[differ])]
+    block = 1 << 16
+    moved = [
+        np.flatnonzero(np.abs(new[lo : lo + block] - was[lo : lo + block]) > 1e-12 * np.abs(was[lo : lo + block])) + lo
+        for lo in range(first, new.size, block)
+    ]
+    return np.concatenate([np.empty(0, dtype=np.int64), *moved])

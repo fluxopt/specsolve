@@ -194,6 +194,8 @@ class BuiltModel:
     reads: Mapping[tuple[str, str], tuple[object, Reads]]
     #: What is known of where a parameter's values land in an entry's numbers.
     landings: Mapping[tuple[str, str], Landing]
+    #: The named expressions read more than once.
+    shared: frozenset[str]
 
 
 class Assembly:
@@ -233,9 +235,11 @@ class Assembly:
         self.variables: dict[str, Placement] = {}
         self.constraints: dict[str, Placement] = {}
         self.scope = Scope(self.program, attached, self.variables)
-        reads = Counter(n.name for n in program.walk(*self.program.roots) if isinstance(n, program.ExpressionReference))
-        shared = frozenset(name for name, count in reads.items() if count > 1)
-        self.builder = QueryBuilder(self.scope, builds=True, shared=shared)
+        if standing is not None and standing[0].attached.program is self.program:
+            self.shared = standing[0].shared
+        else:
+            self.shared = _shared_expressions(self.program)
+        self.builder = QueryBuilder(self.scope, builds=True, shared=self.shared)
         self.n_cols = 0
         self.n_rows = 0
         self.n_sets = 0
@@ -296,7 +300,9 @@ class Assembly:
             objective_sense=None if o is None else o.sense,
             objective_constant=objective.constant,
         )
-        model = BuiltModel(self.attached, self.variables, self.constraints, tables, self.reads, self.landings)
+        model = BuiltModel(
+            self.attached, self.variables, self.constraints, tables, self.reads, self.landings, self.shared
+        )
         self.lap('build', 'sink_tables', None)
         return model
 
@@ -1011,6 +1017,12 @@ class Reads:
 
         visit(entry, False)
         return cls(frozenset(placing), frozenset(arithmetic))
+
+
+def _shared_expressions(compiled: program.Program) -> frozenset[str]:
+    """The named expressions the math of *compiled* reads more than once."""
+    reads = Counter(n.name for n in program.walk(*compiled.roots) if isinstance(n, program.ExpressionReference))
+    return frozenset(name for name, count in reads.items() if count > 1)
 
 
 def _changes(before: AttachedSources, now: AttachedSources) -> tuple[set[str], set[str]]:

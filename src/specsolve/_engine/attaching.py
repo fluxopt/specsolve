@@ -51,9 +51,9 @@ def attach(
             missing row that a ``missing: {by: ...}`` reads as ``refused``.
     """
     parameters, rows, given = dict(data.parameters), dict(data.parameter_rows), dict(data.given)
-    filled = filled_parameters(program)
+    checks = _checks(program) if last is None or last.checks is None else last.checks
     for name, p in program.parameters.items():
-        if name in given or not _written_in(p, name in filled) or rows[name] >= data.product_size(p.dims):
+        if name in given or not _written_in(p, name in checks.filled) or rows[name] >= data.product_size(p.dims):
             continue
         table = parameters[name].pipe(collected)
         given[name] = table.select(*p.dims).lazy()
@@ -63,7 +63,6 @@ def attach(
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
     changed = None if last is None else changed_names(last, attached)
 
-    checks = _checks(program) if last is None or last.checks is None else last.checks
     conditions = [c for c, names in checks.conditions if changed is None or not changed.isdisjoint(names)]
     settled = settle(conditions, Scope(program, attached, {}))
     if last is not None:
@@ -85,7 +84,8 @@ def attach(
 def _checks(compiled: program.Program) -> Checks:
     """The checks of *compiled*, as written."""
     conditions = [(c, frozenset(names_in(c))) for c in _conditions(compiled)]
-    return Checks(conditions, [(name, frozenset(names_in(a))) for name, a in compiled.assumptions.items()])
+    assumptions = [(name, frozenset(names_in(a))) for name, a in compiled.assumptions.items()]
+    return Checks(conditions, assumptions, filled_parameters(compiled))
 
 
 def names_in(node: object) -> Iterator[str]:

@@ -28,10 +28,12 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Checks:
-    """The conditions and the assumptions of a program, each with every name in it: worked out once, as no data changes them."""
+    """What attaching asks of a program, worked out once, as no data changes it: its conditions and assumptions, each with every name in it."""
 
     conditions: list[tuple[program.Mask, frozenset[str]]]
     assumptions: list[tuple[str, frozenset[str]]]
+    #: The parameters read under a divisor or a power.
+    filled: frozenset[str]
 
 
 @dataclass(frozen=True)

@@ -141,18 +141,31 @@ class SinkTables:
         """How many rows a sink may load as linear constraints: where the quadratic tail starts, or every row."""
         return int(self.qmatrix[InternalColumn.ROW][0]) if self.qmatrix.height else self.row_count
 
-    def dense_columns(self, infinity: float) -> ColumnVectors:
-        """The column vectors over the column index, each fresh; a bound beyond *infinity* is absent."""
+    def dense_columns(self, infinity: float, like: tuple[SinkTables, ColumnVectors] | None = None) -> ColumnVectors:
+        """The column vectors over the column index; a bound beyond *infinity* is absent.
+
+        Each is fresh, but for one that reads a table this shares with the
+        tables in *like*, which have its structure: that one is taken from the
+        vectors beside them.
+        """
+        same_cols, same_obj = (False, False) if like is None else (self.cols is like[0].cols, self.obj is like[0].obj)
+        had = None if like is None else like[1]
         return ColumnVectors(
-            lb=np.clip(self.cols[InternalColumn.LB].to_numpy(), -infinity, infinity),
-            ub=np.clip(self.cols[InternalColumn.UB].to_numpy(), -infinity, infinity),
-            cost=_scattered(
+            lb=had.lb
+            if had is not None and same_cols
+            else np.clip(self.cols[InternalColumn.LB].to_numpy(), -infinity, infinity),
+            ub=had.ub
+            if had is not None and same_cols
+            else np.clip(self.cols[InternalColumn.UB].to_numpy(), -infinity, infinity),
+            cost=had.cost
+            if had is not None and same_obj
+            else _scattered(
                 self.column_count,
                 self.obj[InternalColumn.COL].to_numpy(),
                 self.obj[InternalColumn.COEFFICIENT].to_numpy(),
                 0.0,
             ),
-            integral=self.cols.select(IS_INTEGRAL).to_series().to_numpy(),
+            integral=had.integral if had is not None else self.cols.select(IS_INTEGRAL).to_series().to_numpy(),
         )
 
     def dense_rows(self, infinity: float) -> RowVectors:

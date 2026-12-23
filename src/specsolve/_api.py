@@ -138,7 +138,7 @@ def attach_sources(
     read, previous = last if last is not None else (None, None)
     kept = frozenset() if read is None else _unchanged(program, changed)
     tables = tidy_sources(program, sources, lap, read, kept)
-    return tables, attach(program, encoded(program, tables, lap, previous, kept), lap, previous)
+    return tables, attach(program, encoded(program, tables, lap, previous, kept, read or {}), lap, previous)
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:

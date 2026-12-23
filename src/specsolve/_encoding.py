@@ -10,6 +10,7 @@ where the spec refuses that. [`read_start`][] reads a start's values the same wa
 from __future__ import annotations
 
 import math
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -47,12 +48,14 @@ def encoded(
     lap: Lap = untimed,
     last: AttachedSources | None = None,
     kept: Collection[str] = (),
+    was: Mapping[str, pl.DataFrame] = MappingProxyType({}),
 ) -> AttachedSources:
     """The tidy tables of *program* in its dimensions' own types, refused where they do not fit what it declares.
 
     A parameter in *kept* is taken from *last* as it left it, filled, and is
     neither encoded nor checked again; its dimensions must hold the labels
-    they had in *last*.
+    they had in *last*. One that lists the coordinates it had in *was*, the
+    tidy tables behind *last*, takes them from there, checked.
     """
     dimensions = {
         d: last.dimensions[d]
@@ -77,7 +80,15 @@ def encoded(
             if name in last.given:
                 given[name] = last.given[name]
             continue
-        table = _encoded_parameter(name, p, tidy[name], dimensions, lap)
+        if (
+            last is not None
+            and name not in last.given
+            and (values := _at_the_rows_of(p, tidy[name], was[name], dimensions, last)) is not None
+        ):
+            table = last.parameters[name].pipe(collected).with_columns(values)
+            lap('attach', 'encode', name)
+        else:
+            table = _encoded_parameter(name, p, tidy[name], dimensions, lap)
         parameters[name], rows_of[name] = table.lazy(), table.height
     return AttachedSources(
         parameters=parameters,
@@ -87,6 +98,18 @@ def encoded(
         program=program,
         given=given,
     )
+
+
+def _at_the_rows_of(
+    p: Parameter, tidy: pl.DataFrame, was: pl.DataFrame, dimensions: Mapping[str, Dimension], last: AttachedSources
+) -> pl.Series | None:
+    """The values of *tidy*, ready for the table of *p* in *last*, where both list the coordinates *was* does over the same labels; else ``None``."""
+    if any(dimensions[d] is not last.dimensions[d] for d in p.dims) or tidy.height != was.height:
+        return None
+    if tidy.schema != was.schema or not all(tidy.get_column(d).equals(was.get_column(d)) for d in p.dims):
+        return None
+    values = tidy.get_column(PublicColumn.VALUE)
+    return values.cast(pl.Float64) if p.dtype == 'float' else values
 
 
 def _encoded_parameter(
