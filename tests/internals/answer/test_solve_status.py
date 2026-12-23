@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import random
 import re
+import time
 from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -548,3 +549,39 @@ class TestEdgeCases:
             for threads in (1, 2, 1):
                 with sps.solve(*LP.inputs, solver_options={'threads': threads}) as result:
                     assert result.termination_condition == 'optimal', f'threads={threads}: {result.solver_wording}'
+
+        @pytest.mark.parametrize(
+            ('inputs', 'options'),
+            [
+                pytest.param(LP.inputs, {}, id='linear'),
+                pytest.param(KNAPSACK.inputs, {'solve_relaxation': True}, id='relaxation'),
+            ],
+        )
+        def test_a_highs_time_limit_is_for_each_solve_rather_than_for_all_of_them(self, inputs: tuple, options: dict):
+            """HiGHS counts every solve of one solver against its limit, so a kept solver stopped solving (#2486)."""
+            limit = 0.5
+            with sps.build(*inputs) as model:
+                model.solve(solver_options={'time_limit': limit, **options}).close()
+                handle = model._solver.handle
+                while handle.getRunTime() <= limit:
+                    handle.clearSolver()
+                    handle.run()
+                for _ in range(2):
+                    with model.solve(start=None, solver_options={'time_limit': limit, **options}) as result:
+                        assert result.termination_condition == 'optimal', "earlier solves took none of this one's time"
+                _, stops_at = handle.getOptionValue('time_limit')
+                assert stops_at <= handle.getRunTime() + limit, 'a solve gets the limit given, and no more'
+                assert model.metrics().solver_instances == 1, 'the solver was kept, so its clock ran on'
+
+        def test_a_highs_time_limit_does_not_grow_with_each_search(self):
+            """A search for integers has a clock of its own, so the time earlier solves took is not added to its limit."""
+            limit = 0.2
+            with sps.build(*_market_split()) as model:
+                for _ in range(4):
+                    start = time.perf_counter()
+                    with model.solve(start=None, solver_options={'time_limit': limit}) as result:
+                        took = time.perf_counter() - start
+                        assert result.termination_condition == 'time_limit', 'the search is long enough to be stopped'
+            assert took < 5 * limit, (
+                f'the fourth search took {took:.2f} s, where one that adds the clock takes 8 limits'
+            )
