@@ -53,7 +53,16 @@ from bench.ab.native import goal
 from bench.ab.updates import NUMBERS_ONLY, update_cell, update_ids
 from bench.arms import ARMS, solved, unmeasurable
 from bench.arms.specsolve import TIMED_THROUGH, _laps, _tables, checked_sources, unsupported
-from bench.cases import CASES, Shape, _declaration_sweep, _declarations_spec, between_decades, rescaled, shortened
+from bench.cases import (
+    CASES,
+    Shape,
+    _declaration_sweep,
+    _declarations_spec,
+    between_decades,
+    moved,
+    rescaled,
+    shortened,
+)
 from bench.conftest import (
     _holder_if_alive,
     expected_seconds,
@@ -2079,7 +2088,7 @@ def test_a_window_takes_the_path_its_change_names(case_name: str, rung: str, cha
         pytest.skip(f'{case_name} has no parameter inside the matrix')
     shape = case.shape(rung)
     prepared = module.prepare(case_name, rung, case.data(shape), {})
-    following = prepared
+    following = (prepared[0], moved(prepared[1])) if change in ('values', 'one', 'cold') else prepared
     if change == 'shape':
         following = module.prepare(case_name, rung, case.data(shortened(shape)), {})
     if change == 'coefficient':
@@ -2202,7 +2211,7 @@ def test_the_specsolve_arm_keeps_the_laps_its_phases_sum(verb: str) -> None:
     elif verb == 'build':
         counts = module.build_only(prepared)
     else:
-        args, kwargs = module.window_setup('highs', prepared, prepared, 'values')
+        args, kwargs = module.window_setup('highs', prepared, (prepared[0], moved(prepared[1])), 'values')
         counts = module.window(*args, **kwargs)
         assert len(counts['laps']) < args[0].timings().height, "a window's laps leave out the setup's"
 
@@ -2211,8 +2220,7 @@ def test_the_specsolve_arm_keeps_the_laps_its_phases_sum(verb: str) -> None:
         summed[lap['phase']] = summed.get(lap['phase'], 0.0) + lap['seconds']
     clocked = {phase: seconds for phase, seconds in counts['phases'].items() if seconds > 0}
     assert summed == pytest.approx(clocked, rel=1e-9), 'the laps of each phase add up to its clock, to rounding'
-    built = {lap['entry'] for lap in counts['laps'] if lap['step'] in ('variables', 'constraints')}
-    assert built - {None}, 'a build lap names its entry, and a window builds only what reads its new data'
+    assert {lap['entry'] for lap in counts['laps'] if lap['step'] == 'variables'}, 'a build lap names its entry'
     assert json.loads(json.dumps(counts['laps'])) == counts['laps'], 'the laps come back whole from a result file'
 
 

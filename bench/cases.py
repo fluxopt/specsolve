@@ -154,6 +154,18 @@ def rescaled(path: str) -> pl.DataFrame:
     return pl.read_parquet(path).with_columns(pl.col('value') * 1.01)
 
 
+def moved(sources: dict[str, str]) -> dict[str, str]:
+    """*sources* with each parameter of floats [`rescaled`][], in a folder beside its own, and every other source as it is."""
+    paths = dict(sources)
+    for name, path in sources.items():
+        if pl.read_parquet_schema(path).get('value') == pl.Float64:
+            beside = Path(path).parent / 'moved'
+            beside.mkdir(exist_ok=True)
+            paths[name] = str(beside / Path(path).name)
+            rescaled(path).write_parquet(paths[name])
+    return paths
+
+
 def _seed(shape: Shape) -> np.random.Generator:
     """Same shape, same numbers, in every process; ``hash()`` is salted per process."""
     digest = hashlib.blake2b(shape.key.encode(), digest_size=4).digest()

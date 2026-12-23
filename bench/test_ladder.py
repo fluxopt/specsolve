@@ -32,7 +32,7 @@ from typing import Any
 import pytest
 
 from bench.arms import ARMS, WRITERS, unmeasurable
-from bench.cases import CASES, between_decades, rescaled, shortened
+from bench.cases import CASES, between_decades, moved, rescaled, shortened
 from bench.conftest import expected_seconds, flag_passed, remember, rounds_for, shape_of
 
 #: The rungs a sweep is measured at. Above them the solver is the sweep's cost.
@@ -193,11 +193,11 @@ def test_window(
     """What the *second* window of a rolling horizon costs, up to the solve.
 
     `test_emit` prices the first window. *change* is what the second one moves:
-    ``values`` re-attaches the same data, which a loaded solver takes by value;
+    ``values`` attaches new numbers at the same labels, which a loaded solver takes by value;
     ``shape`` attaches the rung one snapshot shorter, which it cannot; ``one``
     updates one parameter alone, which rebuilds only what it feeds where it changes only numbers;
     ``coefficient`` updates the case's parameter inside the matrix, which a
-    loaded solver takes in place, so only a case that names one has it; and ``cold`` re-attaches the same data after dropping the loaded solver. An arm carries
+    loaded solver takes in place, so only a case that names one has it; and ``cold`` attaches such new numbers after dropping the loaded solver. An arm carries
     between windows whatever its library has a verb for: specsolve updates and
     loads, linopy builds a new model. Each arm's `window_setup`
     runs untracked in the spawned child before every sample (#1617). An arm
@@ -222,7 +222,7 @@ def test_window(
         pytest.skip(f'{case_name} has no parameter inside the matrix, so it has no coefficient window')
 
     prepared = module.prepare(case_name, size, paths(case_name, size), {})
-    following = prepared
+    following = (prepared[0], moved(prepared[1])) if change in ('values', 'one', 'cold') else prepared
     if change == 'shape':
         following = module.prepare(case_name, size, case.data(shortened(case.shape(size))), {})
     if change == 'coefficient':

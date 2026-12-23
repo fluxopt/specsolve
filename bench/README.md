@@ -701,13 +701,13 @@ parametrized by what the window moves:
 
 | change | the window | path |
 |---|---|---|
-| `values` | re-attaches the same sources | push |
+| `values` | attaches every parameter of floats one percent up (`cases.moved`), at the labels it had | push |
 | `shape` | attaches the rung one snapshot shorter (`cases.shortened`) | load |
 | `one` | updates the first declared parameter alone, as `update` is usually called | push |
 | `coefficient` | updates the case's `coefficient`, a parameter inside the matrix, one percent up (`cases.rescaled`) | push |
-| `cold` | re-attaches the same sources after dropping the loaded solver | load |
+| `cold` | attaches the same new numbers after dropping the loaded solver | load |
 
-Values are not varied, because a push sends whole vectors whatever they hold.
+The numbers move, because an update that is given what it has builds and sends nothing.
 `one` reads that parameter again and, where it changes only numbers at the
 coordinates it had, rebuilds only the entries it feeds; anything else
 builds in full. `coefficient` is
