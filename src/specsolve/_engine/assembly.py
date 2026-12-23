@@ -401,20 +401,32 @@ class Assembly:
                 return None
             return self._landing_in(parameter, name, c, kept, at)
 
-        landed = self._landed(('constraint', name), reads, constants, coefficients, learn)
+        def read() -> _Kept | _ConstraintShare:
+            terms = self._lhs_minus_rhs(name, c)
+            share = self._constant_and_coefficients(
+                name, c, kept.now, terms if scales else ExpressionTerms(terms.constant)
+            )
+            if scales:
+                return self._as_kept(share, kept)
+            constant = InternalColumn.CONSTANT
+            return replace(kept, numbers={('rows', constant): _numbers(share.rows, constant)})
+
+        def numbers_read() -> tuple[Floats, Floats] | None:
+            share = read()
+            if not isinstance(share, _Kept):
+                return None
+            return share.numbers['rows', InternalColumn.CONSTANT], share.numbers.get(
+                ('matrix', InternalColumn.COEFFICIENT), coefficients
+            )
+
+        landed = self._landed(('constraint', name), reads, (constants, coefficients), learn, numbers_read)
         if landed is not None:
             numbers = {('rows', InternalColumn.CONSTANT): landed[0], ('matrix', InternalColumn.COEFFICIENT): landed[1]}
             for measured, new in zip((self.measured.constant, self.measured.coefficients), landed, strict=True):
                 if new is not None:
                     measured[name] = _magnitudes(new)
             return replace(kept, numbers={place: new for place, new in numbers.items() if new is not None})
-        terms = self._lhs_minus_rhs(name, c)
-        share = self._constant_and_coefficients(name, c, kept.now, terms if scales else ExpressionTerms(terms.constant))
-        if not scales:
-            return replace(
-                kept, numbers={('rows', InternalColumn.CONSTANT): _numbers(share.rows, InternalColumn.CONSTANT)}
-            )
-        return self._as_kept(share, kept)
+        return read()
 
     def _as_kept(self, share: _ConstraintShare, kept: _Kept) -> _Kept | _ConstraintShare:
         """*share* as new numbers for the *kept* constraint at the same coordinates, or itself where its coefficients are at other places."""
@@ -472,15 +484,17 @@ class Assembly:
         self,
         key: tuple[str, str],
         reads: Reads,
-        constants: Floats,
-        coefficients: Floats,
+        had: tuple[Floats, Floats],
         learn: Callable[[str], Landing | None],
+        read: Callable[[], tuple[Floats, Floats] | None],
     ) -> tuple[Floats | None, Floats | None] | None:
-        """Entry *key*'s new *constants* and *coefficients* where its one changed parameter lands in them, each ``None`` where it does not.
+        """Entry *key*'s new constants and coefficients where its one changed parameter lands in those it *had*, each ``None`` where it does not.
 
         ``None`` for both together where they have to be read again. *learn*
         runs at the second change in a row of one parameter, so a single
-        update never pays for it.
+        update never pays for it. What else adds to a number is told from what
+        *read* gives over the new values: a caller may have written into the
+        array the last ones were in.
         """
         assert self.standing is not None, 'only an entry built before has numbers to land in'
         names = reads.arithmetic & self.changed
@@ -495,13 +509,15 @@ class Assembly:
         if values is None:
             return None
         if not last.learned:
-            was = values_of(self.standing.attached.parameters[name])
-            found = None if was is None else learn(name)
-            if found is None or was is None:
-                last = replace(last, learned=True)
-            else:
-                last = _with_offsets(found, was, constants, coefficients)
+            found = learn(name)
+            if found is not None and (now := read()) is not None:
+                self.landings[key] = _with_offsets(found, values, *now)
+                return now
+            if found is not None:
+                return None
+            last = Landing(name, learned=True)
         self.landings[key] = last
+        constants, coefficients = had
         if last.constants is None and last.coefficients is None and last.dropped is None:
             return None
         if last.dropped is not None and last.dropped.of(values).any():
@@ -593,7 +609,15 @@ class Assembly:
             places = kept.linear.get_column(InternalColumn.COL).to_numpy()
             return _landing_among(landing, places, *_triples(pl.concat(pairs).pipe(collected)))
 
-        landed = self._landed(('objective', ''), reads, np.array([kept.constant]), costs, learn)
+        def read() -> tuple[Floats, Floats] | None:
+            share = self._build_objective(o)
+            same = all(
+                now.drop(InternalColumn.COEFFICIENT).equals(was.drop(InternalColumn.COEFFICIENT))
+                for now, was in ((share.linear, kept.linear), (share.quadratic, kept.quadratic))
+            )
+            return (np.array([share.constant]), _numbers(share.linear, InternalColumn.COEFFICIENT)) if same else None
+
+        landed = self._landed(('objective', ''), reads, (np.array([kept.constant]), costs), learn, read)
         if landed is None:
             return self._build_objective(o)
         constant, new = landed
@@ -1280,11 +1304,17 @@ def _triples(table: pl.DataFrame) -> tuple[Ints, Ints, Floats]:
 
 
 def _patched(table: pl.DataFrame, kind: str, shares: Sequence[tuple[_Kept, int]]) -> pl.DataFrame:
-    """Sink table *kind* with each share's new numbers written in from where it starts; *table* itself where none has any."""
+    """Sink table *kind* with each share's new numbers written in from where it starts; *table* itself where none has any.
+
+    A bound may be the caller's own array, written into since, so only a
+    computed number is taken to be the one it was.
+    """
     new: dict[InternalColumn, Floats] = {}
     for share, start in shares:
         for (of, column), numbers in share.numbers.items():
-            if of != kind or np.array_equal(_numbers(table, column)[start : start + numbers.size], numbers):
+            if of != kind:
+                continue
+            if kind != 'cols' and np.array_equal(_numbers(table, column)[start : start + numbers.size], numbers):
                 continue
             if column not in new:
                 new[column] = _numbers(table, column).copy()

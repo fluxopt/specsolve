@@ -202,7 +202,7 @@ class SinkTables:
         ):
             return False
         pairs = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
-        if self.pattern is other.pattern:
+        if self.pattern is other.pattern and self.qmatrix is other.qmatrix:
             quadratic_rows = _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT)
             return quadratic_rows and _same(self.quad, other.quad, *pairs)
         return (

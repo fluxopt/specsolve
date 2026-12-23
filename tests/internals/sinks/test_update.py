@@ -1161,7 +1161,9 @@ class TestContract:
         def test_an_update_checks_again_only_the_parameters_it_can_change(
             self, update_model, monkeypatch, change, checked, held, check
         ):
-            """A parameter whose own source and whose dimensions' labels an update leaves alone is neither shaped nor checked again."""
+            """A parameter whose own source and whose dimensions' labels an update leaves alone is neither shaped nor checked again, and one at the coordinates it had is only shaped."""
+            if set(change) == {'load'} and held is _encoding:
+                checked = set()
             real = getattr(held, check)
             seen: list[str] = []
 
@@ -1196,7 +1198,7 @@ class TestContract:
 class TestRefusals:
     class TestWhatAnUpdateTakesAndRefuses:
         def test_an_update_after_a_dimension_file_is_rewritten_short_of_a_label_is_refused(self, tmp_path):
-            """A dimension file rewritten in place counts as changed, where `cost` and `p_max` kept the old labels."""
+            """A dimension file rewritten in place and passed again is read, where `cost` and `p_max` kept the old labels."""
             path = tmp_path / 'generator.parquet'
             pl.DataFrame({'generator': UPDATE_GENERATORS}).write_parquet(path)
             with sps.build(
@@ -1204,7 +1206,7 @@ class TestRefusals:
             ) as model:
                 pl.DataFrame({'generator': ['wind', 'gas']}).write_parquet(path)
                 with pytest.raises(sps.errors.DataError, match="parameter 'cost' has value"):
-                    model.update(_load(41.0, 81.0, 56.0, 96.0))
+                    model.update({'generator': path} | _load(41.0, 81.0, 56.0, 96.0))
 
         def test_an_update_after_a_refused_one_reads_the_refused_source_again(self, update_model):
             """The refused `load` is still the model's source, so an update of `cost` alone is refused for it, as a fresh build is."""
@@ -1303,7 +1305,7 @@ class TestEdgeCases:
         def test_an_update_after_a_dimension_file_is_rewritten_answers_what_a_fresh_build_does(
             self, tmp_path, labels, refusal
         ):
-            """A dimension file rewritten in place counts as changed, where `cost` and `p_max` kept the old labels' type."""
+            """A dimension file rewritten in place is read once it is passed again, where `cost` and `p_max` kept the old labels' type."""
             path = tmp_path / 'generator.parquet'
             pl.DataFrame({'generator': UPDATE_GENERATORS}).write_parquet(path)
             data = update_sources() | {'snapshot': UPDATE_SNAPSHOTS, 'generator': path}
@@ -1312,11 +1314,11 @@ class TestEdgeCases:
                 pl.DataFrame({'generator': labels}).write_parquet(path)
                 if refusal is not None:
                     with pytest.raises(sps.errors.DataError, match=refusal):
-                        model.update({'load': load})
+                        model.update({'generator': path, 'load': load})
                     return
                 with sps.build(DISPATCH_YAML, data | {'load': load}) as fresh:
                     expected = fresh.solve().objective
-                assert model.update({'load': load}).solve().objective == pytest.approx(expected), (
+                assert model.update({'generator': path, 'load': load}).solve().objective == pytest.approx(expected), (
                     'as a fresh build answers'
                 )
 
