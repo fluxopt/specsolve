@@ -30,8 +30,6 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from specsolve._sinks.tables import Changes, Floats, SinkTables, VectorChange
 
 
@@ -175,7 +173,7 @@ class Gurobi(Solver):
         import scipy.sparse
 
         m, coefficient = self.handle, changes['coefficient']
-        if coefficient.at.size > max(500, min(tables.parts.nonzeros // 8, 20_000)):
+        if coefficient.at.size > max(500, min(tables.numbers.coefficient.size // 8, 20_000)):
             self._load_again(tables)
             return
         if coefficient.at.size:
@@ -190,7 +188,7 @@ class Gurobi(Solver):
             ('constant', 'RHS', 'getConstrs', tables.linear_row_count),
         ):
             if changes[vector].at.size:
-                self._set(attribute, objects, tables.parts.vectors[vector], count, changes[vector])
+                self._set(attribute, objects, getattr(tables.numbers, vector), count, changes[vector])
         if changes['objective_constant'].at.size:
             m.ObjCon = tables.objective_constant
         if changes['quadratic'].at.size:
@@ -202,10 +200,10 @@ class Gurobi(Solver):
                 ),
                 shape=(tables.column_count, tables.column_count),
             )
-            m.setMObjective(pairs, tables.parts.objective.cost, tables.objective_constant)
+            m.setMObjective(pairs, tables.numbers.cost, tables.objective_constant)
         m.update()
 
-    def _set(self, attribute: str, objects: str, vector: Sequence[Floats], count: int, change: VectorChange) -> None:
+    def _set(self, attribute: str, objects: str, vector: Floats, count: int, change: VectorChange) -> None:
         """*attribute* of the first *count* that the method *objects* lists: whole from *vector* where more than a quarter of it moved, as an element set by its object costs about four times one set by position.
 
         A list goes over faster than an array, which gurobipy reads one numpy scalar at a time.
@@ -214,7 +212,7 @@ class Gurobi(Solver):
 
         infinity = gurobipy.GRB.INFINITY
         if change.at.size * 4 > count:
-            whole = np.concatenate(vector)[:count]
+            whole = vector[:count]
             self.handle.setAttr(attribute, np.clip(whole, -infinity, infinity).tolist())
             return
         listed = self._listed(objects)

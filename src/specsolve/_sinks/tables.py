@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -17,9 +17,7 @@ from mathspec import program
 from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterator, Mapping, Sequence
-
-    from polars._typing import PolarsDataType
+    from collections.abc import Iterator, Mapping
 
 
 #: A solver index array.
@@ -50,9 +48,6 @@ IS_INTEGRAL = pl.col(InternalColumn.DOMAIN) != 'continuous'
 
 #: A vector of numbers a loaded model holds, which an update may change.
 type VectorName = Literal['lb', 'ub', 'cost', 'constant', 'coefficient', 'quadratic', 'objective_constant']
-
-#: Each vector as the arrays of the parts it runs over, in index order.
-type PartVectors = Mapping[VectorName, Sequence[Floats]]
 
 
 @dataclass(frozen=True)
@@ -162,7 +157,7 @@ class ModelStructure:
 
 @dataclass(frozen=True, eq=False)
 class ModelNumbers:
-    """The parts' numbers end to end, a vector each, as a load, a writer and a reader of one row take them."""
+    """The numbers of a model, a vector each. Never written to: an update puts a new array in place of one, and keeps every other."""
 
     lb: Floats
     ub: Floats
@@ -170,6 +165,8 @@ class ModelNumbers:
     constant: Floats
     coefficient: Floats
     quadratic: Floats
+    #: The objective's constant, alone in its array.
+    objective_constant: Floats
 
 
 @dataclass(frozen=True, eq=False)
@@ -182,120 +179,6 @@ class VectorChange:
 
 #: What an update moved, vector by vector.
 type Changes = Mapping[VectorName, VectorChange]
-
-
-@dataclass(frozen=True, eq=False)
-class VariablePart:
-    """One variable's share of the model: its domain and its bounds, a number per column."""
-
-    domains: pl.Series
-    lb: Floats
-    ub: Floats
-
-
-@dataclass(frozen=True, eq=False)
-class ConstraintStructure:
-    """What an update of numbers keeps of one constraint, its rows counted from its own first."""
-
-    #: A comparison per row.
-    senses: pl.Series
-    matrix_columns: Ints
-    row_starts: Ints
-    #: ``(ROW, SMALLER_COL, LARGER_COL, COEFFICIENT)`` of a quadratic constraint, and ``None`` for a linear one.
-    products: pl.DataFrame | None = None
-
-    def renumbered(self, columns: Indices) -> ConstraintStructure:
-        """This with column ``c`` as ``columns[c]``."""
-        products = self.products
-        if products is not None:
-            pair = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
-            products = products.with_columns(pl.Series(c, columns[products[c].to_numpy()]) for c in pair)
-        return replace(self, matrix_columns=columns[self.matrix_columns], products=products)
-
-    def same_as(self, other: ConstraintStructure) -> bool:
-        """Whether *other* has a coefficient at the same places."""
-        return np.array_equal(self.row_starts, other.row_starts) and np.array_equal(
-            self.matrix_columns, other.matrix_columns
-        )
-
-
-@dataclass(frozen=True, eq=False)
-class ConstraintPart:
-    """One constraint's share of the model: its structure, a constant per row and a number per coefficient."""
-
-    structure: ConstraintStructure
-    constant: Floats
-    coefficient: Floats
-
-
-@dataclass(frozen=True, eq=False)
-class ObjectivePart:
-    """The objective: a cost per column, its products of two columns and its constant."""
-
-    cost: Floats
-    pairs: pl.DataFrame
-    quadratic: Floats
-    constant: float
-
-
-@dataclass(frozen=True, eq=False)
-class ModelParts:
-    """The model as the entries it is made of, in index order; a part an update leaves alone stays the same object."""
-
-    variables: Mapping[str, VariablePart]
-    constraints: Mapping[str, ConstraintPart]
-    objective: ObjectivePart
-    #: ``(SOS_SET, SOS_TYPE, COL, SOS_WEIGHT)``, every set's members.
-    sos: pl.DataFrame
-
-    def structure(self, objective_sense: program.ObjectiveSense | None) -> ModelStructure:
-        """The parts' structures end to end, each numbered from where the one before it ends."""
-        c = InternalColumn
-        parts = [part.structure for part in self.constraints.values()]
-        ends = np.cumsum([0, *(part.senses.len() for part in parts)])
-        products = [
-            part.products.with_columns(pl.col(c.ROW) + int(start))
-            for part, start in zip(parts, ends, strict=False)
-            if part.products is not None
-        ]
-        qmatrix = pl.concat(products) if products else pl.DataFrame(schema=_QMATRIX_SCHEMA)
-        row_count = int(ends[-1])
-        tail = int(qmatrix[c.ROW][0]) if qmatrix.height else row_count
-        domains = [part.domains for part in self.variables.values()]
-        senses = pl.concat([part.senses for part in parts]) if parts else pl.Series([], dtype=SENSE)
-        coefficients = [np.diff(part.row_starts) for part in parts]
-        return ModelStructure(
-            domains=pl.concat(domains) if domains else pl.Series([], dtype=DOMAIN),
-            senses=pl.DataFrame({c.ROW: pl.int_range(row_count, dtype=pl.Int64, eager=True), c.SENSE: senses}),
-            matrix_columns=np.concatenate([np.empty(0, dtype=np.int32), *(part.matrix_columns for part in parts)]),
-            row_starts=np.concatenate([[0], np.cumsum(np.concatenate([np.empty(0, dtype=np.int64), *coefficients]))]),
-            pairs=self.objective.pairs,
-            qmatrix=qmatrix,
-            sos=self.sos,
-            quadratic_constants=_end_to_end([part.constant for part in self.constraints.values()])[tail:],
-            column_count=self.objective.cost.size,
-            row_count=row_count,
-            objective_sense=objective_sense,
-        )
-
-    @property
-    def nonzeros(self) -> int:
-        """How many linear coefficients the constraints hold."""
-        return sum(part.coefficient.size for part in self.constraints.values())
-
-    @cached_property
-    def vectors(self) -> PartVectors:
-        """The numbers alone, which is what a loaded solver keeps to compare the next ones with: never written to, an update puts a new array in place of one."""
-        variables, constraints, objective = self.variables.values(), self.constraints.values(), self.objective
-        return {
-            'lb': [part.lb for part in variables],
-            'ub': [part.ub for part in variables],
-            'cost': [objective.cost],
-            'constant': [part.constant for part in constraints],
-            'coefficient': [part.coefficient for part in constraints],
-            'quadratic': [objective.quadratic],
-            'objective_constant': [np.array([objective.constant])],
-        }
 
 
 @dataclass(frozen=True)
@@ -331,13 +214,12 @@ class SinkTables:
     SOS_WEIGHT)`` order, one row
     per member.
 
-    An update of numbers keeps ``structure`` and puts new ``parts`` beside
-    it. The tables above are spelled out of the two when read, so an update
-    that only sends what moved never joins the parts.
+    An update of numbers keeps ``structure`` and puts new ``numbers`` beside
+    it. The tables above are spelled out of the two when read.
     """
 
     structure: ModelStructure
-    parts: ModelParts
+    numbers: ModelNumbers
 
     @classmethod
     def of(
@@ -356,7 +238,7 @@ class SinkTables:
         objective_sense: program.ObjectiveSense | None,
         objective_constant: float,
     ) -> SinkTables:
-        """The tables a build makes, split into structure and numbers, as one variable and one constraint until [`cut_at`][] says which there are."""
+        """The tables a build makes, split into structure and numbers, as an update takes them."""
         c = InternalColumn
         constant = rows[c.CONSTANT].to_numpy()
         tail = rows[c.ROW].search_sorted(qmatrix[c.ROW][0], 'left') if qmatrix.height else rows.height
@@ -374,82 +256,16 @@ class SinkTables:
             objective_sense=objective_sense,
         )
         cost = scattered(column_count, obj[c.COL].to_numpy(), obj[c.COEFFICIENT].to_numpy(), 0.0)
-        parts = ModelParts(
-            {'': VariablePart(structure.domains, cols[c.LB].to_numpy(), cols[c.UB].to_numpy())},
-            {
-                '': ConstraintPart(
-                    ConstraintStructure(structure.senses[c.SENSE], structure.matrix_columns, row_starts),
-                    constant,
-                    matrix[c.COEFFICIENT].to_numpy(),
-                )
-            },
-            ObjectivePart(cost, structure.pairs, quad[c.COEFFICIENT].to_numpy(), objective_constant),
-            sos,
+        numbers = ModelNumbers(
+            lb=cols[c.LB].to_numpy(),
+            ub=cols[c.UB].to_numpy(),
+            cost=cost,
+            constant=constant,
+            coefficient=matrix[c.COEFFICIENT].to_numpy(),
+            quadratic=quad[c.COEFFICIENT].to_numpy(),
+            objective_constant=np.array([objective_constant]),
         )
-        return cls(structure, parts)
-
-    def cut_at(
-        self,
-        variables: Mapping[str, tuple[int, int]],
-        constraints: Mapping[str, tuple[int, int]],
-        quadratic: Collection[str],
-    ) -> SinkTables:
-        """These with a part per entry, cut at each one's ``(first, past the last)`` index: a vector of a part is a view.
-
-        *quadratic* names the constraints with a product of two columns.
-        """
-        s, n = self.structure, self.numbers
-        senses, row = s.senses[InternalColumn.SENSE], pl.col(InternalColumn.ROW)
-        cut = {}
-        for name, (lo, hi) in constraints.items():
-            first, last = int(s.row_starts[lo]), int(s.row_starts[hi])
-            cut[name] = ConstraintPart(
-                ConstraintStructure(
-                    senses[lo:hi],
-                    s.matrix_columns[first:last],
-                    s.row_starts[lo : hi + 1] - first,
-                    s.qmatrix.filter(row.is_between(lo, hi, 'left')).with_columns(row - lo)
-                    if name in quadratic
-                    else None,
-                ),
-                n.constant[lo:hi],
-                n.coefficient[first:last],
-            )
-        parts = ModelParts(
-            {name: VariablePart(s.domains[lo:hi], n.lb[lo:hi], n.ub[lo:hi]) for name, (lo, hi) in variables.items()},
-            cut,
-            self.parts.objective,
-            s.sos,
-        )
-        tables = SinkTables(s, parts)
-        vars(tables)['numbers'] = n
-        return tables
-
-    def with_parts(self, parts: ModelParts) -> SinkTables:
-        """These with *parts* in place of their own, at the same rows and columns.
-
-        The structure is shared where no coefficient appeared or went and no
-        quadratic row has another constant.
-        """
-        now, had = parts.constraints.values(), self.parts.constraints.values()
-        same = parts.objective.pairs is self.parts.objective.pairs and all(
-            a.structure is b.structure and (b.structure.products is None or np.array_equal(a.constant, b.constant))
-            for a, b in zip(now, had, strict=True)
-        )
-        return SinkTables(self.structure if same else parts.structure(self.objective_sense), parts)
-
-    @cached_property
-    def numbers(self) -> ModelNumbers:
-        """The whole vectors, joined when something first reads one: a load, a writer or a readback of a row."""
-        v = self.parts.vectors
-        return ModelNumbers(
-            lb=_end_to_end(v['lb']),
-            ub=_end_to_end(v['ub']),
-            cost=_end_to_end(v['cost']),
-            constant=_end_to_end(v['constant']),
-            coefficient=_end_to_end(v['coefficient']),
-            quadratic=_end_to_end(v['quadratic']),
-        )
+        return cls(structure, numbers)
 
     @property
     def column_count(self) -> int:
@@ -469,7 +285,7 @@ class SinkTables:
 
     @property
     def objective_constant(self) -> float:
-        return self.parts.objective.constant
+        return float(self.numbers.objective_constant[0])
 
     @property
     def qmatrix(self) -> pl.DataFrame:
@@ -563,52 +379,13 @@ class SinkTables:
         return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
 
 
-#: The columns of a constraint's products, and their types.
-_QMATRIX_SCHEMA: Mapping[str, PolarsDataType] = {
-    InternalColumn.ROW: pl.Int64,
-    InternalColumn.SMALLER_COL: pl.Int32,
-    InternalColumn.LARGER_COL: pl.Int32,
-    InternalColumn.COEFFICIENT: pl.Float64,
-}
-
-
-def _end_to_end(vectors: Sequence[Floats]) -> Floats:
-    """*vectors* as one, which is the only one itself where there is no other."""
-    return vectors[0] if len(vectors) == 1 else np.concatenate([np.empty(0), *vectors])
-
-
-def values_at(vector: Sequence[Floats], at: Indices) -> Floats:
-    """The elements the ascending indices *at* name of *vector*, given as the arrays of its parts, which are not joined for it."""
-    ends = np.cumsum([part.size for part in vector])
-    cuts = np.searchsorted(at, ends)
-    return np.concatenate(
-        [
-            part[at[first:last] - (end - part.size)]
-            for part, end, first, last in zip(vector, ends, [0, *cuts], cuts, strict=False)
-        ]
-    )
-
-
-def moved_since(now: PartVectors, last: PartVectors, vector: VectorName) -> VectorChange:
-    """What moved in *vector* between two models of one structure.
-
-    An array that is the object *last* holds is not read, so the work is that
-    of the parts an update made anew. A rebuild may cut the same structure at
-    other entries, and then the whole vectors are compared.
-    """
-    new, old = now[vector], last[vector]
-    if [part.size for part in new] != [part.size for part in old]:
-        new, old = [_end_to_end(new)], [_end_to_end(old)]
-    at: list[Indices] = [np.empty(0, dtype=np.int32)]
-    values: list[Floats] = [np.empty(0)]
-    start = 0
-    for part, was in zip(new, old, strict=True):
-        if part is not was:
-            moved = moved_at(part, was) if vector == 'coefficient' else np.flatnonzero(part != was)
-            at.append((moved + start).astype(np.int32))
-            values.append(part[moved])
-        start += part.size
-    return VectorChange(np.concatenate(at), np.concatenate(values))
+def moved_since(now: ModelNumbers, last: ModelNumbers, vector: VectorName) -> VectorChange:
+    """What moved in *vector* between two models of one structure; an array that is the object *last* holds is not read."""
+    new, old = getattr(now, vector), getattr(last, vector)
+    if new is old:
+        return VectorChange(np.empty(0, dtype=np.int32), np.empty(0))
+    at = moved_at(new, old) if vector == 'coefficient' else np.flatnonzero(new != old)
+    return VectorChange(at.astype(np.int32), new[at])
 
 
 def moved_at(new: Floats, previous: Floats) -> Ints:

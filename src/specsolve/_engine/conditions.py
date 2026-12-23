@@ -453,6 +453,11 @@ class Placement:
     present: Presence | None
 
     @property
+    def span(self) -> slice:
+        """The run of solver indices, as a slice of a solver vector."""
+        return slice(self.start, self.start + self.height)
+
+    @property
     def dense(self) -> bool:
         """Whether the entry is built at every coordinate, so its index is ``start`` plus its row-major position."""
         return self.present is None

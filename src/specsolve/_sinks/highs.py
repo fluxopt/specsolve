@@ -28,7 +28,7 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES, RowVectors, values_at
+from specsolve._sinks.tables import SENSE_CODES, RowVectors
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -155,7 +155,7 @@ class Highs(Solver):
         import highspy
 
         h, coefficient = self.handle, changes['coefficient']
-        if coefficient.at.size * 16 > tables.parts.nonzeros:
+        if coefficient.at.size * 16 > tables.numbers.coefficient.size:
             basis = h.getBasis()
             self._pass(h, tables)
             if basis.valid:
@@ -169,8 +169,8 @@ class Highs(Solver):
         if (cost := changes['cost']).at.size:
             _accepted(h, h.changeColsCost(cost.at.size, cost.at, cost.values), 'new costs')
         if (at := _either(changes['lb'].at, changes['ub'].at)).size:
-            lb, ub = (values_at(tables.parts.vectors[side], at) for side in ('lb', 'ub'))
-            _accepted(h, h.changeColsBounds(at.size, at, lb, ub), 'new bounds')
+            lb, ub = tables.numbers.lb, tables.numbers.ub
+            _accepted(h, h.changeColsBounds(at.size, at, lb[at], ub[at]), 'new bounds')
         if (constant := changes['constant']).at.size:
             rows_at = RowVectors(tables.structure.dense_senses[constant.at], constant.values)
             lower, upper = _row_bounds(rows_at, highspy.kHighsInf)

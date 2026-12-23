@@ -29,7 +29,7 @@ from specsolve._engine.reads import sources_of
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import place_column
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import ConstraintPart, ConstraintStructure, ModelParts, ObjectivePart, VariablePart
+from specsolve._sinks.tables import Floats, SinkTables
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel, Kept, Measured
     from specsolve._engine.terms import Term
-    from specsolve._sinks.tables import Floats, Ints
+    from specsolve._sinks.tables import Ints, ModelNumbers, ModelStructure, VectorName
 
 #: Added to a value's place where a bound's query carries it, so no bound of a model is taken for one.
 _PLACE = 2.0**51
@@ -114,29 +114,29 @@ class Formula:
 
 @dataclass(eq=False)
 class VectorPlan:
-    """One entry's vector and the formulas of its numbers; a number no formula gives reads no parameter and stays."""
+    """The formulas of one entry's numbers in one vector; a number no formula gives reads no parameter and stays."""
 
     formulas: Sequence[Formula]
-    numbers: Floats
 
-    def apply(self, moved: Collection[str]) -> Floats:
-        """The numbers with what reads *moved* worked out again, a new array unless nothing does."""
+    def apply(self, standing: Floats, moved: Collection[str]) -> Floats | None:
+        """*standing* with what reads *moved* worked out again, or ``None`` where nothing does."""
         due = [f for f in self.formulas if not f.reads.isdisjoint(moved)]
         with np.errstate(over='ignore', invalid='ignore', divide='ignore'):
-            if len(due) == 1 and due[0].size == self.numbers.size:
-                self.numbers = due[0].numbers()
-            elif due:
-                self.numbers = self.numbers.copy()
-                for f in due:
-                    self.numbers[f.at] = f.numbers()
-        return self.numbers
+            if len(due) == 1 and due[0].size == standing.size:
+                return due[0].numbers()
+            if not due:
+                return None
+            standing = standing.copy()
+            for f in due:
+                standing[f.at] = f.numbers()
+        return standing
 
-    def matches(self) -> bool:
+    def matches(self, standing: Floats) -> bool:
         """Whether every formula gives the numbers that stand, to the last bits a sum in another order moves."""
         for f in self.formulas:
             now = f.numbers()
             slack = 1e-9 * max(1.0, float(np.abs(now[np.isfinite(now)]).max(initial=0.0)))
-            if not np.allclose(now, self.numbers[f.at], rtol=1e-9, atol=slack):
+            if not np.allclose(now, standing[f.at], rtol=1e-9, atol=slack):
                 return False
         return True
 
@@ -148,49 +148,61 @@ class VariablePlan:
     lb: VectorPlan
     ub: VectorPlan
 
-    @property
-    def vectors(self) -> tuple[VectorPlan, ...]:
-        return self.lb, self.ub
 
-    def apply(self, part: VariablePart, moved: Collection[str]) -> VariablePart:
-        """*part* with the bounds *moved* gives."""
-        return replace(part, lb=self.lb.apply(moved), ub=self.ub.apply(moved))
+@dataclass(eq=False)
+class PatternPlan:
+    """How numbers that leave the pattern where they are zero follow from the parameters.
+
+    The plan has a place for every number that some value could make nonzero:
+    a coefficient of one constraint, or a product of the objective.
+    """
+
+    plan: VectorPlan
+    #: The columns of every place: a coefficient's, or the smaller and the larger of a product.
+    columns: tuple[np.ndarray[tuple[int, ...], np.dtype[np.int32]], ...]
+    #: Where each row's places start, for a constraint.
+    row_starts: Ints | None
+    #: The places the standing model has a number at, or ``None`` for all of them.
+    kept: np.ndarray[tuple[int, ...], np.dtype[np.bool_]] | None
+
+    def every(self, standing: Floats) -> Floats:
+        """*standing* with a zero at each place it leaves out."""
+        if self.kept is None:
+            return standing
+        numbers = np.zeros(self.kept.size)
+        numbers[self.kept] = standing
+        return numbers
+
+    def apply(self, standing: Floats, moved: Collection[str]) -> tuple[Floats | None, bool]:
+        """The numbers *moved* gives, the zeros left out, and whether they stand at other places than before."""
+        now = self.plan.apply(self.every(standing), moved)
+        if now is None:
+            return None, False
+        kept = _nonzero(now)
+        other = not _same_places(kept, self.kept)
+        if other:
+            self.kept = kept
+        return now if kept is None else now[kept], other
+
+    def standing_at(self) -> tuple[np.ndarray, ...]:
+        """The columns of the places kept."""
+        return self.columns if self.kept is None else tuple(c[self.kept] for c in self.columns)
+
+    def counts(self) -> Ints:
+        """How many places kept each row has."""
+        assert self.row_starts is not None, 'a constraint has rows'
+        if self.kept is None:
+            return np.diff(self.row_starts)
+        before = np.concatenate([[0], np.cumsum(self.kept)])
+        return np.diff(before[self.row_starts])
 
 
 @dataclass(eq=False)
 class ConstraintPlan:
-    """How a constraint's constants and coefficients follow from the parameters.
-
-    The plan has a place for every coefficient that some value could make
-    nonzero. The part it gives leaves the zeros out, as a build does.
-    """
+    """How a constraint's constants and coefficients follow from the parameters."""
 
     constant: VectorPlan
-    coefficient: VectorPlan
-    #: The structure with every place.
-    every: ConstraintStructure
-    #: The places the last part has a coefficient at, or ``None`` for all of them.
-    kept: np.ndarray[tuple[int, ...], np.dtype[np.bool_]] | None
-
-    @property
-    def vectors(self) -> tuple[VectorPlan, ...]:
-        return self.constant, self.coefficient
-
-    def apply(self, part: ConstraintPart, moved: Collection[str]) -> ConstraintPart | None:
-        """*part* with the numbers *moved* gives, or ``None`` where one is infinite or not a number."""
-        before = self.coefficient.numbers
-        constant, coefficient = self.constant.apply(moved), self.coefficient.apply(moved)
-        if not np.isfinite(constant).all():
-            return None
-        if coefficient is before:
-            return replace(part, constant=constant)
-        if not np.isfinite(coefficient).all():
-            return None
-        kept, structure = _nonzero(coefficient), part.structure
-        if not _same_places(kept, self.kept):
-            structure = self.every if kept is None else _without(self.every, kept)
-            self.kept = kept
-        return ConstraintPart(structure, constant, coefficient if kept is None else coefficient[kept])
+    coefficient: PatternPlan
 
 
 @dataclass(eq=False)
@@ -198,30 +210,8 @@ class ObjectivePlan:
     """How the costs, the products of two columns and the constant follow from the parameters."""
 
     cost: VectorPlan
-    quadratic: VectorPlan
+    quadratic: PatternPlan
     constant: VectorPlan
-    #: The pairs of columns with every place some value could make nonzero.
-    every: pl.DataFrame
-    kept: np.ndarray[tuple[int, ...], np.dtype[np.bool_]] | None
-
-    @property
-    def vectors(self) -> tuple[VectorPlan, ...]:
-        return self.cost, self.quadratic, self.constant
-
-    def apply(self, part: ObjectivePart, moved: Collection[str]) -> ObjectivePart | None:
-        """*part* with the numbers *moved* gives, or ``None`` where one is infinite or not a number."""
-        before = self.quadratic.numbers
-        cost, quadratic, constant = (vector.apply(moved) for vector in self.vectors)
-        if not all(np.isfinite(numbers).all() for numbers in (cost, quadratic, constant)):
-            return None
-        part = replace(part, cost=cost, constant=float(constant[0]))
-        if quadratic is before:
-            return part
-        kept, pairs = _nonzero(quadratic), part.pairs
-        if not _same_places(kept, self.kept):
-            pairs = self.every if kept is None else self.every.filter(kept)
-            self.kept = kept
-        return replace(part, pairs=pairs, quadratic=quadratic if kept is None else quadratic[kept])
 
 
 def _nonzero(numbers: Floats) -> np.ndarray[tuple[int, ...], np.dtype[np.bool_]] | None:
@@ -231,12 +221,6 @@ def _nonzero(numbers: Floats) -> np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
 
 def _same_places(a: np.ndarray | None, b: np.ndarray | None) -> bool:
     return a is b or (a is not None and b is not None and np.array_equal(a, b))
-
-
-def _without(every: ConstraintStructure, kept: np.ndarray) -> ConstraintStructure:
-    """*every* with the places *kept* alone."""
-    before = np.concatenate([[0], np.cumsum(kept)])
-    return replace(every, matrix_columns=every.matrix_columns[kept], row_starts=before[every.row_starts])
 
 
 @dataclass(frozen=True)
@@ -282,18 +266,17 @@ class UpdatePlan:
 
     def measure(self, measured: Measured, built: BuiltModel) -> None:
         """Bring *measured* up to *built*, asked for only where someone reads it."""
-        parts, due = built.tables.parts, self.unmeasured
+        numbers, due = built.tables.numbers, self.unmeasured
         for name in due.variables:
-            variable = parts.variables[name]
-            measured.bounds[name] = _joined_range(_range(variable.lb), _range(variable.ub))
+            at = built.variables[name].span
+            measured.bounds[name] = _joined_range(_range(numbers.lb[at]), _range(numbers.ub[at]))
         for name in due.constraints:
-            constraint = parts.constraints[name]
-            measured.constant[name] = _range(constraint.constant)
-            measured.coefficients[name] = _range(constraint.coefficient)
+            measured.constant[name] = _range(numbers.constant[built.constraints[name].span])
+            measured.coefficients[name] = _range(numbers.coefficient[_coefficients(built, name)])
         if due.constraints:
-            measured.nonzeros = parts.nonzeros
+            measured.nonzeros = numbers.coefficient.size
         if due.objective:
-            measured.objective_range = _range(parts.objective.cost)
+            measured.objective_range = _range(numbers.cost)
         self.unmeasured = Reached()
 
     def apply(
@@ -309,7 +292,7 @@ class UpdatePlan:
         if self.spent:
             return None
         self.spent = True
-        reached, parts = Reached.by(standing, given), standing.tables.parts
+        reached = Reached.by(standing, given)
         with in_memory():
             if not self._covers(standing, reached):
                 return None
@@ -318,23 +301,58 @@ class UpdatePlan:
                 if not factor.reads.isdisjoint(given):
                     factor.read_again(scope, given)
         lap('build', 'plan', None)
-        variables, constraints, objective = dict(parts.variables), dict(parts.constraints), parts.objective
+        numbers, written, patterns = standing.tables.numbers, dict[str, Floats](), dict[str, Floats]()
+
+        def put(vector: VectorName, at: slice, now: Floats | None) -> None:
+            if now is None:
+                return
+            whole = written.setdefault(vector, getattr(numbers, vector))
+            if now.size == whole.size:
+                written[vector] = now
+                return
+            if whole is getattr(numbers, vector):
+                whole = written[vector] = whole.copy()
+            whole[at] = now
+
         for name in sorted(reached.variables):
-            variables[name] = self.variables[name].apply(variables[name], given)
+            plan, at = self.variables[name], standing.variables[name].span
+            put('lb', at, plan.lb.apply(numbers.lb[at], given))
+            put('ub', at, plan.ub.apply(numbers.ub[at], given))
             lap('build', 'variables', name)
         for name in sorted(reached.constraints):
-            if (constraint := self.constraints[name].apply(constraints[name], given)) is None:
-                return None
-            constraints[name] = constraint
+            plan, at = self.constraints[name], standing.constraints[name].span
+            put('constant', at, plan.constant.apply(numbers.constant[at], given))
+            at = _coefficients(standing, name)
+            coefficient, other = plan.coefficient.apply(numbers.coefficient[at], given)
+            if other and coefficient is not None:
+                patterns[name] = coefficient
+            else:
+                put('coefficient', at, coefficient)
             lap('build', 'constraints', name)
+        structure = standing.tables.structure
         if reached.objective and self.objective is not None:
-            if (costs := self.objective.apply(objective, given)) is None:
-                return None
-            objective = costs
+            plan, everything = self.objective, slice(None)
+            put('cost', everything, plan.cost.apply(numbers.cost, given))
+            put('objective_constant', everything, plan.constant.apply(numbers.objective_constant, given))
+            quadratic, other = plan.quadratic.apply(numbers.quadratic, given)
+            if quadratic is not None:
+                written['quadratic'] = quadratic
+            if other:
+                pairs = zip(structure.pairs.columns, plan.quadratic.standing_at(), strict=True)
+                structure = replace(structure, pairs=pl.DataFrame(dict(pairs), schema=structure.pairs.schema))
             lap('build', 'objective', None)
+        if not all(np.isfinite(now).all() for vector, now in written.items() if vector not in ('lb', 'ub')) or not all(
+            np.isfinite(now).all() for now in patterns.values()
+        ):
+            return None
+        numbers = replace(numbers, **written)
+        if patterns:
+            structure, numbers = self._with_patterns(standing, structure, numbers, patterns)
+        tail = structure.linear_row_count
+        if tail < structure.row_count and not np.array_equal(numbers.constant[tail:], structure.quadratic_constants):
+            structure = replace(structure, quadratic_constants=numbers.constant[tail:])
         self.unmeasured |= reached
-        tables = standing.tables.with_parts(ModelParts(variables, constraints, objective, parts.sos))
-        built = replace(standing, attached=attached, tables=tables)
+        built = replace(standing, attached=attached, tables=SinkTables(structure, numbers))
         lap('build', 'sink_tables', None)
         self.spent = False
         return built
@@ -349,7 +367,8 @@ class UpdatePlan:
         constraints = {name: plan for name, plan in self.constraints.items() if name in kept.constraints}
         if (columns := renumbering(before, now.variables, kept.variables)) is not None:
             for plan in constraints.values():
-                plan.every = plan.every.renumbered(columns)
+                places = plan.coefficient
+                places.columns = tuple(columns[c] for c in places.columns)
             objective = None
         return UpdatePlan(
             {e: f for e, f in self.factors.items() if sources_of(compiled, e).isdisjoint(moved)},
@@ -359,19 +378,52 @@ class UpdatePlan:
             unmeasured,
         )
 
+    def _with_patterns(
+        self, standing: BuiltModel, structure: ModelStructure, numbers: ModelNumbers, patterns: Mapping[str, Floats]
+    ) -> tuple[ModelStructure, ModelNumbers]:
+        """*structure* and *numbers* with the coefficients *patterns* says, each at the places its plan keeps now."""
+        columns, coefficients, counts = [], [], np.diff(structure.row_starts)
+        for name, placement in standing.constraints.items():
+            at = _coefficients(standing, name)
+            if name in patterns:
+                plan = self.constraints[name].coefficient
+                columns += plan.standing_at()
+                coefficients.append(patterns[name])
+                counts[placement.span] = plan.counts()
+            else:
+                columns.append(structure.matrix_columns[at])
+                coefficients.append(numbers.coefficient[at])
+        structure = replace(
+            structure, matrix_columns=np.concatenate(columns), row_starts=np.concatenate([[0], np.cumsum(counts)])
+        )
+        return structure, replace(numbers, coefficient=np.concatenate(coefficients))
+
     def _covers(self, standing: BuiltModel, reached: Reached) -> bool:
         """Work out how the numbers of the entries in *reached* follow, once, and say whether they come out as they stand."""
-        reader, vectors = _Reader(self, standing), list[VectorPlan]()
+        reader, numbers, checks = _Reader(self, standing), standing.tables.numbers, list[bool]()
         for name in reached.variables - self.variables.keys():
-            self.variables[name] = reader.variable(name)
-            vectors += self.variables[name].vectors
+            plan, at = reader.variable(name), standing.variables[name].span
+            self.variables[name] = plan
+            checks += [plan.lb.matches(numbers.lb[at]), plan.ub.matches(numbers.ub[at])]
         for name in reached.constraints - self.constraints.keys():
-            self.constraints[name] = reader.constraint(name)
-            vectors += self.constraints[name].vectors
+            plan, at = reader.constraint(name), standing.constraints[name].span
+            self.constraints[name], places = plan, plan.coefficient
+            stand = places.every(numbers.coefficient[_coefficients(standing, name)])
+            checks += [plan.constant.matches(numbers.constant[at]), places.plan.matches(stand)]
         if reached.objective and self.objective is None:
-            self.objective = reader.objective()
-            vectors += self.objective.vectors
-        return all(vector.matches() for vector in vectors)
+            plan = self.objective = reader.objective()
+            checks += [
+                plan.cost.matches(numbers.cost),
+                plan.quadratic.plan.matches(plan.quadratic.every(numbers.quadratic)),
+                plan.constant.matches(numbers.objective_constant),
+            ]
+        return all(checks)
+
+
+def _coefficients(built: BuiltModel, name: str) -> slice:
+    """Where constraint *name*'s coefficients stand in the matrix of *built*."""
+    at, starts = built.constraints[name].span, built.tables.row_starts
+    return slice(int(starts[at.start]), int(starts[at.stop]))
 
 
 def moved_values(
@@ -469,7 +521,7 @@ class _Reader:
     def variable(self, name: str) -> VariablePlan:
         """How variable *name*'s bounds follow, its query run once with each value's place in the value's stead."""
         attached, v = self.standing.attached, self.standing.attached.program.variables[name]
-        placement, part = self.standing.variables[name], self.standing.tables.parts.variables[name]
+        placement = self.standing.variables[name]
         parameters, spans = dict(attached.parameters), list[tuple[Factor, int]]()
         start = 0
         for parameter in sorted(program.parameters_of(*(e for e in (v.lower, v.upper) if e is not None))):
@@ -484,7 +536,7 @@ class _Reader:
         table = query.select(InternalColumn.COL, InternalColumn.LB, InternalColumn.UB).pipe(collected)
         at = table[InternalColumn.COL].to_numpy() - placement.start
 
-        def side(numbers: Floats, column: InternalColumn, rounds: str) -> VectorPlan:
+        def side(column: InternalColumn, rounds: str) -> VectorPlan:
             place, formulas = table[column].to_numpy(), list[Formula]()
             there = np.isfinite(place) & (place >= _PLACE)
             for read, start in spans:
@@ -494,14 +546,14 @@ class _Reader:
                     f = _formula([(at[mine], ((read, source[mine].astype(np.int64)),), np.ones(mine.size))])
                     assert f is not None, 'a value stands at each place'
                     formulas.append(replace(f, rounds=None if v.domain == 'continuous' else rounds))
-            return VectorPlan(formulas, numbers)
+            return VectorPlan(formulas)
 
-        return VariablePlan(side(part.lb, InternalColumn.LB, 'lb'), side(part.ub, InternalColumn.UB, 'ub'))
+        return VariablePlan(side(InternalColumn.LB, 'lb'), side(InternalColumn.UB, 'ub'))
 
     def constraint(self, name: str) -> ConstraintPlan:
         """How constraint *name*'s constants and coefficients follow; a quadratic one's coefficients are not worked out."""
         c, placement = self.standing.attached.program.constraints[name], self.standing.constraints[name]
-        part = self.standing.tables.parts.constraints[name]
+        structure, at = self.standing.tables.structure, _coefficients(self.standing, name)
         quadratic = declares_quadratic(c)
         left, right = (self.builder.expression(self._read(e), name, admits_quadratic=quadratic) for e in (c.lhs, c.rhs))
         terms = left - right
@@ -510,26 +562,24 @@ class _Reader:
         def products(some: Sequence[Term], number: pl.Expr, sign: float) -> Products:
             return self._products([(p, placed(self.scope, placement, _as_coefficient(p))) for p in some], number, sign)
 
-        constant = VectorPlan(_formulas(products(terms.constant, row, -1.0)), part.constant)
-        every, kept, numbers, formulas = part.structure, None, part.coefficient, list[Formula]()
+        constant = VectorPlan(_formulas(products(terms.constant, row, -1.0)))
+        starts = structure.row_starts[placement.start : placement.start + placement.height + 1] - at.start
+        columns, kept, formulas = structure.matrix_columns[at], None, list[Formula]()
         coefficients = products(() if quadratic else terms.linear, row * self.n_cols + pl.col(InternalColumn.COL), 1.0)
         if any(factors for _, factors, _ in coefficients):
             keys = _ascending([number for number, _, _ in coefficients])
             formulas = _formulas([(_place(keys, number), factors, scale) for number, factors, scale in coefficients])
-            if keys.size != numbers.size:
-                rows = np.repeat(np.arange(placement.height), np.diff(every.row_starts))
-                numbers, kept = _among_every(keys, rows * self.n_cols + every.matrix_columns, numbers)
+            if keys.size != columns.size:
+                rows = np.repeat(np.arange(placement.height), np.diff(starts))
+                kept = _among(keys, rows * self.n_cols + columns)
                 counts = np.bincount(keys // self.n_cols, minlength=placement.height)
-                every = replace(
-                    every,
-                    matrix_columns=(keys % self.n_cols).astype(every.matrix_columns.dtype),
-                    row_starts=np.concatenate([[0], np.cumsum(counts)]),
-                )
-        return ConstraintPlan(constant, VectorPlan(formulas, numbers), every, kept)
+                columns = (keys % self.n_cols).astype(columns.dtype)
+                starts = np.concatenate([[0], np.cumsum(counts)])
+        return ConstraintPlan(constant, PatternPlan(VectorPlan(formulas), (columns,), starts, kept))
 
     def objective(self) -> ObjectivePlan:
         """How the columns' costs, the products of two columns and the objective's constant follow."""
-        o, part = self.standing.attached.program.objective, self.standing.tables.parts.objective
+        o, pairs_now = self.standing.attached.program.objective, self.standing.tables.structure.pairs
         assert o is not None, 'an entry of the program'
         terms = self.builder.expression(self._read(o.expression), 'objective', admits_quadratic=True)
 
@@ -537,25 +587,20 @@ class _Reader:
             return _formulas(self._products([(p, _as_coefficient(p).table) for p in some], number, 1.0))
 
         smaller, larger = ordered_pair()
-        c, every, kept, quadratic, formulas = InternalColumn, part.pairs, None, part.quadratic, list[Formula]()
+        kept, formulas = None, list[Formula]()
+        columns = tuple(column.to_numpy() for column in pairs_now)
         pair = smaller.cast(pl.Int64) * self.n_cols + larger
         pairs = self._products([(p, p.table) for p in terms.quadratic], pair, 1.0)
         if any(factors for _, factors, _ in pairs):
             keys = _ascending([number for number, _, _ in pairs])
             formulas = _formulas([(_place(keys, number), factors, scale) for number, factors, scale in pairs])
-            if keys.size != quadratic.size:
-                standing = (
-                    every[c.SMALLER_COL].to_numpy().astype(np.int64) * self.n_cols + every[c.LARGER_COL].to_numpy()
-                )
-                quadratic, kept = _among_every(keys, standing, quadratic)
-                columns = {c.SMALLER_COL: keys // self.n_cols, c.LARGER_COL: keys % self.n_cols}
-                every = pl.DataFrame(columns, schema=every.schema)
+            if keys.size != columns[0].size:
+                kept = _among(keys, columns[0].astype(np.int64) * self.n_cols + columns[1])
+                columns = tuple(at.astype(np.int32) for at in (keys // self.n_cols, keys % self.n_cols))
         return ObjectivePlan(
-            VectorPlan(follows(terms.linear, pl.col(InternalColumn.COL)), part.cost),
-            VectorPlan(formulas, quadratic),
-            VectorPlan(follows(terms.constant, pl.lit(0)), np.array([part.constant])),
-            every,
-            kept,
+            VectorPlan(follows(terms.linear, pl.col(InternalColumn.COL))),
+            PatternPlan(VectorPlan(formulas), columns, None, kept),
+            VectorPlan(follows(terms.constant, pl.lit(0))),
         )
 
     def _factor(self, e: program.Expression) -> Factor:
@@ -615,12 +660,11 @@ def _by_presence(
     ]
 
 
-def _among_every(keys: Ints, places: Ints, numbers: Floats) -> tuple[Floats, np.ndarray]:
-    """*numbers*, which stand at *places*, with a zero at each other place of *keys*, and which places those are not."""
-    every, kept = np.zeros(keys.size), np.zeros(keys.size, dtype=bool)
-    at = np.searchsorted(keys, places)
-    every[at], kept[at] = numbers, True
-    return every, kept
+def _among(keys: Ints, places: Ints) -> np.ndarray[tuple[int, ...], np.dtype[np.bool_]]:
+    """Which of the ascending *keys* are in *places*."""
+    kept = np.zeros(keys.size, dtype=bool)
+    kept[np.searchsorted(keys, places)] = True
+    return kept
 
 
 def _formulas(products: Products) -> list[Formula]:

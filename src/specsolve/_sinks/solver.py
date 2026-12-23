@@ -7,14 +7,14 @@ import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, get_args
 
 import numpy as np
 import polars as pl
 
 from specsolve._clock import LibrarySeconds
 from specsolve._names import PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, moved_since
+from specsolve._sinks.tables import SENSE_CODES, VectorName, moved_since
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -203,7 +203,7 @@ class Solver(ABC):
         #: The structure loaded, or its digest once [`forget_structure`][] let go of it.
         self._structure: ModelStructure | bytes = tables.structure
         #: The numbers the loaded model holds.
-        self._numbers = tables.parts.vectors
+        self._numbers = tables.numbers
         self._column_count = tables.column_count
         self._row_count = tables.row_count
         #: Every rule that depends on it reads this, never the solver's own attribute.
@@ -242,15 +242,17 @@ class Solver(ABC):
                 return False
             self._structure = tables.structure
         tail = int(tables.row_starts[tables.linear_row_count])
-        if tail == tables.parts.nonzeros:
+        if tail == tables.numbers.coefficient.size:
             return True
-        moved = moved_since(tables.parts.vectors, self._numbers, 'coefficient').at
+        moved = moved_since(tables.numbers, self._numbers, 'coefficient').at
         return not moved.size or int(moved[-1]) < tail
 
     def push(self, tables: SinkTables) -> None:
-        """What moved of *tables*' numbers onto the loaded model, once [`keeps`][] said yes; a part that is the one loaded is not read."""
-        now = tables.parts.vectors
-        self._send(tables, {vector: moved_since(now, self._numbers, vector) for vector in now})
+        """What moved of *tables*' numbers onto the loaded model, once [`keeps`][] said yes; a vector that is the one loaded is not read."""
+        now = tables.numbers
+        self._send(
+            tables, {vector: moved_since(now, self._numbers, vector) for vector in get_args(VectorName.__value__)}
+        )
         self._numbers = now
 
     @classmethod
