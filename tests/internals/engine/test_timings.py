@@ -292,7 +292,7 @@ class TestContract:
                 steps = model.timings().filter(phase='handoff', run=0 if update is None else 1).get_column('step')
                 handoff = model.timings().filter(phase='handoff').get_column('seconds').sum()
                 whole = model.metrics().handoff_seconds
-            in_order = steps.filter(steps.ne_missing(steps.shift())).to_list()
+            in_order = steps.filter(steps.ne_missing(steps.shift()) | steps.ne_missing('solver')).to_list()
             assert in_order == expected, 'every step of the handoff in order, a row per library function after its lap'
             assert handoff == pytest.approx(whole, rel=1e-12), 'and the handoff still adds up'
 
@@ -542,6 +542,34 @@ class TestEdgeCases:
             )
 
     class TestTheSolversLibrary:
+        @pytest.mark.parametrize(
+            ('slowed', 'row'),
+            [
+                pytest.param('resetGlobalScheduler', ('solve', 'resetGlobalScheduler'), id='the-scheduler-reset'),
+                pytest.param('HighsBasis', ('handoff', 'setBasis'), id='the-basis-created'),
+            ],
+        )
+        def test_a_highspy_call_not_made_on_the_model_counts_as_the_library(self, monkeypatch, slowed, row):
+            """``threads`` resets a scheduler every model shares and a given basis is an object of its own; neither is specsolve's time (#2472)."""
+            import highspy
+
+            added = _slowed_clocks(monkeypatch)
+            holder = highspy.Highs if slowed == 'resetGlobalScheduler' else highspy
+            real = getattr(holder, slowed)
+
+            def slow(*args):
+                added[0] += 10.0
+                return real(*args)
+
+            with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+                basis = model.solve(outputs={'basis'})
+                monkeypatch.setattr(holder, slowed, staticmethod(slow) if holder is highspy.Highs else slow)
+                model.solve(solver_options={'threads': 1}, start=basis)
+                took = model.timings().filter(pl.col('run') == 1, pl.col('seconds') >= 10.0)
+            assert took.select('phase', 'step', 'entry').rows() == [(row[0], 'solver', row[1])], (
+                "the ten seconds land in the library's row and in no other"
+            )
+
         def test_a_library_call_that_raises_still_counts(self, monkeypatch):
             """Gurobi refuses an attribute it does not hold, ``VBasis`` with no basis, by raising; the time is still the library's."""
             added = _slowed_clocks(monkeypatch)
@@ -551,10 +579,10 @@ class TestEdgeCases:
                     added[0] += 10.0
                     raise AttributeError('no basis')
 
-            tally = _clock.Tally()
+            library = _clock.LibrarySeconds()
             with pytest.raises(AttributeError):
-                solver.Timed(Refusing(), tally).refuse()
-            assert tally.seconds['refuse'] >= 10.0, 'the refusing call counts'
+                solver.TimedLibrary(Refusing(), library).refuse()
+            assert library.seconds['refuse'] >= 10.0, 'the refusing call counts'
 
         def test_library_time_between_two_calls_lands_in_no_lap(self, monkeypatch):
             """An infeasible subsystem asked between two solves runs in no lap, so the next call starts with none of it."""

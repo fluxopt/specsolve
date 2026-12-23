@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 import numpy as np
 import polars as pl
 
-from specsolve._clock import Tally
+from specsolve._clock import LibrarySeconds
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
@@ -42,8 +42,8 @@ class Basis:
     rows: np.ndarray[tuple[int], np.dtype[np.int8]]
 
 
-class Timed:
-    """A solver library's object, each attribute read or set on it and each call of a method read off it added to a [`Tally`][] under its name.
+class TimedLibrary:
+    """A solver library's object, each attribute read or set on it and each call of a method read off it added to a [`LibrarySeconds`][] under its name.
 
     A method is wrapped on its first read and kept on the proxy, so a loop of
     calls pays two clock reads a call and no lookup. What a call returns is
@@ -52,9 +52,9 @@ class Timed:
     fields convert as they are read, *under* the function they belong to.
     """
 
-    def __init__(self, native: Any, tally: Tally, under: str | None = None) -> None:  # pyrefly: ignore[explicit-any] — any library's object
+    def __init__(self, native: Any, library: LibrarySeconds, under: str | None = None) -> None:  # pyrefly: ignore[explicit-any] — any library's object
         object.__setattr__(self, '_native', native)
-        object.__setattr__(self, '_tally', tally)
+        object.__setattr__(self, '_library', library)
         object.__setattr__(self, '_under', under)
 
     def __getattr__(self, name: str) -> Any:  # pyrefly: ignore[explicit-any] — whatever the library's attribute is
@@ -62,10 +62,10 @@ class Timed:
         try:
             value = getattr(self._native, name)
         finally:
-            self._tally.seconds[self._under or name] += perf_counter() - began
+            self._library.seconds[self._under or name] += perf_counter() - began
         if not callable(value):
             return value
-        timed = _timed(value, self._tally, self._under or name)
+        timed = _timed(value, self._library, self._under or name)
         object.__setattr__(self, name, timed)
         return timed
 
@@ -74,18 +74,18 @@ class Timed:
         try:
             setattr(self._native, name, value)
         finally:
-            self._tally.seconds[self._under or name] += perf_counter() - began
+            self._library.seconds[self._under or name] += perf_counter() - began
 
 
-def _timed(method: Callable[..., Any], tally: Tally, name: str) -> Callable[..., Any]:  # pyrefly: ignore[explicit-any] — any library's method
-    """*method*, each call's wall time added to *tally* under *name*, the call that raised included."""
+def _timed(method: Callable[..., Any], library: LibrarySeconds, name: str) -> Callable[..., Any]:  # pyrefly: ignore[explicit-any] — any library's method
+    """*method*, each call's wall time added to *library* under *name*, the call that raised included."""
 
     def timed(*args: object, **kwargs: object) -> Any:  # pyrefly: ignore[explicit-any] — whatever the method returns
         began = perf_counter()
         try:
             return method(*args, **kwargs)
         finally:
-            tally.seconds[name] += perf_counter() - began
+            library.seconds[name] += perf_counter() - began
 
     return timed
 
@@ -190,11 +190,11 @@ class Solver(ABC):
     """The native object the load handed back, behind [`timed`][], released by [`close`][] and ``None`` after it."""
 
     def __init__(
-        self, tables: SinkTables, solver_options: Mapping[str, Any] | None = None, tally: Tally | None = None
+        self, tables: SinkTables, solver_options: Mapping[str, Any] | None = None, library: LibrarySeconds | None = None
     ) -> None:
-        """Load *tables*, the import of [`requires`][] and every call [`timed`][] added to *tally*, or to a tally of its own."""
+        """Load *tables*, the import of [`requires`][] and every call [`timed`][] added to *library*, or to one of its own."""
         self._options = dict(solver_options or {})
-        self._tally = Tally() if tally is None else tally
+        self._library = LibrarySeconds() if library is None else library
         for package in self.requires:
             self.timed(importlib).import_module(package)
         loaded = self._load(tables)
@@ -207,8 +207,8 @@ class Solver(ABC):
         #: Every rule that depends on it reads this, never the solver's own attribute.
         self._is_discrete = tables.is_discrete
 
-    def timed(self, native: Any, under: str | None = None) -> Timed:  # pyrefly: ignore[explicit-any] — any library's object
-        """*native* behind a [`Timed`][] proxy, its time added to the tally this solver was given.
+    def timed(self, native: Any, under: str | None = None) -> TimedLibrary:  # pyrefly: ignore[explicit-any] — any library's object
+        """*native* behind a [`TimedLibrary`][] proxy, its time added to the [`LibrarySeconds`][] this solver was given.
 
         A member reaches its library only through one: [`_load`][] wraps the
         module and each object it creates before calling them, and hands its
@@ -216,7 +216,7 @@ class Solver(ABC):
         turn into lists as they are read or set is wrapped *under* the function
         that hands it over, which the conversion then counts toward.
         """
-        return Timed(native, self._tally, under)
+        return TimedLibrary(native, self._library, under)
 
     def structure(self) -> bytes:
         """The loaded model's digest, read off its tables once, after which the tables are let go."""
