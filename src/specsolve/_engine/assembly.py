@@ -386,12 +386,12 @@ class Assembly:
         coefficients = _numbers(tables.matrix, InternalColumn.COEFFICIENT)[at]
         scales = bool(reads.scaling & self.changed)
 
-        def find(parameter: str) -> Landing | None:
-            if not (is_linear_in(c.lhs, parameter) and is_linear_in(c.rhs, parameter)):
+        def find(names: tuple[str, ...]) -> Landing | None:
+            if not (is_linear_in(c.lhs, names) and is_linear_in(c.rhs, names)):
                 return None
             if scales and reads.quadratic:
                 return None
-            return self._landing_in(parameter, name, c, kept, at)
+            return self._landing_in(names, name, c, kept, at)
 
         landed = self._landed(('constraint', name), reads, (constants, coefficients), find)
         if landed is not None:
@@ -409,14 +409,16 @@ class Assembly:
         constant = InternalColumn.CONSTANT
         return replace(kept, numbers={('rows', constant): _numbers(share.rows, constant)})
 
-    def _landing_in(self, parameter: str, name: str, c: program.Constraint, kept: _Kept, at: slice) -> Landing:
-        """Where *parameter* lands in the *kept* constraint *name*, whose coefficients are *at* that slice of the standing matrix.
+    def _landing_in(
+        self, parameters: tuple[str, ...], name: str, c: program.Constraint, kept: _Kept, at: slice
+    ) -> Landing:
+        """Where *parameters* land in the *kept* constraint *name*, whose coefficients are *at* that slice of the standing matrix.
 
         A coefficient's place is its row in the constraint times the columns there are, plus its column.
         """
         assert self.standing is not None, 'only a constraint built before has numbers to land in'
         n, tables, placement = self.n_cols, self.standing.tables, kept.now
-        terms = self._lhs_minus_rhs(name, c, LandingBuilder.beside(self.builder, parameter, n))
+        terms = self._lhs_minus_rhs(name, c, LandingBuilder.beside(self.builder, parameters, n))
         column, number = pl.col(InternalColumn.COL).cast(pl.Int64), pl.col(InternalColumn.COEFFICIENT)
         row = (pl.col(InternalColumn.ROW) - placement.start).cast(pl.Int64)
         smaller, larger = (pl.col(c).cast(pl.Int64) for c in (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL))
@@ -428,7 +430,7 @@ class Assembly:
         columns = self._at_new_columns(tables.matrix[at].select(InternalColumn.COL)).to_series().to_numpy()
         sizes = np.diff(tables.row_starts[kept.was.start : kept.was.start + kept.was.height + 1])
         return Landing.among(
-            parameter,
+            parameters,
             LinearMap.read(
                 None if linear is None else linear.filter(column >= n).select(row, column - n, -number), constant
             ),
@@ -444,25 +446,22 @@ class Assembly:
         key: tuple[str, str],
         reads: Reads,
         had: tuple[Floats, Floats],
-        find: Callable[[str], Landing | None],
+        find: Callable[[tuple[str, ...]], Landing | None],
     ) -> tuple[Floats | None, Floats | None] | None:
-        """Entry *key*'s new constants and coefficients where its one changed parameter lands in those it *had*, each ``None`` where it does not.
+        """Entry *key*'s new constants and coefficients where its changed parameters land in those it *had*, each ``None`` where none does.
 
         ``None`` for both together where they have to be read again. *find*
         reads the entry for where the values land, once for as long as no other
         parameter it reads changes.
         """
         assert self.standing is not None, 'only an entry built before has numbers to land in'
-        names = reads.arithmetic & self.changed
-        if len(names) != 1:
-            return None
-        (name,) = names
-        values = values_of(self.attached.parameters[name])
+        names = tuple(sorted(reads.arithmetic & self.changed))
+        values = values_of(self.attached.parameters[name] for name in names)
         if values is None:
             return None
         landing = self.standing.landings.get(key)
-        if landing is None or landing.parameter != name or name not in self.attached.in_place:
-            landing = find(name)
+        if landing is None or landing.parameters != names or not self.attached.in_place.issuperset(names):
+            landing = find(names)
         landed = None if landing is None else landing.over(values, *had)
         if landing is not None and landed is not None:
             self.landings[key] = landing
@@ -520,11 +519,11 @@ class Assembly:
         """The share *kept* with the numbers the data attached now gives: where they land, or built again."""
         costs = _numbers(kept.linear, InternalColumn.COEFFICIENT)
 
-        def find(parameter: str) -> Landing | None:
-            if not is_linear_in(o.expression, parameter):
+        def find(names: tuple[str, ...]) -> Landing | None:
+            if not is_linear_in(o.expression, names):
                 return None
             n, places = self.n_cols, kept.linear.get_column(InternalColumn.COL).to_numpy()
-            builder = LandingBuilder.beside(self.builder, parameter, n)
+            builder = LandingBuilder.beside(self.builder, names, n)
             terms = builder.expression(o.expression, 'objective', admits_quadratic=True)
             column, number = pl.col(InternalColumn.COL).cast(pl.Int64), pl.col(InternalColumn.COEFFICIENT)
             smaller, larger = (pair.cast(pl.Int64) for pair in _ordered_pair())
@@ -534,7 +533,7 @@ class Assembly:
                 return pl.concat(p.table.filter(where).select(*numbers) for p in terms) if terms else None
 
             return Landing.among(
-                parameter,
+                names,
                 LinearMap.read(
                     each(terms.linear, whole.alias('at'), column - n, number, where=column >= n),
                     each(terms.constant, whole.alias('at'), pl.col(InternalColumn.CONSTANT_TERM).fill_null(0.0)),
@@ -741,7 +740,7 @@ class Assembly:
     def _lhs_minus_rhs(
         self, name: str, c: program.Constraint, landing: LandingBuilder | None = None
     ) -> ExpressionTerms:
-        """*c* as the terms of ``lhs - rhs``, which its sense compares with zero, with the parameter of *landing* as a variable."""
+        """*c* as the terms of ``lhs - rhs``, which its sense compares with zero, with the parameters of *landing* as variables."""
         builder, admits = landing or self.builder, landing is not None or declares_quadratic(c)
         lhs = builder.expression(c.lhs, f"constraint '{name}' lhs", admits_quadratic=admits)
         rhs = builder.expression(c.rhs, f"constraint '{name}' rhs", admits_quadratic=admits)

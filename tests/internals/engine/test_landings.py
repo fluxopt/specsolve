@@ -164,6 +164,52 @@ class TestEdgeCases:
             """No zero is kept in the matrix, whichever update brings it."""
             _updated({}, 'eff', *(_over_t(*values) for values in zeros))
 
+        @pytest.mark.parametrize(
+            ('patch', 'names', 'entry', 'lands'),
+            [
+                pytest.param(
+                    {'objective': {'expression': 'sum(x * price) - sum(x * eff * 2)'}},
+                    ('price', 'eff'),
+                    ('objective', ''),
+                    True,
+                    id='two terms of the objective',
+                ),
+                pytest.param(
+                    _each('eff * x + price * x >= need - eff'),
+                    ('eff', 'need', 'price'),
+                    ('constraint', 'each'),
+                    True,
+                    id='three on both sides',
+                ),
+                pytest.param(
+                    _each('eff * price * x >= need'), ('eff', 'price'), ('constraint', 'each'), False, id='multiplied'
+                ),
+            ],
+        )
+        def test_parameters_that_change_together_land_together_unless_they_are_multiplied(
+            self, patch, names, entry, lands
+        ):
+            """Each of them stands in as a variable, so a product of two is no map, and one that stops changing asks for a new one."""
+            spec = override(ONE_OF_EACH_ROLE, [patch])
+            with sps.build(spec, DATA) as model:
+                given = dict(DATA)
+                for change in (
+                    {name: _over_t(2.0 + i, 3.0, 5.0 * (i + 1)) for i, name in enumerate(names)},
+                    {name: _over_t(1.5, 7.0 + i, 2.0) for i, name in enumerate(names)},
+                    {names[0]: _over_t(6.0, 1.0, 3.0)},
+                    {name: _over_t(4.0, 2.0 + i, 9.0) for i, name in enumerate(names)},
+                ):
+                    given |= change
+                    model.update(change)
+                    with sps.build(spec, given) as fresh:
+                        same_tables(model._built.tables, fresh._built.tables)
+                    known = model._built.landings.get(entry)
+                    if lands:
+                        assert known is not None, 'the entry was read for where they land'
+                        assert known.parameters == tuple(sorted(change)), 'those that changed, and no other'
+                    elif len(change) > 1:
+                        assert known is None, 'a product of two that change is read again'
+
         def test_another_parameter_changing_makes_the_entry_learn_again(self):
             """What else adds to a number is part of the map, so a change of `need` drops what is known of `eff`."""
             spec = override(ONE_OF_EACH_ROLE, [_each('eff * x + price * x >= need')])

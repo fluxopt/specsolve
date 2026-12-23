@@ -1,15 +1,16 @@
 """Where each value of a parameter lands in the numbers of an entry, read off the entry's own queries.
 
 An entry that is linear in a parameter reads it as it reads a variable. So an
-update reads the entry with the changed parameter standing in as a variable of
-one column per value: its coefficients are the map from the values to the
+update reads the entry with each changed parameter standing in as a variable of
+one column per value: the coefficients are the map from the values to the
 entry's numbers, sums and lookups and all, and the map gives the numbers. A
-later update of that parameter alone follows the map and runs no query.
+later update of those parameters alone follows the map and runs no query.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from itertools import accumulate
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -21,6 +22,8 @@ from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn, PublicColumn
 
 if TYPE_CHECKING:
+    from collections.abc import Collection, Iterable, Mapping, Sequence
+
     from specsolve._engine.terms import Term
     from specsolve._sinks.tables import Floats, Ints
 
@@ -63,9 +66,9 @@ class LinearMap:
 
 @dataclass(frozen=True)
 class Landing:
-    """How an entry's numbers follow *parameter*, true for as long as nothing else the entry reads changes."""
+    """How an entry's numbers follow *parameters*, one's values after the other's, true for as long as nothing else the entry reads changes."""
 
-    parameter: str
+    parameters: tuple[str, ...]
     #: The entry's constants or constant, and its coefficients or costs; ``None`` where the parameter is in none of them.
     constants: LinearMap | None
     coefficients: LinearMap | None
@@ -74,15 +77,15 @@ class Landing:
 
     @classmethod
     def among(
-        cls, parameter: str, constants: LinearMap | None, coefficients: LinearMap | None, places: Ints
+        cls, parameters: tuple[str, ...], constants: LinearMap | None, coefficients: LinearMap | None, places: Ints
     ) -> Landing:
-        """The landing of *parameter* whose *coefficients* are at places of their own, by where those stand among the entry's ascending *places*."""
+        """The landing of *parameters* whose *coefficients* are at places of their own, by where those stand among the entry's ascending *places*."""
         if coefficients is None:
-            return cls(parameter, constants, None)
+            return cls(parameters, constants, None)
         assert not isinstance(coefficients.at, slice), 'a map just read has its places listed'
         place, there = found_among(places, coefficients.at)
         return cls(
-            parameter, constants, replace(coefficients, at=_as_run(place[there])), _as_run(np.flatnonzero(there))
+            parameters, constants, replace(coefficients, at=_as_run(place[there])), _as_run(np.flatnonzero(there))
         )
 
     def over(
@@ -102,22 +105,23 @@ class Landing:
 
 
 class LandingBuilder(QueryBuilder):
-    """The query builder with one parameter standing in as a variable, its columns after the model's own."""
+    """The query builder with parameters standing in as variables, their columns after the model's own."""
 
-    #: The parameter, and the column its first value stands at.
-    standing_in: tuple[str, int]
+    #: The column the first value of each stands at.
+    standing_in: Mapping[str, int]
 
     @classmethod
-    def beside(cls, builder: QueryBuilder, name: str, first: int) -> LandingBuilder:
-        """*builder* with parameter *name* at the columns from *first*."""
+    def beside(cls, builder: QueryBuilder, names: Sequence[str], first: int) -> LandingBuilder:
+        """*builder* with the parameters *names* at the columns from *first*, one after the other."""
+        rows = builder.scope.attached.parameter_rows
+        starts = accumulate((rows[name] for name in names), initial=first)
         made = cls(builder.scope, builds=True, shared=builder.shared)
-        object.__setattr__(made, 'standing_in', (name, first))
+        object.__setattr__(made, 'standing_in', dict(zip(names, starts, strict=False)))
         return made
 
     def _parameter_term(self, name: str) -> Term:
         term = super()._parameter_term(name)
-        parameter, first = self.standing_in
-        if name != parameter:
+        if (first := self.standing_in.get(name)) is None:
             return term
         table = collected(term.table).select(
             *term.dims,
@@ -127,11 +131,11 @@ class LandingBuilder(QueryBuilder):
         return replace(term, table=table.lazy(), kind='linear', parameters=frozenset())
 
 
-def is_linear_in(e: program.Expression, name: str) -> bool:
-    """Whether *e* is linear in parameter *name*, of degree two at most with it as a variable, and fills no gap of it with a number."""
+def is_linear_in(e: program.Expression, names: Collection[str]) -> bool:
+    """Whether *e* is linear in the parameters *names* together, of degree two at most with them as variables, and fills no gap of them with a number."""
 
     def reads(node: program.Expression) -> bool:
-        return name in program.parameters_of(node)
+        return not program.parameters_of(node).isdisjoint(names)
 
     for node in program.walk(e):
         if isinstance(node, program.Power) and reads(node):
@@ -151,10 +155,13 @@ def is_linear_in(e: program.Expression, name: str) -> bool:
     return True
 
 
-def values_of(table: pl.LazyFrame) -> Floats | None:
-    """The values in *table*, attached and so finite, or ``None`` where they are no numbers."""
-    column = collected(table).get_column(PublicColumn.VALUE)
-    return column.cast(pl.Float64).to_numpy() if column.dtype.is_numeric() else None
+def values_of(tables: Iterable[pl.LazyFrame]) -> Floats | None:
+    """The values in *tables*, attached and so finite, one table's after the other's, or ``None`` where some are no numbers."""
+    columns = [collected(table).get_column(PublicColumn.VALUE) for table in tables]
+    if not all(column.dtype.is_numeric() for column in columns):
+        return None
+    values = [column.cast(pl.Float64).to_numpy() for column in columns]
+    return values[0] if len(values) == 1 else np.concatenate(values)
 
 
 def found_among(places: Ints, at: Ints) -> tuple[Ints, np.ndarray[tuple[int], np.dtype[np.bool_]]]:

@@ -316,12 +316,11 @@ before. A variable built at the coordinates it had counts as unchanged for the
 entries that read it. So a changed mask builds its variable and the entries that
 read that variable, and the rest are kept, whatever their new indices.
 **An entry whose numbers alone change notes where they land** (`Landing`,
-`landings.py`). The update reads it with the changed parameter as a variable,
+`landings.py`). The update reads it with each changed parameter as a variable,
 one column a value. Its coefficients are then the map from the values to the
-entry's numbers. The map gives the new numbers, and the next change of that
-parameter follows it and runs no query. An entry that is not linear in the
-parameter is read again each time, and so is one in which another parameter
-changed as well.
+entry's numbers. The map gives the new numbers, and the next change of the
+same parameters follows it and runs no query. An entry that is not linear in
+them together, as one that multiplies two of them, is read again each time.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
 holds the tables it was last given, compares the new ones with them, and takes
 only the numbers that moved. An update that adds or drops a row, a column or a
@@ -611,7 +610,7 @@ The names the code uses for its own parts. The names a caller meets are in
   part within 1e-12 relative of the one it holds (`Solver.keeps`).
 
 **Landing**
-: Where the values of one parameter stand in an entry's numbers, each beside its
+: Where the values of the parameters an update changed stand in an entry's numbers, each beside its
   scale and what else adds to it (`Landing`, `LinearMap`, `landings.py`).
 
 **Sink tables**
