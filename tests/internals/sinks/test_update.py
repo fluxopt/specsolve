@@ -9,6 +9,7 @@ import gc
 import weakref
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+import numpy as np
 import polars as pl
 import pytest
 from mathspec import override, to_spec
@@ -1058,6 +1059,46 @@ class TestEdgeCases:
                 assert model.metrics().solver_instances == 1, 'each coefficient went in place, not by a load'
 
     class TestWhatAnUpdateTakesAndRefuses:
+        @pytest.mark.parametrize('given_as', ['numpy', 'polars', 'pandas'])
+        @pytest.mark.parametrize('name', ['cap', 'price', 'demand', 'eff', 'on'])
+        def test_an_array_changed_in_place_and_given_again_is_a_change(self, given_as, name):
+            """The model compares new numbers with its own, and never with the array they came in."""
+            generators = ['a', 'b']
+            arrays = {
+                'cap': np.array([10.0, 12.0]),
+                'on': np.array([1.0, 0.0]),
+                'eff': np.array([0.5, 2.0]),
+                'price': np.array([1.0, 2.0]),
+                'demand': np.array([3.0, 4.0]),
+            }
+
+            def given(array: np.ndarray) -> Any:
+                if given_as == 'numpy':
+                    return array
+                if given_as == 'polars':
+                    return pl.DataFrame({'generator': generators, 'value': pl.Series(array)})
+                pd = pytest.importorskip('pandas')
+                return pd.DataFrame({'generator': generators, 'value': array}, copy=False)
+
+            each = {'dims': ['generator'], 'expression': 'eff * p <= demand', 'where': 'on > 0'}
+            spec = named_spec(
+                'update_roles',
+                {
+                    'parameters': {'demand': {'dims': ['generator']}},
+                    'constraints': {'meet': each},
+                    'objective': {'sense': 'maximize'},
+                },
+            )
+            sources = {'generator': generators} | {n: given(array) for n, array in arrays.items()}
+            with sps.build(spec, sources) as model:
+                model.solve()
+                for _ in range(2):
+                    arrays[name][:] = arrays[name][::-1].copy() * 1.5
+                    got = model.update({name: sources[name]}).solve().objective
+                    copies = {n: given(array.copy()) for n, array in arrays.items()}
+                    with sps.build(spec, {'generator': generators} | copies) as fresh:
+                        assert got == pytest.approx(fresh.solve().objective), 'as a fresh build of the new numbers'
+
         def test_an_update_keeps_a_one_shot_source_it_does_not_replace(self):
             """An update read every source again, so a one-shot source the build had spent came back empty."""
             cap = pl.DataFrame({'generator': ['a', 'b'], 'value': [10.0, 10.0]})

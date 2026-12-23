@@ -247,12 +247,12 @@ class Gurobi(Solver):
         self.handle.update()
 
     def _start(self, given: Any) -> None:
-        """``Model.reset``, which keeps the model and its parameters; ``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""
+        """``Model.reset(1)``, which keeps the model and its parameters, and discards a ``Start`` as well as the last solve; ``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""
         import gurobipy
 
         m = self.handle
         if given is None:
-            m.reset()
+            m.reset(1)
         elif isinstance(given, Basis):
             m.setAttr(
                 'VBasis', recoded(given.columns, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -2, FIXED: -1, SUPERBASIC: -3})

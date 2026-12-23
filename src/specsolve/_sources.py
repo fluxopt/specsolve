@@ -305,16 +305,19 @@ def tidy_sources(
     Every read holds one table whole, so it runs on polars' in-memory engine.
     A parameter in *kept* is taken from *last* unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
-    its lap.
+    its lap. A table given in memory is copied ([`_copied`][]), and one read
+    from a path is already the model's own.
     """
     _refuse_unsupplied_or_misplaced_mappings(program, data)
+    in_memory_sources = {name for name, source in data.items() if not isinstance(source, str | Path)}
     data = _read_paths_at_once(program, {name: source for name, source in data.items() if name not in kept})
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
     for dim, declared in program.dimensions.items():
         if dim in data and not declared.over:
-            sources[dim] = _labels_table(data[dim], dim, declared.dtype)
+            labels = _labels_table(data[dim], dim, declared.dtype)
+            sources[dim] = _copied(labels) if dim in in_memory_sources else labels
             labels_by_dimension[dim] = sources[dim][dim]
             lap('tidy', 'shape', dim)
     for dim, declared in program.dimensions.items():
@@ -323,26 +326,44 @@ def tidy_sources(
     for dim, declared in program.dimensions.items():
         if dim in data and declared.over:
             columns = member_columns(program, dim)
-            sources[dim] = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+            rows = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+            sources[dim] = _copied(rows) if dim in in_memory_sources else rows
             if set(declared.over) <= labels_by_dimension.keys():
                 labels_by_dimension[dim] = labels_of(program, sources, dim)
             lap('tidy', 'shape', dim)
     for subject, source, mapping in mapping_sources(program):
         columns = mapping_columns(program, subject, mapping)
         key = subject_key(program, subject)
-        sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
+        rows = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
+        sources[source] = _copied(rows) if source in in_memory_sources else rows
         lap('tidy', 'shape', source)
     shaped = _shaped_parameters(program, data, labels_by_dimension, kept)
     for name, p in program.parameters.items():
         if name in kept:
             sources[name] = (last or {})[name]
             continue
-        sources[name] = checked_parameter(name, p, shaped[name], labels_by_dimension)
+        table = checked_parameter(name, p, shaped[name], labels_by_dimension)
+        sources[name] = _copied(table) if name in in_memory_sources else table
         lap('tidy', 'shape', name)
 
     _refuse_a_dimension_without_labels(program, sources)
     lap('tidy', 'shape', None)
     return sources
+
+
+def _copied(table: pl.DataFrame) -> pl.DataFrame:
+    """*table* with each column a caller may still write into in memory of its own.
+
+    polars takes a numpy array of numbers without a copy, also inside a pandas
+    or a polars table, so an array changed in place and given again would
+    otherwise change the values it is compared with. It holds any other type
+    in buffers nothing writes into.
+    """
+    return table.with_columns(
+        pl.Series(s.name, s.to_physical().to_numpy().copy()).cast(s.dtype)
+        for s in table.get_columns()
+        if (s.dtype.is_integer() or s.dtype.is_float() or s.dtype.is_temporal()) and not s.null_count()
+    )
 
 
 def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:

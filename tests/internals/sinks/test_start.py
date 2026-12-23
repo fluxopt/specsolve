@@ -501,6 +501,25 @@ class TestContract:
                 assert model.metrics().solver_instances == 1, 'the loaded solver is kept'
                 assert again.objective == pytest.approx(first.objective), 'a start moves the route, never the answer'
 
+        def test_start_none_takes_no_solution_with_it_to_a_model_loaded_again(self, capfd):
+            """Many new coefficients load a Gurobi model again, started from the last solution, which `reset()` alone keeps."""
+            pytest.importorskip('gurobipy')
+            count, logged = 600, {'OutputFlag': 1}
+            weights = np.arange(1.0, count + 1)
+            sources = {
+                'item': [f'i{n}' for n in range(count)],
+                'worth': np.ones(count),
+                'weight': weights,
+                'capacity': 900.0,
+            }
+            with sps.build(named_spec('knapsack'), sources) as model:
+                model.solve(solver_name='gurobi', solver_options=logged)
+                capfd.readouterr()
+                model.update({'weight': weights * 1.01}).solve(solver_name='gurobi', solver_options=logged)
+                assert 'user MIP start' in capfd.readouterr().out, 'by default it starts from the last solution'
+                model.update({'weight': weights}).solve(solver_name='gurobi', solver_options=logged, start=None)
+                assert 'MIP start' not in capfd.readouterr().out, 'and here from nothing'
+
     class TestACarriedBasisIsWarm:
         """A carried basis is warm where a fresh session is cold."""
 
