@@ -36,9 +36,11 @@ worked out again, and only those that moved go to the solver. The first such
 memory is faster to update than a file, which is read and checked first.
 
 An `update` that changes which coordinates a `where:` keeps, or adds a label,
-builds and loads again. So does one that changes a coefficient of a quadratic
-constraint. A coefficient that becomes zero, or stops being zero, skips the
-build but loads the solver again.
+builds the variables and constraints that read the change, and no others. Then
+the solver loads the model again. The same holds for one that changes a
+coefficient of a quadratic constraint. A coefficient that becomes zero, or stops
+being zero, skips the build but loads the solver again. A dimension or a mapping
+given again as it was changes nothing.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 

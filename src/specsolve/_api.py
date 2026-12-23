@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING, Literal, TypedDict, cast
 import numpy as np
 import polars as pl
 from mathspec import advice
-from mathspec.program import MissingBy
 
 from specsolve import _parquet as parquet
 from specsolve import _sinks as sinks
@@ -34,20 +33,21 @@ from specsolve._clock import Clock, untimed
 from specsolve._collect import collected, in_memory
 from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
-from specsolve._engine.assembly import Assembly, Measured, quadratic_row_parameters, structural_parameters
+from specsolve._engine.assembly import Assembly, Kept, Measured, quadratic_row_parameters, structural_parameters
 from specsolve._engine.attaching import attach
 from specsolve._engine.plans import UpdatePlan, attached_with, moved_values, values_in_place, with_values
-from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
+from specsolve._engine.reads import EntryReads
+from specsolve._inputs import as_program, as_spec, expression_node
 from specsolve._messages import unknown_name_message
 from specsolve._names import PublicColumn
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, labels_of, parameter_table, tidy_sources
+from specsolve._sources import as_sources, labels_of, parameter_table, tables_that_changed, tidy_sources, unchanged
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
 
-    from mathspec.program import Parameter, Program
+    from mathspec.program import Program
 
     from specsolve._answer import Output, SolveStatus
     from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem, Result
@@ -134,54 +134,19 @@ def attach_sources(
 ) -> tuple[dict[str, pl.DataFrame], AttachedSources]:
     """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
 
-    A parameter that the sources named *changed* leave alone, with its
-    dimensions' labels, is taken from *last* unread and unchecked. Dimensions,
-    mappings and assumptions are read every time, and a dimension whose labels
-    differ from *last*'s, as a file rewritten in place, counts as changed.
+    Given *last*, only the sources named *changed* are read, and what stands
+    on them: a source whose own table and whose labels stay is taken from
+    *last* unread and unchecked, as is a dimension or a mapping given again
+    as it was.
     """
-    read, previous = last if last is not None else (None, None)
-    kept = frozenset() if read is None else _unchanged(program, changed)
+    if last is None:
+        tables = tidy_sources(program, sources, lap)
+        return tables, attach(program, encoded(program, tables, lap), lap)
+    read, previous = last
+    changed = tables_that_changed(program, sources, read, changed)
+    kept = unchanged(program, changed)
     tables = tidy_sources(program, sources, lap, read, kept)
-    if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
-        return attach_sources(program, sources, lap, last, {*changed, *relabelled})
-    return tables, attach(program, encoded(program, tables, lap, previous, kept), lap)
-
-
-def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
-    """The parameters of *program* that a replacement of the sources named *changed* leaves as they were checked.
-
-    A parameter's checks read its own source and the labels of each of its
-    dimensions, an alias's being those of the dimension it aliases, and a
-    ``missing: {by: ...}`` the table it reads a label from, so it is
-    unchanged only where none of them is in *changed*.
-    """
-    read = {
-        name: {name, *(program.dimensions[d].alias or d for d in p.dims), *_read_by(program, p)}
-        for name, p in program.parameters.items()
-    }
-    return frozenset(name for name, names in read.items() if not names & set(changed))
-
-
-def _read_by(program: Program, p: Parameter) -> set[str]:
-    """The sources a ``missing: {by: ...}`` reads a label from: the dimension table's own, and its mapping's.
-
-    An alias has no source, so its table is read from those of the dimension it aliases.
-    """
-    if not isinstance(p.missing, MissingBy):
-        return set()
-    subject = program.dimensions[p.missing.by].alias or p.missing.by
-    return {subject, mapping_source(subject, p.missing.column)}
-
-
-def _relabelled(
-    program: Program, tables: Mapping[str, pl.DataFrame], read: Mapping[str, pl.DataFrame], changed: Collection[str]
-) -> set[str]:
-    """The dimensions outside *changed* whose labels *tables* holds otherwise than *read*.
-
-    A dimension is read again on every update, so a file rewritten in place
-    at its path brings new labels though its name is not in *changed*.
-    """
-    return {d for d in tables.keys() & program.dimensions.keys() if d not in changed and not tables[d].equals(read[d])}
+    return tables, attach(program, encoded(program, tables, lap, previous, kept), lap, previous, changed)
 
 
 def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Mapping[str, object]) -> pl.DataFrame:
@@ -276,10 +241,13 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive, since a path may be
-        rewritten by then. A change of numbers alone is applied to the
-        standing build ([`UpdatePlan`][specsolve._engine.plans.UpdatePlan]).
-        Before any other build the loaded solver keeps its structure as a
-        digest alone ([`forget_structure`][specsolve._sinks.solver.Solver.forget_structure]),
+        rewritten by then. New values at the coordinates a parameter had are
+        applied to the standing build
+        ([`UpdatePlan`][specsolve._engine.plans.UpdatePlan]), and any other
+        change builds the entries that read it again
+        ([`Kept`][specsolve._engine.assembly.Kept]). Where that is every entry,
+        the loaded solver keeps its structure as a digest alone
+        ([`forget_structure`][specsolve._sinks.solver.Solver.forget_structure]),
         so the previous build is released.
         """
         lap = self._clock.lap
@@ -287,8 +255,20 @@ class Model:
         last = None if standing is None else (before, standing.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
-            if standing is not None and self._apply_attached(standing, attached, changed, before):
-                return
+            if standing is not None:
+                moved = {
+                    n for n, table in self._tidied.items() if table is not before[n] and not table.equals(before[n])
+                }
+                standing, attached, moved = self._apply_attached(standing, attached, moved, before)
+                if not moved:
+                    self._built, self._solved = replace(standing, attached=attached), None
+                    return
+                kept = Kept.of(self._reads, standing, attached.program, moved)
+                if not kept.nothing:
+                    built = Assembly(attached, self._measured, lap).run_again(standing, kept)
+                    self._plan = self._plan.kept(kept, standing, built, moved)
+                    self._built, self._solved = built, None
+                    return
             if self._solver is not None:
                 self._solver.forget_structure()
                 lap('handoff', 'digest')
@@ -309,9 +289,10 @@ class Model:
             model.update({'cap_hat': capacity}).solve()
 
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
-        whatever changed. Data that changes which coordinates a condition admits
-        renumbers solver indices, so the model is rebuilt and solved cold rather
-        than pushed onto a loaded solver;
+        whatever changed, and builds only the variables and constraints that
+        read the change. Data that changes which coordinates a condition admits,
+        or a dimension's labels, renumbers solver indices, so the model is loaded
+        and solved cold rather than pushed onto a loaded solver;
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
 
         Results taken before the update keep reading their own tables, and
@@ -320,9 +301,10 @@ class Model:
         rolling horizon or a myopic pathway is
         [`solve_over`][specsolve._sweep.solve_over.solve_over], which runs this loop.
 
-        A parameter whose own source and whose dimensions' labels *sources*
-        leaves alone is not read or checked again: a file rewritten in place at
-        a path it was built from is read once its name is passed again.
+        A source that *sources* leaves alone is not read again, nor checked
+        again while the labels it is over stay: a file rewritten in place at a
+        path it was built from, a dimension's included, is read once its name is
+        passed again.
 
         Args:
             sources: Only what changed; the rest keeps what [`build`][]
@@ -349,15 +331,9 @@ class Model:
         return self
 
     def _apply_given(self, sources: Mapping[str, Source]) -> bool:
-        """Apply *sources* without attaching any, where each is a parameter in memory with nothing but its values moved.
-
-        A file may have been rewritten since it was read, so a model that
-        reads a dimension or a mapping from one is attached again.
-        """
+        """Apply *sources* without attaching any, where each is a parameter in memory with nothing but its values moved."""
         standing, parameters = self._built, self._program.parameters
         if standing is None or not sources.keys() <= parameters.keys() - standing.attached.given.keys():
-            return False
-        if any(isinstance(source, str | Path) for name, source in self._sources.items() if name not in parameters):
             return False
         if not self._read_whole.isdisjoint(sources):
             return False
@@ -378,23 +354,28 @@ class Model:
         self,
         standing: BuiltModel,
         attached: AttachedSources,
-        changed: Collection[str],
+        moved: Collection[str],
         before: Mapping[str, pl.DataFrame],
-    ) -> bool:
-        """Apply the values *attached* has for *changed*, or say that a coordinate moved or a quadratic constraint reads one."""
-        if not quadratic_row_parameters(self._program).isdisjoint(changed):
-            return False
-        moved = moved_values(self._program, standing, attached, changed)
-        if moved is None:
-            return False
-        tables = {name: table for name, (table, _) in moved.items()}
+    ) -> tuple[BuiltModel, AttachedSources, set[str]]:
+        """Apply the parameters in *moved* that have the coordinates they had, and say which sources are left to build for."""
+        left = set(moved)
+        numbers = moved_values(self._program, standing, attached, left - quadratic_row_parameters(self._program))
+        if not numbers:
+            return standing, attached, left
+        tables = {name: table for name, (table, _) in numbers.items()}
         attached = replace(attached, parameters={**attached.parameters, **tables})
-        if not self._apply(standing, attached, {name: values for name, (_, values) in moved.items()}):
-            return False
+        values = {name: values for name, (_, values) in numbers.items()}
+        applied = replace(standing.attached, parameters={**standing.attached.parameters, **tables})
+        if not self._apply(standing, applied, values) or self._built is None:
+            return standing, attached, left
         for name in tables.keys() - attached.given.keys():
-            values = collected(tables[name]).get_column(PublicColumn.VALUE)
-            self._tidied[name] = with_values(before[name], values)
-        return True
+            self._tidied[name] = with_values(before[name], collected(tables[name]).get_column(PublicColumn.VALUE))
+        return self._built, attached, left - numbers.keys()
+
+    @cached_property
+    def _reads(self) -> EntryReads:
+        """The sources each entry reads."""
+        return EntryReads.of(self._program)
 
     def _apply(self, standing: BuiltModel, attached: AttachedSources, given: Mapping[str, np.ndarray]) -> bool:
         """Put the values *given*, which *attached* holds, into *standing* by the plan, or say that a full build has to answer."""

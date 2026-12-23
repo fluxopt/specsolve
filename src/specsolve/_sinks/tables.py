@@ -17,7 +17,9 @@ from mathspec import program
 from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Collection, Iterator, Mapping, Sequence
+
+    from polars._typing import PolarsDataType
 
 
 #: A solver index array.
@@ -34,6 +36,9 @@ SENSE_CODES: Mapping[program.ConstraintSense, int] = {
 
 #: The dtype of ``rows.sense``, each category's index its [`SENSE_CODES`][] code.
 SENSE = pl.Enum(list(SENSE_CODES))
+
+#: The dtype of ``cols.domain``.
+DOMAIN = pl.Enum(get_args(program.VariableDomain))
 
 #: The letter MPS and Xpress both spell each [`SENSE_CODES`][] comparison with;
 #: a new sense raises here at import.
@@ -136,6 +141,13 @@ class ModelStructure:
             digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
 
+    def same_as(self, other: ModelStructure) -> bool:
+        """Whether *other* is the same structure, found out without a digest of either."""
+        counts = [(s.column_count, s.row_count, s.objective_sense) for s in (self, other)]
+        return counts[0] == counts[1] and all(
+            np.array_equal(a, b) for a, b in zip(self._vectors(), other._vectors(), strict=True)
+        )
+
     def _vectors(self) -> list[np.ndarray]:
         return [
             self.domains.to_physical().to_numpy(),
@@ -185,9 +197,20 @@ class VariablePart:
 class ConstraintStructure:
     """What an update of numbers keeps of one constraint, its rows counted from its own first."""
 
-    senses: pl.DataFrame
+    #: A comparison per row.
+    senses: pl.Series
     matrix_columns: Ints
     row_starts: Ints
+    #: ``(ROW, SMALLER_COL, LARGER_COL, COEFFICIENT)`` of a quadratic constraint, and ``None`` for a linear one.
+    products: pl.DataFrame | None = None
+
+    def renumbered(self, columns: Indices) -> ConstraintStructure:
+        """This with column ``c`` as ``columns[c]``."""
+        products = self.products
+        if products is not None:
+            pair = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+            products = products.with_columns(pl.Series(c, columns[products[c].to_numpy()]) for c in pair)
+        return replace(self, matrix_columns=columns[self.matrix_columns], products=products)
 
     def same_as(self, other: ConstraintStructure) -> bool:
         """Whether *other* has a coefficient at the same places."""
@@ -222,6 +245,38 @@ class ModelParts:
     variables: Mapping[str, VariablePart]
     constraints: Mapping[str, ConstraintPart]
     objective: ObjectivePart
+    #: ``(SOS_SET, SOS_TYPE, COL, SOS_WEIGHT)``, every set's members.
+    sos: pl.DataFrame
+
+    def structure(self, objective_sense: program.ObjectiveSense | None) -> ModelStructure:
+        """The parts' structures end to end, each numbered from where the one before it ends."""
+        c = InternalColumn
+        parts = [part.structure for part in self.constraints.values()]
+        ends = np.cumsum([0, *(part.senses.len() for part in parts)])
+        products = [
+            part.products.with_columns(pl.col(c.ROW) + int(start))
+            for part, start in zip(parts, ends, strict=False)
+            if part.products is not None
+        ]
+        qmatrix = pl.concat(products) if products else pl.DataFrame(schema=_QMATRIX_SCHEMA)
+        row_count = int(ends[-1])
+        tail = int(qmatrix[c.ROW][0]) if qmatrix.height else row_count
+        domains = [part.domains for part in self.variables.values()]
+        senses = pl.concat([part.senses for part in parts]) if parts else pl.Series([], dtype=SENSE)
+        coefficients = [np.diff(part.row_starts) for part in parts]
+        return ModelStructure(
+            domains=pl.concat(domains) if domains else pl.Series([], dtype=DOMAIN),
+            senses=pl.DataFrame({c.ROW: pl.int_range(row_count, dtype=pl.Int64, eager=True), c.SENSE: senses}),
+            matrix_columns=np.concatenate([np.empty(0, dtype=np.int32), *(part.matrix_columns for part in parts)]),
+            row_starts=np.concatenate([[0], np.cumsum(np.concatenate([np.empty(0, dtype=np.int64), *coefficients]))]),
+            pairs=self.objective.pairs,
+            qmatrix=qmatrix,
+            sos=self.sos,
+            quadratic_constants=_end_to_end([part.constant for part in self.constraints.values()])[tail:],
+            column_count=self.objective.cost.size,
+            row_count=row_count,
+            objective_sense=objective_sense,
+        )
 
     @property
     def nonzeros(self) -> int:
@@ -323,25 +378,40 @@ class SinkTables:
             {'': VariablePart(structure.domains, cols[c.LB].to_numpy(), cols[c.UB].to_numpy())},
             {
                 '': ConstraintPart(
-                    ConstraintStructure(structure.senses, structure.matrix_columns, row_starts),
+                    ConstraintStructure(structure.senses[c.SENSE], structure.matrix_columns, row_starts),
                     constant,
                     matrix[c.COEFFICIENT].to_numpy(),
                 )
             },
             ObjectivePart(cost, structure.pairs, quad[c.COEFFICIENT].to_numpy(), objective_constant),
+            sos,
         )
         return cls(structure, parts)
 
     def cut_at(
-        self, variables: Mapping[str, tuple[int, int]], constraints: Mapping[str, tuple[int, int]]
+        self,
+        variables: Mapping[str, tuple[int, int]],
+        constraints: Mapping[str, tuple[int, int]],
+        quadratic: Collection[str],
     ) -> SinkTables:
-        """These with a part per entry, cut at each one's ``(first, past the last)`` index: a vector of a part is a view."""
+        """These with a part per entry, cut at each one's ``(first, past the last)`` index: a vector of a part is a view.
+
+        *quadratic* names the constraints with a product of two columns.
+        """
         s, n = self.structure, self.numbers
+        senses, row = s.senses[InternalColumn.SENSE], pl.col(InternalColumn.ROW)
         cut = {}
         for name, (lo, hi) in constraints.items():
             first, last = int(s.row_starts[lo]), int(s.row_starts[hi])
             cut[name] = ConstraintPart(
-                ConstraintStructure(s.senses[lo:hi], s.matrix_columns[first:last], s.row_starts[lo : hi + 1] - first),
+                ConstraintStructure(
+                    senses[lo:hi],
+                    s.matrix_columns[first:last],
+                    s.row_starts[lo : hi + 1] - first,
+                    s.qmatrix.filter(row.is_between(lo, hi, 'left')).with_columns(row - lo)
+                    if name in quadratic
+                    else None,
+                ),
                 n.constant[lo:hi],
                 n.coefficient[first:last],
             )
@@ -349,6 +419,7 @@ class SinkTables:
             {name: VariablePart(s.domains[lo:hi], n.lb[lo:hi], n.ub[lo:hi]) for name, (lo, hi) in variables.items()},
             cut,
             self.parts.objective,
+            s.sos,
         )
         tables = SinkTables(s, parts)
         vars(tables)['numbers'] = n
@@ -360,25 +431,12 @@ class SinkTables:
         The structure is shared where no coefficient appeared or went and no
         quadratic row has another constant.
         """
-        s, last = self.structure, self.parts
-        now, had = parts.constraints.values(), last.constraints.values()
-        if any(a.structure is not b.structure for a, b in zip(now, had, strict=True)):
-            counts = np.concatenate([np.diff(part.structure.row_starts) for part in now])
-            s = replace(
-                s,
-                matrix_columns=np.concatenate([part.structure.matrix_columns for part in now]),
-                row_starts=np.concatenate([[0], np.cumsum(counts)]),
-            )
-        if parts.objective.pairs is not last.objective.pairs:
-            s = replace(s, pairs=parts.objective.pairs)
-        tables = SinkTables(s, parts)
-        if s.linear_row_count < s.row_count and any(
-            a.constant is not b.constant for a, b in zip(now, had, strict=True)
-        ):
-            constant = tables.numbers.constant[s.linear_row_count :]
-            if not np.array_equal(constant, s.quadratic_constants):
-                tables = SinkTables(replace(s, quadratic_constants=constant), parts)
-        return tables
+        now, had = parts.constraints.values(), self.parts.constraints.values()
+        same = parts.objective.pairs is self.parts.objective.pairs and all(
+            a.structure is b.structure and (b.structure.products is None or np.array_equal(a.constant, b.constant))
+            for a, b in zip(now, had, strict=True)
+        )
+        return SinkTables(self.structure if same else parts.structure(self.objective_sense), parts)
 
     @cached_property
     def numbers(self) -> ModelNumbers:
@@ -505,6 +563,15 @@ class SinkTables:
         return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
 
 
+#: The columns of a constraint's products, and their types.
+_QMATRIX_SCHEMA: Mapping[str, PolarsDataType] = {
+    InternalColumn.ROW: pl.Int64,
+    InternalColumn.SMALLER_COL: pl.Int32,
+    InternalColumn.LARGER_COL: pl.Int32,
+    InternalColumn.COEFFICIENT: pl.Float64,
+}
+
+
 def _end_to_end(vectors: Sequence[Floats]) -> Floats:
     """*vectors* as one, which is the only one itself where there is no other."""
     return vectors[0] if len(vectors) == 1 else np.concatenate([np.empty(0), *vectors])
@@ -550,7 +617,7 @@ def moved_at(new: Floats, previous: Floats) -> Ints:
     return differs[~np.isclose(new[differs], previous[differs], rtol=1e-12, atol=0.0)]
 
 
-def scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's
+def scattered(count: int, at: Ints | Indices, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's
     """*values* at the indices *at*, *absent* elsewhere."""
     dense = np.full(count, absent, dtype=values.dtype)
     dense[at] = values

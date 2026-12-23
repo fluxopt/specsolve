@@ -305,8 +305,8 @@ class TestContract:
             )
             assert again == ([('shape', 'load')], []), 'new numbers from memory are shaped, and nothing else is read'
 
-            assert refused == [('encode', 'generator'), ('content', 'generator'), ('encode', 'p_max')], (
-                'the rows up to the refused content check, none for it or after it, and none for the kept load'
+            assert refused == [('encode', 'p_max')], (
+                'the row before the refused content check, none for it or after it, and none for what the update left alone'
             )
 
         @pytest.mark.parametrize(
@@ -486,7 +486,7 @@ class TestEdgeCases:
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 monkeypatch.setattr(assembly.Assembly, '_build_constraint', fails)
                 with pytest.raises(RuntimeError, match='the build fails here'):
-                    model.update(TIMINGS_DATA)
+                    model.update(TIMINGS_GROWN)
                 rebuilt = (
                     model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(TIMINGS_BUILD) :]
                 )

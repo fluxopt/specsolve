@@ -9,6 +9,7 @@ own type.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
@@ -17,6 +18,7 @@ import numpy as np
 import polars as pl
 import polars.selectors as cs
 from mathspec.errors import did_you_mean
+from mathspec.program import MissingBy
 
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
@@ -26,14 +28,13 @@ from specsolve._inputs import (
     is_dense_array,
     is_multi_indexed,
     is_pandas_series,
-    mapping_source,
     read_column,
     read_table,
     read_tuples,
     series_to_table,
 )
 from specsolve._messages import coordinates_text
-from specsolve._names import InternalColumn, PublicColumn
+from specsolve._names import InternalColumn, PublicColumn, mapping_source
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -305,7 +306,7 @@ def tidy_sources(
     """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-    A parameter in *kept* is taken from *last* unread, with no lap. The
+    A source in *kept* is taken from *last* unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap.
     """
@@ -314,9 +315,16 @@ def tidy_sources(
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
+    if last is not None:
+        sources |= {name: last[name] for name in kept if name not in program.parameters}
+        labels_by_dimension |= {
+            dim: labels_of(program, last, dim)
+            for dim, declared in program.dimensions.items()
+            if (declared.alias or dim) in kept
+        }
     for dim, declared in program.dimensions.items():
         if dim in data and not declared.over:
-            sources[dim] = _labels_table(data[dim], dim, declared.dtype)
+            sources[dim] = _labels_table(data[dim], dim, declared.dtype, (last or {}).get(dim))
             labels_by_dimension[dim] = sources[dim][dim]
             lap('tidy', 'shape', dim)
     for dim, declared in program.dimensions.items():
@@ -330,6 +338,8 @@ def tidy_sources(
                 labels_by_dimension[dim] = labels_of(program, sources, dim)
             lap('tidy', 'shape', dim)
     for subject, source, mapping in mapping_sources(program):
+        if source in kept:
+            continue
         columns = mapping_columns(program, subject, mapping)
         key = subject_key(program, subject)
         sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
@@ -345,6 +355,42 @@ def tidy_sources(
     _refuse_a_dimension_without_labels(program, sources)
     lap('tidy', 'shape', None)
     return sources
+
+
+def unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
+    """The sources of *program* that a replacement of those named *changed* leaves as they were read and checked.
+
+    A source is read with its own table, the labels of each dimension it is
+    over or maps to, and the table a ``missing: {by: ...}`` reads a label
+    from, so it is unchanged only where none of them is in *changed*.
+    """
+
+    def labels(dims: Iterable[str]) -> set[str]:
+        subjects = {program.dimensions[d].alias or d for d in dims}
+        return subjects | {m for d in subjects for m in program.dimensions[d].over}
+
+    read = {d: labels([d]) for d, declared in program.dimensions.items() if declared.alias is None}
+    for subject, source, mapping in mapping_sources(program):
+        read[source] = {source} | labels([subject, *(d for _, d in mapping_columns(program, subject, mapping))])
+    for name, p in program.parameters.items():
+        read[name] = {name} | labels(p.dims)
+        if isinstance(p.missing, MissingBy):
+            subject = program.dimensions[p.missing.by].alias or p.missing.by
+            read[name] |= {subject, mapping_source(subject, p.missing.column)}
+    return frozenset(name for name, names in read.items() if names.isdisjoint(changed))
+
+
+def tables_that_changed(
+    program: Program, data: Mapping[str, ReadSource], last: Mapping[str, pl.DataFrame], given: Collection[str]
+) -> frozenset[str]:
+    """*given* without each dimension and mapping whose table *data* says again as *last* has it."""
+    if set(given) <= program.parameters.keys():
+        return frozenset(given)
+    as_were = unchanged(program, given)
+    tables = {name for name in last if name not in program.parameters}
+    without = replace(program, parameters={})
+    now = tidy_sources(without, {n: s for n, s in data.items() if n in tables}, untimed, last, as_were & tables)
+    return frozenset(n for n in given if n not in tables or (now[n] is not last[n] and not now[n].equals(last[n])))
 
 
 def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
@@ -442,8 +488,11 @@ def _dtype_holding(column: pl.DataType) -> str | None:
     return next((name for name, holds in _HOLDS.items() if holds(column)), None)
 
 
-def _labels_table(source: ReadSource, dim: str, dtype: str) -> pl.DataFrame:
-    """One dimension as ``(dim)``: its labels in the order they arrived, a label's row its position."""
+def _labels_table(source: ReadSource, dim: str, dtype: str, last: pl.DataFrame | None = None) -> pl.DataFrame:
+    """One dimension as ``(dim)``: its labels in the order they arrived, a label's row its position.
+
+    *last* is returned, with no check repeated, where it holds the same labels.
+    """
     given = as_table(source)
     table = cast('pl.Series', source).rename(dim).to_frame().lazy() if given is None else given
     available = table.collect_schema().names()
@@ -459,6 +508,8 @@ def _labels_table(source: ReadSource, dim: str, dtype: str) -> pl.DataFrame:
     )
     _refuse_null_labels(dim, labels[dim])
     labels = _of_declared_dtype(dim, labels, dtype)
+    if last is not None and labels.equals(last):
+        return last
     _refuse_repeated_labels(dim, labels[dim], given_as_table=given is not None)
     return labels
 

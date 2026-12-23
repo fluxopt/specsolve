@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, get_args
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
@@ -38,11 +38,20 @@ from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
 from specsolve._names import InternalColumn
-from specsolve._sinks.tables import SENSE
+from specsolve._sinks.tables import (
+    DOMAIN,
+    SENSE,
+    ConstraintPart,
+    ConstraintStructure,
+    ModelParts,
+    ObjectivePart,
+    VariablePart,
+    scattered,
+)
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from mathspec.program import Program
     from polars._typing import PolarsDataType
@@ -50,7 +59,8 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
-    from specsolve._sinks.tables import Ints
+    from specsolve._engine.reads import EntryReads
+    from specsolve._sinks.tables import Indices, Ints
 
 
 @dataclass(frozen=True)
@@ -74,6 +84,13 @@ class _ObjectiveShare:
     def empty(cls) -> _ObjectiveShare:
         """The share of a spec that declares no objective."""
         return cls(_stack([], 'obj'), _stack([], 'quad'), 0.0)
+
+    def part(self, column_count: int) -> ObjectivePart:
+        """This as a part of a model of *column_count* columns."""
+        c = InternalColumn
+        cost = scattered(column_count, self.linear[c.COL].to_numpy(), self.linear[c.COEFFICIENT].to_numpy(), 0.0)
+        pairs = self.quadratic.select(c.SMALLER_COL, c.LARGER_COL)
+        return ObjectivePart(cost, pairs, self.quadratic[c.COEFFICIENT].to_numpy(), self.constant)
 
 
 @dataclass(frozen=True)
@@ -105,7 +122,7 @@ _SCHEMAS = {
 _DTYPES = {
     InternalColumn.COL: pl.Int32, InternalColumn.ROW: pl.Int64,
     InternalColumn.LB: pl.Float64, InternalColumn.UB: pl.Float64, InternalColumn.CONSTANT: pl.Float64, InternalColumn.COEFFICIENT: pl.Float64,
-    InternalColumn.SENSE: SENSE, InternalColumn.DOMAIN: pl.Enum(get_args(program.VariableDomain)),
+    InternalColumn.SENSE: SENSE, InternalColumn.DOMAIN: DOMAIN,
     InternalColumn.SOS_SET: pl.Int32, InternalColumn.SOS_TYPE: pl.UInt8, InternalColumn.SOS_WEIGHT: pl.Int32,
     InternalColumn.SMALLER_COL: pl.Int32, InternalColumn.LARGER_COL: pl.Int32,
 }  # fmt: skip
@@ -134,6 +151,14 @@ class Measured:
     columns: int = 0
     rows: int = 0
     nonzeros: int = 0
+
+    def in_order(self, variables: Iterable[str], constraints: Iterable[str]) -> None:
+        """Put what was measured of each entry in the order a full build measures it in."""
+        rows = list(constraints)
+        self.bounds = {name: self.bounds[name] for name in variables if name in self.bounds}
+        for measure in ('omitted', 'coefficients', 'constant'):
+            had = getattr(self, measure)
+            setattr(self, measure, {name: had[name] for name in rows if name in had})
 
     def diagnostics(self) -> Diagnostics:
         """What the build did that the answer does not show, as the tables a caller reads."""
@@ -170,6 +195,44 @@ class BuiltModel:
     variables: dict[str, Placement]
     constraints: dict[str, Placement]
     tables: sinks.SinkTables
+
+
+@dataclass(frozen=True)
+class Kept:
+    """The entries of a standing build that a change of sources leaves as they are."""
+
+    variables: frozenset[str]
+    constraints: frozenset[str]
+    objective: bool
+    #: Whether every set is over a variable that is kept.
+    sos: bool
+
+    @classmethod
+    def of(cls, reads: EntryReads, standing: BuiltModel, now: Program, moved: Collection[str]) -> Kept:
+        """The entries of *standing* that read no source in *moved*, and no variable that does.
+
+        *now* is the program specialized to the data attached since. A
+        ``where:`` settled otherwise may name another variable, so the
+        variables may build in another order: none is kept then.
+        """
+        order, gone, variables = _variable_order(now.variables), set(moved), set[str]()
+        in_order = list(standing.variables) == order
+        for name in order:
+            if in_order and gone.isdisjoint(reads.variables[name]):
+                variables.add(name)
+            else:
+                gone.add(name)
+        return cls(
+            frozenset(variables),
+            frozenset(name for name in now.constraints if gone.isdisjoint(reads.constraints[name])),
+            gone.isdisjoint(reads.objective),
+            all(s.variable in variables for s in now.sos.values()),
+        )
+
+    @property
+    def nothing(self) -> bool:
+        """Whether every entry is built again."""
+        return not (self.variables or self.constraints)
 
 
 class Assembly:
@@ -258,12 +321,72 @@ class Assembly:
             objective_sense=None if o is None else o.sense,
             objective_constant=objective.constant,
         )
-        tables = tables.cut_at(
-            *(
-                {name: (p.start, p.start + p.height) for name, p in placements.items()}
-                for placements in (self.variables, self.constraints)
-            )
+        variables, constraints = (
+            {name: (p.start, p.start + p.height) for name, p in placements.items()}
+            for placements in (self.variables, self.constraints)
         )
+        tables = tables.cut_at(
+            variables,
+            constraints,
+            [name for name, c in ordered if declares_quadratic(c)],
+        )
+        model = BuiltModel(self.attached, self.variables, self.constraints, tables)
+        self.lap('build', 'sink_tables', None)
+        return model
+
+    def run_again(self, standing: BuiltModel, kept: Kept) -> BuiltModel:
+        """The entries of *standing* that are *kept*, and every other one built off the data attached now.
+
+        A kept entry is the same part, with only its place in the solver's
+        vectors moved where an entry before it grew or shrank.
+        """
+        p, last = self.program, standing.tables.parts
+        self.measured.columns = self.measured.rows = self.measured.nonzeros = 0
+        variables: dict[str, VariablePart] = {}
+        constraints: dict[str, ConstraintPart] = {}
+        with in_memory(self.collects_in_memory):
+            for name in _variable_order(p.variables):
+                if name in kept.variables:
+                    had = standing.variables[name]
+                    self.variables[name] = _placed_from(had, InternalColumn.COL, self.n_cols)
+                    self.n_cols += had.height
+                    variables[name] = last.variables[name]
+                    continue
+                self.measured.bounds.pop(name, None)
+                cols = self._timed('variables', name, self._build_variable, name, p.variables[name])
+                variables[name] = VariablePart(
+                    cols[InternalColumn.DOMAIN], *(cols[c].to_numpy() for c in (InternalColumn.LB, InternalColumn.UB))
+                )
+            columns = renumbering(standing, self.variables, kept.variables)
+            if columns is None and kept.sos:
+                sos = last.sos
+            else:
+                sets = [self._timed('sos', n, self._build_sos, s, p.variables[s.variable]) for n, s in p.sos.items()]
+                sos = _stack(sets, 'sos')
+            for name, c in sorted(p.constraints.items(), key=lambda item: declares_quadratic(item[1])):
+                if name in kept.constraints:
+                    had = standing.constraints[name]
+                    self.constraints[name] = _placed_from(had, InternalColumn.ROW, self.n_rows)
+                    self.n_rows += had.height
+                    part = last.constraints[name]
+                    constraints[name] = (
+                        part if columns is None else replace(part, structure=part.structure.renumbered(columns))
+                    )
+                    continue
+                for measure in (self.measured.omitted, self.measured.constant, self.measured.coefficients):
+                    measure.pop(name, None)
+                share = self._timed('constraints', name, self._build_constraint, name, c)
+                constraints[name] = _constraint_part(share, self.constraints[name], quadratic=declares_quadratic(c))
+            objective = last.objective
+            if not kept.objective and p.objective is not None:
+                objective = self._timed('objective', None, self._build_objective, p.objective).part(self.n_cols)
+            elif columns is not None:
+                objective = _renumbered(objective, columns, self.n_cols)
+        parts = ModelParts(variables, constraints, objective, sos)
+        self.measured.in_order(self.variables, self.constraints)
+        self.measured.columns, self.measured.rows, self.measured.nonzeros = self.n_cols, self.n_rows, parts.nonzeros
+        sense = None if p.objective is None else p.objective.sense
+        tables = sinks.SinkTables(parts.structure(sense), parts)
         model = BuiltModel(self.attached, self.variables, self.constraints, tables)
         self.lap('build', 'sink_tables', None)
         return model
@@ -897,6 +1020,57 @@ def _collapsed(
     # a sum makes new magnitudes; dropping a zero alone changes none, since the extremes skip zeros
     magnitude_range = _magnitude_range(share, InternalColumn.COEFFICIENT) if repeated else _read_range(facts)
     return _CollapsedShare(share, magnitude_range)
+
+
+def renumbering(before: BuiltModel, now: Mapping[str, Placement], kept: Collection[str]) -> Indices | None:
+    """The column among those of the variables *now* of each column of *before*, -1 for one of a variable not *kept*.
+
+    ``None`` where every column that is kept stays, and none was added.
+    """
+    had = before.variables
+    if all(now[name].start == had[name].start for name in kept) and before.tables.column_count == sum(
+        placement.height for placement in now.values()
+    ):
+        return None
+    columns = np.full(before.tables.column_count, -1, dtype=np.int32)
+    for name in kept:
+        start, height = now[name].start, had[name].height
+        columns[had[name].start : had[name].start + height] = np.arange(start, start + height)
+    return columns
+
+
+def _placed_from(had: Placement, index: str, start: int) -> Placement:
+    """*had* with its run of indices from *start*, and everything else as it stands."""
+    if start == had.start:
+        return had
+    table = had.table.with_columns(pl.col(index) + (start - had.start)).pipe(collected)
+    return replace(had, table=table.lazy(), start=start)
+
+
+def _constraint_part(share: _ConstraintShare, placement: Placement, *, quadratic: bool) -> ConstraintPart:
+    """One constraint's *share* as a part, its rows counted from the first of *placement*."""
+    c, own = InternalColumn, pl.col(InternalColumn.ROW) - placement.start
+    matrix = (_stack([], 'matrix') if share.matrix is None else share.matrix).with_columns(own)
+    products = _stack([], 'qmatrix') if share.quadratic is None else share.quadratic
+    return ConstraintPart(
+        ConstraintStructure(
+            share.rows[c.SENSE],
+            matrix[c.COL].to_numpy(),
+            _row_starts(matrix, placement.height),
+            products.with_columns(own) if quadratic else None,
+        ),
+        share.rows[c.CONSTANT].to_numpy(),
+        matrix[c.COEFFICIENT].to_numpy(),
+    )
+
+
+def _renumbered(objective: ObjectivePart, columns: Indices, column_count: int) -> ObjectivePart:
+    """*objective* with column ``c`` as ``columns[c]``, among *column_count*; a column that is gone costs nothing."""
+    kept = columns >= 0
+    pairs = objective.pairs.with_columns(
+        pl.Series(c, columns[objective.pairs[c].to_numpy()]) for c in objective.pairs.columns
+    )
+    return replace(objective, cost=scattered(column_count, columns[kept], objective.cost[kept], 0.0), pairs=pairs)
 
 
 def _row_starts(ordered: pl.DataFrame, row_count: int) -> Ints:

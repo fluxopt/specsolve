@@ -951,9 +951,11 @@ class TestContract:
                     {'load'},
                     id='a parameter of another type',
                 ),
-                pytest.param({'snapshot': UPDATE_SNAPSHOTS}, {'load'}, id='a dimension and the parameter over it'),
+                pytest.param({'snapshot': UPDATE_SNAPSHOTS}, set(), id='a dimension given again as it was'),
                 pytest.param(
-                    {'generator': UPDATE_GENERATORS}, {'p_max', 'cost'}, id='a dimension and the parameters over it'
+                    {'generator': UPDATE_GENERATORS[::-1]},
+                    {'p_max', 'cost'},
+                    id='a dimension in another order and the parameters over it',
                 ),
             ],
         )
@@ -1001,8 +1003,8 @@ class TestContract:
 
 class TestRefusals:
     class TestWhatAnUpdateTakesAndRefuses:
-        def test_an_update_after_a_dimension_file_is_rewritten_short_of_a_label_is_refused(self, tmp_path):
-            """A dimension file rewritten in place counts as changed, where `cost` and `p_max` kept the old labels."""
+        def test_a_dimension_file_given_again_short_of_a_label_is_refused(self, tmp_path):
+            """The file is read again, where `cost` and `p_max` kept the old labels."""
             path = tmp_path / 'generator.parquet'
             pl.DataFrame({'generator': UPDATE_GENERATORS}).write_parquet(path)
             with sps.build(
@@ -1010,7 +1012,7 @@ class TestRefusals:
             ) as model:
                 pl.DataFrame({'generator': ['wind', 'gas']}).write_parquet(path)
                 with pytest.raises(sps.errors.DataError, match="parameter 'cost' has value"):
-                    model.update(_load(41.0, 81.0, 56.0, 96.0))
+                    model.update(_load(41.0, 81.0, 56.0, 96.0) | {'generator': path})
 
         def test_an_update_after_a_refused_one_reads_the_refused_source_again(self, update_model):
             """The refused `load` is still the model's source, so an update of `cost` alone is refused for it, as a fresh build is."""
@@ -1097,32 +1099,18 @@ class TestEdgeCases:
                 expected = fresh.solve().objective
             assert update_model.solve().objective == pytest.approx(expected), 'the load given last, not the one built'
 
-        @pytest.mark.parametrize(
-            ('labels', 'refusal'),
-            [
-                pytest.param(['gas', 'wind', 'solar'], None, id='reordered'),
-                pytest.param(['wind', 'gas'], "parameter 'cost' has value", id='short-of-a-label'),
-            ],
-        )
-        def test_an_update_after_a_dimension_file_is_rewritten_answers_what_a_fresh_build_does(
-            self, tmp_path, labels, refusal
-        ):
-            """A dimension file rewritten in place counts as changed, where `cost` and `p_max` kept the old labels' type."""
+        @pytest.mark.parametrize('given_again', [True, False], ids=['given again', 'left alone'])
+        def test_a_dimension_file_is_read_again_where_the_update_names_it_alone(self, tmp_path, given_again):
+            """An update reads the sources it is given: a file rewritten since keeps the labels it was read with."""
             path = tmp_path / 'generator.parquet'
             pl.DataFrame({'generator': UPDATE_GENERATORS}).write_parquet(path)
             data = update_sources() | {'snapshot': UPDATE_SNAPSHOTS, 'generator': path}
-            load = pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})
+            load = _load(41.0, 81.0, 56.0, 96.0)
             with sps.build(DISPATCH_YAML, data) as model:
-                pl.DataFrame({'generator': labels}).write_parquet(path)
-                if refusal is not None:
-                    with pytest.raises(sps.errors.DataError, match=refusal):
-                        model.update({'load': load})
-                    return
-                with sps.build(DISPATCH_YAML, data | {'load': load}) as fresh:
-                    expected = fresh.solve().objective
-                assert model.update({'load': load}).solve().objective == pytest.approx(expected), (
-                    'as a fresh build answers'
-                )
+                pl.DataFrame({'generator': UPDATE_GENERATORS[::-1]}).write_parquet(path)
+                model.update(load | ({'generator': path} if given_again else {}))
+                got = model.solve().primal('p')['generator'].unique(maintain_order=True).to_list()
+            assert got == (UPDATE_GENERATORS[::-1] if given_again else UPDATE_GENERATORS), 'the labels in their order'
 
         def test_an_update_keeps_a_filled_parameter_with_the_coordinates_its_data_gave(self):
             """`derate` is `missing: 1` with a row for `gas` alone, so `where: derate` caps only `gas`, after the update too."""

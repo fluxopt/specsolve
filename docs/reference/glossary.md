@@ -136,7 +136,8 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 
 **update**
 : `model.update(sources)` puts new numbers on a built model in place. A change
-  to a [structural parameter](#how-it-runs) builds again.
+  to a [structural parameter](#how-it-runs) builds the variables and
+  constraints that read it again.
 
 **`read_…`** · **`scan_…`**
 : `read_…` reads a saved answer whole. `scan_…` reads each table when asked,
@@ -185,7 +186,7 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 **Structural parameter**
 : A parameter that decides which rows and columns a model has, as one that a
   `where:` or a `cases:` condition reads does. Changing one builds the
-  model again; any other parameter only gives numbers, which `update` puts in
+  entries that read it again; any other parameter only gives numbers, which `update` puts in
   place.
 
 **Sink**

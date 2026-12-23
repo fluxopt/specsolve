@@ -21,10 +21,11 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected, collected_all, in_memory
-from specsolve._engine.assembly import declares_quadratic, ordered_pair, placed
-from specsolve._engine.attaching import _conditions
+from specsolve._engine.assembly import declares_quadratic, ordered_pair, placed, renumbering
+from specsolve._engine.attaching import entry_conditions
 from specsolve._engine.conditions import admitted
 from specsolve._engine.queries import QueryBuilder
+from specsolve._engine.reads import sources_of
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import place_column
 from specsolve._names import InternalColumn, PublicColumn
@@ -35,7 +36,7 @@ if TYPE_CHECKING:
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
-    from specsolve._engine.assembly import BuiltModel, Measured
+    from specsolve._engine.assembly import BuiltModel, Kept, Measured
     from specsolve._engine.terms import Term
     from specsolve._sinks.tables import Floats, Ints
 
@@ -332,11 +333,33 @@ class UpdatePlan:
             objective = costs
             lap('build', 'objective', None)
         self.unmeasured |= reached
-        tables = standing.tables.with_parts(ModelParts(variables, constraints, objective))
+        tables = standing.tables.with_parts(ModelParts(variables, constraints, objective, parts.sos))
         built = replace(standing, attached=attached, tables=tables)
         lap('build', 'sink_tables', None)
         self.spent = False
         return built
+
+    def kept(self, kept: Kept, before: BuiltModel, now: BuiltModel, moved: Collection[str]) -> UpdatePlan:
+        """What this plan says of the entries *kept* from the build *before* in the build *now*, after the sources *moved*."""
+        due, objective = self.unmeasured, self.objective
+        unmeasured = Reached(
+            due.variables & kept.variables, due.constraints & kept.constraints, due.objective and kept.objective
+        )
+        if self.spent:
+            return UpdatePlan(unmeasured=unmeasured)
+        compiled = now.attached.program
+        constraints = {name: plan for name, plan in self.constraints.items() if name in kept.constraints}
+        if (columns := renumbering(before, now.variables, kept.variables)) is not None:
+            for plan in constraints.values():
+                plan.every = plan.every.renumbered(columns)
+            objective = None
+        return UpdatePlan(
+            {e: f for e, f in self.factors.items() if sources_of(compiled, e).isdisjoint(moved)},
+            {name: plan for name, plan in self.variables.items() if name in kept.variables},
+            constraints,
+            objective if kept.objective else None,
+            unmeasured,
+        )
 
     def _covers(self, standing: BuiltModel, reached: Reached) -> bool:
         """Work out how the numbers of the entries in *reached* follow, once, and say whether they come out as they stand."""
@@ -354,48 +377,65 @@ class UpdatePlan:
 
 
 def moved_values(
-    compiled: program.Program, standing: BuiltModel, attached: AttachedSources, changed: Collection[str]
-) -> dict[str, tuple[pl.LazyFrame, Floats]] | None:
-    """The table and values of each parameter *changed* in *attached*, in the row order *standing* has it, or ``None`` where a coordinate moved."""
+    compiled: program.Program, standing: BuiltModel, attached: AttachedSources, moved: Collection[str]
+) -> dict[str, tuple[pl.LazyFrame, Floats]]:
+    """The table and values of each source in *moved* that is a parameter with nothing but its values moved, in the row order *standing* has it.
+
+    *attached* is what every source in *moved* gives. A parameter that a
+    condition or an amount reads is among them only where that reads as it
+    did.
+    """
     before = standing.attached
-    if not changed or not set(changed) <= compiled.parameters.keys() or attached.program != before.program:
-        return None
-    if not _same_conditions(compiled, standing, attached, changed):
-        return None
-    out = {}
-    for name in changed:
+    out: dict[str, tuple[pl.LazyFrame, Floats]] = {}
+    for name in moved:
+        if name not in compiled.parameters or not (sources_of(compiled, name) - {name}).isdisjoint(moved):
+            continue
         dims = compiled.parameters[name].dims
         had, now = (a.parameters[name].pipe(collected) for a in (before, attached))
         if had.height != now.height:
-            return None
+            continue
         if dims and not now.select(dims).equals(had.select(dims)):
             now = had.select(dims).join(now, on=list(dims), how='left', maintain_order='left')
             if now[PublicColumn.VALUE].null_count():
-                return None
+                continue
         out[name] = now.lazy(), now[PublicColumn.VALUE].cast(pl.Float64).to_numpy()
-    return out
+    if not out:
+        return out
+    decided = _decided_otherwise(compiled, standing, attached, out.keys(), set(moved) - out.keys())
+    return {name: found for name, found in out.items() if name not in decided}
 
 
-def _same_conditions(
-    compiled: program.Program, standing: BuiltModel, attached: AttachedSources, changed: Collection[str]
-) -> bool:
-    """Whether every condition and every amount that reads *changed* reads as it did."""
-    before = standing.attached
+def _decided_otherwise(
+    compiled: program.Program, standing: BuiltModel, attached: AttachedSources, names: Collection[str], gone: set[str]
+) -> set[str]:
+    """The parameters of *names* read by a condition or an amount that *attached* decides otherwise, or that reads a source in *gone* beside it."""
+    before, wanted, decided = standing.attached, set(names), set[str]()
     scopes = [Scope(a.program, a, standing.variables) for a in (before, attached)]
-    p = before.program
-    for mask in {m for m in _conditions(p) if not m.names_read.isdisjoint(changed)}:
-        dims = scopes[0].in_dimension_order(mask.dims)
-        had, now = (admitted(scope, dims, mask) for scope in scopes)
-        if not had.equals(now):
-            return False
-    amounts = {
-        amount
-        for node in program.walk(*p.roots)
-        if isinstance(node, program.Translate | program.WindowSum)
-        and isinstance(amount := node.offset if isinstance(node, program.Translate) else node.width, str)
-    }
-    pairs = ((a.parameters[n].pipe(collected) for a in (before, attached)) for n in amounts & set(changed))
-    return all(had.equals(now) for had, now in pairs)
+    for condition in set(entry_conditions(compiled)):
+        if any(before.settled.get(atom) != attached.settled.get(atom) for atom in condition.atoms):
+            decided |= condition.names_read & wanted
+    for condition in set(entry_conditions(before.program)):
+        read = condition.names_read & wanted
+        if not read <= decided and (
+            not sources_of(compiled, condition).isdisjoint(gone) or not _same_rows(scopes, condition)
+        ):
+            decided |= read
+    for node in program.walk(*compiled.roots):
+        if not isinstance(node, program.Translate | program.WindowSum):
+            continue
+        amount = node.offset if isinstance(node, program.Translate) else node.width
+        if isinstance(amount, str) and amount in wanted:
+            had, now = (a.parameters[amount].pipe(collected) for a in (before, attached))
+            if not had.equals(now):
+                decided.add(amount)
+    return decided
+
+
+def _same_rows(scopes: Sequence[Scope], condition: program.Mask) -> bool:
+    """Whether *condition* holds at the same coordinates in both of *scopes*."""
+    dims = scopes[0].in_dimension_order(condition.dims)
+    had, now = (admitted(scope, dims, condition) for scope in scopes)
+    return had.equals(now)
 
 
 type Products = list[tuple[Ints, tuple[tuple[Factor, Ints], ...], Floats]]

@@ -235,8 +235,10 @@ class Solver(ABC):
         if self._options != dict(solver_options or {}):
             return False
         if self._structure is not tables.structure:
-            self.forget_structure()
-            if self._structure != tables.structure.digest:
+            loaded = self._structure
+            if not (
+                loaded == tables.structure.digest if isinstance(loaded, bytes) else loaded.same_as(tables.structure)
+            ):
                 return False
             self._structure = tables.structure
         tail = int(tables.row_starts[tables.linear_row_count])
