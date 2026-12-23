@@ -155,12 +155,9 @@ def is_linear_in(e: program.Expression, names: Collection[str]) -> bool:
     return True
 
 
-def values_of(tables: Iterable[pl.LazyFrame]) -> Floats | None:
-    """The values in *tables*, attached and so finite, one table's after the other's, or ``None`` where some are no numbers."""
-    columns = [collected(table).get_column(PublicColumn.VALUE) for table in tables]
-    if not all(column.dtype.is_numeric() for column in columns):
-        return None
-    values = [column.cast(pl.Float64).to_numpy() for column in columns]
+def values_of(tables: Iterable[pl.LazyFrame]) -> Floats:
+    """The values in *tables*, attached and so finite, one table's after the other's."""
+    values = [collected(table).get_column(PublicColumn.VALUE).cast(pl.Float64).to_numpy() for table in tables]
     return values[0] if len(values) == 1 else np.concatenate(values)
 
 

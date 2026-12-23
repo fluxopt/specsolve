@@ -457,8 +457,6 @@ class Assembly:
         assert self.standing is not None, 'only an entry built before has numbers to land in'
         names = tuple(sorted(reads.arithmetic & self.changed))
         values = values_of(self.attached.parameters[name] for name in names)
-        if values is None:
-            return None
         landing = self.standing.landings.get(key)
         if landing is None or landing.parameters != names or not self.attached.in_place.issuperset(names):
             landing = find(names)
