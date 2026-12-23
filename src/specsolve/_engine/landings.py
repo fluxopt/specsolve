@@ -126,12 +126,9 @@ def is_linear_in(e: program.Expression, name: str) -> bool:
 
 
 def values_of(table: pl.LazyFrame) -> Floats | None:
-    """The values in *table*, or ``None`` where one is missing or not finite."""
+    """The values in *table*, attached and so finite, or ``None`` where they are no numbers."""
     column = collected(table).get_column(PublicColumn.VALUE)
-    if not column.dtype.is_numeric() or column.null_count():
-        return None
-    values = column.cast(pl.Float64).to_numpy()
-    return values if np.isfinite(values).all() else None
+    return column.cast(pl.Float64).to_numpy() if column.dtype.is_numeric() else None
 
 
 def linear_map(at: Ints, source: Ints, scale: Floats) -> LinearMap | None:

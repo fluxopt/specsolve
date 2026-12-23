@@ -97,6 +97,56 @@ class TestEdgeCases:
             assert landing.coefficients is None, 'the entry follows no map'
 
         @pytest.mark.parametrize(
+            ('patch', 'entry'),
+            [
+                pytest.param(
+                    {'objective': {'sense': 'minimize', 'expression': 'sum((eff * x) * x) + sum(price * x)'}},
+                    ('objective', ''),
+                    id='the objective, scaled first',
+                ),
+                pytest.param(
+                    {'objective': {'sense': 'minimize', 'expression': 'sum(eff * (x * x)) + sum(price * x)'}},
+                    ('objective', ''),
+                    id='the objective, squared first',
+                ),
+                pytest.param(_each('(eff * x) * x <= need'), ('constraint', 'each'), id='a constraint, scaled first'),
+                pytest.param(
+                    _each('eff * x + x * x <= need'),
+                    ('constraint', 'each'),
+                    id='the linear part of a quadratic constraint',
+                ),
+            ],
+        )
+        def test_a_factor_in_a_quadratic_entry_is_read_again(self, patch, entry):
+            """No map says where a value lands among pairs of columns."""
+            landings = _updated(patch, 'eff', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
+            assert landings[entry].coefficients is None, 'the entry follows no map'
+
+        def test_a_shift_that_fills_its_edge_is_read_again(self):
+            """The edge is a number no value of `need` gives, so the entry is not linear in it."""
+            patch = _each('x >= shift(need, along=t, offset=1, edge=3)')
+            landings = _updated(patch, 'need', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
+            assert landings['constraint', 'each'].constants is None, 'the entry follows no map'
+
+        @pytest.mark.parametrize('value', [float('inf'), float('nan'), None], ids=['infinite', 'nan', 'missing'])
+        def test_a_value_that_is_no_number_is_answered_as_a_fresh_build_answers_it(self, value):
+            """An update that follows the map refuses what the queries refuse, in the same words."""
+            strange = _over_t(1.0, value, 2.0)
+
+            def answer(build):
+                try:
+                    return build()._built.tables.matrix
+                except sps.errors.SpecsolveError as e:
+                    return str(e)
+
+            with sps.build(ONE_OF_EACH_ROLE, DATA) as model:
+                for i in range(1, 4):
+                    model.update({'eff': _over_t(1.0 * i, 3.0, 0.5)})
+                got = answer(lambda: model.update({'eff': strange}))
+            want = answer(lambda: sps.build(ONE_OF_EACH_ROLE, DATA | {'eff': strange}))
+            assert got == want if isinstance(want, str) else got.equals(want)
+
+        @pytest.mark.parametrize(
             'zeros',
             [
                 pytest.param([(1.0, 2.0, 3.0)] * 3 + [(1.0, 0.0, 3.0), (1.0, 2.0, 3.0)], id='comes and goes'),
