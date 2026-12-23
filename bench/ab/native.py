@@ -1,6 +1,6 @@
 """The bare highspy call an update is held to: the numbers a step changed, sent from arrays that are ready.
 
-A [`Twin`][] holds the model an update cell stands on in a ``highspy.Highs`` of
+A [`NativeHighs`][] holds the model an update cell stands on in a ``highspy.Highs`` of
 its own. After each step it takes the difference between the solver tables
 before and after, off the clock, and times only the calls that send it. It then
 solves, off the clock too, and refuses a step whose objective is not
@@ -33,7 +33,7 @@ UPDATE_PHASES = ('tidy', 'attach', 'build', 'handoff')
 #: The matrix goes again whole where more than one coefficient in this many moved, and one call each below that (#2458).
 WHOLE_MATRIX = 16
 
-#: The relative gap allowed between the twin's objective and specsolve's.
+#: The relative gap allowed between the native model's objective and specsolve's.
 OBJECTIVE_RTOL = 1e-6
 
 
@@ -42,7 +42,7 @@ def goal(bare: float) -> float:
     return max(GOAL * bare, SMALL_CHANGE)
 
 
-class Twin:
+class NativeHighs:
     """One model in a ``highspy.Highs`` no specsolve code touches, stepped by the numbers that moved."""
 
     def __init__(self, tables: Any, options: Mapping[str, Any]) -> None:
@@ -57,7 +57,7 @@ class Twin:
         """The seconds the bare calls took to put *tables*' numbers onto the model.
 
         Raises:
-            ValueError: Another shape or sparsity than the twin holds, or an objective that is not *objective*.
+            ValueError: Another shape or sparsity than the native model holds, or an objective that is not *objective*.
         """
         now = _arrays(tables)
         calls = self._calls(self._now, now)

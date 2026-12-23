@@ -20,7 +20,7 @@ from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS, WRITERS, writers
 from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Capability, Refusal
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.solver import Timed
+from specsolve._sinks.solver import TimedLibrary
 from specsolve._sinks.tables import ranges
 from specsolve._sinks.writers import NUMBERED, _term, number
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -682,7 +682,9 @@ class TestEdgeCases:
             solver.close()
 
             dropped = SOLVERS[solver_name](tables)
-            assert isinstance(dropped.handle, Timed), f'{solver_name} reaches its model only through the timed proxy'
+            assert isinstance(dropped.handle, TimedLibrary), (
+                f'{solver_name} reaches its model only through the timed proxy'
+            )
             reference = weakref.ref(dropped.handle._native)
             del dropped
             gc.collect()

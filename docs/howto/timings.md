@@ -83,8 +83,8 @@ print(model.timings())
   it built.** The tidy, the attach, the build and the handoff have steps.
   Elsewhere both are null.
 - **A `solver` row is time spent inside the solver's library**, and its `entry`
-  is the function called. The lap above it keeps the rest, the time spent in
-  specsolve.
+  is the function called, or the attribute read or set. The lap above it keeps
+  the rest, the time spent in specsolve.
 - **The rows add up to the metrics.** A phase's rows sum to its clock in
   `model.metrics()`, and a run's rows to the `metrics` of the result that
   ends it.
@@ -165,7 +165,7 @@ print(model.timings().filter(pl.col('phase').is_in(['handoff', 'solve'])).select
 - **The handoff's `solver` rows are the library taking the model.** After
   `solver_instance` it is the new solver instance taking it, with the import of
   the solver's package, `import_module`, on the first in a process. After
-  `push` they are the new numbers.
+  `push` they are the new numbers, and after `start` the start given to it.
 - **The solve's `solver` rows are the run and the vectors read back**, on HiGHS
   `run` and `getSolution`. The solve's own row, with no step, is those vectors
   checked and made into columns.

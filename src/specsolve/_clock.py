@@ -50,7 +50,7 @@ def untimed(phase: Phase, step: Step | None, entry: str | None) -> None:
     """A lap no clock takes, for a step run outside a model."""
 
 
-class Tally:
+class LibrarySeconds:
     """Seconds spent inside a solver's library since a lap last took them, by the function called, added by the solver's proxy."""
 
     def __init__(self) -> None:
@@ -80,7 +80,7 @@ class Clock:
         self._solves = [0]
         self._instances = [0]
         self._mark = perf_counter()
-        self.library = Tally()
+        self.library = LibrarySeconds()
         """What the solvers this model loads add their library's seconds to, which the next lap takes."""
 
     def start(self) -> None:
