@@ -311,7 +311,7 @@ class SinkTables:
         """These, cut into *last*, with *parts* in its place at the same rows and columns.
 
         A vector no part moved is shared, and so is the structure where no
-        coefficient appeared or went.
+        coefficient appeared or went and no quadratic row has another constant.
         """
         s, n = self.structure, self.numbers
         now, had = parts.constraints.values(), last.constraints.values()
@@ -324,12 +324,15 @@ class SinkTables:
             )
         if parts.objective.pairs is not last.objective.pairs:
             s = replace(s, pairs=parts.objective.pairs)
+        constant = _joined([c.constant for c in now], [c.constant for c in had], n.constant)
+        if not np.array_equal(constant[s.linear_row_count :], s.quadratic_constants):
+            s = replace(s, quadratic_constants=constant[s.linear_row_count :])
         variables, before = parts.variables.values(), last.variables.values()
         numbers = ModelNumbers(
             lb=_joined([v.lb for v in variables], [v.lb for v in before], n.lb),
             ub=_joined([v.ub for v in variables], [v.ub for v in before], n.ub),
             cost=parts.objective.cost,
-            constant=_joined([c.constant for c in now], [c.constant for c in had], n.constant),
+            constant=constant,
             coefficient=_joined([c.coefficient for c in now], [c.coefficient for c in had], n.coefficient),
             quadratic=parts.objective.quadratic,
             objective_constant=parts.objective.constant,
