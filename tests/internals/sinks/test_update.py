@@ -1049,9 +1049,10 @@ class TestContract:
         def test_a_run_of_random_updates_holds_what_a_fresh_build_loads(
             self, port: dict[str, Any], followed: list[bool], solver: str
         ) -> None:
-            """One to three tables shaken at a time: the same tables, the same diagnostics and the same LP inside the solver as a fresh build."""
+            """One to three tables shaken at a time, pandas ones every other step: the same tables, the same diagnostics and the same LP inside the solver as a fresh build."""
             if not SOLVERS[solver].is_available():
                 pytest.skip(f'{solver} is not installed here')
+            pytest.importorskip('pandas')
             spec, rng = to_spec(port['spec']).expand(), np.random.default_rng(2471)
             given = dict(port_sources(port['name']))
             floats = [
@@ -1072,7 +1073,7 @@ class TestContract:
                     given |= change
                     steps += 1
                     with fresh:
-                        model.update(change)
+                        model.update(change if step % 2 else {name: t.to_pandas() for name, t in change.items()})
                         where = f'step {step}, {sorted(change)}'
                         same_tables(model._built.tables, fresh._built.tables, rel_tol=1e-10)
                         _same_diagnostics(model, fresh, where, rel_tol=1e-10)
