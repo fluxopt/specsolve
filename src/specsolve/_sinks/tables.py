@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -17,7 +17,7 @@ from mathspec import program
 from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterator, Mapping, Sequence
 
 
 #: A solver index array.
@@ -113,7 +113,7 @@ class ModelStructure:
         codes = self.senses[InternalColumn.SENSE].to_physical().cast(pl.UInt8).to_numpy()
         if self.senses.height == self.row_count:
             return codes
-        return _scattered(self.row_count, self.senses[InternalColumn.ROW].to_numpy(), codes, SENSE_CODES['>='])
+        return scattered(self.row_count, self.senses[InternalColumn.ROW].to_numpy(), codes, SENSE_CODES['>='])
 
     @cached_property
     def digest(self) -> bytes:
@@ -126,14 +126,6 @@ class ModelStructure:
         for vector in self._vectors():
             digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
-
-    def same_as(self, other: ModelStructure) -> bool:
-        """Whether *other* holds the same, compared vector by vector."""
-        return (self.column_count, self.row_count, self.objective_sense) == (
-            other.column_count,
-            other.row_count,
-            other.objective_sense,
-        ) and all(a is b or np.array_equal(a, b) for a, b in zip(self._vectors(), other._vectors(), strict=True))
 
     def _vectors(self) -> list[np.ndarray]:
         return [
@@ -158,6 +150,58 @@ class ModelNumbers:
     coefficient: Floats
     quadratic: Floats
     objective_constant: float
+
+
+@dataclass(frozen=True, eq=False)
+class VariablePart:
+    """One variable's share of the model: its domain and its bounds, a number per column."""
+
+    domains: pl.Series
+    lb: Floats
+    ub: Floats
+
+
+@dataclass(frozen=True, eq=False)
+class ConstraintStructure:
+    """What an update of numbers keeps of one constraint, its rows counted from its own first."""
+
+    senses: pl.DataFrame
+    matrix_columns: Ints
+    row_starts: Ints
+
+    def same_as(self, other: ConstraintStructure) -> bool:
+        """Whether *other* has a coefficient at the same places."""
+        return np.array_equal(self.row_starts, other.row_starts) and np.array_equal(
+            self.matrix_columns, other.matrix_columns
+        )
+
+
+@dataclass(frozen=True, eq=False)
+class ConstraintPart:
+    """One constraint's share of the model: its structure, a constant per row and a number per coefficient."""
+
+    structure: ConstraintStructure
+    constant: Floats
+    coefficient: Floats
+
+
+@dataclass(frozen=True, eq=False)
+class ObjectivePart:
+    """The objective: a cost per column, its products of two columns and its constant."""
+
+    cost: Floats
+    pairs: pl.DataFrame
+    quadratic: Floats
+    constant: float
+
+
+@dataclass(frozen=True, eq=False)
+class ModelParts:
+    """The model as the entries it is made of, in index order; a part an update leaves alone stays the same object."""
+
+    variables: Mapping[str, VariablePart]
+    constraints: Mapping[str, ConstraintPart]
+    objective: ObjectivePart
 
 
 @dataclass(frozen=True)
@@ -238,13 +282,59 @@ class SinkTables:
             ModelNumbers(
                 lb=cols[c.LB].to_numpy(),
                 ub=cols[c.UB].to_numpy(),
-                cost=_scattered(column_count, obj[c.COL].to_numpy(), obj[c.COEFFICIENT].to_numpy(), 0.0),
+                cost=scattered(column_count, obj[c.COL].to_numpy(), obj[c.COEFFICIENT].to_numpy(), 0.0),
                 constant=constant,
                 coefficient=matrix[c.COEFFICIENT].to_numpy(),
                 quadratic=quad[c.COEFFICIENT].to_numpy(),
                 objective_constant=objective_constant,
             ),
         )
+
+    def parts(self, variables: Mapping[str, tuple[int, int]], constraints: Mapping[str, tuple[int, int]]) -> ModelParts:
+        """The tables cut at the ``(first, past the last)`` index of each entry, every vector a view."""
+        s, n = self.structure, self.numbers
+        cut = {}
+        for name, (lo, hi) in constraints.items():
+            first, last = int(s.row_starts[lo]), int(s.row_starts[hi])
+            cut[name] = ConstraintPart(
+                ConstraintStructure(s.senses[lo:hi], s.matrix_columns[first:last], s.row_starts[lo : hi + 1] - first),
+                n.constant[lo:hi],
+                n.coefficient[first:last],
+            )
+        return ModelParts(
+            {name: VariablePart(s.domains[lo:hi], n.lb[lo:hi], n.ub[lo:hi]) for name, (lo, hi) in variables.items()},
+            cut,
+            ObjectivePart(n.cost, s.pairs, n.quadratic, n.objective_constant),
+        )
+
+    def with_parts(self, parts: ModelParts, last: ModelParts) -> SinkTables:
+        """These, cut into *last*, with *parts* in its place at the same rows and columns.
+
+        A vector no part moved is shared, and so is the structure where no
+        coefficient appeared or went.
+        """
+        s, n = self.structure, self.numbers
+        now, had = parts.constraints.values(), last.constraints.values()
+        if any(a.structure is not b.structure for a, b in zip(now, had, strict=True)):
+            counts = np.concatenate([np.diff(part.structure.row_starts) for part in now])
+            s = replace(
+                s,
+                matrix_columns=np.concatenate([part.structure.matrix_columns for part in now]),
+                row_starts=np.concatenate([[0], np.cumsum(counts)]),
+            )
+        if parts.objective.pairs is not last.objective.pairs:
+            s = replace(s, pairs=parts.objective.pairs)
+        variables, before = parts.variables.values(), last.variables.values()
+        numbers = ModelNumbers(
+            lb=_joined([v.lb for v in variables], [v.lb for v in before], n.lb),
+            ub=_joined([v.ub for v in variables], [v.ub for v in before], n.ub),
+            cost=parts.objective.cost,
+            constant=_joined([c.constant for c in now], [c.constant for c in had], n.constant),
+            coefficient=_joined([c.coefficient for c in now], [c.coefficient for c in had], n.coefficient),
+            quadratic=parts.objective.quadratic,
+            objective_constant=parts.objective.constant,
+        )
+        return SinkTables(s, numbers)
 
     @property
     def column_count(self) -> int:
@@ -332,7 +422,7 @@ class SinkTables:
         """
         constant, senses = self.numbers.constant, self.structure.senses
         if senses.height < self.row_count:
-            constant = _scattered(self.row_count, senses[InternalColumn.ROW].to_numpy(), constant, -infinity)
+            constant = scattered(self.row_count, senses[InternalColumn.ROW].to_numpy(), constant, -infinity)
         return RowVectors(sense=self.structure.dense_senses, constant=constant)
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
@@ -354,13 +444,18 @@ class SinkTables:
         return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
 
 
+def _joined(vectors: Sequence[Floats], last: Sequence[Floats], whole: Floats) -> Floats:
+    """*vectors* end to end: *whole*, which is *last* end to end, where none of them is another."""
+    return whole if all(a is b for a, b in zip(vectors, last, strict=True)) else np.concatenate(vectors)
+
+
 def moved_at(new: Floats, previous: Floats) -> Ints:
     """Where *new* is more than 1e-12 relative from *previous*: a coefficient summed over rows in another order moves in its last bits."""
     differs = np.flatnonzero(new != previous)
     return differs[~np.isclose(new[differs], previous[differs], rtol=1e-12, atol=0.0)]
 
 
-def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's
+def scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's
     """*values* at the indices *at*, *absent* elsewhere."""
     dense = np.full(count, absent, dtype=values.dtype)
     dense[at] = values

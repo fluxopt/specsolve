@@ -38,7 +38,7 @@ from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
 from specsolve._names import InternalColumn
-from specsolve._sinks.tables import SENSE
+from specsolve._sinks.tables import SENSE, ModelParts, ObjectivePart, scattered
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
-    from specsolve._sinks.tables import Ints
+    from specsolve._sinks.tables import ConstraintPart, Ints
 
 
 @dataclass(frozen=True)
@@ -74,6 +74,21 @@ class _ObjectiveShare:
     def empty(cls) -> _ObjectiveShare:
         """The share of a spec that declares no objective."""
         return cls(_stack([], 'obj'), _stack([], 'quad'), 0.0)
+
+    def part(self, column_count: int, last: ObjectivePart) -> ObjectivePart:
+        """The share as a part of a model of *column_count* columns, holding *last*'s pairs where they are the same."""
+        pairs = self.quadratic.select(InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+        return ObjectivePart(
+            cost=scattered(
+                column_count,
+                self.linear[InternalColumn.COL].to_numpy(),
+                self.linear[InternalColumn.COEFFICIENT].to_numpy(),
+                0.0,
+            ),
+            pairs=last.pairs if pairs.equals(last.pairs) else pairs,
+            quadratic=self.quadratic[InternalColumn.COEFFICIENT].to_numpy(),
+            constant=self.constant,
+        )
 
 
 @dataclass(frozen=True)
@@ -170,6 +185,8 @@ class BuiltModel:
     variables: dict[str, Placement]
     constraints: dict[str, Placement]
     tables: sinks.SinkTables
+    #: The same model cut at its entries.
+    parts: ModelParts
 
 
 class Assembly:
@@ -258,7 +275,13 @@ class Assembly:
             objective_sense=None if o is None else o.sense,
             objective_constant=objective.constant,
         )
-        model = BuiltModel(self.attached, self.variables, self.constraints, tables)
+        parts = tables.parts(
+            *(
+                {name: (p.start, p.start + p.height) for name, p in placements.items()}
+                for placements in (self.variables, self.constraints)
+            )
+        )
+        model = BuiltModel(self.attached, self.variables, self.constraints, tables, parts)
         self.lap('build', 'sink_tables', None)
         return model
 
@@ -266,73 +289,63 @@ class Assembly:
         """*standing* with every bound, constant, linear coefficient and objective that reads *changed* read again.
 
         Where [`numbers_only`][] holds, the tables a full build of the data
-        gives, with *standing*'s own structure where no coefficient appeared
-        or went. The laps are ``splice``, one per entry read again, ``sink_tables``.
+        gives. Every part no entry read again stays the object *standing* holds. The laps are ``splice``, one per entry read again, ``sink_tables``.
 
         Raises:
             DataError: A value the new data leaves out, as a full build would.
         """
         self.variables.update(standing.variables)
         self.constraints.update(standing.constraints)
-        tables = standing.tables
+        parts, tables = standing.parts, standing.tables
         self.n_cols, self.n_rows = tables.column_count, tables.row_count
-        cols, rows, matrix, starts = tables.cols, tables.rows, tables.matrix, tables.row_starts
-        objective = _ObjectiveShare(tables.obj, tables.quad, tables.objective_constant)
+        variables, constraints, objective = dict(parts.variables), dict(parts.constraints), parts.objective
         with in_memory(self.collects_in_memory):
             self.lap('build', 'splice', None)
             for name, v in self.program.variables.items():
-                placement = self.variables[name]
                 bounds = program.parameters_of(*(side for side in (v.lower, v.upper) if side is not None))
-                if placement.height and bounds & set(changed):
-                    share = self._timed('variables', name, self._bounds, name, v, placement)
-                    cols = _spliced(cols, placement.start, placement.start + placement.height, share)
+                if self.variables[name].height and bounds & set(changed):
+                    share = self._timed('variables', name, self._bounds, name, v, self.variables[name])
+                    variables[name] = replace(
+                        variables[name], lb=share[InternalColumn.LB].to_numpy(), ub=share[InternalColumn.UB].to_numpy()
+                    )
             for name, c in self.program.constraints.items():
                 if self.constraints[name].height and program.parameters_of(c.lhs, c.rhs) & set(changed):
-                    rows, matrix, starts = self._timed(
-                        'constraints', name, self._spliced_constraint, rows, matrix, starts, name, changed
+                    constraints[name] = self._timed(
+                        'constraints', name, self._read_again, constraints[name], name, changed
                     )
             o = self.program.objective
             if o is not None and program.parameters_of(o.expression) & set(changed):
-                objective = self._timed('objective', None, self._build_objective, o)
+                objective = self._timed('objective', None, self._build_objective, o).part(self.n_cols, objective)
 
-        self.measured.nonzeros = matrix.height
-        spliced = sinks.SinkTables.of(
-            cols=cols,
-            obj=objective.linear,
-            quad=objective.quadratic,
-            qmatrix=tables.qmatrix,
-            rows=rows,
-            matrix=matrix,
-            sos=tables.sos,
-            row_starts=starts,
-            column_count=self.n_cols,
-            row_count=self.n_rows,
-            objective_sense=tables.objective_sense,
-            objective_constant=objective.constant,
-        )
-        if spliced.structure.same_as(tables.structure):
-            spliced = replace(spliced, structure=tables.structure)
-        model = BuiltModel(self.attached, self.variables, self.constraints, spliced)
+        read = ModelParts(variables, constraints, objective)
+        spliced = tables.with_parts(read, parts)
+        self.measured.nonzeros = spliced.numbers.coefficient.size
+        model = BuiltModel(self.attached, self.variables, self.constraints, spliced, read)
         self.lap('build', 'sink_tables', None)
         return model
 
-    def _spliced_constraint(
-        self, rows: pl.DataFrame, matrix: pl.DataFrame, starts: Ints, name: str, changed: Collection[str]
-    ) -> tuple[pl.DataFrame, pl.DataFrame, Ints]:
-        """*rows*, *matrix* and its row *starts* with constraint *name*'s share read again, its coefficients where *changed* scales one."""
+    def _read_again(self, part: ConstraintPart, name: str, changed: Collection[str]) -> ConstraintPart:
+        """Constraint *name*'s *part* with its constants read again, and its coefficients where *changed* scales one."""
         placement, c = self.constraints[name], self.program.constraints[name]
         terms = self._lhs_minus_rhs(name, c)
         scaled = _coefficient_parameters(c) & set(changed)
         affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
         read = self._constant_and_coefficients(name, c, placement, affected)
-        share, coefficients = read.rows, read.matrix
-        lo, hi = placement.start, placement.start + placement.height
-        at = rows.get_column(InternalColumn.ROW)
-        first_row, last_row = at.search_sorted(lo, 'left'), at.search_sorted(hi, 'left')
-        rows = _spliced(rows, first_row, last_row, share)
-        if coefficients is not None:
-            matrix, starts = _respliced(matrix, starts, lo, hi, coefficients)
-        return rows, matrix, starts
+        part = replace(part, constant=read.rows[InternalColumn.CONSTANT].to_numpy())
+        if read.matrix is None:
+            return part
+        structure = replace(
+            part.structure,
+            matrix_columns=read.matrix[InternalColumn.COL].to_numpy(),
+            row_starts=_row_starts(
+                read.matrix.with_columns(pl.col(InternalColumn.ROW) - placement.start), placement.height
+            ),
+        )
+        return replace(
+            part,
+            structure=part.structure if structure.same_as(part.structure) else structure,
+            coefficient=read.matrix[InternalColumn.COEFFICIENT].to_numpy(),
+        )
 
     def _timed[**P, R](
         self, step: Step, entry: str | None, build: Callable[P, R], *args: P.args, **kwargs: P.kwargs
@@ -774,25 +787,6 @@ def _sums_in_row_order(placement: Placement, dims: tuple[str, ...]) -> bool:
         and set(condition_dims) <= set(over)
         and placement.dims[first : first + len(condition_dims)] == condition_dims
     )
-
-
-def _spliced(table: pl.DataFrame, lo: int, hi: int, share: pl.DataFrame) -> pl.DataFrame:
-    """*table* with its rows ``[lo, hi)`` replaced by *share*."""
-    return pl.concat([table.slice(0, lo), share, table.slice(hi)])
-
-
-def _respliced(matrix: pl.DataFrame, starts: Ints, lo: int, hi: int, share: pl.DataFrame) -> tuple[pl.DataFrame, Ints]:
-    """The CSR *matrix* and its *starts* with rows ``[lo, hi)`` owning *share*, ``(ROW, COL, COEFFICIENT)`` in that order.
-
-    A coefficient that falls to zero leaves the matrix, so the rows after
-    *hi* move by the difference.
-    """
-    first, last = int(starts[lo]), int(starts[hi])
-    spliced = pl.concat(
-        [matrix.slice(0, first), share.select(InternalColumn.COL, InternalColumn.COEFFICIENT), matrix.slice(last)]
-    ).rechunk()
-    owned = _row_starts(share.with_columns(pl.col(InternalColumn.ROW) - lo), hi - lo) + first
-    return spliced, np.concatenate([starts[:lo], owned, starts[hi + 1 :] + (int(owned[-1]) - last)])
 
 
 def declares_quadratic(c: program.Constraint) -> bool:
