@@ -118,6 +118,8 @@ class Solver(ABC):
     name: ClassVar[str]
     #: The packages this member imports lazily, all needed for it to run; the first is its own library.
     requires: ClassVar[tuple[str, ...]]
+    #: One coefficient in this many may move before a push takes the matrix whole; 1 never does.
+    loads_past: ClassVar[int] = 1
     capabilities: ClassVar[Capabilities]
     #: What to tell a caller when [`is_available`][] says no.
     unavailable_message: ClassVar[str]
@@ -177,7 +179,7 @@ class Solver(ABC):
             costs=_moved((columns.cost, was.cost)),
             bounds=_moved((columns.lb, was.lb), (columns.ub, was.ub)),
             constants=_moved((rows.constant, self._rows.constant)),
-            coefficients=_moved_coefficients(tables, loaded),
+            coefficients=_moved_coefficients(tables, loaded, most=tables.matrix.height // self.loads_past),
             quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
         )
         self._push(tables, moved)
@@ -373,19 +375,22 @@ def _moved(*pairs: tuple[Floats, Floats]) -> Ints:
     return np.flatnonzero(np.logical_or.reduce(differ)) if differ else np.empty(0, dtype=np.int64)
 
 
-def _moved_coefficients(tables: SinkTables, loaded: SinkTables, first: int = 0) -> Ints:
+def _moved_coefficients(tables: SinkTables, loaded: SinkTables, first: int = 0, most: int = 0) -> Ints:
     """The positions in ``matrix`` from *first* where *tables* has another coefficient than *loaded*, which has its structure.
 
     One within 1e-12 relative is the same: a coefficient summed over rows in
     another order moves in its last bits. Compared a block at a time, which
-    keeps every intermediate vector in the cache.
+    keeps every intermediate vector in the cache, and no further once more
+    than *most* have moved, as the caller then takes the matrix whole.
     """
     if tables.matrix is loaded.matrix:
         return np.empty(0, dtype=np.int64)
     new, was = (t.matrix[InternalColumn.COEFFICIENT].to_numpy() for t in (tables, loaded))
-    block = 1 << 14
-    moved = [
-        np.flatnonzero(np.abs(new[lo : lo + block] - was[lo : lo + block]) > 1e-12 * np.abs(was[lo : lo + block])) + lo
-        for lo in range(first, new.size, block)
-    ]
-    return np.concatenate([np.empty(0, dtype=np.int64), *moved])
+    block, count, moved = 1 << 14, 0, [np.empty(0, dtype=np.int64)]
+    for lo in range(first, new.size, block):
+        now, before = new[lo : lo + block], was[lo : lo + block]
+        moved.append(np.flatnonzero(np.abs(now - before) > 1e-12 * np.abs(before)) + lo)
+        count += moved[-1].size
+        if count > most:
+            break
+    return np.concatenate(moved)

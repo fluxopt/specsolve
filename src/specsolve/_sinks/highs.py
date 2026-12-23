@@ -28,13 +28,13 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES, RowVectors, as_run
+from specsolve._sinks.tables import SENSE_CODES, RowVectors
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from specsolve._sinks.tables import ColumnVectors, MovedNumbers, SinkTables
+    from specsolve._sinks.tables import ColumnVectors, Ints, MovedNumbers, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -70,6 +70,7 @@ class Highs(Solver):
 
     name = 'highs'
     requires = ('highspy',)
+    loads_past = 16
     recorded_options = frozenset(
         {
             'time_limit',
@@ -156,7 +157,7 @@ class Highs(Solver):
         import highspy
 
         h, columns, rows = self.handle, moved.columns, moved.rows
-        if moved.coefficients.size * 16 > tables.matrix.height:
+        if moved.coefficients.size > tables.matrix.height // self.loads_past:
             basis = h.getBasis()
             self._pass_model(h, tables, columns, rows)
             if basis.valid:
@@ -168,14 +169,14 @@ class Highs(Solver):
             at_rows, at_columns = tables.coordinates(moved.coefficients)
             _change_coefficients(h, at_rows.tolist(), at_columns.tolist(), values.to_list())
         if (at := moved.costs).size:
-            _accepted(h, h.changeColsCost(at.size, at.astype(np.int32), columns.cost[as_run(at)]), 'new costs')
+            _accepted(h, h.changeColsCost(at.size, at.astype(np.int32), columns.cost[_run_of(at)]), 'new costs')
         if (at := moved.bounds).size:
-            run = as_run(at)
+            run = _run_of(at)
             _accepted(
                 h, h.changeColsBounds(at.size, at.astype(np.int32), columns.lb[run], columns.ub[run]), 'new bounds'
             )
         if (at := moved.constants).size:
-            run = as_run(at)
+            run = _run_of(at)
             lower, upper = _row_bounds(RowVectors(rows.sense[run], rows.constant[run]), highspy.kHighsInf)
             _accepted(h, h.changeRowsBounds(at.size, at.astype(np.int32), lower, upper), 'new constants')
         if moved.quadratic:
@@ -386,6 +387,12 @@ def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: st
         SpecsolveWarning,
         skip_file_prefixes=(str(Path(__file__).parents[1]),),
     )
+
+
+def _run_of(at: Ints) -> Ints | slice:
+    """*at*, ascending with no repeat, as a slice where it leaves no gap."""
+    first, last = int(at[0]), int(at[-1])
+    return slice(first, last + 1) if last - first == at.size - 1 else at
 
 
 def _row_bounds(rows: RowVectors, inf: float) -> tuple[Any, Any]:

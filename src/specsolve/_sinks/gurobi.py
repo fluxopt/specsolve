@@ -61,6 +61,7 @@ class Gurobi(Solver):
 
     name = 'gurobi'
     requires = ('gurobipy', 'scipy.sparse')
+    loads_past = 8
     recorded_options = frozenset(
         {
             'timelimit',
@@ -178,7 +179,7 @@ class Gurobi(Solver):
         import gurobipy
 
         m = self.handle
-        if moved.coefficients.size * 8 <= tables.matrix.height:
+        if moved.coefficients.size <= tables.matrix.height // self.loads_past:
             constraints, variables = m.getConstrs(), m.getVars()
             values = tables.matrix[InternalColumn.COEFFICIENT].gather(moved.coefficients)
             rows, cols = tables.coordinates(moved.coefficients)
