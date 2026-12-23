@@ -132,7 +132,7 @@ def as_sources(program: Program, sources: Mapping[str, Source]) -> dict[str, Rea
     of_values_alone = sources.keys() <= program.parameters.keys()
     if not of_values_alone:
         refuse_unknown_sources(program, sources)
-    tables = {} if of_values_alone else table_sources(program)
+    tables: dict[str, tuple[tuple[str, str], ...]] = {} if of_values_alone else table_sources(program)
     read: dict[str, ReadSource] = {}
     for name, obj in sources.items():
         if name in tables:
