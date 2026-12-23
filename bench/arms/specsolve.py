@@ -185,10 +185,9 @@ def window(model: Any, sink: str, sources: dict[str, str], cold: bool) -> Counts
     """What the second window of a rolling horizon costs, up to the solve.
 
     ``update`` rebuilds, and ``handoff`` is what ``solve`` does before the run: it
-    compares the new build with the one the solver holds, deletes and adds the
-    rows and columns that went and came, and pushes the numbers that moved, or
-    loads it from scratch where the solver cannot. A *cold* window closes the
-    held solver first, so the model is loaded from scratch.
+    compares the new build with the one the solver holds, then pushes the numbers
+    that moved onto it, or loads it from scratch where more than numbers did. A *cold* window closes the held solver first, so the model
+    is loaded from scratch.
     """
     before, lapped = _clocks(model), len(_laps(model))
     model.update(sources)

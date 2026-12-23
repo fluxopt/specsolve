@@ -133,6 +133,5 @@ print(pl.DataFrame({'model': ['with ramp_up', 'ramp_up removed'], 'objective': [
 ```
 
 To switch rows off with data instead, put a `where` on the constraint. An
-`update` that changes which coordinates the `where` keeps deletes and adds
-those rows on the loaded model, or loads it again where
-[the solver cannot](warm-start.md#which-updates-keep-the-solver).
+`update` that changes which coordinates the `where` keeps loads the model
+again.

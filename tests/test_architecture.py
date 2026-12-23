@@ -39,8 +39,8 @@ ENGINE_MAY_IMPORT = {'specsolve.errors', 'specsolve._messages', 'mathspec.progra
 #: Every polars call that reads or writes a parquet file.
 _PARQUET = {'read_parquet', 'scan_parquet', 'read_parquet_schema', 'write_parquet', 'sink_parquet'}
 
-#: The modules each sink family shares: the solver lifecycle and how a loaded model is reshaped, the text renderings.
-FAMILY_SHARED = {'solvers': {'solver', 'reshaping'}, 'writers': {'text'}}
+#: The one module each sink family shares: the solver lifecycle, the text renderings.
+FAMILY_SHARED = {'solvers': 'solver', 'writers': 'text'}
 
 #: Every in-function ``specsolve`` import in the package, with the cycle it breaks.
 DELIBERATE_LAZY_IMPORTS: dict[tuple[str, str], str] = {
@@ -142,8 +142,8 @@ def _naming_an_engine(path: Path) -> list[str]:
 def _reaching_a_sibling_sink(path: Path) -> list[str]:
     """The fence that keeps an optional dependency optional."""
     for family, members in _families().items():
-        if path.parent == SINKS and path.stem in members | FAMILY_SHARED[family]:
-            shareable = {f'specsolve._sinks.{name}' for name in {'tables', 'capabilities', *FAMILY_SHARED[family]}}
+        if path.parent == SINKS and path.stem in members | {FAMILY_SHARED[family]}:
+            shareable = {f'specsolve._sinks.{name}' for name in ('tables', 'capabilities', FAMILY_SHARED[family])}
             return [n for n in _imported(_tree(path)) if n.startswith('specsolve._sinks') and n not in shareable]
     return []
 
@@ -392,7 +392,7 @@ class TestTheSinksAndTheSharedFunctions:
 
         families = _families()
         on_disk = {path.stem for path in SINKS.glob('*.py')} - {'__init__', 'tables', 'capabilities'}
-        assert families['solvers'] | families['writers'] == on_disk - set().union(*FAMILY_SHARED.values()), (
+        assert families['solvers'] | families['writers'] == on_disk - set(FAMILY_SHARED.values()), (
             'sink modules and registry keys disagree'
         )
         assert set(SOLVERS) == families['solvers'], 'a solver is keyed by the name of its module'
@@ -426,7 +426,7 @@ class TestTheSinksAndTheSharedFunctions:
         from specsolve._sinks import SOLVERS, WRITERS, Solver
 
         families = _families()
-        shared = {'__init__', 'tables', 'capabilities'}.union(*FAMILY_SHARED.values())
+        shared = {'__init__', 'tables', 'capabilities', *FAMILY_SHARED.values()}
         held = families['solvers'] | families['writers']
         on_disk = {path.stem for path in SINKS.glob('*.py')} - shared
         assert held == on_disk, f'sink modules and registry keys disagree: {sorted(held ^ on_disk)}'

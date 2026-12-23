@@ -140,9 +140,8 @@ can take the model, `solver_instance` is a new solver instance taking it, and
 also imports the solver's package. There are as many `solver_instance` rows as
 `metrics().solver_instances` counts.
 
-A later solve `push`es what changed onto the solver it holds, where
-[that solver can take it](warm-start.md#which-updates-keep-the-solver);
-otherwise it closes it and takes a new `solver_instance`.
+A later solve keeps the solver it holds where only numbers moved, and `push`es
+them onto it; otherwise it closes it and takes a new `solver_instance`.
 
 ## Each solve of a loop
 

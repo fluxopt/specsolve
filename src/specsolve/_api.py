@@ -297,11 +297,10 @@ class Model:
             model.update({'cap_hat': capacity}).solve()
 
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
-        whatever changed. The next solve puts what changed on the loaded
-        solver and carries on from its last solve. Rows and columns that come
-        or go are added and deleted there by HiGHS and Gurobi, where the model
-        has no quadratic part and no set; otherwise the model is loaded into
-        a new solver and solved cold.
+        whatever changed. Data that changes which coordinates a condition admits
+        renumbers solver indices, so the model is loaded into a new solver
+        rather than pushed onto the loaded one, and an LP starts from the
+        basis the last solve ended on;
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
 
         Results taken before the update keep reading their own tables, and
@@ -388,8 +387,9 @@ class Model:
                 for refuses.
             start: What the solve begins from; it changes how the solver gets
                 to the optimum, never which one. ``'previous'``, the default,
-                carries on from the last solve while the solver stays loaded,
-                and begins from nothing after an update that loads it again.
+                carries on from the last solve: in the solver it left loaded,
+                or, after an update that loads one again, an LP from the
+                basis it ended on. Other solver options begin from nothing.
                 ``None`` begins from nothing. An earlier answer, live or read
                 from an archive, or a
                 [`Start`][specsolve.types.Start] of tables keyed by reader, is
@@ -506,9 +506,9 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        was = None if self._loaded is None else partial(readback.matched_indices, self._loaded, model)
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, was)
-        self._loaded = model
+        was, self._loaded = self._loaded, model
+        carried = None if was is None or start != 'previous' else partial(readback.carried_basis, was, model)
+        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, carried)
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
@@ -751,8 +751,8 @@ class Model:
         assumptions checked. An update logs a ``shape``, ``encode`` and
         ``content`` row only for a parameter it reads again. The
         handoff's steps are ``match``, the ``start=`` matched to this build; ``capability``, the
-        solver checked to take the model; ``push``, the loaded solver kept and what
-        changed put onto it, or ``solver_instance``, a new solver instance
+        solver checked to take the model; ``push``, the loaded solver kept and the new
+        numbers pushed onto it, or ``solver_instance``, a new solver instance
         given the model, the loaded one closed, as
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances]
         counts them; and ``start``, the start given to the solver, or its last

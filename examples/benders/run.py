@@ -22,8 +22,8 @@ tables. No YAML is written at runtime.
 Each spec is parsed and built once, above the loop, and ``update`` puts the
 next iteration's numbers on the model that is already there. The subproblem's
 ``cap_hat`` reaches its rows as a constant, so HiGHS keeps the model it
-holds and re-solves from the last basis; the master grows a row a step, which
-HiGHS adds to the model it holds, as ``metrics().solver_instances`` reports.
+holds and re-solves from the last basis; the master grows a row a step and
+takes a new solver each time, as ``metrics().solver_instances`` reports.
 """
 
 from __future__ import annotations

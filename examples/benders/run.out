@@ -8,4 +8,4 @@ monolithic: 9600.00
 difference: 0.0e+00
 cuts: 1 optimality, 1 feasibility
 the subproblem took 1 solver instance(s) in 2 solves
-the master took 1 solver instance(s) in 2 solves
+the master took 2 solver instance(s) in 2 solves

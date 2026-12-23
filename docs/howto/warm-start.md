@@ -17,19 +17,13 @@ for numbers in steps:
     result = model.update(numbers).solve()
 ```
 
-Each solve carries on from the last while `update` keeps the loaded solver.
-`start=None` begins from nothing every time. The answer is the same either way.
-
-## Which updates keep the solver
-
-| An `update` that changes | HiGHS and Gurobi | Xpress |
-|---|---|---|
-| numbers alone | keep the solver | keeps the solver |
-| which coordinates a `where:` keeps, the labels of a dimension, or which coefficients are zero | delete and add those rows and columns on the loaded model, and keep the basis of the rest | loads the model again |
-
-Gurobi and HiGHS load the model again too where the model has a quadratic part or a
-`sos:` block, where labels that stay change their order, or where no row is
-left of the ones it had.
+Each solve carries on from the last. An `update` that changes numbers alone
+keeps the loaded solver. One that changes which coordinates a `where:` keeps, or
+which coordinates exist, loads the solver again
+([`Model.update`](../reference/api.md#specsolve.types.Model.update)), and an LP
+then starts from the basis the last solve ended on: each variable and
+constraint both models have keeps its status. `start=None` begins from nothing
+every time. The answer is the same either way.
 
 ## Check that it pays
 
@@ -45,8 +39,7 @@ for start in ('previous', None):
     print(start, seen.solve_seconds, seen.solver_instances)
 ```
 
-Take the faster one. `solver_instances` equal to the number of solves means
-each solve took a new solver, which begins from nothing.
+Take the faster one.
 
 **Carrying on usually pays, and can lose by an order of magnitude.** It cut
 wall time by 1.5× to 5.7× on the bench's dispatch and storage models
@@ -71,17 +64,16 @@ tuesday = sps.solve_over('dispatch.yaml', tuesday_sources, axis, start=monday)
 
 ## Start from an earlier answer
 
-A model that loads again, or one built anew, begins from nothing. Start it from
-an earlier answer that carries its basis:
+A model built anew, or solved with other options or by another solver, begins
+from nothing. Start it from an earlier answer that carries its basis:
 
 ```python
-previous = master.solve(outputs={'basis'})
-for cut in cuts:
-    previous = master.update(cut).solve(start=previous, outputs={'basis'})
+monday = sps.solve('dispatch.yaml', monday_sources, outputs={'basis'})
+tuesday = sps.solve('dispatch.yaml', tuesday_sources, start=monday)
 ```
 
-Over a Benders run whose master loaded again at each cut, this saved 66% to 73%
-of the simplex iterations with HiGHS
+Over a Benders run with HiGHS, starting each master from the basis before
+saved 66% to 73% of the simplex iterations
 ([#1877](https://github.com/fluxopt/specsolve/pull/1877)).
 
 ## Start a MIP from values

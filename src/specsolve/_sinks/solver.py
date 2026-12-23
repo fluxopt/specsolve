@@ -5,15 +5,14 @@ from __future__ import annotations
 import importlib.util
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.reshaping import Order, in_solver_order, renamed, reshape_to, taken
-from specsolve._sinks.tables import SENSE_CODES, ColumnVectors, MovedNumbers, RowVectors
+from specsolve._sinks.tables import SENSE_CODES, MovedNumbers
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -21,7 +20,6 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.reshaping import Reshape
     from specsolve._sinks.tables import Ints, SinkTables
 
 
@@ -54,10 +52,7 @@ class Loaded:
 class SolutionVectors:
     """What [`Solver._solution`][] reads off the model, each vector as the solver hands it back, in index order.
 
-    ``dual`` and the basis are ``None`` where not asked for or where the solve
-    left none. The basis is [`BASIS_STATUSES`][] codes, where a nonbasic row
-    may carry any nonbasic code and a column at equal bounds either bound's:
-    [`seated`][] reads both off the model.
+    ``dual`` is ``None`` where not asked for or where the solve left none.
     """
 
     #: With the model's constant in it.
@@ -66,8 +61,6 @@ class SolutionVectors:
     #: Each row's terms' value.
     activity: Any
     dual: Any = None
-    column_basis: np.ndarray | None = None
-    row_basis: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -99,7 +92,7 @@ class SolveAnswer:
 
 @dataclass(frozen=True)
 class InfeasibleSubsystemIndices:
-    """An irreducible infeasible subsystem, as row and column indices."""
+    """An irreducible infeasible subsystem, in the solver's own row and column indices."""
 
     rows: Ints
     #: The columns whose lower bound is in it.
@@ -124,9 +117,6 @@ class Solver(ABC):
     #: What to tell a caller when [`is_available`][] says no.
     unavailable_message: ClassVar[str]
 
-    #: Whether this member deletes and adds columns and rows on a loaded model, and so has a [`_reshape`][].
-    reshapes: ClassVar[bool] = False
-
     #: What a start of values does for an LP, given for every column or for
     #: some: ``used``, ``no_gain`` where the member takes them and no gain is
     #: known, so the solve warns, or ``refused``.
@@ -146,60 +136,37 @@ class Solver(ABC):
 
     def __init__(self, tables: SinkTables, solver_options: Mapping[str, Any] | None = None) -> None:
         self._options = dict(solver_options or {})
-        #: Where the solver has each column and each row of the last tables it took.
-        self._column_order, self._row_order = Order(), Order()
         loaded = self._load(tables)
         self.handle = loaded.handle
         self._release: Callable[[], object] | None = loaded.release
-        #: The model the solver holds, let go of by [`close`][], and its vectors in the solver's order, in memory no caller can write into.
+        #: The model the solver holds, let go of by [`close`][], and its numbers in memory no caller can write into.
         self._tables: SinkTables | None = tables
-        self._columns, self._rows = self._vectors(tables)
+        self._columns, self._rows = tables.dense_columns(self._infinity()), tables.dense_rows(self._infinity())
         self._column_count = tables.column_count
         self._row_count = tables.row_count
         #: Every rule that depends on it reads this, never the solver's own attribute.
         self._is_discrete = tables.is_discrete
 
-    def takes(
-        self,
-        tables: SinkTables,
-        solver_options: Mapping[str, Any] | None,
-        was: Callable[[], tuple[Ints, Ints]] | None = None,
-    ) -> bool:
-        """Whether this solver holds *tables* now, put on the model it has loaded; it is as it was where not.
+    def has_options(self, solver_options: Mapping[str, Any] | None) -> bool:
+        """Whether this solver was loaded with *solver_options*."""
+        return self._options == dict(solver_options or {})
 
-        The new numbers are pushed. Where the columns, the rows or the places
-        of the coefficients differ too, a member that [`reshapes`][] first
-        deletes the ones the model lost and adds the ones it gained, on a model
-        that is linear before and after. *was* then gives each column and each row
-        its index in the loaded tables, or ``-1``. Never under other options.
+    def keeps(self, tables: SinkTables) -> bool:
+        """Whether this solver may keep its load and take *tables* by value.
+
+        The same [`structure`][specsolve._sinks.tables.SinkTables.same_structure],
+        and each quadratic constraint's linear coefficients as loaded: a sink
+        loads that row whole, so only a linear row takes a coefficient in place.
         """
         loaded = self._tables
-        if loaded is None or self._options != dict(solver_options or {}):
+        if loaded is None or not tables.same_structure(loaded):
             return False
-        change = None
-        if not _keeps(loaded, tables):
-            if was is None or not (self.reshapes and loaded.is_linear and tables.is_linear):
-                return False
-            change = reshape_to(tables, *was(), loaded, self._column_order, self._row_order)
-            if change is None:
-                return False
-            self._column_order, self._row_order = change.column_order, change.row_order
-        columns, rows = self._vectors(tables)
-        if change is not None:
-            self._take_shape(change, columns, rows)
-        self._take_numbers(tables, columns, rows)
-        return True
+        linear = int(tables.row_starts[tables.linear_row_count])
+        return bool((_moved_coefficients(tables, loaded) < linear).all())
 
-    def _take_shape(self, change: Reshape, columns: ColumnVectors, rows: RowVectors) -> None:
-        """The columns and rows of *change* on the loaded model, where each number both models have stays as it is; the vectors are the new model's."""
-        self._reshape(change, columns, rows)
-        self._columns = _after(self._columns, change.gone_columns, columns)
-        self._rows = _after(self._rows, change.gone_rows, rows)
-        self._tables, self._is_discrete = change.tables, change.tables.is_discrete
-        self._column_count, self._row_count = change.tables.column_count, change.tables.row_count
-
-    def _take_numbers(self, tables: SinkTables, columns: ColumnVectors, rows: RowVectors) -> None:
-        """The numbers of *tables*, whose vectors these are, that moved onto the loaded model, which has its columns, rows and places of coefficients."""
+    def push(self, tables: SinkTables) -> None:
+        """The numbers of *tables* that moved onto the loaded model, once [`keeps`][] said yes."""
+        columns, rows = tables.dense_columns(self._infinity()), tables.dense_rows(self._infinity())
         was, loaded = self._columns, self._tables
         assert loaded is not None, 'a closed solver keeps no load, so nothing is pushed onto it'
         moved = MovedNumbers(
@@ -213,21 +180,6 @@ class Solver(ABC):
         )
         self._push(tables, moved)
         self._tables, self._columns, self._rows = tables, columns, rows
-
-    def _vectors(self, tables: SinkTables) -> tuple[ColumnVectors, RowVectors]:
-        """The column and the row vectors of *tables*, in the solver's order."""
-        columns, rows = tables.dense_columns(self._infinity()), tables.dense_rows(self._infinity())
-        at, row_at = self._column_order.in_tables, self._row_order.in_tables
-        return columns if at is None else columns.at(at), rows if row_at is None else rows.at(row_at)
-
-    def _in_solver_order(self, tables: SinkTables) -> SinkTables:
-        """[`in_solver_order`][specsolve._sinks.reshaping.in_solver_order] of *tables*, for a member that hands over every coefficient at once."""
-        return in_solver_order(tables, self._column_order, self._row_order)
-
-    def _coordinates(self, tables: SinkTables, at: Ints) -> tuple[Ints, Ints]:
-        """The solver's row and column of the coefficients at positions *at* of *tables*' ``matrix``."""
-        rows, columns = tables.coordinates(at)
-        return renamed(rows, self._row_order.in_solver), renamed(columns, self._column_order.in_solver)
 
     @classmethod
     def is_available(cls) -> bool:
@@ -251,11 +203,8 @@ class Solver(ABC):
         if isinstance(given, Basis):
             self._spans('column basis', given.columns, self._column_count)
             self._spans('row basis', given.rows, self._row_count)
-            columns, rows = self._column_order.in_tables, self._row_order.in_tables
-            given = Basis(taken(given.columns, columns), taken(given.rows, rows))
         else:
             self._spans('start', given, self._column_count)
-            given = taken(given, self._column_order.in_tables)
         self._start(given)
 
     def run(self, tables: SinkTables, *, basis: bool = False) -> SolveAnswer:
@@ -267,41 +216,55 @@ class Solver(ABC):
             SpecsolveError: A solver vector that does not span the model.
         """
         status = self._solve(tables)
-        read = self._solution_if_readable(tables, status, basis=basis)
+        read = self._solution_if_readable(tables, status)
         ray = self._dual_ray() if status.termination_condition == 'infeasible' else None
         bound = self._dual_bound(tables) if status.is_ok else None
+        ended_on = self.basis() if basis and status.is_readable else None
         for what, values, expected in (
             ('primal', read.primal, tables.column_count),
             ('dual', read.dual, tables.row_count),
             ('activity', read.activity, tables.row_count),
             ('dual ray', ray, tables.row_count),
-            ('column basis', read.column_basis, tables.column_count),
-            ('row basis', read.row_basis, tables.row_count),
         ):
             self._spans(what, values, expected)
-        in_columns, in_rows = self._column_order.in_solver, self._row_order.in_solver
-        columns, rows = taken(read.column_basis, in_columns), taken(read.row_basis, in_rows)
         return SolveAnswer(
             status,
             read.objective,
-            _solver_vector(taken(read.primal, in_columns)),
-            _solver_vector(taken(read.dual, in_rows)),
-            _solver_vector(taken(read.activity, in_rows)),
-            dual_ray=_solver_vector(taken(ray, in_rows)),
-            basis=None if columns is None or rows is None else seated(tables, columns, rows),
+            _solver_vector(read.primal),
+            _solver_vector(read.dual),
+            _solver_vector(read.activity),
+            dual_ray=_solver_vector(ray),
+            basis=None if ended_on is None else seated(tables, ended_on.columns, ended_on.rows),
             dual_bound=_finite(bound),
         )
 
-    def _solution_if_readable(self, tables: SinkTables, status: SolveStatus, *, basis: bool) -> SolutionVectors:
+    def basis(self) -> Basis | None:
+        """The basis the last [`run`][] ended on, as the library reports it.
+
+        A nonbasic row may have any nonbasic code, and a column at equal bounds
+        either bound's: [`seated`][] reads both off a model. ``None`` for a
+        discrete model, for a closed solver, and where the library has none, as
+        after a barrier method without crossover.
+
+        Raises:
+            SpecsolveError: A basis that does not span the model.
+        """
+        if self._tables is None or self._is_discrete or (found := self._basis()) is None:
+            return None
+        columns, rows = found
+        self._spans('column basis', columns, self._column_count)
+        self._spans('row basis', rows, self._row_count)
+        return Basis(columns.astype(np.int8), rows.astype(np.int8))
+
+    def _solution_if_readable(self, tables: SinkTables, status: SolveStatus) -> SolutionVectors:
         """What [`_solution`][] reads, asked only where the solve left a primal: a ``nan`` objective and nothing else where not.
 
-        A discrete model is not asked for a dual or a basis, which
-        [`SolveAnswer`][] does not carry for one.
+        A discrete model is not asked for a dual, which [`SolveAnswer`][] does
+        not carry for one.
         """
         if not status.is_readable:
             return SolutionVectors(float('nan'), None, None)
-        continuous = not self._is_discrete
-        return self._solution(tables, dual=continuous, basis=basis and continuous)
+        return self._solution(tables, dual=not self._is_discrete)
 
     def _spans(self, what: str, values: Sized | None, expected: int) -> None:
         if values is not None and len(values) != expected:
@@ -310,22 +273,6 @@ class Solver(ABC):
                 f'positional, so one that does not span the model describes a different one. This is an engine '
                 f'bug rather than a problem with the model — please report it.'
             )
-
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
-        """The rows and bounds that cannot hold together, after an infeasible solve, in the tables' indices, or ``None`` where none was proved.
-
-        Integrality, and any constraint that is neither a row nor a bound, is
-        left out.
-        """
-        found = self._infeasible_subsystem()
-        if found is None:
-            return None
-        columns, rows = self._column_order.in_tables, self._row_order.in_tables
-        return InfeasibleSubsystemIndices(
-            rows=renamed(found.rows, rows),
-            lower=renamed(found.lower, columns),
-            upper=renamed(found.upper, columns),
-        )
 
     def close(self) -> None:
         """Release the loaded model, and anything outside this process with it. Idempotent.
@@ -357,13 +304,6 @@ class Solver(ABC):
     def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
         """The numbers of *tables* at the indices in *moved* onto the loaded model, which holds every other one; a basis it has stays."""
 
-    def _reshape(self, change: Reshape, columns: ColumnVectors, rows: RowVectors) -> None:
-        """*change* on the loaded model, in the order [`Reshape`][] states, for a member that [`reshapes`][]; a basis it has stays on what stays.
-
-        *columns* and *rows* are the vectors the model has after, the new ones last.
-        """
-        raise NotImplementedError
-
     @classmethod
     @abstractmethod
     def _infinity(cls) -> float:
@@ -378,8 +318,12 @@ class Solver(ABC):
         """Solve what is loaded and say how it ended, reading nothing back."""
 
     @abstractmethod
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
-        """What the solve left, read only after one that left a primal; the dual and the basis only where asked."""
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+        """What the solve left, read only after one that left a primal; the dual only where asked."""
+
+    @abstractmethod
+    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """The [`BASIS_STATUSES`][] codes of the columns and of the rows the last solve left, or ``None`` where it left none."""
 
     @abstractmethod
     def _dual_bound(self, tables: SinkTables) -> float | None:
@@ -397,8 +341,12 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
-        """What [`infeasible_subsystem`][] hands back, in the solver's own indices."""
+    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+        """The rows and bounds that cannot hold together, after an infeasible solve, or ``None`` where none was proved.
+
+        Integrality, and any constraint that is neither a row nor a bound, is
+        left out.
+        """
 
 
 def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
@@ -431,42 +379,9 @@ def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:
     return Basis(columns.astype(np.int8), rows.astype(np.int8))
 
 
-def counted(columns: np.ndarray, rows: np.ndarray) -> Basis:
-    """*columns* and *rows* with exactly as many basic statuses as rows, the count every solver's simplex needs.
-
-    The surplus leaves from the last basic columns, the shortfall from the
-    last nonbasic rows; a basis that makes singular, each solver repairs.
-    """
-    columns, rows = columns.copy(), rows.copy()
-    surplus = int((columns == BASIC).sum() + (rows == BASIC).sum()) - len(rows)
-    if surplus > 0:
-        leaving = np.flatnonzero(columns == BASIC)[-surplus:]
-        columns[leaving] = AT_LOWER
-    elif surplus < 0:
-        entering = np.flatnonzero(rows != BASIC)[surplus:]
-        rows[entering] = BASIC
-    return Basis(columns, rows)
-
-
 def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
     """``table[value]`` for each of *values*; a mapping that leaves out a value from 0 up raises ``KeyError``."""
     return np.asarray([table[value] for value in range(len(table))], dtype=np.int64)[np.asarray(values, dtype=np.int64)]
-
-
-def _keeps(loaded: SinkTables, tables: SinkTables) -> bool:
-    """Whether *tables* has the [`structure`][specsolve._sinks.tables.SinkTables.same_structure] of *loaded*, and each quadratic constraint's linear coefficients.
-
-    A sink loads such a constraint whole, so only a linear row takes a
-    coefficient in place.
-    """
-    linear = int(tables.row_starts[tables.linear_row_count])
-    return tables.same_structure(loaded) and bool((_moved_coefficients(tables, loaded) < linear).all())
-
-
-def _after[V: (ColumnVectors, RowVectors)](was: V, gone: Ints, now: V) -> V:
-    """The vectors *was* without those at *gone*, then what *now* has past them."""
-    kept = {field.name: np.delete(getattr(was, field.name), gone) for field in fields(was)}
-    return type(now)(**{name: np.append(vector, getattr(now, name)[vector.size :]) for name, vector in kept.items()})
 
 
 def _moved_coefficients(tables: SinkTables, loaded: SinkTables) -> Ints:

@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from specsolve._sinks.capabilities import Capability
-    from specsolve._sinks.tables import Ints
+    from specsolve._sinks.solver import Basis
     from specsolve._sinks.writers import Names
 
 __all__ = ['SOLVERS', 'WRITERS', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
@@ -74,23 +74,31 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
-    was: Callable[[], tuple[Ints, Ints]] | None = None,
+    carried: Callable[[Basis], Basis] | None = None,
 ) -> Solver:
-    """The solver to run *tables* on: *current*, where it [`takes`][specsolve._sinks.solver.Solver.takes] them, else a new one.
+    """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
-    *current* is closed, after *name* is resolved, where it does not take
-    them, and where taking them raises.
+    Otherwise *current* is closed, after *name* is resolved, and it is closed
+    too when the push raises. A new one of the same class and options starts
+    from what *carried* makes of the [`basis`][specsolve._sinks.solver.Solver.basis]
+    *current* had.
     """
-    wanted = solver(name)
+    wanted, basis = solver(name), None
     if current is not None:
         try:
-            if type(current) is wanted and current.takes(tables, solver_options, was):
-                return current
+            if type(current) is wanted and current.has_options(solver_options):
+                if current.keeps(tables):
+                    current.push(tables)
+                    return current
+                basis = current.basis() if carried is not None else None
         except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
             current.close()
             raise
         current.close()
-    return wanted(tables, solver_options)
+    new = wanted(tables, solver_options)
+    if basis is not None and carried is not None:
+        new.start(carried(basis))
+    return new
 
 
 def writer(suffix: str) -> Writer:

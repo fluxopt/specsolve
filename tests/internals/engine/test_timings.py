@@ -12,7 +12,6 @@ import specsolve as sps
 from specsolve import _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
 from specsolve._engine import assembly, attaching, readback
-from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
 from tests.helpers import named_spec
@@ -88,7 +87,7 @@ class TestContract:
             assert build.get_column('seconds').min() > 0, 'every step took some time'
 
         def test_each_run_is_the_laps_between_two_results_and_the_whole_log_is_the_metrics(self) -> None:
-            """New numbers and new rows: each run sums to its result's row, and the whole log to the metrics, to the last bits."""
+            """A push and a reload: each run sums to its result's row, and the whole log to the metrics, to the last bits."""
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 results = [model.solve()]
                 model.update(NUMBERS)
@@ -111,7 +110,7 @@ class TestContract:
                 )
             assert _by_phase(timings) == pytest.approx(_clocks(metrics), rel=1e-12), 'the metrics are the log summed'
             assert timings.filter(run=2, phase='build', step='matrix').height == 3, 'three builds, every one logged'
-            assert timings.filter(step='solver_instance').height == metrics.solver_instances == 1, 'the first load'
+            assert timings.filter(step='solver_instance').height == metrics.solver_instances == 2, 'the load and reload'
             solve = timings.filter(phase='solve')
             assert solve.height == 3, 'one lap per solve'
             assert solve.select(pl.col('step', 'entry').is_null().all()).row(0) == (True, True), (
@@ -237,15 +236,13 @@ class TestContract:
             [
                 pytest.param(None, ['match', 'capability', 'solver_instance', 'start'], id='a-first-load'),
                 pytest.param(NUMBERS, ['match', 'capability', 'push', 'start'], id='new-numbers-pushed'),
-                pytest.param(TIMINGS_GROWN, ['match', 'capability', 'push', 'start'], id='new-rows-added'),
+                pytest.param(TIMINGS_GROWN, ['match', 'capability', 'solver_instance', 'start'], id='a-reload'),
             ],
         )
         def test_a_handoff_logs_the_same_steps_on_every_solver(
             self, solver_name: str, update: dict | None, expected: list[str]
         ) -> None:
-            """A handoff that loads logs one new ``solver_instance``, as one does whose solver cannot add a row; one that keeps the solver pushes."""
-            if update is TIMINGS_GROWN and not SOLVERS[solver_name].reshapes:
-                expected = ['match', 'capability', 'solver_instance', 'start']
+            """A handoff that loads logs one new ``solver_instance``; one that keeps the solver pushes. Every solver alike."""
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 model.solve(solver_name=solver_name)
                 if update is not None:
