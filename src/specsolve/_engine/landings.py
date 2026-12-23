@@ -19,6 +19,7 @@ from mathspec import program
 from specsolve._collect import collected
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn, PublicColumn
+from specsolve._sinks.tables import as_run
 
 if TYPE_CHECKING:
     from specsolve._engine.terms import Term
@@ -65,8 +66,6 @@ class Landing:
     """How an entry's numbers follow *parameter*, true for as long as nothing else the entry reads changes."""
 
     parameter: str
-    #: The parameter's table when it was learned, for the order of its rows.
-    table: pl.LazyFrame
     #: The entry's constants or constant, and its coefficients or costs; ``None`` where the parameter is in none of them.
     constants: LinearMap | None = None
     coefficients: LinearMap | None = None
@@ -135,12 +134,6 @@ def values_of(table: pl.LazyFrame) -> Floats | None:
     return values if np.isfinite(values).all() else None
 
 
-def same_order(before: pl.LazyFrame, now: pl.LazyFrame) -> bool:
-    """Whether two tables of one parameter list the same coordinates in the same order."""
-    was, new = collected(before).drop(PublicColumn.VALUE), collected(now).drop(PublicColumn.VALUE)
-    return was.schema == new.schema and all(a.equals(b) for a, b in zip(was, new, strict=True))
-
-
 def linear_map(at: Ints, source: Ints, scale: Floats) -> LinearMap | None:
     """The map of each value at *source*, times *scale*, onto the number *at* it, or ``None`` without a value."""
     if not at.size:
@@ -151,9 +144,4 @@ def linear_map(at: Ints, source: Ints, scale: Floats) -> LinearMap | None:
     first = np.diff(at, prepend=at[0] - 1) != 0
     starts = None if first.all() else np.flatnonzero(first)
     one = float(scale[0]) if (scale == scale[0]).all() else scale
-    return LinearMap(_as_run(at if starts is None else at[starts]), _as_run(source), one, starts)
-
-
-def _as_run(indices: Ints) -> Ints | slice:
-    """*indices* as a slice where they are consecutive, which numpy reads and writes without a copy."""
-    return slice(int(indices[0]), int(indices[-1]) + 1) if (np.diff(indices) == 1).all() else indices
+    return LinearMap(as_run(at if starts is None else at[starts]), as_run(source), one, starts)

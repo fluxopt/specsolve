@@ -38,7 +38,6 @@ from specsolve._engine.landings import (
     LandingBuilder,
     is_linear_in,
     linear_map,
-    same_order,
     values_of,
 )
 from specsolve._engine.queries import QueryBuilder
@@ -251,7 +250,9 @@ class Assembly:
         self.collects_in_memory = reach <= IN_MEMORY_REACH
         self.reads: dict[tuple[str, str], tuple[object, Reads]] = {}
         self.landings: dict[tuple[str, str], Landing] = {}
-        self.order = _variable_order(self.program.variables)
+        self.order = _variable_order(self.program.variables) if standing is None else list(standing[0].variables)
+        if standing is not None and standing[0].attached.program is not self.program:
+            self.order = _variable_order(self.program.variables)
         self.standing: BuiltModel | None
         self.standing, self.earlier = standing or (None, Measured())
         if self.standing is not None and list(self.standing.variables) != self.order:
@@ -276,7 +277,10 @@ class Assembly:
             cols = {name: self._variable(name, variables[name]) for name in self.order}
             self.column_moves = self._column_moves()
             sos = self._sos()
-            ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
+            constraints = self.program.constraints
+            for name, c in constraints.items():
+                self._reads('constraint', name, c)
+            ordered = sorted(constraints.items(), key=lambda item: self.reads['constraint', item[0]][1].quadratic)
             built = {name: self._constraint(name, c) for name, c in ordered}
             objective = self._objective()
 
@@ -285,7 +289,8 @@ class Assembly:
         self.measured.columns = self.n_cols
         self.measured.rows = self.n_rows
         self.measured.nonzeros = matrix.height
-        o = self.program.objective
+        o, standing = self.program.objective, self.standing
+        in_place = standing is not None and all(isinstance(share, _Kept) for share in (*cols.values(), *built.values()))
         tables = sinks.SinkTables(
             cols=self._stacked_columns(list(cols.values())),
             obj=objective.linear,
@@ -299,6 +304,9 @@ class Assembly:
             row_count=self.n_rows,
             objective_sense=None if o is None else o.sense,
             objective_constant=objective.constant,
+            pattern=standing.tables.pattern
+            if standing is not None and in_place and self.column_moves is None
+            else object(),
         )
         model = BuiltModel(
             self.attached, self.variables, self.constraints, tables, self.reads, self.landings, self.shared
@@ -380,12 +388,12 @@ class Assembly:
         at = slice(*tables.row_starts[[was.start, was.start + was.height]].tolist())
         constants = _numbers(tables.rows, InternalColumn.CONSTANT)[was.start : was.start + was.height]
         coefficients = _numbers(tables.matrix, InternalColumn.COEFFICIENT)[at]
-        scales = bool(_coefficient_parameters(c) & self.changed)
+        scales = bool(reads.scaling & self.changed)
 
         def learn(parameter: str) -> Landing | None:
             if not (is_linear_in(c.lhs, parameter) and is_linear_in(c.rhs, parameter)):
                 return None
-            if scales and declares_quadratic(c):
+            if scales and reads.quadratic:
                 return None
             return self._landing_in(parameter, name, c, kept, at)
 
@@ -439,7 +447,7 @@ class Assembly:
             )
         ]
         constants, coefficients = (None if query is None else _triples(query.pipe(collected)) for query in reads)
-        landing = Landing(parameter, self.attached.parameters[parameter], learned=True)
+        landing = Landing(parameter, learned=True)
         if constants is not None:
             rows, source, scale = constants
             landing = replace(landing, constants=linear_map(rows, source, -scale))
@@ -469,10 +477,12 @@ class Assembly:
         if len(names) != 1:
             return None
         (name,) = names
-        table, last = self.attached.parameters[name], self.standing.landings.get(key)
-        self.landings[key] = Landing(name, table)
-        values = values_of(table)
-        if last is None or last.parameter != name or values is None or not same_order(last.table, table):
+        last = self.standing.landings.get(key)
+        self.landings[key] = Landing(name)
+        if last is None or last.parameter != name or name not in self.attached.in_place:
+            return None
+        values = values_of(self.attached.parameters[name])
+        if values is None:
             return None
         if not last.learned:
             was = values_of(self.standing.attached.parameters[name])
@@ -485,11 +495,11 @@ class Assembly:
         if last.constants is None and last.coefficients is None and last.dropped is None:
             return None
         if last.dropped is not None and last.dropped.of(values).any():
-            self.landings[key] = Landing(name, table)
+            self.landings[key] = Landing(name)
             return None
         new = None if last.coefficients is None else last.coefficients.over(values, coefficients)
         if new is not None and not new.all():
-            self.landings[key] = Landing(name, table)
+            self.landings[key] = Landing(name)
             return None
         return None if last.constants is None else last.constants.over(values, constants), new
 
@@ -565,7 +575,7 @@ class Assembly:
                 .select(pl.lit(0, dtype=pl.Int64).alias(InternalColumn.ROW), at, InternalColumn.COEFFICIENT)
                 for p in terms.linear
             ]
-            landing = Landing(parameter, self.attached.parameters[parameter], learned=True)
+            landing = Landing(parameter, learned=True)
             if alone:
                 landing = replace(landing, constants=linear_map(*_triples(pl.concat(alone).pipe(collected))))
             if not pairs:
@@ -596,6 +606,8 @@ class Assembly:
 
     def _reads(self, kind: str, name: str, entry: object) -> Reads:
         """What *entry* reads, worked out once for as long as it is the same object."""
+        if (kind, name) in self.reads:
+            return self.reads[kind, name][1]
         had = None if self.standing is None else self.standing.reads.get((kind, name))
         self.reads[kind, name] = had if had is not None and had[0] is entry else (entry, Reads.of(entry))
         return self.reads[kind, name][1]
@@ -989,6 +1001,10 @@ class Reads:
     placing: frozenset[str]
     #: The parameters it only does arithmetic with, so new values at the same coordinates change numbers alone.
     arithmetic: frozenset[str]
+    #: Those of `arithmetic` that scale a variable in a constraint.
+    scaling: frozenset[str] = frozenset()
+    #: Whether it is a constraint that multiplies two variables.
+    quadratic: bool = False
 
     @classmethod
     def of(cls, entry: object) -> Reads:
@@ -1016,7 +1032,10 @@ class Reads:
                     visit(part, in_condition or isinstance(node, program.Mask))
 
         visit(entry, False)
-        return cls(frozenset(placing), frozenset(arithmetic))
+        reads = cls(frozenset(placing), frozenset(arithmetic))
+        if not isinstance(entry, program.Constraint):
+            return reads
+        return replace(reads, scaling=_coefficient_parameters(entry), quadratic=declares_quadratic(entry))
 
 
 def _shared_expressions(compiled: program.Program) -> frozenset[str]:
@@ -1033,7 +1052,7 @@ def _changes(before: AttachedSources, now: AttachedSources) -> tuple[set[str], s
     *before*'s values with it.
     """
     reread = {name for name, table in now.parameters.items() if table is not before.parameters[name]}
-    moved = {name for name in reread if not _same_coordinates(before, now, name)}
+    moved = {name for name in reread - now.in_place if not _same_coordinates(before, now, name)}
     labels = relabelled(before, now)
     return labels | reread, labels | moved
 
@@ -1286,6 +1305,11 @@ def _with_offsets(landing: Landing, values: Floats, constants: Floats, coefficie
 
 def _magnitudes(numbers: Floats) -> tuple[float, float] | None:
     """The smallest and largest finite nonzero magnitude in *numbers*, as [`_magnitude_range`][] reads a table's."""
+    if not numbers.size:
+        return None
+    low, high = float(numbers.min()), float(numbers.max())
+    if low > 0 and high < math.inf:
+        return low, high
     return _magnitude_range(pl.DataFrame({InternalColumn.COEFFICIENT: numbers}), InternalColumn.COEFFICIENT)
 
 

@@ -209,6 +209,8 @@ class AttachedSources:
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
     #: What the data is checked for, by what each check reads; `None` before `attach`.
     checks: Checks | None = None
+    #: The parameters read again that list the coordinates they had before, in the same order.
+    in_place: frozenset[str] = frozenset()
 
     def positions(self, dims: tuple[str, ...]) -> Positions:
         """The product of *dims*, each coordinate at its row-major position."""

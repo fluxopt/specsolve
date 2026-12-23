@@ -28,7 +28,7 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES, RowVectors
+from specsolve._sinks.tables import SENSE_CODES, RowVectors, as_run
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -167,13 +167,17 @@ class Highs(Solver):
             _warn_dropped(h, values, values, 'constraint')
             at_rows, at_columns = tables.coordinates(moved.coefficients)
             _change_coefficients(h, at_rows.tolist(), at_columns.tolist(), values.to_list())
-        if (at := moved.costs.astype(np.int32)).size:
-            _accepted(h, h.changeColsCost(at.size, at, columns.cost[at]), 'new costs')
-        if (at := moved.bounds.astype(np.int32)).size:
-            _accepted(h, h.changeColsBounds(at.size, at, columns.lb[at], columns.ub[at]), 'new bounds')
-        if (at := moved.constants.astype(np.int32)).size:
-            lower, upper = _row_bounds(RowVectors(rows.sense[at], rows.constant[at]), highspy.kHighsInf)
-            _accepted(h, h.changeRowsBounds(at.size, at, lower, upper), 'new constants')
+        if (at := moved.costs).size:
+            _accepted(h, h.changeColsCost(at.size, at.astype(np.int32), columns.cost[as_run(at)]), 'new costs')
+        if (at := moved.bounds).size:
+            run = as_run(at)
+            _accepted(
+                h, h.changeColsBounds(at.size, at.astype(np.int32), columns.lb[run], columns.ub[run]), 'new bounds'
+            )
+        if (at := moved.constants).size:
+            run = as_run(at)
+            lower, upper = _row_bounds(RowVectors(rows.sense[run], rows.constant[run]), highspy.kHighsInf)
+            _accepted(h, h.changeRowsBounds(at.size, at.astype(np.int32), lower, upper), 'new constants')
         if moved.quadratic:
             _pass_hessian(h, tables)
 

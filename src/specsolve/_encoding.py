@@ -14,7 +14,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import polars as pl
-from mathspec.program import Parameter, Program
+from mathspec.program import MissingBy, Parameter, Program
 
 from specsolve._answer import ENTRIES
 from specsolve._attached import AttachedSources, Dimension, Positions, label_product
@@ -74,18 +74,19 @@ def encoded(
     parameters: dict[str, pl.LazyFrame] = {}
     rows_of: dict[str, int] = {}
     given: dict[str, pl.LazyFrame] = {}
+    in_place = set[str]()
     for name, p in program.parameters.items():
         if last is not None and name in kept:
             parameters[name], rows_of[name] = last.parameters[name], last.parameter_rows[name]
             if name in last.given:
                 given[name] = last.given[name]
             continue
-        if (
-            last is not None
-            and name not in last.given
-            and (values := _at_the_rows_of(p, tidy[name], was[name], dimensions, last)) is not None
-        ):
-            table = last.parameters[name].pipe(collected).with_columns(values)
+        if last is not None and _lists_the_same(p, tidy[name], was[name], dimensions, last):
+            in_place.add(name)
+        if last is not None and name in in_place and name not in last.given:
+            values = tidy[name].get_column(PublicColumn.VALUE)
+            before = last.parameters[name].pipe(collected)
+            table = before.with_columns(values.cast(before.schema[PublicColumn.VALUE]))
             lap('attach', 'encode', name)
         else:
             table = _encoded_parameter(name, p, tidy[name], dimensions, lap)
@@ -97,19 +98,24 @@ def encoded(
         parameter_rows=rows_of,
         program=program,
         given=given,
+        in_place=frozenset(in_place),
     )
 
 
-def _at_the_rows_of(
+def _lists_the_same(
     p: Parameter, tidy: pl.DataFrame, was: pl.DataFrame, dimensions: Mapping[str, Dimension], last: AttachedSources
-) -> pl.Series | None:
-    """The values of *tidy*, ready for the table of *p* in *last*, where both list the coordinates *was* does over the same labels; else ``None``."""
-    if any(dimensions[d] is not last.dimensions[d] for d in p.dims) or tidy.height != was.height:
-        return None
-    if tidy.schema != was.schema or not all(tidy.get_column(d).equals(was.get_column(d)) for d in p.dims):
-        return None
-    values = tidy.get_column(PublicColumn.VALUE)
-    return values.cast(pl.Float64) if p.dtype == 'float' else values
+) -> bool:
+    """Whether *tidy*, a table for *p*, lists the coordinates *was* does in the same order, over dimensions as they are in *last*.
+
+    A ``missing: {by: ...}`` reads a mapping as well, so its rows may differ all the same.
+    """
+    return (
+        not isinstance(p.missing, MissingBy)
+        and all(dimensions[d] is last.dimensions[d] for d in p.dims)
+        and tidy.schema == was.schema
+        and all(tidy.get_column(d).equals(was.get_column(d)) for d in p.dims)
+        and tidy.height == was.height
+    )
 
 
 def _encoded_parameter(

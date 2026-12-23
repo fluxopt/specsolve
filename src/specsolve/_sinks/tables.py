@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -125,6 +125,8 @@ class SinkTables:
     #: picks one at its own edge: over an empty objective every direction agrees.
     objective_sense: program.ObjectiveSense | None
     objective_constant: float
+    #: One object for as long as updates leave every index, comparison and type in place.
+    pattern: object = field(default_factory=object, compare=False, repr=False)
 
     @cached_property
     def has_integral(self) -> bool:
@@ -200,6 +202,9 @@ class SinkTables:
         ):
             return False
         pairs = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+        if self.pattern is other.pattern:
+            quadratic_rows = _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT)
+            return quadratic_rows and _same(self.quad, other.quad, *pairs)
         return (
             _same(self.cols, other.cols, InternalColumn.DOMAIN)
             and _same(self.rows, other.rows, InternalColumn.SENSE)
@@ -258,3 +263,9 @@ def ranges(total: int, budget: int, width: float) -> Iterator[tuple[int, int]]:
     per_chunk = max(1, int(budget // max(1.0, width)))
     for lo in range(0, total, per_chunk):
         yield lo, min(lo + per_chunk, total)
+
+
+def as_run(indices: Ints) -> Ints | slice:
+    """*indices*, ascending and at least one, as a slice where they are consecutive, which numpy reads and writes without a copy."""
+    first, last = int(indices[0]), int(indices[-1])
+    return slice(first, last + 1) if last - first == indices.size - 1 and (np.diff(indices) == 1).all() else indices
