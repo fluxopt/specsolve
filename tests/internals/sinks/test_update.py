@@ -571,8 +571,8 @@ class TestContract:
                 first = _answer(model.solve(solver_name=solver_name), list(program.variables))
                 updated = model.update(change).solve(solver_name=solver_name)
                 assert model.metrics().solves == 2, 'both solves are counted whichever path each took'
-                assert model.metrics().solver_instances == (1 if keeps else 2), (
-                    'an update that keeps every solver index pushes values; one that moves one loads the model again'
+                assert model.metrics().solver_instances == (1 if keeps or SOLVERS[solver_name].reshapes else 2), (
+                    'an update of numbers keeps the solver, and one that moves a solver index where the solver reshapes'
                 )
                 assert updated.objective == pytest.approx(reference.objective), 'the update reached a different optimum'
                 for name in program.variables:
@@ -823,7 +823,7 @@ class TestContract:
                     'the grown master answers as a fresh build'
                 )
                 assert grown.primal('cap').equals(reference.primal('cap'))
-                assert model.metrics().solver_instances == 2, 'more rows than the solver holds is a load, not a push'
+                assert model.metrics().solver_instances == 1, 'the new cuts were added to the loaded solver'
 
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
             """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
@@ -893,7 +893,7 @@ class TestContract:
                     },
                     {'eff': [0.0, 2.0]},
                     [],
-                    2,
+                    1,
                     id='a coefficient to zero before another constraint',
                 ),
                 pytest.param(
@@ -907,7 +907,7 @@ class TestContract:
                     {'variables': {'p': {'where': 'on > 0'}}},
                     {'on': [0.0, 1.0]},
                     ['p', 'meet', 'objective'],
-                    2,
+                    1,
                     id='a variable where',
                 ),
                 pytest.param(
@@ -921,7 +921,7 @@ class TestContract:
                     {'variables': {'p': {'where': 'on > cap'}}},
                     {'on': [30.0, 0.5]},
                     ['p', 'meet', 'objective'],
-                    2,
+                    1,
                     id='a variable where over two parameters',
                 ),
                 pytest.param(
@@ -1090,11 +1090,10 @@ class TestContract:
 
                 model.update(rung.change).solve(solver_name=solver_name)
                 seen = model.metrics()
-                expected = 1 if rung.keeps_the_solver else 2
+                expected = 1 if rung.keeps_the_solver or SOLVERS[solver_name].reshapes else 2
                 assert seen.solves == 2, 'both solves are counted whichever path each took'
                 assert seen.solver_instances == expected, (
-                    'an update that keeps every solver index pushes values onto the loaded solver; '
-                    'one that moves a solver index has to load the model again'
+                    'an update of numbers keeps the solver, and one that moves a solver index where the solver reshapes'
                 )
 
         def test_a_changed_coefficient_is_taken_in_place_and_taken_back(self, solver_name):

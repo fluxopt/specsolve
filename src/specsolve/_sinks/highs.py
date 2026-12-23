@@ -34,6 +34,7 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from specsolve._sinks.reshaping import Reshape
     from specsolve._sinks.tables import ColumnVectors, Ints, MovedNumbers, SinkTables
 
 
@@ -94,6 +95,7 @@ class Highs(Solver):
         supports=frozenset({'integrality', 'quadratic_objective'}),
         excludes=(frozenset({'quadratic_objective', 'integrality'}),),
     )
+    reshapes = True
 
     def _load(self, tables: SinkTables) -> Loaded:
         """``passModel``, then ``passHessian``."""
@@ -159,14 +161,15 @@ class Highs(Solver):
         h, columns, rows = self.handle, moved.columns, moved.rows
         if moved.coefficients.size > tables.matrix.height // self.loads_past:
             basis = h.getBasis()
-            self._pass_model(h, tables, columns, rows)
-            if basis.valid:
+            self._pass_model(h, self._in_solver_order(tables), columns, rows)
+            if basis.valid or not basis.alien:
+                basis.valid, basis.alien = True, not basis.valid
                 _accepted(h, h.setBasis(basis), 'the basis it had')
             return
         if moved.coefficients.size:
             values = tables.matrix[InternalColumn.COEFFICIENT].gather(moved.coefficients)
             _warn_dropped(h, values, values, 'constraint')
-            at_rows, at_columns = tables.coordinates(moved.coefficients)
+            at_rows, at_columns = self._coordinates(tables, moved.coefficients)
             _change_coefficients(h, at_rows.tolist(), at_columns.tolist(), values.to_list())
         if (at := moved.costs).size:
             _accepted(h, h.changeColsCost(at.size, at.astype(np.int32), columns.cost[_run_of(at)]), 'new costs')
@@ -181,6 +184,48 @@ class Highs(Solver):
             _accepted(h, h.changeRowsBounds(at.size, at.astype(np.int32), lower, upper), 'new constants')
         if moved.quadratic:
             _pass_hessian(h, tables)
+
+    def _reshape(self, change: Reshape, columns: ColumnVectors, rows: RowVectors) -> None:
+        """``deleteRows``, ``deleteCols``, ``addCols`` with ``changeColsIntegrality``, ``addRows``.
+
+        HiGHS starts the next solve from what is left of the basis it had: a
+        new column nonbasic, a new row basic.
+        """
+        import highspy
+
+        h = self.handle
+        for delete, gone in ((h.deleteRows, change.gone_rows), (h.deleteCols, change.gone_columns)):
+            if gone.size:
+                _accepted(h, delete(gone.size, gone.astype(np.int32)), 'the rows or columns to delete')
+        coefficients = pl.Series(np.append(change.column_values, change.row_values))
+        _warn_dropped(h, coefficients, coefficients, 'constraint')
+        new = np.arange(h.getNumCol(), columns.cost.size, dtype=np.int32)
+        if new.size:
+            added = h.addCols(
+                new.size,
+                columns.cost[new],
+                columns.lb[new],
+                columns.ub[new],
+                change.column_values.size,
+                change.column_starts.astype(np.int32),
+                change.column_rows.astype(np.int32),
+                change.column_values,
+            )
+            _accepted(h, added, 'the new columns')
+            integral = columns.integral[new].astype(np.int32)
+            _accepted(h, h.changeColsIntegrality(new.size, new, integral), "the new columns' integrality")
+        lower, upper = (bound[h.getNumRow() :] for bound in _row_bounds(rows, highspy.kHighsInf))
+        if lower.size:
+            added = h.addRows(
+                lower.size,
+                lower,
+                upper,
+                change.row_values.size,
+                change.row_starts.astype(np.int32),
+                change.row_columns.astype(np.int32),
+                change.row_values,
+            )
+            _accepted(h, added, 'the new rows')
 
     @classmethod
     def _infinity(cls) -> float:
@@ -275,7 +320,7 @@ class Highs(Solver):
         _, has_ray, values = self.handle.getDualRay()
         return values if has_ray else None
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``getIis``, kept only where HiGHS proved it irreducible; 1.15.1 searches without integrality."""
         import highspy
 

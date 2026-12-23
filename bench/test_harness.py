@@ -2315,7 +2315,7 @@ class _CallsTwice:
 
 
 def test_a_window_under_codspeed_starts_every_call_from_its_setup() -> None:
-    """A `shape` window updates onto the shorter rung, so a second call on the same model has nothing left to reload.
+    """A `shape` window updates onto the shorter rung, so a second call on the same model has no row left to delete.
 
     `_rounds` handed CodSpeed one setup and the plain call, and its memory
     instrument failed every `shape` window at `s`; its wall-time instrument
@@ -2333,7 +2333,8 @@ def test_a_window_under_codspeed_starts_every_call_from_its_setup() -> None:
     counts = _rounds(
         _CallsTwice(), request, module.window, setup=partial(module.window_setup, 'highs', prepared, shorter, 'shape')
     )
-    assert counts['reloaded'], 'the measured call is a window onto the full rung, as the setup built it'
+    built = [lap['entry'] for lap in counts['laps'] if lap['step'] == 'variables']
+    assert built, 'the measured call is a window onto the full rung, whose snapshots it takes away'
 
 
 @pytest.mark.parametrize('verb', ['build_and_emit', 'build_only', 'objective'])

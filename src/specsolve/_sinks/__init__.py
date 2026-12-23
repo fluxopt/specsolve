@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from specsolve._sinks.capabilities import Capability
+    from specsolve._sinks.tables import Ints
     from specsolve._sinks.writers import Names
 
 __all__ = ['SOLVERS', 'WRITERS', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
@@ -73,21 +74,21 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
+    was: Callable[[], tuple[Ints, Ints]] | None = None,
 ) -> Solver:
-    """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
+    """The solver to run *tables* on: *current*, where it [`takes`][specsolve._sinks.solver.Solver.takes] them, else a new one.
 
-    Otherwise *current* is closed, after *name* is resolved, and it is closed
-    too when the push raises.
+    *current* is closed, after *name* is resolved, where it does not take
+    them, and where taking them raises.
     """
     wanted = solver(name)
     if current is not None:
-        if type(current) is wanted and current.keeps(tables, solver_options):
-            try:
-                current.push(tables)
-            except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
-                current.close()
-                raise
-            return current
+        try:
+            if type(current) is wanted and current.takes(tables, solver_options, was):
+                return current
+        except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
+            current.close()
+            raise
         current.close()
     return wanted(tables, solver_options)
 

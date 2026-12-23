@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -50,6 +50,13 @@ class ColumnVectors:
     cost: Floats
     integral: np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
 
+    def at(self, columns: Ints, held: ColumnVectors | None = None) -> ColumnVectors:
+        """The vectors of *columns* alone, in that order; one that is also in *held* is in that order already."""
+        now = {f.name: getattr(self, f.name) for f in fields(self)}
+        return ColumnVectors(
+            **{name: v if held is not None and v is getattr(held, name) else v[columns] for name, v in now.items()}
+        )
+
 
 @dataclass(frozen=True)
 class RowVectors:
@@ -57,6 +64,10 @@ class RowVectors:
 
     sense: np.ndarray[tuple[int, ...], np.dtype[np.uint8]]
     constant: Floats
+
+    def at(self, rows: Ints) -> RowVectors:
+        """The vectors of *rows* alone, in that order."""
+        return RowVectors(self.sense[rows], self.constant[rows])
 
 
 @dataclass(frozen=True)
@@ -137,6 +148,11 @@ class SinkTables:
     def is_discrete(self) -> bool:
         """Whether the model is discrete: a column is integral, or a set restricts one."""
         return bool(self.sos.height) or self.has_integral
+
+    @property
+    def is_linear(self) -> bool:
+        """Whether the model is columns and linear rows alone, with no quadratic part and no set."""
+        return not (self.quad.height or self.qmatrix.height or self.sos.height)
 
     @cached_property
     def linear_row_count(self) -> int:
@@ -238,6 +254,12 @@ class SinkTables:
         first = int(self.row_starts[lo])
         coefficients = self.matrix.slice(first, int(self.row_starts[hi]) - first)
         return coefficients, self.row_starts[lo : hi + 1] - first
+
+    def positions(self, rows: Ints) -> tuple[Ints, Ints]:
+        """The positions in ``matrix`` of the coefficients of *rows*, row after row in that order, and where each row's start among them."""
+        starts = np.concatenate([[0], np.cumsum(np.diff(self.row_starts)[rows])])
+        ahead = np.repeat(self.row_starts[rows] - starts[:-1], np.diff(starts))
+        return ahead + np.arange(starts[-1]), starts
 
     def matrix_chunk(self, lo: int, hi: int) -> pl.DataFrame:
         """Rows ``[lo, hi)`` of the matrix with their ``InternalColumn.ROW`` indices spelled back out of ``row_starts``."""

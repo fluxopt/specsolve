@@ -12,7 +12,7 @@ takes them and renders them to a file. Everything else follows.
 | answers | a `Solver` subclass holding one model | `(tables, path, names) -> None` |
 | chosen by | **name**, at the call — `solver_name='gurobi'` | **suffix**, from the output — `model.lp` |
 | registry | `SOLVERS`, closed, holding the classes | `WRITERS`, closed |
-| members | `highs.py` (`highspy`, ships), `gurobi.py` (`[gurobi]`: `gurobipy`, `scipy`), `xpress.py` (`[xpress]`), over `solver.py` | `write_lp_file` and `write_mps_file` in `writers.py` (nothing beyond polars) |
+| members | `highs.py` (`highspy`, ships), `gurobi.py` (`[gurobi]`: `gurobipy`, `scipy`), `xpress.py` (`[xpress]`), over `solver.py` and `reshaping.py` | `write_lp_file` and `write_mps_file` in `writers.py` (nothing beyond polars) |
 
 `tables.py` is what both read: the sink tables, and what a sink can ingest.
 
@@ -26,16 +26,16 @@ below, and sharing through it is what stops one member importing another.
 
 The split is by who can answer. `loaded(current, name, …)` is the whole of
 **reuse or load again**: it keeps a loaded solver exactly when it is the named
-class, with the same options, and the tables it holds have the structure of the new ones — and then pushes
-the new numbers onto it — closing and replacing it otherwise. The base holds
-the tables of the last load or push; a member owns **the handoff**:
+class and `takes` the new tables, closing and replacing it otherwise. The base
+holds the tables of the last load or push; a member owns **the handoff**:
 
 | | |
 |---|---|
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
-| `Solver.push(tables)` | only after `keeps` said yes: compares each vector with the one the solver holds, then `_push` with what moved |
+| `Solver.takes(tables, options, was)` | under the same options: `_reshape` where the structure differs and the member can, then compares each vector with the one the solver holds and calls `_push` with what moved |
+| `Solver.infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the tables' indices, or `None` |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
 | `_push(tables, moved)` | the bounds, costs, constants and coefficients at the positions `MovedNumbers` lists |
@@ -44,15 +44,20 @@ the tables of the last load or push; a member owns **the handoff**:
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
 | `_dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
 | `_dual_ray()` | after an infeasible solve: the certificate, or `None` |
-| `infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
+| `_infeasible_subsystem()` | what `infeasible_subsystem` hands back, in the solver's indices |
+| `_reshape(change, columns, rows)` | only on a member that `reshapes`: the rows and columns of a `Reshape` deleted and added, with the basis kept on the rest |
 
-The first five are the family's and identical for everyone; the rest are a
+The first six are the family's and identical for everyone; the rest are a
 member's, and are its own library's shape. A member hands back the library's
 own arrays; the base checks their spans and makes them the answer's series.
+After a reshape the solver numbers its rows and columns otherwise than the
+tables do. The base translates at every call above (`Order`, `reshaping.py`), so a member reads and
+returns the solver's own order, and takes a coefficient's place from
+`_coordinates` and a whole matrix from `_in_solver_order`.
 Nothing above the family decides which solver to keep or checks what one
 returned — an engine hands over a `SinkTables` and is given an answer.
 
-So a model rebuilt with new numbers (`model.update`) has them pushed onto what
+So a model that `model.update` changed is put onto what
 the solver already holds. A solve carries the solver on by default;
 `start=None` or an answer given calls `start(None)`, so the run begins as if
 the model were new. A member with nothing to discard takes `None` as a no-op.
@@ -65,8 +70,8 @@ A **genuine rebuild** loads a fresh solver, which starts cold.
 column and per row in `BASIS_STATUSES`, one vocabulary for every member, so a
 basis HiGHS read warms Gurobi. It is positional, and the engine is what makes
 it fit: `solve(start=)` lays an earlier answer's basis onto the new build by
-coordinate (`readback.matched_start`), so a cutting-plane master that gained a
-*row* starts from every row it kept. `start(values)` hands values over the same
+coordinate (`readback.matched_start`), so a model with a row more
+starts from every row it kept. `start(values)` hands values over the same
 way: an incumbent to a mixed-integer solve, and a primal to an LP where the
 member's `lp_values` says it takes one.
 

@@ -29,7 +29,7 @@ from specsolve._engine.scope import Scope
 from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, seated
+from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, counted, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve._sinks.writers import Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -432,23 +432,6 @@ def _place(attached: AttachedSources, value: pl.Expr, *targets: _StartTarget) ->
         )
 
 
-def _counted(columns: np.ndarray, rows: np.ndarray) -> Basis:
-    """*columns* and *rows* with exactly as many basic statuses as rows, the count every solver's simplex needs.
-
-    The surplus leaves from the last basic columns, the shortfall from the
-    last nonbasic rows; a basis that makes singular, each solver repairs.
-    """
-    columns, rows = columns.copy(), rows.copy()
-    surplus = int((columns == BASIC).sum() + (rows == BASIC).sum()) - len(rows)
-    if surplus > 0:
-        leaving = np.flatnonzero(columns == BASIC)[-surplus:]
-        columns[leaving] = AT_LOWER
-    elif surplus < 0:
-        entering = np.flatnonzero(rows != BASIC)[surplus:]
-        rows[entering] = BASIC
-    return Basis(columns, rows)
-
-
 def result(
     model: BuiltModel,
     answer: SolveAnswer,
@@ -654,11 +637,63 @@ def matched_start(
     return values
 
 
+def matched_indices(was: BuiltModel, model: BuiltModel) -> tuple[Ints, Ints]:
+    """For each column and each row of *model*, the index its entry had at the same coordinate in *was*, or ``-1``."""
+    same = {
+        d for d, labels in model.attached.dimensions.items() if labels.holds_the_labels_of(was.attached.dimensions[d])
+    }
+
+    def of(before: Mapping[str, conditions.Placement], now: Mapping[str, conditions.Placement], count: int) -> Ints:
+        indices = np.full(count, -1, dtype=np.int64)
+        for name, placement in now.items():
+            earlier = before[name]
+            if same.issuperset(placement.dims) and earlier.dense and placement.dense:
+                indices[placement.start : placement.start + placement.height] = np.arange(
+                    earlier.start, earlier.start + earlier.height
+                )
+                continue
+            _, at, was_at = np.intersect1d(
+                _positions(placement, model.attached),
+                _positions(earlier, was.attached, None if same.issuperset(placement.dims) else model.attached),
+                assume_unique=True,
+                return_indices=True,
+            )
+            indices[placement.start + at] = earlier.start + was_at
+        return indices
+
+    return (
+        of(was.variables, model.variables, model.tables.column_count),
+        of(was.constraints, model.constraints, model.tables.row_count),
+    )
+
+
+def _positions(
+    placement: conditions.Placement, attached: AttachedSources, among: AttachedSources | None = None
+) -> Ints:
+    """The row-major position of each coordinate of *placement*, or its position in *among*, a different negative number for each it has no label for."""
+    if placement.dense or not placement.dims:
+        positions = np.arange(placement.height)
+    else:
+        scope = attached.positions(placement.dims).of(lambda d: attached.dimensions[d].position(pl.col(d)))
+        positions = placement.table.select(scope).pipe(collected).to_series().to_numpy()
+    if among is None or not placement.dims:
+        return positions
+    sizes, target = attached.positions(placement.dims).sizes, among.positions(placement.dims).sizes
+    codes = [
+        attached.dimensions[d].positions_in(among.dimensions[d])[at]
+        for d, at in zip(placement.dims, np.unravel_index(positions, sizes), strict=True)
+    ]
+    known = np.all([code >= 0 for code in codes], axis=0)
+    found = -1 - np.arange(positions.size)
+    found[known] = np.ravel_multi_index([code[known] for code in codes], target)
+    return found
+
+
 def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]) -> Basis:
     """A basis given by coordinate laid onto *model*: a column only this build holds starts at a bound, a row basic.
 
-    A row gained enters without moving the vertex; the basis is [`_counted`][]
-    and [`seated`][specsolve._sinks.solver.seated].
+    A row gained enters without moving the vertex; the basis is
+    [`counted`][specsolve._sinks.solver.counted] and [`seated`][specsolve._sinks.solver.seated].
     """
     tables = model.tables
     column_statuses = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
@@ -669,8 +704,8 @@ def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows:
         _StartTarget(column_statuses, model.variables, columns),
         _StartTarget(row_statuses, model.constraints, rows),
     )
-    counted = _counted(column_statuses, row_statuses)
-    return seated(tables, counted.columns, counted.rows)
+    fitting = counted(column_statuses, row_statuses)
+    return seated(tables, fitting.columns, fitting.rows)
 
 
 def _nothing_to_start_message(discrete: bool) -> str:

@@ -702,7 +702,7 @@ parametrized by what the window moves:
 | change | the window | path |
 |---|---|---|
 | `values` | re-attaches the same sources | push |
-| `shape` | attaches the rung one snapshot shorter (`cases.shortened`) | load |
+| `shape` | attaches the rung one snapshot shorter (`cases.shortened`) | rows and columns deleted on the loaded solver, then a push |
 | `one` | updates the first declared parameter alone, as `update` is usually called | push |
 | `coefficient` | updates the case's `coefficient`, a parameter inside the matrix, one percent up (`cases.rescaled`) | push |
 | `cold` | re-attaches the same sources after dropping the loaded solver | load |

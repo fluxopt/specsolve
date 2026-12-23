@@ -155,8 +155,8 @@ class Sweep:
     #: one dimension wider, its counts and clocks only. Each row is the slice's
     #: own share: ``solves`` is ``1``, and ``solver_instances`` is ``1`` where
     #: the slice took a new solver. Under a serial fold the first slice does
-    #: and the rest are pushed values, so a later ``1`` is a slice whose data
-    #: changed what a condition leaves absent; under an executor every slice
+    #: and the rest change the loaded model, so a later ``1`` is a slice that
+    #: solver could not take ([`update`][specsolve._api.Model.update] says when); under an executor every slice
     #: builds alone and takes its own. So a slow sweep says which slice, and which phase of it.
     metrics: pl.DataFrame
     #: The spec every slice answered, as written; ``None`` only for an archive
