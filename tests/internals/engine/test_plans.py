@@ -188,6 +188,50 @@ class TestContract:
             _agrees(spec, steps, {name: data[name] for name in (*spec.parameters, 'generator')})
             assert len(applied) == len(steps), 'every step was applied'
 
+        @pytest.mark.parametrize('row', ['x >= {}', 'x * ({}) >= 1'], ids=['a constant', 'a coefficient'])
+        @pytest.mark.parametrize(
+            'read',
+            [
+                pytest.param('shift(a, along=t, offset=1, edge=5)', id='a shift with a fill'),
+                pytest.param('at(a, by=t[before], missing=5)', id='a lookup with a fill'),
+                pytest.param('a * shift(b, along=t, offset=1, edge=5)', id='times a shift with a fill'),
+                pytest.param('shift(b, along=t, offset=1, edge=5) * a', id='a shift with a fill, times another'),
+                pytest.param('at(a, by=t[before], missing=5) * shift(b, along=t, offset=1, edge=3)', id='two fills'),
+                pytest.param(
+                    'shift(shift(a, along=t, offset=1, edge=3) * b, along=t, offset=1, edge=2)', id='a fill in a fill'
+                ),
+                pytest.param('a / shift(b, along=t, offset=1, edge=5)', id='a divisor with a fill'),
+                pytest.param('(a * b) * (a * b)', id='two factors, each twice'),
+                pytest.param('(a * a) * (a * b) * a', id='one factor four times'),
+                pytest.param('(a - b) * (a + b)', id='sums multiplied out'),
+                pytest.param('sum(a * b, over=t) * a', id='a sum over a product'),
+                pytest.param('(a / b) ** 2 * a', id='a power of a quotient'),
+            ],
+        )
+        def test_a_product_of_reads_gives_what_a_fresh_build_gives(self, applied, read, row):
+            """Each factor is read at its own place, and a fill stands beside the factors that have a value there."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'mappings': {'t': {'before': {'dim': 't', 'missing': 'absent'}}},
+                    'parameters': {'a': {'dims': ['t']}, 'b': {'dims': ['t']}},
+                    'constraints': {'c': {'dims': ['t'], 'expression': row.format(read)}},
+                },
+            )
+
+            def over_t(*values: float) -> pl.DataFrame:
+                return pl.DataFrame({'t': [0, 1, 2], 'value': list(values)})
+
+            before = pl.DataFrame({'t': [1, 2], 'before': [0, 1]})
+            data = {'t': [0, 1, 2], 't.before': before, 'a': over_t(1.0, 2.0, 3.0), 'b': over_t(4.0, 5.0, 7.0)}
+            steps = [
+                {'a': over_t(3.0, 0.0, 1.0)},
+                {'b': over_t(2.0, 9.0, 4.0)},
+                {'a': over_t(1.0, 5.0, 1.0), 'b': over_t(3.0, 3.0, 8.0)},
+            ]
+            _agrees(spec, steps, data)
+            assert len(applied) == 3, 'every step was applied'
+
         def test_a_small_number_beside_a_large_one_is_kept_when_the_large_one_goes(self, applied):
             """What stands beside a parameter is read off the data, not off the sum, whose last bits the large one took."""
             spec = _patched(**_meet('sum(p, over=generator) >= demand + 0.3'))

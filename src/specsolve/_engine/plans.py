@@ -26,6 +26,7 @@ from specsolve._engine.attaching import _conditions
 from specsolve._engine.conditions import admitted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
+from specsolve._engine.terms import place_column
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.tables import ConstraintPart, ConstraintStructure, ModelParts, ObjectivePart, VariablePart
 
@@ -413,7 +414,7 @@ class _PlanBuilder(QueryBuilder):
 
     def _parameter_term(self, name: str) -> Term:
         read = self.inputs[name]
-        dims, column = read.term.dims, f'place in {name}'
+        dims, column = read.term.dims, place_column(0)
         places = pl.int_range(read.values.size, dtype=pl.Int64, eager=True).alias(column)
         ones = pl.repeat(1.0, read.values.size, dtype=pl.Float64, eager=True).alias(InternalColumn.CONSTANT_TERM)
         coordinates = collected(read.term.table)
@@ -561,13 +562,24 @@ class _Reader:
         ]
         products: Products = []
         for (p, _), read in zip(tables, collected_all(queries), strict=True):
-            if p.places and read[p.places[0][0]].null_count():
-                fill = pl.col(p.places[0][0]).is_null()
-                alone, read = read.filter(fill), read.filter(~fill)
-                products.append((alone['number'].to_numpy(), (), alone['value'].to_numpy()))
-            factors = tuple((self.used[name], read[column].to_numpy()) for column, name in p.places)
-            products.append((read['number'].to_numpy(), factors, read['value'].to_numpy()))
+            for places, rows in _by_presence(read, p.places):
+                factors = tuple((self.used[name], rows[column].to_numpy()) for column, name in places)
+                products.append((rows['number'].to_numpy(), factors, rows['value'].to_numpy()))
         return [product for product in products if product[0].size]
+
+
+def _by_presence(
+    read: pl.DataFrame, places: tuple[tuple[str, str], ...]
+) -> list[tuple[tuple[tuple[str, str], ...], pl.DataFrame]]:
+    """The rows of *read* with the *places* each has: a fill stands where a factor has no value, and is in the number beside the others."""
+    if not any(read[column].null_count() for column, _ in places):
+        return [(places, read)]
+    (column, name), *others = places
+    fill = pl.col(column).is_null()
+    return [
+        *_by_presence(read.filter(fill), tuple(others)),
+        *((((column, name), *more), rows) for more, rows in _by_presence(read.filter(~fill), tuple(others))),
+    ]
 
 
 def _among_every(keys: Ints, places: Ints, numbers: Floats) -> tuple[Floats, np.ndarray]:
@@ -684,8 +696,6 @@ def _evaluated(scope: Scope, read: Factor) -> Floats:
 _NUMBERS = itertools.count()
 
 type MagnitudeRange = tuple[float, float] | None
-
-_NONE: tuple[Ints, Floats] = np.empty(0, dtype=np.int64), np.empty(0)
 
 
 def values_in_place(p: program.Parameter, given: pl.DataFrame, last: pl.DataFrame) -> pl.Series | None:

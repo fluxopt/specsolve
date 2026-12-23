@@ -345,6 +345,11 @@ def map_terms(
     return ExpressionTerms(tuple(rewrite(p) for p in terms.every))
 
 
+def place_column(number: int) -> str:
+    """The column of a product's factor *number* that names the place its value is read from; a product counts its factors from 0."""
+    return f'place {number}'
+
+
 def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
     """``a * b``, ``a / b`` or ``a ** b``, joined on the dimensions they share and broadcast over the rest, *a*'s first.
 
@@ -361,10 +366,9 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
         if quadratic
         else {InternalColumn.CONSTANT_TERM: operand}
     )
-    taken = {column for column, _ in a.places}
-    apart = {column: f'{column} {len(a.places)}' for column, _ in b.places if column in taken}
-    right = right.rename(apart)
-    places = (*a.places, *((apart.get(column, column), read) for column, read in b.places))
+    apart = tuple((place_column(number), read) for number, (_, read) in enumerate(b.places, start=len(a.places)))
+    right = right.rename({column: now for (column, _), (now, _) in zip(b.places, apart, strict=True)})
+    places = a.places + apart
     joined = join_on(a.table, right, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
     if op == '/':
         joined = where_present(joined, b.presences)
