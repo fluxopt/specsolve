@@ -99,9 +99,8 @@ def compared_dimensions(compiled: program.Program) -> frozenset[str]:
     def compared(node: object) -> Iterator[str]:
         if isinstance(node, program.DimensionComparison):
             yield node.name
-        elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison | MissingBy):
-            table = node.by if isinstance(node, MissingBy) else node.name
-            yield dict(compiled.dimension_tables[table].columns)[node.column]
+        elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
+            yield dict(compiled.dimension_tables[node.name].columns)[node.column]
         if isinstance(node, Mapping):
             for part in node.values():
                 yield from compared(part)

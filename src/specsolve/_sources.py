@@ -384,7 +384,6 @@ def _relabel(
         if d in labels
         and (declared.alias or d) not in compared
         and (was := labels_of(program, last, d)).len() == labels[d].len()
-        and was.dtype == labels[d].dtype
         and not was.equals(labels[d])
     }
     last |= {d: sources[d] for d in changes if d in sources}

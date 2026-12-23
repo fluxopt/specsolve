@@ -106,11 +106,21 @@ class TestContract:
 
             assert not _built_again(named_spec('dimension_tables_two_roles'), given(0), given(3)), 'every entry is kept'
 
-        def test_labels_of_another_type_are_read_whole(self):
-            """Names passed as a categorical after plain ones are the names they are."""
-            now = pl.Series(['b', 'c', 'd'], dtype=pl.Categorical)
-            _built_again(
-                named_spec('api_labels_str'), _labelled(['a', 'b', 'c']), _labelled(['b', 'c', 'd']) | {'d': now}
+        @pytest.mark.parametrize(
+            ('dtype', 'was', 'now'),
+            [
+                pytest.param(
+                    'str', ['a', 'b', 'c'], pl.Series(['b', 'c', 'd'], dtype=pl.Categorical), id='categorical'
+                ),
+                pytest.param('int', [0, 1, 2], pl.Series([3, 4, 5], dtype=pl.Int32), id='narrower integers'),
+                pytest.param('int', [0, 1, 2], pl.Series([3, 5, 9], dtype=pl.UInt8), id='unsigned and apart'),
+            ],
+        )
+        def test_labels_of_another_type_are_the_labels_they_say(self, dtype, was, now):
+            """The numbers may still come over labels of the type before."""
+            given = _labelled(now.to_list(), 1.5)
+            assert _built_again(named_spec(f'api_labels_{dtype}'), _labelled(was), given | {'d': now}) <= {'c'}, (
+                'x is kept'
             )
 
     class TestLabelsAConditionCompares:
