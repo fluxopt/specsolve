@@ -420,7 +420,8 @@ def values_in_place(p: program.Parameter, given: object, last: pl.DataFrame) -> 
         if labels.dtype != had.dtype or not labels.equals(had):
             return None
     values = given.get_column(PublicColumn.VALUE)
-    if values.len() != last.height or values.dtype != last.schema[PublicColumn.VALUE] or not values.dtype.is_numeric():
+    dtype = values.dtype
+    if values.len() != last.height or dtype != last.get_column(PublicColumn.VALUE).dtype or not dtype.is_numeric():
         return None
     return values if not values.null_count() and np.isfinite(values.to_numpy()).all() else None
 
@@ -428,7 +429,8 @@ def values_in_place(p: program.Parameter, given: object, last: pl.DataFrame) -> 
 def with_values(table: pl.DataFrame, values: pl.Series) -> pl.DataFrame:
     """*table* with *values* in its value column, in that column's type; no query, which would cost a short update most of its time."""
     at = table.get_column_index(PublicColumn.VALUE)
-    return table.clone().replace_column(at, values.cast(table.dtypes[at]))
+    dtype = table.to_series(at).dtype
+    return table.clone().replace_column(at, values if values.dtype == dtype else values.cast(dtype))
 
 
 def _refuse_what_decides_more_than_numbers(
@@ -480,9 +482,12 @@ def _summed_onto(at: Ints, number: Ints, value: Floats) -> Floats:
 
 def _range(numbers: Floats) -> MagnitudeRange:
     """The smallest and largest finite nonzero magnitude in *numbers*, in numpy, as an update asks it of one short vector."""
-    magnitudes = np.abs(numbers)
-    if not magnitudes.size:
+    if not numbers.size:
         return None
+    low, high = float(numbers.min()), float(numbers.max())
+    if low > 0 and high < math.inf:
+        return low, high
+    magnitudes = np.abs(numbers)
     if magnitudes.min() == 0 or not math.isfinite(magnitudes.max()):
         magnitudes = magnitudes[(magnitudes > 0) & np.isfinite(magnitudes)]
     return (float(magnitudes.min()), float(magnitudes.max())) if magnitudes.size else None

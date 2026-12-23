@@ -129,8 +129,10 @@ def as_sources(program: Program, sources: Mapping[str, Source]) -> dict[str, Rea
         DataError: A key the spec declares no data for, or a source no reader
             of its kind takes.
     """
-    refuse_unknown_sources(program, sources)
-    tables = table_sources(program)
+    of_values_alone = sources.keys() <= program.parameters.keys()
+    if not of_values_alone:
+        refuse_unknown_sources(program, sources)
+    tables = {} if of_values_alone else table_sources(program)
     read: dict[str, ReadSource] = {}
     for name, obj in sources.items():
         if name in tables:
