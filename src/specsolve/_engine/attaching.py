@@ -145,7 +145,7 @@ def relabelled(before: AttachedSources, now: AttachedSources) -> set[str]:
     for d in now.tables:
         if now.tables[d] is not before.tables[d]:
             new, was = now.tables[d].pipe(collected), before.tables[d].pipe(collected)
-            mappings = now.program.mappings_of(now.program.dimensions[d].alias or d)
+            mappings = now.program.mappings_of(d)
             differing |= {m for m in mappings if not new.select(m).equals(was.select(m))}
     return differing
 
