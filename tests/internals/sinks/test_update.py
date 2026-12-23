@@ -20,12 +20,12 @@ from polars.testing import assert_frame_equal
 import specsolve as sps
 from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
-from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from tests.helpers import SIMPLEX_ITERATIONS, named_spec, port_sources
+from tests.helpers import SIMPLEX_ITERATIONS, named_spec, port_sources, same_tables
 from tests.models import (
     DISPATCH_YAML,
     KNAPSACK,
+    ONE_OF_EACH_ROLE,
     UPDATE_COORDINATES,
     UPDATE_GENERATORS,
     UPDATE_PLANTS,
@@ -56,20 +56,6 @@ def update_reach_sources() -> dict[str, pl.DataFrame]:
 
 
 UPDATE_ROLES = named_spec('update_roles')
-
-#: `cap` a bound, `need` a constant, `price` a cost and `eff` a coefficient, each over integer labels.
-ONE_OF_EACH_ROLE = named_spec(
-    'over_t',
-    {
-        'parameters': {name: {'dims': ['t']} for name in ('cap', 'need', 'price', 'eff')},
-        'variables': {'x': {'bounds': {'upper': 'cap'}}},
-        'constraints': {
-            'each': {'dims': ['t'], 'expression': 'eff * x >= need'},
-            'together': {'dims': [], 'expression': 'sum(x, over=t) >= 12'},
-        },
-        'objective': {'expression': 'sum(x * price)'},
-    },
-)
 
 #: A dispatch over ten snapshots in which every coefficient is `eff`, and the fuel of the cheap generators runs out.
 DISPATCH_WITH_LOSSES = named_spec(
@@ -369,16 +355,6 @@ def built(monkeypatch) -> list[str]:
 
         monkeypatch.setattr(assembly.Assembly, method, spied)
     return names
-
-
-def _same_tables(got: Any, want: Any) -> None:
-    """Two sets of sink tables hold the same model: every table alike, a sum in another order alike to its last bits."""
-    for table in ('cols', 'rows', 'matrix', 'qmatrix', 'quad', 'sos'):
-        assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
-    assert_frame_equal(got.obj.sort(InternalColumn.COL), want.obj.sort(InternalColumn.COL), rel_tol=1e-12, abs_tol=0.0)
-    assert (got.row_starts == want.row_starts).all(), 'the matrix rows start elsewhere'
-    assert (got.column_count, got.row_count) == (want.column_count, want.row_count), 'another shape'
-    assert got.objective_constant == pytest.approx(want.objective_constant, rel=1e-12), 'another constant'
 
 
 def _other(rng: np.random.Generator, value: Any) -> Any:
@@ -686,7 +662,7 @@ class TestContract:
                 given |= change
                 model.update(change)
                 with fresh:
-                    _same_tables(model._built.tables, fresh._built.tables)
+                    same_tables(model._built.tables, fresh._built.tables)
                     _same_placements(model._built, fresh._built)
                     _same_diagnostics(model, fresh, f'{port["name"]} at step {step}')
             model.close()
@@ -990,7 +966,7 @@ class TestContract:
                 built.clear()
                 model.update(new)
                 assert built == rebuilt, 'the entries built again, variables first'
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
                 assert model.solve().objective == pytest.approx(reference.solve().objective), (
                     'a fresh build answers alike'
                 )
@@ -1014,7 +990,7 @@ class TestContract:
                     with reference:
                         model.update(change)
                         where = f'{port["name"]} {name}'
-                        _same_tables(model._built.tables, reference._built.tables)
+                        same_tables(model._built.tables, reference._built.tables)
                         _same_diagnostics(model, reference, where)
                     model.update({name: value})
 
@@ -1055,7 +1031,7 @@ class TestContract:
                 built.clear()
                 model.update(change)
                 assert built == rebuilt, 'only the entry the change can place elsewhere'
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
 
     class TestAChangeOfCoordinates:
         @pytest.mark.parametrize(
@@ -1074,7 +1050,7 @@ class TestContract:
                 built.clear()
                 model.update(change)
                 assert built == rebuilt, '`b` and `over_b` read neither `on` nor `a`'
-                _same_tables(model._built.tables, fresh._built.tables)
+                same_tables(model._built.tables, fresh._built.tables)
                 _same_placements(model._built, fresh._built)
                 assert model.solve().objective == pytest.approx(fresh.solve().objective), 'a fresh build answers alike'
 
@@ -1092,7 +1068,7 @@ class TestContract:
                 built.clear()
                 model.update(change)
                 assert 'zone' in built, 'the constraint that groups by the mapping'
-                _same_tables(model._built.tables, fresh._built.tables)
+                same_tables(model._built.tables, fresh._built.tables)
 
         def test_variables_that_swap_places_leave_no_row_in_the_old_order(self):
             """While `on` holds everywhere, `x` reads no `y` and is built first; once it does not, `y` is, though both keep their coordinates."""
@@ -1101,7 +1077,7 @@ class TestContract:
                 assert list(model._built.variables) == ['x', 'y'], 'the order they are declared in'
                 model.update(change)
                 assert list(model._built.variables) == ['y', 'x'], '`x` after the variable its condition reads'
-                _same_tables(model._built.tables, fresh._built.tables)
+                same_tables(model._built.tables, fresh._built.tables)
 
     class TestWhenTheSolverIsLoadedAgain:
         @pytest.mark.parametrize('rung', ENTRY_RUNGS)
@@ -1373,7 +1349,7 @@ class TestEdgeCases:
                 built.clear()
                 model.update(after)
                 assert not built, 'the numbers changed alone, so no entry was built again'
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
                 got, want = model.diagnostics(), reference.diagnostics()
                 for table in ('omissions', 'sparse_parameters', 'coefficient_range', 'bound_range', 'constant_range'):
                     assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
@@ -1434,7 +1410,7 @@ class TestEdgeCases:
                 built.clear()
                 model.update(change)
                 assert built == rebuilt, 'only the entry the change can place elsewhere'
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
 
         def test_a_coefficient_of_a_quadratic_constraint_is_read_again_and_loads_again(self, built):
             """A quadratic row goes to a sink whole, coefficients and all, so none of them is pushed."""
@@ -1449,7 +1425,7 @@ class TestEdgeCases:
                 model.solve(solver_name='gurobi')
                 built.clear()
                 got = model.update(_roles(eff=[0.5, 2.0])).solve(solver_name='gurobi').objective
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
                 assert got == pytest.approx(reference.solve(solver_name='gurobi').objective, rel=1e-6), (
                     'a fresh build answers alike'
                 )
@@ -1498,7 +1474,7 @@ class TestEdgeCases:
             off = {'on': UPDATE_ROLE_DATA['on'].with_columns(pl.Series('value', [0.0, 0.0]))}
             with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | off) as reference:
                 model.update(off)
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
 
     class TestWhenTheSolverIsLoadedAgain:
         def test_a_solve_on_each_solver_asking_for_other_options_loads_the_model_again(self, update_model, solver_name):
@@ -1640,7 +1616,7 @@ class TestEdgeCases:
                 labels[:] = [7, 5, 3]
                 model.update({'t': labels})
                 with sps.build(spec, numbers | {'t': labels}) as fresh:
-                    _same_tables(model._built.tables, fresh._built.tables)
+                    same_tables(model._built.tables, fresh._built.tables)
 
         def test_solving_the_same_model_twice_keeps_the_solver(self, update_model):
             """A second solve of an *unchanged* model takes the loaded solver (#1608)."""

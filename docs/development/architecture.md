@@ -309,6 +309,13 @@ changed, or where a parameter of the first has a row at other coordinates than
 before. A variable built at the coordinates it had counts as unchanged for the
 entries that read it. So a changed mask builds its variable and the entries that
 read that variable, and the rest are kept, whatever their new indices.
+**An entry whose numbers alone change learns where they land** (`Landing`,
+`landings.py`). At the second change in a row of one parameter, the queries that
+build the entry run once more with that parameter as a variable, one column a
+value. Its coefficients are then the map from the values to the entry's numbers,
+and the next change of that parameter follows the map and runs no query. An
+entry that is not linear in the parameter is read again each time, and so is one
+in which another parameter changed as well.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
 holds the tables it was last given, compares the new ones with them, and takes
 only the numbers that moved. An update that adds or drops a row, a column or a
@@ -459,6 +466,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and what an update keeps of the build before |
+| `_engine/landings.py` | where each value of a parameter lands in an entry's numbers, as an update follows it |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
 | `_sinks/capabilities.py` | what a sink can ingest |
@@ -594,6 +602,10 @@ The names the code uses for its own parts. The names a caller meets are in
   where the two models have one structure: everything a re-solve may not
   change (`SinkTables.same_structure`), and each quadratic constraint's linear
   part within 1e-12 relative of the one it holds (`Solver.keeps`).
+
+**Landing**
+: Where the values of one parameter stand in an entry's numbers, each beside its
+  scale and what else adds to it (`Landing`, `LinearMap`, `landings.py`).
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

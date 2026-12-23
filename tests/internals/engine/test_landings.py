@@ -1,0 +1,130 @@
+"""Where a parameter's values land in an entry's numbers: learned at its second change in a row, followed from the third on."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import polars as pl
+import pytest
+from mathspec import override
+
+import specsolve as sps
+from specsolve._names import InternalColumn
+from tests.helpers import same_tables
+from tests.models import ONE_OF_EACH_ROLE
+
+T = [3, 5, 7]
+
+
+def _over_t(*values: float) -> pl.DataFrame:
+    return pl.DataFrame({'t': T, 'value': list(values)})
+
+
+DATA = {'t': T} | {name: _over_t(1.0, 2.0, 4.0) for name in ('cap', 'need', 'price', 'eff')}
+
+
+def _updated(patch: dict[str, Any], name: str, *tables: pl.DataFrame) -> dict[tuple[str, str], Any]:
+    """`ONE_OF_EACH_ROLE` under *patch* with *name* updated to each of *tables* in turn, and what is known of its landings."""
+    spec = override(ONE_OF_EACH_ROLE, [patch])
+    with sps.build(spec, DATA) as model:
+        for table in tables:
+            model.update({name: table})
+            with sps.build(spec, DATA | {name: table}) as fresh:
+                same_tables(model._built.tables, fresh._built.tables)
+        return dict(model._built.landings)
+
+
+def _each(expression: str) -> dict[str, Any]:
+    return {'constraints': {'each': {'dims': ['t'], 'expression': expression}}}
+
+
+class TestContract:
+    class TestWhatLands:
+        @pytest.mark.parametrize(
+            ('patch', 'name', 'entry', 'constants', 'coefficients'),
+            [
+                pytest.param({}, 'need', ('constraint', 'each'), True, False, id='a constant'),
+                pytest.param({}, 'eff', ('constraint', 'each'), False, True, id='a coefficient'),
+                pytest.param({}, 'price', ('objective', ''), False, True, id='a cost'),
+                pytest.param(
+                    _each('x >= sum(need, over=t) + eff'), 'need', ('constraint', 'each'), True, False, id='a sum'
+                ),
+                pytest.param(
+                    _each('eff * x + price * x + 2 * x >= need * eff + price'),
+                    'eff',
+                    ('constraint', 'each'),
+                    True,
+                    True,
+                    id='beside other terms and in both',
+                ),
+                pytest.param(
+                    _each('eff * x / price >= shift(need, along=t, offset=1, edge=0)'),
+                    'need',
+                    ('constraint', 'each'),
+                    True,
+                    False,
+                    id='shifted',
+                ),
+            ],
+        )
+        def test_a_parameter_an_entry_is_linear_in_lands_from_its_third_change(
+            self, patch, name, entry, constants, coefficients
+        ):
+            """Each of four updates in a row holds what a fresh build does, and the entry knows where the values land."""
+            landings = _updated(patch, name, *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
+            landing = landings[entry]
+            assert landing.learned
+            assert (landing.constants is not None, landing.coefficients is not None) == (constants, coefficients), (
+                'the numbers the parameter is in'
+            )
+
+
+class TestEdgeCases:
+    class TestWhatIsReadAgain:
+        @pytest.mark.parametrize(
+            ('expression', 'name'),
+            [
+                pytest.param('x / eff >= need', 'eff', id='a divisor'),
+                pytest.param('eff * eff * x >= need', 'eff', id='squared'),
+                pytest.param('x * eff ** 2 >= need', 'eff', id='a power'),
+            ],
+        )
+        def test_an_entry_not_linear_in_a_parameter_is_read_again_at_every_change(self, expression, name):
+            """No map gives these, so none is kept, and each update still holds what a fresh build does."""
+            landings = _updated(_each(expression), name, *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
+            landing = landings['constraint', 'each']
+            assert landing.learned
+            assert landing.coefficients is None, 'the entry follows no map'
+
+        @pytest.mark.parametrize(
+            'zeros',
+            [
+                pytest.param([(1.0, 2.0, 3.0)] * 3 + [(1.0, 0.0, 3.0), (1.0, 2.0, 3.0)], id='comes and goes'),
+                pytest.param([(1.0, 0.0, 3.0)] * 3 + [(2.0, 0.0, 6.0), (1.0, 2.0, 3.0)], id='stays, then goes'),
+            ],
+        )
+        def test_a_coefficient_that_becomes_zero_or_stops_being_zero_changes_the_pattern(self, zeros):
+            """No zero is kept in the matrix, whichever update brings it."""
+            _updated({}, 'eff', *(_over_t(*values) for values in zeros))
+
+        def test_another_parameter_changing_makes_the_entry_learn_again(self):
+            """What else adds to a number is part of the map, so a change of `need` drops what is known of `eff`."""
+            spec = override(ONE_OF_EACH_ROLE, [_each('eff * x + price * x >= need')])
+            changes = [('eff', 2.0), ('eff', 3.0), ('price', 5.0), ('eff', 4.0), ('eff', 6.0), ('eff', 7.0)]
+            data = dict(DATA)
+            with sps.build(spec, data) as model:
+                for name, by in changes:
+                    data[name] = _over_t(by, 1.0, 2.0)
+                    model.update({name: data[name]})
+                    with sps.build(spec, data) as fresh:
+                        same_tables(model._built.tables, fresh._built.tables)
+
+        def test_an_array_written_into_between_updates_gives_the_new_numbers(self):
+            """`need` keeps the caller's memory, so the offsets are never told from the values before."""
+            values = pl.Series('value', [1.0, 2.0, 4.0]).to_numpy().copy()
+            with sps.build(ONE_OF_EACH_ROLE, DATA) as model:
+                for _ in range(4):
+                    values *= 2
+                    model.update({'need': pl.DataFrame({'t': T, 'value': values})})
+                got = model._built.tables.rows[InternalColumn.CONSTANT].to_list()[:3]
+            assert got == [16.0, 32.0, 64.0], 'the fourth doubling, in row order'
