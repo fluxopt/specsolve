@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): an update that changes a mapping builds again only what reads the mapping ([#2502](https://github.com/fluxopt/specsolve/pull/2502))
 - perf(engine): an update that changes several parameters of one constraint or objective is as fast as one that changes a single one ([#2501](https://github.com/fluxopt/specsolve/pull/2501))
 - perf(data): an update reads a table over a dimension with members faster ([#2500](https://github.com/fluxopt/specsolve/pull/2500))
 - perf(engine): the next window of a rolling horizon updates the numbers of the model rather than building it again ([#2499](https://github.com/fluxopt/specsolve/pull/2499))
