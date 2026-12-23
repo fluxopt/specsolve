@@ -825,9 +825,9 @@ def _members_typed(
     """
     for dim in dims:
         listed = labels_by_dimension.get(dim)
-        if listed is None or not isinstance(listed.dtype, pl.Struct):
-            continue
         given = table.schema[dim]
+        if listed is None or not isinstance(listed.dtype, pl.Struct) or given == listed.dtype:
+            continue
         if table.height == 0 or given == pl.Null:
             table = table.with_columns(pl.col(dim).cast(listed.dtype))
             continue

@@ -67,7 +67,10 @@ def encoded(
     }
     tables: dict[str, pl.LazyFrame] = {}
     for name in program.dimension_tables:
-        if last is not None and {name, *(mapping_source(name, m) for m in program.mappings_of(name))} <= {*kept}:
+        subject = program.dimensions[name].alias or name
+        if last is not None and {subject, *(mapping_source(subject, m) for m in program.mappings_of(subject))} <= {
+            *kept
+        }:
             tables[name] = last.tables[name]
             continue
         tables[name] = in_own_memory(_table(program, name, tidy, dimensions)).lazy()
