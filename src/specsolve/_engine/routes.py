@@ -408,10 +408,11 @@ class Routes:
 
 
 def values_in_place(p: program.Parameter, given: object, last: pl.DataFrame) -> pl.Series | None:
-    """The values of *given*, a source of *p*, where it is the table *last* with other finite values, row for row.
+    """A copy of the values of *given*, a source of *p*, where it is the table *last* with other finite values, row for row.
 
-    ``None`` for any other source: the full read takes it, or says what is
-    wrong with it.
+    A copy, as polars may hold an array of the caller's own memory, and the
+    numbers are read from it as late as the next solve. ``None`` for any other
+    source: the full read takes it, or says what is wrong with it.
     """
     if not isinstance(given, pl.DataFrame) or set(given.columns) != {*p.dims, PublicColumn.VALUE}:
         return None
@@ -423,7 +424,10 @@ def values_in_place(p: program.Parameter, given: object, last: pl.DataFrame) -> 
     dtype = values.dtype
     if values.len() != last.height or dtype != last.get_column(PublicColumn.VALUE).dtype or not dtype.is_numeric():
         return None
-    return values if not values.null_count() and np.isfinite(values.to_numpy()).all() else None
+    if values.null_count():
+        return None
+    copied = values.to_numpy(writable=True)
+    return pl.Series(PublicColumn.VALUE, copied, dtype=dtype) if np.isfinite(copied).all() else None
 
 
 def with_values(table: pl.DataFrame, values: pl.Series) -> pl.DataFrame:
