@@ -822,6 +822,7 @@ pixi run -e bench ab HEAD HEAD -k tiny                         # an A/A, to see 
 pixi run -e bench ab origin/main perf/append-rows --op update  # the updates a loop makes, alone
 pixi run -e bench ab HEAD HEAD --op update -k add-row          # one kind of update, as plain numbers
 pixi run -e bench ab origin/main HEAD --op native               # the update alone, against the bare highspy call
+pixi run -e bench ab origin/main HEAD --op native --solver gurobi  # the same for Gurobi, which needs a full licence past tiny
 ```
 
 Each ref is checked out as a detached worktree. Each round starts one worker
@@ -887,10 +888,11 @@ multiple of the bare call. The goal is at most 1.3, or 1 ms where that is more:
 a change of a few values takes the solver 0.1 ms or less, and one polars query
 takes three times that. The solve and the readback are left out of that number
 and stay in the phase table, since a call can make the next solve slower. What
-an update takes beyond the bare call is split in two: more time inside highspy,
+an update takes beyond the bare call is split in two: more time inside the library,
 which another choice of call removes, and specsolve's own time. A faster bare
 call goes into `ab/native.py` first, so the goal tightens before a change is
-held to it. HiGHS only, and not yet for rows or columns that come and go.
+held to it. `--solver gurobi` does the same with a `gurobipy.Model`. Not yet
+for rows or columns that come and go.
 
 **`--sizes pypsa` adds PyPSA's own `carbon_management`** as
 `pypsa-carbon_management`: 2,131,927 columns, 4,418,981 rows and 9,787,131

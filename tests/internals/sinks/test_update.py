@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import gc
 import weakref
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import polars as pl
@@ -20,7 +19,8 @@ from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from tests.helpers import named_spec, port_sources
+from specsolve._sinks.tables import VectorChange
+from tests.helpers import edited_tables, named_spec, port_sources
 from tests.models import (
     DISPATCH_YAML,
     KNAPSACK,
@@ -73,6 +73,24 @@ UPDATE_PER_ROW = named_spec(
 
 def _load(*values: float) -> dict[str, pl.DataFrame]:
     return {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': list(values)})}
+
+
+def _every_reach(moved: int, by: float = 1.2) -> dict[str, pl.DataFrame]:
+    """`update_reach` with five zones each reached by six plants, 30 coefficients, the first *moved* of them scaled *by*."""
+    zones, plants = [f'z{i}' for i in range(5)], [f'p{j}' for j in range(6)]
+    served = [
+        (z, p, (0.5 + 0.1 * (i + j)) * (by if 6 * i + j < moved else 1.0))
+        for i, z in enumerate(zones)
+        for j, p in enumerate(plants)
+    ]
+    return {
+        'zone': pl.DataFrame({'zone': zones}),
+        'plant': pl.DataFrame({'plant': plants}),
+        'reach': update_reaching(*served),
+        'cost': pl.DataFrame({'plant': plants, 'value': [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]}),
+        'demand': pl.DataFrame({'zone': zones, 'value': [60.0, 30.0, 45.0, 20.0, 50.0]}),
+        'levy': pl.DataFrame({'value': [5.0]}),
+    }
 
 
 def _roles(**values: list[float]) -> dict[str, pl.DataFrame]:
@@ -439,13 +457,13 @@ def _hashes(monkeypatch) -> list[int]:
     A plain property in place of the `cached_property`, so one object asked
     twice counts twice. Each count below is one object asked once.
     """
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.tables import ModelStructure
 
     taken: list[int] = []
-    real = SinkTables.structure.func
+    real = ModelStructure.digest.func
     monkeypatch.setattr(
-        SinkTables,
-        'structure',
+        ModelStructure,
+        'digest',
         property(lambda self: (taken.append(1), real(self))[1]),
     )
     return taken
@@ -1240,6 +1258,26 @@ class TestEdgeCases:
                 assert model.metrics().solver_instances == 2, 'a quadratic row whose coefficient changed was kept'
             assert not spliced, 'a quadratic row was read again on the old indices'
 
+        def test_a_new_constant_of_a_quadratic_constraint_loads_again(self):
+            """A sink holds a quadratic row's constant with the row, so no push reaches it."""
+            pytest.importorskip('gurobipy', reason='only the gurobi sink takes a quadratic constraint')
+            spec = override(
+                UPDATE_ROLES,
+                [
+                    {
+                        'constraints': {'meet': {'expression': 'sum(eff * p * p, over=generator) <= demand'}},
+                        'objective': {'sense': 'maximize'},
+                    }
+                ],
+            )
+            less = {'demand': pl.DataFrame({'value': [2.0]})}
+            with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | less) as fresh:
+                model.solve(solver_name='gurobi')
+                got = model.update(less).solve(solver_name='gurobi').objective
+                want = fresh.solve(solver_name='gurobi').objective
+                assert got == pytest.approx(want, rel=1e-6), 'a fresh build answers alike'
+                assert model.metrics().solver_instances == 2, 'on a solver loaded again'
+
         def test_a_splice_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
             """A variable or constraint that holds nothing has no share to splice, so the splice queries none of it."""
             read: list[str] = []
@@ -1316,27 +1354,30 @@ class TestEdgeCases:
             if count is None:
                 moved = _reach_tables(override(UPDATE_REACH, [edited]))
             else:
-                moved = replace(tables, **{count: getattr(tables, count) + 1})
-            assert moved.structure != tables.structure, (
+                moved = edited_tables(tables, **{count: getattr(tables, count) + 1})
+            assert moved.structure.digest != tables.structure.digest, (
                 'a model a re-solve may not be pushed onto has to hash differently'
             )
 
         def test_a_pushed_update_pins_no_old_model(self, update_model):
-            """The solver compares the incoming model's digest with the outgoing one's, not the model itself (#1608)."""
+            """The solver keeps the structure the update shares and the numbers it holds, not the model before (#1608)."""
             update_model.solve()
-            released = weakref.ref(update_model._built.tables.rows)
+            released = weakref.ref(update_model._built.tables.numbers)
             update_model.update(_load(10.0, 20.0, 30.0, 40.0)).solve()
             gc.collect()
-            assert released() is None, "the rebuilt-over model's rows are still reachable, so the solver kept a model"
+            assert released() is None, (
+                "the updated-over model's numbers are still reachable, so the solver kept a model"
+            )
             assert update_model.metrics().solver_instances == 1, 'a pushable update still takes the fast path'
 
         def test_a_push_that_raises_part_way_closes_and_drops_the_solver(self, monkeypatch, solver_name):
             """A solver whose push raised holds a stale copy, so it is closed once and the change undone pushes nothing."""
             member = SOLVERS[solver_name]
-            push, close, closed = member._push, member.close, []
+            send, close, closed = member._send, member.close, []
 
-            def stop_after_one(self, tables, rows, cols, values):
-                push(self, tables, rows[:1], cols[:1], values[:1])
+            def stop_after_one(self, tables, changes):
+                moved = changes['coefficient']
+                send(self, tables, changes | {'coefficient': VectorChange(moved.at[:1], moved.values[:1])})
                 raise KeyboardInterrupt
 
             def counted(self):
@@ -1349,7 +1390,7 @@ class TestEdgeCases:
             ):
                 model.solve(solver_name=solver_name)
                 with monkeypatch.context() as patched:
-                    patched.setattr(member, '_push', stop_after_one)
+                    patched.setattr(member, '_send', stop_after_one)
                     patched.setattr(member, 'close', counted)
                     with pytest.raises(KeyboardInterrupt):
                         model.update(_roles(eff=[2.0, 2.0])).solve(solver_name=solver_name)
@@ -1359,6 +1400,51 @@ class TestEdgeCases:
                     'a fresh build answers alike'
                 )
 
+        def test_an_update_of_numbers_hands_on_every_vector_it_does_not_read_again(self):
+            """A vector no entry read again is the same object, so it is known not to have moved without a comparison."""
+            with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
+                before, structure = model._built.tables.numbers, model._built.tables.structure
+                model.update(_roles(eff=[2.0, 3.0]))
+                after = model._built.tables.numbers
+                assert (after.lb is before.lb, after.ub is before.ub) == (True, True), 'no bound reads eff'
+                assert after.cost is before.cost, 'no cost reads eff'
+                assert after.coefficient is not before.coefficient, 'the coefficients read eff'
+                assert model._built.tables.structure is structure, 'a coefficient at the same place keeps the structure'
+
+        def test_a_coefficient_that_leaves_changes_the_structure_of_its_constraint_alone(self):
+            """A zero has no place in the matrix, so the rows after it start earlier, as a fresh build has them."""
+            zeroed = _roles(eff=[0.0, 1.0])
+            with (
+                sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model,
+                sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA | zeroed) as fresh,
+            ):
+                model.solve()
+                structure = model._built.tables.structure
+                model.update(zeroed)
+                assert model._built.tables.structure is not structure, 'a coefficient fewer is another structure'
+                _same_tables(model._built.tables, fresh._built.tables)
+                assert model.solve().objective == pytest.approx(fresh.solve().objective), 'and it is solved as such'
+                assert model.metrics().solver_instances == 2, 'on a solver loaded again'
+
+        @pytest.mark.parametrize(
+            'constraints',
+            [
+                pytest.param({'meet': {'expression': COEFFICIENT}}, id='another column of the row'),
+                pytest.param({'limit': {'dims': ['generator'], 'expression': 'eff * p <= cap'}}, id='another row'),
+            ],
+        )
+        def test_as_many_coefficients_at_other_places_are_another_structure(self, constraints):
+            """A zero that moves from one generator to the other leaves the count alone, and the solver is loaded again."""
+            spec, moved = named_spec('update_roles', {'constraints': constraints}), _roles(eff=[1.0, 0.0])
+            with (
+                sps.build(spec, UPDATE_ROLE_DATA | _roles(eff=[0.0, 1.0])) as model,
+                sps.build(spec, UPDATE_ROLE_DATA | moved) as fresh,
+            ):
+                model.solve()
+                assert model.update(moved).solve().objective == pytest.approx(fresh.solve().objective), 'as a fresh one'
+                _same_tables(model._built.tables, fresh._built.tables)
+                assert model.metrics().solver_instances == 2, 'on a solver loaded again'
+
         def test_a_solve_that_is_never_rebuilt_never_hashes_the_model(self, update_model, monkeypatch):
             """One solve, no digest — the comparison it would feed does not exist (#1608)."""
             taken = _hashes(monkeypatch)
@@ -1367,24 +1453,21 @@ class TestEdgeCases:
                 f'a first solve has nothing to compare against, so it hashed {len(taken)} time(s) for nothing'
             )
 
-        def test_a_rebuild_takes_the_evidence_and_the_fast_path_still_holds(self, update_model, monkeypatch):
-            """One digest per solve, and the fast path still holds (#1608)."""
+        def test_an_update_of_numbers_hashes_nothing_and_a_rebuild_hashes_both_models(self, update_model, monkeypatch):
+            """An update of numbers hands its structure on, so nothing is hashed; a rebuild compares two digests (#1608)."""
             taken = _hashes(monkeypatch)
             update_model.solve()
             update_model.update(
                 {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})}
             ).solve()
             assert update_model.metrics().solver_instances == 1, 'a pushable update still takes the fast path'
-            assert len(taken) == 2, (
-                f'two solves take two digests — the outgoing model at the rebuild and the incoming one at the '
-                f'comparison — and not {len(taken)}'
-            )
+            assert taken == [], 'the updated model has the structure the solver loaded, the same object'
 
-            update_model.update(
-                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [11.0, 21.0, 31.0, 41.0]})}
-            ).solve()
-            assert update_model.metrics().solver_instances == 1, 'and again'
-            assert len(taken) == 3, f'each further solve adds one, not two: {len(taken)} after three solves'
+            update_model.update(_by_generator('p_max', 100.0, 60.0, 0.0)).solve()
+            assert update_model.metrics().solver_instances == 2, 'a column fewer loads the model again'
+            assert len(taken) == 2, (
+                f'the outgoing model at the rebuild and the incoming one at the comparison, not {len(taken)}'
+            )
 
         def test_solving_the_same_model_twice_keeps_it_without_a_rebuild_between(self, update_model, monkeypatch):
             """A second solve of an *unchanged* model still takes the fast path (#1608)."""
@@ -1392,18 +1475,214 @@ class TestEdgeCases:
             update_model.solve()
             update_model.solve()
             assert update_model.metrics().solver_instances == 1, 'and keeping it means not loading it twice'
-            assert len(taken) == 2, f'the outgoing model and the incoming one, as ever, not {len(taken)}'
+            assert taken == [], 'the model is the one loaded, so there is nothing to compare'
+
+        def test_updates_of_one_number_after_another_answer_what_fresh_builds_answer(self, solver_name):
+            """A solver skips the tables it took last, so each role moves in turn, back again, and twice before one solve."""
+            steps = [
+                [_roles(eff=[1.6, 1.0])],
+                [{'demand': pl.DataFrame({'value': [9.0]})}],
+                [_roles(price=[3.0, 2.0])],
+                [_roles(cap=[7.0, 6.0])],
+                [_roles(eff=[1.0, 1.5]), _roles(price=[1.0, 2.0])],
+                [_roles(cap=[5.0, 6.0]), _roles(cap=[7.0, 6.0])],
+                [_roles(eff=[1.6, 1.0]), _roles(eff=[1.0, 1.0])],
+                [_roles(cap=[10.0, 10.0]), {'demand': UPDATE_ROLE_DATA['demand']}],
+            ]
+            given = dict(UPDATE_ROLE_DATA)
+            with sps.build(UPDATE_PER_ROW, given) as model:
+                model.solve(solver_name=solver_name)
+                for number, updates in enumerate(steps):
+                    for change in updates:
+                        model.update(change)
+                        given |= change
+                    got = model.solve(solver_name=solver_name)
+                    with sps.solve(UPDATE_PER_ROW, given, solver_name=solver_name) as fresh:
+                        assert got.objective == pytest.approx(fresh.objective), f'step {number} reached another optimum'
+                        assert got.primal('p')['value'].to_list() == pytest.approx(
+                            fresh.primal('p')['value'].to_list()
+                        ), f'step {number} solved a model with an earlier number in it'
+                assert model.metrics().solver_instances == 1, 'every step pushed onto the solver the first one loaded'
+
+        @pytest.mark.parametrize(
+            ('change', 'called'),
+            [
+                pytest.param({'demand': pl.DataFrame({'value': [9.0]})}, 'changeRowsBounds', id='constant'),
+                pytest.param(_roles(price=[3.0, 2.0]), 'changeColsCost', id='objective'),
+                pytest.param(_roles(cap=[7.0, 6.0]), 'changeColsBounds', id='bounds'),
+            ],
+        )
+        def test_highs_is_called_for_the_kind_of_number_that_changed_alone(self, change, called):
+            """An update that leaves a table alone neither compares it nor sends it."""
+            with sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA) as model:
+                model.solve()
+                model.update(
+                    _roles(price=[4.0, 5.0], cap=[9.0, 9.0]) | {'demand': pl.DataFrame({'value': [7.0]})}
+                ).solve()
+                model.update(change).solve()
+                calls = model.timings().filter(run=2, phase='handoff', step='solver').get_column('entry').to_list()
+            assert [call for call in calls if call.startswith('change')] == [called], f'one call, not {calls}'
+
+        @pytest.mark.parametrize(
+            'entries',
+            [
+                pytest.param([], id='linear'),
+                pytest.param([{'objective': {'expression': 'sum(cost * p * p) + levy'}}], id='a quadratic objective'),
+                pytest.param([{'variables': {'p': {'domain': 'integer'}}}], id='integer'),
+            ],
+        )
+        @pytest.mark.parametrize(
+            ('moved', 'sent', 'other'),
+            [
+                pytest.param(1, 'changeCoeff', 'passModel', id='one of thirty'),
+                pytest.param(2, 'passModel', 'changeCoeff', id='two of thirty'),
+                pytest.param(30, 'passModel', 'changeCoeff', id='every one'),
+            ],
+        )
+        def test_highs_takes_many_new_coefficients_in_one_call_and_few_one_by_one(self, entries, moved, sent, other):
+            """Past a sixteenth of the matrix the model goes again whole, with the basis and every other new number (#2477)."""
+            spec = override(UPDATE_REACH, entries) if entries else UPDATE_REACH
+            first = _every_reach(0)
+            demand = {'demand': first['demand'].with_columns(pl.col('value') * 1.1)}
+            cost = {'cost': first['cost'].with_columns(pl.col('value').reverse())}
+            coefficients = {'reach': _every_reach(moved)['reach']}
+            given = dict(first)
+            with sps.build(spec, given) as model:
+                model.solve()
+                for change in (
+                    coefficients,
+                    demand,
+                    {'reach': first['reach']} | cost,
+                    coefficients | {'cost': first['cost'], 'demand': first['demand']},
+                ):
+                    given |= change
+                    model.update(change)
+                    solver, _ = model._handoff('highs', None)
+                    calls = model.timings().filter(run=model.metrics().solves, phase='handoff', step='solver')
+                    calls = calls.get_column('entry').to_list()
+                    assert (sent in calls) is ('reach' in change), f'{sent} for new coefficients alone: {calls}'
+                    assert other not in calls, f'{other} is the call for another share of the matrix'
+                    if not entries:
+                        assert solver.handle.getBasis().valid, (
+                            'the solver starts from the basis the last solve ended on'
+                        )
+                    with sps.solve(spec, given) as fresh:
+                        assert model.solve().objective == pytest.approx(fresh.objective, rel=1e-6), (
+                            f'{list(change)} did not reach the solver'
+                        )
+                assert model.metrics().solver_instances == 1, 'the model goes again onto the solver already loaded'
+
+        def test_a_model_passed_again_before_any_solve_is_given_no_basis(self):
+            """HiGHS skips presolve where it is given a basis, so one it never had is not set."""
+            with sps.build(UPDATE_REACH, _every_reach(0)) as model:
+                model._handoff('highs', None)
+                model.update({'reach': _every_reach(30)['reach']})
+                solver, reloaded = model._handoff('highs', None)
+                assert not reloaded, 'the model went again onto the loaded solver'
+                assert not solver.handle.getBasis().valid, 'a basis was made up for a model never solved'
+
+        def test_many_new_coefficients_under_the_cut_are_said_to_be_dropped(self):
+            """A model passed again drops what a load drops, and says so."""
+            with sps.build(UPDATE_REACH, _every_reach(0)) as model:
+                model.solve()
+                model.update({'reach': _every_reach(6, by=1e-13)['reach']})
+                with pytest.warns(sps.errors.SpecsolveWarning, match='HiGHS drops 6 constraint coefficient'):
+                    model.solve()
+
+        def test_a_quadratic_objective_takes_each_new_coefficient_on_the_loaded_solver(self, solver_name):
+            """The quadratic part, the linear part and a bound beside them move in turn, each pushed."""
+            if 'quadratic_objective' not in SOLVERS[solver_name].capabilities.supports:
+                pytest.skip(f'{solver_name} takes no quadratic objective')
+            spec = override(UPDATE_ROLES, [{'objective': {'expression': 'sum(price * p * p) + sum(eff * p)'}}])
+            given = dict(UPDATE_ROLE_DATA)
+            with sps.build(spec, given) as model:
+                model.solve(solver_name=solver_name)
+                for change in (_roles(price=[3.0, 1.0]), _roles(eff=[1.0, 9.0]), _roles(cap=[10.0, 5.0])):
+                    given |= change
+                    got = model.update(change).solve(solver_name=solver_name).objective
+                    with sps.solve(spec, given, solver_name=solver_name) as fresh:
+                        assert got == pytest.approx(fresh.objective, rel=1e-6), (
+                            f'{list(change)} did not reach the solver'
+                        )
+                assert model.metrics().solver_instances == 1, 'every step pushed onto the solver the first one loaded'
+
+        @pytest.mark.parametrize(
+            ('by', 'sent'), [pytest.param(1e-14, 0, id='its last bits'), pytest.param(1e-9, 1, id='more than that')]
+        )
+        def test_a_coefficient_that_differs_in_its_last_bits_is_not_sent(self, by, sent):
+            """An entry read again may sum its rows in another order, which moves its last bits, and a model passed again is the dear way to send that."""
+            with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
+                model.solve()
+                model.update(_roles(eff=[1.0 + by, 1.0])).solve()
+                calls = model.timings().filter(run=1, phase='handoff', entry='passModel').height
+            assert calls == sent, f'{calls} rows of passModel for a coefficient moved by {by} of itself'
+
+        def test_only_what_moved_is_sent(self, monkeypatch, solver_name):
+            """A bound, a cost and a constant that stood still stay out of the call beside the ones that moved."""
+            member, sent = SOLVERS[solver_name], []
+            real = member._send
+            monkeypatch.setattr(member, '_send', lambda *args: sent.append(args[2]) or real(*args))
+            with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
+                model.solve(solver_name=solver_name)
+                model.update(
+                    _roles(cap=[10.0, 6.0], price=[3.0, 2.0]) | {'demand': pl.DataFrame({'value': [9.0]})}
+                ).solve(solver_name=solver_name)
+                moved = {
+                    vector: list(zip(*(x.tolist() for x in (c.at, c.values)), strict=True))
+                    for vector, c in sent[0].items()
+                }
+            assert {vector: pairs for vector, pairs in moved.items() if pairs} == {
+                'cost': [(0, 3.0)],
+                'constant': [(1, 6.0), (2, 9.0)],
+                'ub': [(1, 6.0)],
+            }, 'the first price and the second cap, which is a bound and the constant before the demand'
+
+        def test_two_bounds_that_move_at_different_columns_both_reach_the_solver(self, solver_name):
+            """HiGHS takes a column's two bounds together, so each column goes with the bound that stood still."""
+            spec = override(
+                UPDATE_PER_ROW,
+                [
+                    {
+                        'parameters': {'least': {'dims': ['generator']}},
+                        'variables': {'p': {'bounds': {'lower': 'least'}}},
+                    }
+                ],
+            )
+            bound = UPDATE_ROLE_DATA['cap']
+            given = UPDATE_ROLE_DATA | {'least': bound.with_columns(pl.Series('value', [0.0, 0.0]))}
+            change = _roles(cap=[10.0, 6.0]) | {'least': bound.with_columns(pl.Series('value', [1.0, 0.0]))}
+            with sps.build(spec, given) as model, sps.build(spec, given | change) as fresh:
+                model.solve(solver_name=solver_name)
+                got = model.update(change).solve(solver_name=solver_name).primal('p')
+                assert got['value'].to_list() == pytest.approx(
+                    fresh.solve(solver_name=solver_name).primal('p')['value'].to_list()
+                ), 'every bound is the one a fresh build loads'
+
+        def test_a_rebuild_with_the_same_structure_under_other_entries_is_pushed(self):
+            """Three columns are three columns, whichever variable has two of them, so their numbers are compared whole."""
+
+            def given(**bounds: list[float]) -> dict[str, Any]:
+                labels = {'i': ['a', 'b'][: len(bounds['low'])], 'j': ['c', 'd'][: len(bounds['least'])]}
+                return labels | {
+                    name: pl.DataFrame({dim: labels[dim], 'value': bounds[name]})
+                    for name, dim in (('low', 'i'), ('least', 'j'))
+                }
+
+            with sps.build(named_spec('two_lower_bounds'), given(low=[1.0, 2.0], least=[3.0])) as model:
+                assert model.solve().objective == pytest.approx(6.0), 'every column at its lower bound'
+                assert model.update(given(low=[1.0], least=[5.0, 3.0])).solve().objective == pytest.approx(9.0), (
+                    'the middle bound moved from 2 to 5'
+                )
+                assert model.metrics().solver_instances == 1, 'and it went onto the solver already loaded'
 
         def test_a_rebuild_leaves_the_held_solver_pinning_none_of_the_old_model(self, update_model):
             """What outlives a build is the digest, never the rows a new `load` replaces (#1608)."""
             update_model.solve()
-            released = weakref.ref(update_model._built.tables.rows)
-            update_model.update(
-                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [12.0, 22.0, 32.0, 42.0]})}
-            )
+            released = weakref.ref(update_model._built.tables.structure)
+            update_model.update(_by_generator('p_max', 100.0, 60.0, 0.0))
             gc.collect()
             assert released() is None, (
-                "the rebuilt-over model's rows are still reachable, so the solver kept a whole model"
+                "the rebuilt-over model's structure is still reachable, so the solver kept a whole model"
             )
 
         def test_a_cost_falling_to_zero_shrinks_the_objective_and_keeps_the_solver(self):

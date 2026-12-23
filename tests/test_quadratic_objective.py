@@ -132,7 +132,7 @@ class TestEdgeCases:
         def test_a_pattern_that_moves_reloads_the_solver_rather_than_pushing(self):
             """Zeroing a weight drops its pair, which is a different Hessian pattern and so a model to load again."""
             tight = {**QUADRATIC_COST.sources, 'need': pl.DataFrame({'value': [24.0]})}
-            zeroed = {**tight, 'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 3.0]})}
+            zeroed = {'weight': pl.DataFrame({'g': ['a', 'b'], 'value': [0.0, 3.0]})}
             with sps.build(quadratic_objective_spec('sum(p * p * weight, over=g)'), tight) as model:
                 model.solve()
                 model.update(zeroed)

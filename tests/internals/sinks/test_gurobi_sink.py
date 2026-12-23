@@ -6,6 +6,7 @@ import gc
 import importlib.util
 from typing import Any
 
+import numpy as np
 import polars as pl
 import pytest
 from mathspec import override
@@ -14,6 +15,7 @@ import specsolve as sps
 from specsolve._names import InternalColumn
 from specsolve._sinks import gurobi as gurobi_sink
 from specsolve._sinks.gurobi import Gurobi
+from tests.helpers import named_spec
 from tests.models import LP, MAX, MIP, QP, QUADRATIC_ROW, SOS_DATA, sos_spec
 
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
@@ -21,6 +23,34 @@ gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gu
 
 def _mid_load(*args: Any, **kwargs: Any) -> None:
     raise RuntimeError('mid-load')
+
+
+#: Built 40 columns by 30 rows, so that every coefficient moving is past the count sent one by one.
+BLEND = named_spec('blend')
+
+
+def _blended() -> dict[str, Any]:
+    rng = np.random.default_rng(2478)
+    i, r = pl.DataFrame({'i': range(40)}), pl.DataFrame({'r': range(30)})
+    drawn = {
+        'cap': (i, 8.0, 12.0),
+        'low': (i, 0.1, 0.2),
+        'price': (i, 1.0, 3.0),
+        'need': (r, 50.0, 90.0),
+        'use': (i.join(r, how='cross'), 0.1, 1.0),
+    }
+    tables = {name: at.with_columns(value=rng.uniform(lo, hi, at.height)) for name, (at, lo, hi) in drawn.items()}
+    return {'i': list(range(40)), 'r': list(range(30)), **tables}
+
+
+BLENDED = _blended()
+
+
+def _scaled(name: str, count: int | None, by: float = 1.1) -> pl.DataFrame:
+    """The table *name* with its first *count* values, or every one, times *by*."""
+    table = BLENDED[name]
+    first = pl.int_range(pl.len()) < (table.height if count is None else count)
+    return table.with_columns(pl.when(first).then(pl.col('value') * by).otherwise('value').alias('value'))
 
 
 class TestContract:
@@ -192,3 +222,79 @@ class TestEdgeCases:
                 solver.close()
                 with pytest.raises(gurobipy.GurobiError, match='freed'):
                     _ = m.NumVars
+
+    class TestTheNumbersAnUpdateSends:
+        @pytest.mark.parametrize('few', [True, False], ids=['a-few', 'every-one'])
+        @pytest.mark.parametrize(
+            ('name', 'attribute'), [('cap', 'UB'), ('low', 'LB'), ('price', 'Obj'), ('need', 'RHS'), ('use', None)]
+        )
+        def test_each_kind_reaches_gurobi_as_a_fresh_load_has_it(
+            self, monkeypatch: pytest.MonkeyPatch, name: str, attribute: str | None, few: bool
+        ) -> None:
+            """A few numbers go by object, many as the whole vector, and many coefficients in a new load."""
+            sent: list[tuple[str, int]] = []
+            real_set, real_change = gurobipy.Model.setAttr, gurobipy.Model.chgCoeff
+            monkeypatch.setattr(
+                gurobipy.Model, 'setAttr', lambda *args: sent.append((args[1], len(args))) or real_set(*args)
+            )
+            monkeypatch.setattr(
+                gurobipy.Model, 'chgCoeff', lambda *args: sent.append(('coefficient', 0)) or real_change(*args)
+            )
+            moved = {name: _scaled(name, 2 if few else None)}
+            with sps.build(BLEND, BLENDED) as model, sps.build(BLEND, BLENDED | moved) as fresh:
+                solver, _ = model._handoff('gurobi', None)
+                handle = solver.handle
+                sent.clear()
+                assert model.update(moved)._handoff('gurobi', None)[0] is solver, 'the numbers went to the same solver'
+                want = fresh._handoff('gurobi', None)[0].handle
+                for x in ('Obj', 'LB', 'UB', 'RHS'):
+                    np.testing.assert_allclose(solver.handle.getAttr(x), want.getAttr(x), rtol=1e-12, err_msg=x)
+                assert abs(solver.handle.getA() - want.getA()).max() < 1e-12, 'the matrices are one'
+                sent = [call for call in sent if call[0] != 'ObjCon']
+                if attribute:
+                    assert sent == [(attribute, 4 if few else 3)], 'one call, by object for a few and whole for many'
+                elif few:
+                    assert sent == [('coefficient', 0)] * 2, 'one call per coefficient, and nothing beside them'
+                else:
+                    assert solver.handle is not handle, 'the model was loaded again'
+
+        def test_a_matrix_that_moved_is_solved_from_the_basis_it_had(self) -> None:
+            """A new load has no basis of its own, so the old one's is set; without a solve there is none to set."""
+            with sps.build(BLEND, BLENDED) as model:
+                model.solve(solver_name='gurobi')
+                solver, _ = model._handoff('gurobi', None)
+                old = solver.handle
+                cold = old.IterCount
+                model.update({'use': _scaled('use', None, by=1.0001)}).solve(solver_name='gurobi')
+                assert solver.handle is not old, 'the model was loaded again'
+                assert solver.handle.IterCount < cold / 4, f'warm, where a cold solve took {cold:g} iterations'
+                assert model.metrics().solver_instances == 1, 'and it is one solver still'
+                with pytest.raises(gurobipy.GurobiError, match='freed'):
+                    old.getAttr('NumVars')
+
+        def test_a_discrete_matrix_that_moved_starts_from_the_solution_it_had(self) -> None:
+            """A MIP has no basis, so its last solution is the start."""
+            whole = override(BLEND, [{'variables': {'x': {'domain': 'integer'}}}])
+            with sps.build(whole, BLENDED) as model:
+                model.solve(solver_name='gurobi')
+                solver, _ = model._handoff('gurobi', None)
+                last = solver.handle.getAttr('X')
+                model.update({'use': _scaled('use', None, by=1.0001)})._handoff('gurobi', None)
+                assert solver.handle.getAttr('Start') == last, 'the new model starts at the old solution'
+
+        def test_closing_after_a_new_load_disposes_the_model_loaded_last(self) -> None:
+            with sps.build(BLEND, BLENDED) as model:
+                solver, _ = model._handoff('gurobi', None)
+                model.update({'use': _scaled('use', None)})._handoff('gurobi', None)
+                last = solver.handle
+            with pytest.raises(gurobipy.GurobiError, match='freed'):
+                last.getAttr('NumVars')
+
+        def test_a_bound_moves_after_a_new_load(self) -> None:
+            """The objects of the model before are not the new one's."""
+            with sps.build(BLEND, BLENDED) as model:
+                model.update({'cap': _scaled('cap', 2)})._handoff('gurobi', None)
+                for change in ({'cap': _scaled('cap', 3)}, {'use': _scaled('use', None)}, {'cap': _scaled('cap', 1)}):
+                    solver, _ = model.update(change)._handoff('gurobi', None)
+                want = _scaled('cap', 1)['value'].to_list()
+                assert solver.handle.getAttr('UB') == pytest.approx(want), 'the bounds given last'

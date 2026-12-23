@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.tables import Changes, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -120,24 +120,22 @@ class Xpress(Solver):
             p.chgObj([-1], [-tables.objective_constant])
         return Loaded(p, p.reset)
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """``chgMCoef`` for every coefficient in one call, then whole vectors by index."""
+    def _send(self, tables: SinkTables, changes: Changes) -> None:
+        """One call for each kind of number, over the ones that moved."""
         import xpress
 
-        p = self.handle
-        if len(rows):
-            p.chgMCoef(rows, cols, values)
-        vectors = tables.dense_columns(xpress.infinity)
-        every = np.arange(tables.column_count, dtype=np.int64)
-        p.chgBounds(
-            np.concatenate([every, every]),
-            ['L'] * tables.column_count + ['U'] * tables.column_count,
-            np.concatenate([vectors.lb, vectors.ub]),
-        )
-        p.chgObj(np.append(every, -1), np.append(vectors.cost, -tables.objective_constant))
-        p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).constant)
+        p, infinity = self.handle, xpress.infinity
+        if (moved := changes['coefficient']).at.size:
+            p.chgMCoef(*tables.coordinates_of(moved.at), moved.values)
+        for vector, side in (('lb', 'L'), ('ub', 'U')):
+            if (moved := changes[vector]).at.size:
+                p.chgBounds(moved.at, [side] * moved.at.size, np.clip(moved.values, -infinity, infinity))
+        if (moved := changes['cost']).at.size:
+            p.chgObj(moved.at, moved.values)
+        if changes['objective_constant'].at.size:
+            p.chgObj([-1], [-tables.objective_constant])
+        if (moved := changes['constant']).at.size:
+            p.chgRHS(moved.at, np.clip(moved.values, -infinity, infinity))
 
     def _start(self, given: Any) -> None:
         """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.

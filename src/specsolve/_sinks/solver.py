@@ -7,14 +7,14 @@ import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from time import perf_counter
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, get_args
 
 import numpy as np
 import polars as pl
 
 from specsolve._clock import LibrarySeconds
-from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._names import PublicColumn
+from specsolve._sinks.tables import SENSE_CODES, VectorName, moved_since
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.tables import Changes, Ints, ModelStructure, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -200,8 +200,10 @@ class Solver(ABC):
         loaded = self._load(tables)
         self.handle = loaded.handle
         self._release: Callable[[], object] | None = loaded.release
-        self._structure: SinkTables | bytes = tables
-        self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
+        #: The structure loaded, or its digest once [`forget_structure`][] let go of it.
+        self._structure: ModelStructure | bytes = tables.structure
+        #: The numbers the loaded model holds.
+        self._numbers = tables.numbers
         self._column_count = tables.column_count
         self._row_count = tables.row_count
         #: Every rule that depends on it reads this, never the solver's own attribute.
@@ -218,35 +220,40 @@ class Solver(ABC):
         """
         return TimedLibrary(native, self._library, under)
 
-    def structure(self) -> bytes:
-        """The loaded model's digest, read off its tables once, after which the tables are let go."""
+    def forget_structure(self) -> None:
+        """Keep the loaded structure's digest alone, so that a build may release it."""
         if not isinstance(self._structure, bytes):
-            self._structure = self._structure.structure
-        return self._structure
+            self._structure = self._structure.digest
 
     def keeps(self, tables: SinkTables, solver_options: Mapping[str, Any] | None) -> bool:
-        """Whether this solver may keep its load and take *tables* by value.
+        """Whether this solver may keep its load and take *tables*' numbers.
 
-        The same options and [`structure`][], and each quadratic constraint's
+        The same options and structure, and each quadratic constraint's
         linear coefficients as loaded: a sink loads that row whole, so only a
         linear row takes a coefficient in place.
         """
-        if self._options != dict(solver_options or {}) or self.structure() != tables.structure:
+        if self._options != dict(solver_options or {}):
             return False
+        if self._structure is not tables.structure:
+            loaded = self._structure
+            if not (
+                loaded == tables.structure.digest if isinstance(loaded, bytes) else loaded.same_as(tables.structure)
+            ):
+                return False
+            self._structure = tables.structure
         tail = int(tables.row_starts[tables.linear_row_count])
-        return bool(
-            _unchanged(tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[tail:], self._coefficients[tail:]).all()
-        )
+        if tail == tables.numbers.coefficient.size:
+            return True
+        moved = moved_since(tables.numbers, self._numbers, 'coefficient').at
+        return not moved.size or int(moved[-1]) < tail
 
     def push(self, tables: SinkTables) -> None:
-        """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes."""
-        new = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
-        unchanged = _unchanged(new, self._coefficients)
-        changed = np.flatnonzero(~unchanged)
-        rows = np.searchsorted(tables.row_starts, changed, side='right') - 1
-        self._push(tables, rows, tables.matrix[InternalColumn.COL].to_numpy()[changed], new[changed])
-        if changed.size:
-            self._coefficients = np.where(unchanged, self._coefficients, new)
+        """What moved of *tables*' numbers onto the loaded model, once [`keeps`][] said yes; a vector that is the one loaded is not read."""
+        now = tables.numbers
+        self._send(
+            tables, {vector: moved_since(now, self._numbers, vector) for vector in get_args(VectorName.__value__)}
+        )
+        self._numbers = now
 
     @classmethod
     def is_available(cls) -> bool:
@@ -353,10 +360,8 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """*tables*' bounds, costs and constants onto the loaded model, and each existing ``(rows[i], cols[i])`` coefficient set to ``values[i]``."""
+    def _send(self, tables: SinkTables, changes: Changes) -> None:
+        """*changes*, which turn the loaded model into *tables*, onto it: only linear rows have a coefficient among them."""
 
     @abstractmethod
     def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]] | None) -> None:
@@ -427,10 +432,3 @@ def seated(tables: SinkTables, columns: np.ndarray, rows: np.ndarray) -> Basis:
 def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray[tuple[int], np.dtype[np.int64]]:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
     """``table[value]`` for each of *values*; a mapping that leaves out a value from 0 up raises ``KeyError``."""
     return np.asarray([table[value] for value in range(len(table))], dtype=np.int64)[np.asarray(values, dtype=np.int64)]
-
-
-def _unchanged(
-    new: np.ndarray[tuple[int], np.dtype[np.float64]], previous: np.ndarray[tuple[int], np.dtype[np.float64]]
-) -> np.ndarray[tuple[int], np.dtype[np.bool_]]:
-    """Which of *new* is within 1e-12 relative of *previous*: a coefficient summed over rows in another order moves in its last bits."""
-    return np.isclose(new, previous, rtol=1e-12, atol=0.0)

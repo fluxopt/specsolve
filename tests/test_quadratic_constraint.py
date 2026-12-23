@@ -236,6 +236,18 @@ class TestEdgeCases:
                         )
                     assert again != pytest.approx(first, rel=SEARCHED), 'and the answer really did move'
 
+        def test_a_quadratic_rows_constant_updated_on_its_own_reaches_the_solver(self):
+            """An update of nothing but a quadratic row's constant loads the model again, with the new one."""
+            with sps.build(QUADRATIC_ROW.spec, QUADRATIC_ROW.sources) as model:
+                assert model.solve(solver_name='gurobi').objective == pytest.approx(8.0, rel=SEARCHED), (
+                    'p = q = 2 on each generator'
+                )
+                model.update({'floor': pl.DataFrame({'value': [6.25]})})
+                assert model.solve(solver_name='gurobi').objective == pytest.approx(10.0, rel=SEARCHED), (
+                    'p = q = 2.5 on each generator, where the row before asked for 2'
+                )
+                assert model.metrics().solver_instances == 2, 'a sink loads a quadratic row whole'
+
         def test_a_linear_rows_constant_beside_a_quadratic_row_is_pushed(self):
             """A linear row's constant beside a quadratic row is pushed, one value per linear row."""
             capped = override(

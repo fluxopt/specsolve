@@ -306,7 +306,7 @@ def _built(spec: Any, given: dict[str, Any]) -> tuple[bytes, ...]:
             tables.rows[InternalColumn.CONSTANT],
         )
         return (
-            tables.structure,
+            tables.structure.digest,
             f'{tables.objective_constant}'.encode(),
             tables.dense_columns(float('inf')).cost.tobytes(),
             *(column.to_numpy().tobytes() for column in numbers),
@@ -1027,7 +1027,9 @@ class TestEdgeCases:
                 assert (one_set.cols.equals(two_sets.cols), one_set.column_count, one_set.row_count) == (True, 2, 0), (
                     'the two builds differ in something other than their sets, so this proves nothing'
                 )
-                assert two_sets.structure != one_set.structure, 'the digest calls a regrouped set the same model'
+                assert two_sets.structure.digest != one_set.structure.digest, (
+                    'the digest calls a regrouped set the same model'
+                )
 
         def test_a_set_that_runs_along_a_leading_dim_still_arrives_grouped(self):
             """A set along the leading dimension interleaves with every other in index order, and still arrives grouped by set."""

@@ -13,6 +13,7 @@ import contextlib
 import copy
 import difflib
 import importlib.util
+import inspect
 import io
 import json
 import multiprocessing
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
     from specsolve._engine.assembly import BuiltModel
+    from specsolve._sinks.tables import SinkTables
     from specsolve.types import Sweep
 
 
@@ -275,6 +277,12 @@ def sources_annotations(functions: dict[str, Any]) -> set[str]:
     import inspect
 
     return {str(inspect.signature(function).parameters['sources'].annotation) for function in functions.values()}
+
+
+def edited_tables(tables: SinkTables, **edits: Any) -> SinkTables:
+    """*tables* with the tables and counts *edits* name in place of its own, as a build of another model would give them."""
+    names = [name for name in inspect.signature(type(tables).of).parameters if name != 'cls']
+    return type(tables).of(**{name: getattr(tables, name) for name in names} | edits)
 
 
 def build_program(program, sources) -> BuiltModel:
