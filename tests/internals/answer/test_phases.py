@@ -223,7 +223,7 @@ class TestContract:
         def test_the_phases_add_up_across_a_write_an_update_and_a_second_solve(self, tmp_path, clock):
             """The model's clocks accumulate over its life, and still account for all of it."""
             load = dispatch_table_inputs()['load']
-            halved = {'load': load.with_columns(value=load['value'] * 0.5)}
+            halved = {'load': load.with_columns(value=load['value'] * 0.5).lazy()}
             out = tmp_path / 'case.zip'
 
             sources = dispatch_table_inputs()
@@ -314,7 +314,7 @@ class TestContract:
         def test_the_digest_a_held_solver_reads_at_an_update_is_in_the_handoff(self, tmp_path, monkeypatch, clock):
             """An update makes the loaded solver read its model's digest before the build lets the tables go."""
             load = dispatch_table_inputs()['load']
-            halved = {'load': load.with_columns(value=load['value'] * 0.5)}
+            halved = {'load': load.with_columns(value=load['value'] * 0.5).lazy()}
             out = tmp_path / 'case.zip'
             monkeypatch.setattr(Solver, 'structure', _slowed(Solver.structure, clock))
 

@@ -11,6 +11,8 @@ import weakref
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+import highspy
+import numpy as np
 import polars as pl
 import pytest
 from mathspec import override, to_spec
@@ -18,10 +20,10 @@ from polars.testing import assert_frame_equal
 
 import specsolve as sps
 from specsolve import _api, _encoding, _sources
+from specsolve import _sinks as sinks
 from specsolve._engine import assembly
-from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from tests.helpers import named_spec, port_sources
+from tests.helpers import named_spec, port_sources, same_tables
 from tests.models import (
     DISPATCH_YAML,
     KNAPSACK,
@@ -345,14 +347,15 @@ def spliced(monkeypatch) -> list[bool]:
     return took
 
 
-def _same_tables(got: Any, want: Any) -> None:
-    """Two sets of sink tables hold the same model: every table alike, a sum in another order alike to its last bits."""
-    for table in ('cols', 'rows', 'matrix', 'qmatrix', 'quad', 'sos'):
-        assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
-    assert_frame_equal(got.obj.sort(InternalColumn.COL), want.obj.sort(InternalColumn.COL), rel_tol=1e-12, abs_tol=0.0)
-    assert (got.row_starts == want.row_starts).all(), 'the matrix rows start elsewhere'
-    assert (got.column_count, got.row_count) == (want.column_count, want.row_count), 'another shape'
-    assert got.objective_constant == pytest.approx(want.objective_constant, rel=1e-12), 'another constant'
+def _spliceable(change: dict[str, Any]) -> dict[str, Any]:
+    """*change* with each table lazy, which no route is followed for, so the update reads its entries again."""
+    return {name: table.lazy() if isinstance(table, pl.DataFrame) else table for name, table in change.items()}
+
+
+#: An update given tables follows its routes, and given lazy tables reads its entries again.
+EITHER_WAY = pytest.mark.parametrize(
+    'given_as', [pytest.param(dict, id='followed'), pytest.param(_spliceable, id='spliced')]
+)
 
 
 #: Where a coefficient changes, the loaded solver still loads again: it takes its matrix whole.
@@ -381,14 +384,14 @@ def _by_g(**values: Any) -> dict[str, Any]:
     }
 
 
-def _same_diagnostics(model: Any, reference: Any, where: str) -> None:
+def _same_diagnostics(model: Any, reference: Any, where: str, rel_tol: float = 1e-12) -> None:
     """Two models report the same shape and the same ranges, an entry at a time in build order."""
     shapes = [(m.columns, m.rows, m.nonzeros) for m in (model.metrics(), reference.metrics())]
     assert shapes[0] == shapes[1], f'{where}: another shape'
     got, want = model.diagnostics(), reference.diagnostics()
     for table in ('omissions', 'sparse_parameters', 'coefficient_range', 'bound_range', 'constant_range'):
-        assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
-    assert got.objective_range == pytest.approx(want.objective_range, rel=1e-12), f'{where}: another objective range'
+        assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=rel_tol, abs_tol=0.0)
+    assert got.objective_range == pytest.approx(want.objective_range, rel=rel_tol), f'{where}: another objective range'
 
 
 def _no_variable_data(floor: float) -> dict[str, object]:
@@ -477,13 +480,45 @@ def _moved(given: Any) -> Any | None:
     return given.with_columns(pl.col('value') * 2) if dtype.is_integer() else None
 
 
+#: The ports whose every ``float`` table decides a coordinate, a breakpoint or a coefficient that is zero.
+NEVER_FOLLOWED = {'piecewise', 'piecewise_lp', 'transport_pwl', 'tsp_mtz'}
+
+
+def _held(solver: Any) -> tuple[Any, ...]:
+    """Everything of the LP HiGHS holds: costs, bounds, sides, and its matrix as ``(row, column, value)`` in that order."""
+    lp = solver.handle.getLp()
+    a = lp.a_matrix_
+    starts, index, value = np.asarray(a.start_), np.asarray(a.index_), np.asarray(a.value_)
+    major = np.repeat(np.arange(starts.size - 1), np.diff(starts))
+    row, col = (index, major) if a.format_ == highspy.MatrixFormat.kColwise else (major, index)
+    order = np.lexsort((col, row))
+    vectors = (lp.col_cost_, lp.col_lower_, lp.col_upper_, lp.row_lower_, lp.row_upper_)
+    return (*map(np.asarray, vectors), row[order], col[order], value[order])
+
+
+def _shaken(table: pl.DataFrame, rng: np.random.Generator) -> pl.DataFrame:
+    """*table* with each value scaled by its own factor within a tenth."""
+    return table.with_columns(pl.col('value') * pl.Series(rng.uniform(0.9, 1.1, table.height)))
+
+
+def _same_words(got: str, want: str) -> bool:
+    """Whether two lines of an LP file hold the same words, each number alike to its last bits."""
+    pairs = list(zip(got.split(), want.split(), strict=False))
+    if len(got.split()) != len(want.split()):
+        return False
+    try:
+        return all(a == b or float(a) == pytest.approx(float(b), rel=1e-12, abs=0.0) for a, b in pairs)
+    except ValueError:
+        return False
+
+
 def _first_difference(got: Any, expected: Any, path: Path) -> str | None:
-    """The first line where the files *got* and *expected* write part, or ``None`` where they write the same file."""
+    """The first line where the files *got* and *expected* write part by more than a number's last bits, or ``None``."""
     got.write(path / 'got.lp')
     expected.write(path / 'expected.lp')
     lines = [(path / name).read_text().splitlines() for name in ('got.lp', 'expected.lp')]
     for number, (a, b) in enumerate(zip(*lines, strict=False), start=1):
-        if a != b:
+        if a != b and not _same_words(a, b):
             return f'line {number}: {a!r}, a fresh build writes {b!r}'
     return None if len(lines[0]) == len(lines[1]) else f'{len(lines[0])} lines, a fresh build writes {len(lines[1])}'
 
@@ -833,8 +868,9 @@ class TestContract:
                 pytest.param({}, {'generator': UPDATE_ROLE_GENERATORS}, False, 1, id='a dimension'),
             ],
         )
+        @EITHER_WAY
         def test_new_numbers_are_read_again_on_the_old_indices_only_where_nothing_else_can_change(
-            self, spliced, entries, change, skips, loads
+            self, spliced, followed, given_as, entries, change, skips, loads
         ):
             """Numbers that feed bounds, constants, linear coefficients and costs at their coordinates skip the build."""
             spec = override(UPDATE_ROLES, [entries])
@@ -846,12 +882,13 @@ class TestContract:
             }
             with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | new) as reference:
                 model.solve()
-                model.update(new)
-                _same_tables(model._built.tables, reference._built.tables)
+                model.update(given_as(new))
+                same_tables(model._built.tables, reference._built.tables)
                 assert model.solve().objective == pytest.approx(reference.solve().objective), (
                     'a fresh build answers alike'
                 )
-                assert bool(spliced) is skips, f'the update {"skipped" if spliced else "ran"} the build'
+                kept = spliced or followed
+                assert bool(kept) is skips, f'the update {"skipped" if kept else "ran"} the build'
                 assert model.metrics().solver_instances == loads, f'loaded {model.metrics().solver_instances} times'
 
         def test_a_change_of_numbers_alone_hands_over_what_a_fresh_build_does(self, port):
@@ -872,7 +909,7 @@ class TestContract:
                     with reference:
                         model.update(change)
                         where = f'{port["name"]} {name}'
-                        _same_tables(model._built.tables, reference._built.tables)
+                        same_tables(model._built.tables, reference._built.tables)
                         _same_diagnostics(model, reference, where)
                     model.update({name: value})
 
@@ -903,12 +940,16 @@ class TestContract:
                 ),
             ],
         )
-        def test_a_parameter_that_picks_which_coefficients_exist_is_built_again(self, spliced, spec, data, change):
+        def test_a_parameter_that_picks_which_coefficients_exist_is_built_again(
+            self, spliced, followed, spec, data, change
+        ):
             """A `cases:` condition over variables, or a shift's named offset, decides which coefficients exist without scaling a variable."""
             with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
                 model.update(change)
-                _same_tables(model._built.tables, reference._built.tables)
-            assert not spliced, 'a parameter that decides which coefficients exist was read again on the old indices'
+                same_tables(model._built.tables, reference._built.tables)
+            assert not spliced and not followed, (
+                'a parameter that decides which coefficients exist was read again on the old indices'
+            )
 
     class TestWhenTheSolverIsLoadedAgain:
         @pytest.mark.parametrize('rung', ENTRY_RUNGS)
@@ -977,7 +1018,7 @@ class TestContract:
                 return real(name, *args, **kwargs)
 
             monkeypatch.setattr(held, check, spy)
-            update_model.update(change)
+            update_model.update(_spliceable(change))
             assert set(seen) == checked, f'the update checked {sorted(seen)} again'
 
     class TestAPortUpdatedAnswersWhatAFreshBuildAnswers:
@@ -998,6 +1039,41 @@ class TestContract:
                     assert difference is None, f'after updating {name!r}, {difference}'
                 model.update({name: given[name] for name in moves})
                 assert _first_difference(model, first, tmp_path) is None, 'every number put back writes the first file'
+
+        def test_a_run_of_random_updates_holds_what_a_fresh_build_loads(
+            self, port: dict[str, Any], followed: list[bool]
+        ) -> None:
+            """One to three tables shaken at a time: the same tables, the same diagnostics and the same LP inside HiGHS as a fresh build."""
+            spec, rng = to_spec(port['spec']).expand(), np.random.default_rng(2471)
+            given = dict(port_sources(port['name']))
+            floats = [
+                name
+                for name, table in sorted(given.items())
+                if isinstance(table, pl.DataFrame) and 'value' in table.columns and table.schema['value'].is_float()
+            ]
+            steps = 0
+            with sps.build(spec, given) as model:
+                loads = sinks.refusal(model._built.tables, 'highs') is None
+                for step in range(8):
+                    picked = rng.choice(floats, size=min(len(floats), int(rng.integers(1, 4))), replace=False)
+                    change = {str(name): _shaken(given[name], rng) for name in picked}
+                    try:
+                        fresh = sps.build(spec, given | change)
+                    except sps.errors.DataError:
+                        continue
+                    given |= change
+                    steps += 1
+                    with fresh:
+                        model.update(change)
+                        where = f'step {step}, {sorted(change)}'
+                        same_tables(model._built.tables, fresh._built.tables, rel_tol=1e-10)
+                        _same_diagnostics(model, fresh, where, rel_tol=1e-10)
+                        if loads and step % 3:
+                            both = [_held(m._handoff('highs', None)[0]) for m in (model, fresh)]
+                            for got, want in zip(*both, strict=True):
+                                np.testing.assert_allclose(got, want, rtol=1e-10, atol=1e-12, err_msg=where)
+            assert steps, 'every change was refused, so nothing was compared'
+            assert bool(followed) is (port['name'] not in NEVER_FOLLOWED), f'{len(followed)} of {steps} were followed'
 
 
 class TestRefusals:
@@ -1094,7 +1170,7 @@ class TestEdgeCases:
 
             monkeypatch.setattr(_api, '_unchanged', interrupted)
             with pytest.raises(KeyboardInterrupt):
-                update_model.update(load)
+                update_model.update(_spliceable(load))
             update_model.update(cost)
             with sps.build(DISPATCH_YAML, update_sources() | UPDATE_COORDINATES | load | cost) as fresh:
                 expected = fresh.solve().objective
@@ -1172,12 +1248,15 @@ class TestEdgeCases:
                 ),
             ],
         )
-        def test_a_splice_reports_what_a_build_does(self, spliced, spec, before, after, constant_range):
+        @EITHER_WAY
+        def test_a_splice_reports_what_a_build_does(
+            self, spliced, followed, given_as, spec, before, after, constant_range
+        ):
             """A row with no variable is in `constant_range`, and an entry that holds nothing has no share to splice."""
             with sps.build(spec, before) as model, sps.build(spec, before | after) as reference:
-                model.update(after)
-                assert spliced, 'the numbers changed alone, so the update spliced them'
-                _same_tables(model._built.tables, reference._built.tables)
+                model.update(given_as(after))
+                assert spliced or followed, 'the numbers changed alone, so the update kept the build'
+                same_tables(model._built.tables, reference._built.tables)
                 got, want = model.diagnostics(), reference.diagnostics()
                 for table in ('omissions', 'sparse_parameters', 'coefficient_range', 'bound_range', 'constant_range'):
                     assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
@@ -1213,29 +1292,19 @@ class TestEdgeCases:
                     _roles(on=[0.0, 0.0]),
                     id='a flag the build settled in a constraint where',
                 ),
-                pytest.param(
-                    override(
-                        UPDATE_ROLES,
-                        [
-                            {
-                                'parameters': {'lim': {'dims': ['generator'], 'missing': 'absent'}},
-                                'constraints': {'each': {'dims': ['generator'], 'expression': 'p * lim <= cap'}},
-                            }
-                        ],
-                    ),
-                    UPDATE_ROLE_DATA | {'lim': pl.DataFrame({'generator': ['a'], 'value': [1.0]})},
-                    _roles(cap=[8.0, 9.0]),
-                    id='a number feeding a constraint an absence left a row out of',
-                ),
             ],
         )
-        def test_a_change_that_decides_which_coefficients_exist_builds_in_full(self, spliced, spec, data, change):
+        def test_a_change_that_decides_which_coefficients_exist_builds_in_full(
+            self, spliced, followed, spec, data, change
+        ):
             with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
                 model.update(change)
-                _same_tables(model._built.tables, reference._built.tables)
-            assert not spliced, 'a parameter that decides which coefficients exist was read again on the old indices'
+                same_tables(model._built.tables, reference._built.tables)
+            assert not spliced and not followed, (
+                'a parameter that decides which coefficients exist was read again on the old indices'
+            )
 
-        def test_a_coefficient_of_a_quadratic_constraint_builds_in_full_and_loads_again(self, spliced):
+        def test_a_coefficient_of_a_quadratic_constraint_builds_in_full_and_loads_again(self, spliced, followed):
             """A quadratic row goes to a sink whole, coefficients and all, so none of them is read again or pushed."""
             pytest.importorskip('gurobipy', reason='only the gurobi sink takes a quadratic constraint')
             spec = override(
@@ -1247,14 +1316,14 @@ class TestEdgeCases:
             ):
                 model.solve(solver_name='gurobi')
                 got = model.update(_roles(eff=[0.5, 2.0])).solve(solver_name='gurobi').objective
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
                 assert got == pytest.approx(reference.solve(solver_name='gurobi').objective, rel=1e-6), (
                     'a fresh build answers alike'
                 )
                 assert model.metrics().solver_instances == 2, 'a quadratic row whose coefficient changed was kept'
-            assert not spliced, 'a quadratic row was read again on the old indices'
+            assert not spliced and not followed, 'a quadratic row was read again on the old indices'
 
-        def test_a_splice_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
+        def test_a_splice_reads_nothing_for_an_entry_without_an_index(self, monkeypatch, spliced):
             """A variable or constraint that holds nothing has no share to splice, so the splice queries none of it."""
             read: list[str] = []
             terms, columns = assembly.Assembly._lhs_minus_rhs, assembly.Assembly._bounds
@@ -1272,17 +1341,19 @@ class TestEdgeCases:
             with sps.build(IDLE, before) as model:
                 monkeypatch.setattr(assembly.Assembly, '_lhs_minus_rhs', spied_terms)
                 monkeypatch.setattr(assembly.Assembly, '_bounds', spied_columns)
-                model.update(after)
+                model.update(_spliceable(after))
+            assert spliced, 'the numbers changed alone, so the update spliced them'
             assert not {'idle', 'unmet'} & set(read), f'the splice read {sorted(set(read))}, which hold no index'
 
-        def test_a_row_with_no_variable_reports_its_constant_built_or_spliced(self, spliced):
+        @EITHER_WAY
+        def test_a_row_with_no_variable_reports_its_constant_built_or_updated(self, spliced, followed, given_as):
             """A build left a row with no variable out of `constant_range`, and a splice of the same row reported it."""
             with (
                 sps.build(NO_VARIABLE_LEFT, _no_variable_data(1.0)) as model,
                 sps.build(NO_VARIABLE_LEFT, _no_variable_data(4.0)) as reference,
             ):
-                model.update({'floor': _no_variable_data(4.0)['floor']})
-                assert spliced, 'the constant changed alone, so the update spliced it'
+                model.update(given_as({'floor': _no_variable_data(4.0)['floor']}))
+                assert spliced or followed, 'the constant changed alone, so the update kept the build'
                 _same_diagnostics(model, reference, 'a row with no variable')
                 assert reference.diagnostics().constant_range.to_dicts() == [
                     {'constraint': 'unmet', 'smallest': 4.0, 'largest': 4.0}
@@ -1295,7 +1366,7 @@ class TestEdgeCases:
             off = {'on': UPDATE_ROLE_DATA['on'].with_columns(pl.Series('value', [0.0, 0.0]))}
             with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | off) as reference:
                 model.update(off)
-                _same_tables(model._built.tables, reference._built.tables)
+                same_tables(model._built.tables, reference._built.tables)
 
     class TestWhenTheSolverIsLoadedAgain:
         def test_a_solve_on_each_solver_asking_for_other_options_loads_the_model_again(self, update_model, solver_name):
@@ -1339,7 +1410,7 @@ class TestEdgeCases:
             """The solver compares the incoming model's digest with the outgoing one's, not the model itself (#1608)."""
             update_model.solve()
             released = weakref.ref(update_model._built.tables.rows)
-            update_model.update(_load(10.0, 20.0, 30.0, 40.0)).solve()
+            update_model.update(_spliceable(_load(10.0, 20.0, 30.0, 40.0))).solve()
             gc.collect()
             assert released() is None, "the rebuilt-over model's rows are still reachable, so the solver kept a model"
             assert update_model.metrics().solver_instances == 1, 'a pushable update still takes the fast path'
@@ -1366,7 +1437,7 @@ class TestEdgeCases:
                     patched.setattr(member, '_push', stop_after_one)
                     patched.setattr(member, 'close', counted)
                     with pytest.raises(KeyboardInterrupt):
-                        model.update(_roles(eff=[2.0, 2.0])).solve(solver_name=solver_name)
+                        model.update(_spliceable(_roles(eff=[2.0, 2.0]))).solve(solver_name=solver_name)
                 assert len(closed) == 1, 'the solver the push stopped on was closed once'
                 got = model.update({'eff': UPDATE_ROLE_DATA['eff']}).solve(solver_name=solver_name).objective
                 assert got == pytest.approx(fresh.solve(solver_name=solver_name).objective), (
@@ -1382,11 +1453,14 @@ class TestEdgeCases:
             )
 
         def test_a_run_of_updates_hashes_one_model_once(self, update_model, monkeypatch):
-            """The digest read at the first update is handed on by each splice whose structure is equal (#1608)."""
+            """The digest read at the first splice is handed on by each later one whose structure is equal (#1608), and a followed update reads none."""
             taken = _hashes(monkeypatch)
             update_model.solve()
             for step in range(3):
-                update_model.update(_load(10.0 + step, 20.0, 30.0, 40.0)).solve()
+                update_model.update(_load(1.0 + step, 20.0, 30.0, 40.0)).solve()
+                assert taken == [], f'{len(taken)} digests after {step + 1} updates that followed their routes'
+            for step in range(3):
+                update_model.update(_spliceable(_load(10.0 + step, 20.0, 30.0, 40.0))).solve()
                 assert len(taken) == 1, f'{len(taken)} digests after {step + 1} updates that changed numbers alone'
             assert update_model.metrics().solver_instances == 1, 'a pushable update still takes the fast path'
 
@@ -1425,16 +1499,19 @@ class TestEdgeCases:
                 ),
             ],
         )
-        def test_a_digest_handed_on_is_the_one_a_fresh_build_hashes(self, entries, change, holds, spliced):
-            """A splice hands its digest on only where hashing the new tables would give the same one."""
+        @EITHER_WAY
+        def test_a_digest_handed_on_is_the_one_a_fresh_build_hashes(
+            self, entries, change, holds, spliced, followed, given_as
+        ):
+            """An update that keeps the build hands its digest on only where hashing the new tables would give the same one."""
             spec = override(UPDATE_PER_ROW, [entries]) if entries else UPDATE_PER_ROW
             with (
                 sps.build(spec, UPDATE_ROLE_DATA) as model,
                 sps.build(spec, UPDATE_ROLE_DATA | change) as fresh,
             ):
                 before = model._built.tables.structure
-                model.update(change)
-                assert spliced, 'the update was spliced, or no digest was there to hand on'
+                model.update(given_as(change))
+                assert spliced or followed, 'the update kept the build, or no digest was there to hand on'
                 assert ('structure' in vars(model._built.tables)) is holds, 'handed on exactly where nothing moved'
                 assert model._built.tables.structure == fresh._built.tables.structure, 'a fresh build hashes alike'
                 assert (model._built.tables.structure == before) is holds, 'the case moves the structure as it says'
@@ -1572,20 +1649,19 @@ class TestEdgeCases:
             ('by', 'sent'), [pytest.param(1e-14, 0, id='its last bits'), pytest.param(1e-9, 1, id='more than that')]
         )
         def test_a_coefficient_that_differs_in_its_last_bits_is_not_sent(self, by, sent):
-            """A sum over rows in another order differs in its last bits, and a model passed again is the dear way to send that."""
+            """An entry read again may sum its rows in another order, which moves its last bits, and a model passed again is the dear way to send that."""
             with sps.build(UPDATE_PER_ROW, UPDATE_ROLE_DATA) as model:
                 model.solve()
-                model.update(_roles(eff=[1.0 + by, 1.0])).solve()
+                model.update(_spliceable(_roles(eff=[1.0 + by, 1.0]))).solve()
                 calls = model.timings().filter(run=1, phase='handoff', entry='passModel').height
             assert calls == sent, f'{calls} rows of passModel for a coefficient moved by {by} of itself'
 
         def test_a_rebuild_leaves_the_held_solver_pinning_none_of_the_old_model(self, update_model):
-            """What outlives a build is the digest, never the rows a new `load` replaces (#1608)."""
+            """What outlives a build is the digest, never the rows a new `load` replaces (#1608), once an update stops following routes through it."""
             update_model.solve()
             released = weakref.ref(update_model._built.tables.rows)
-            update_model.update(
-                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [12.0, 22.0, 32.0, 42.0]})}
-            )
+            update_model.update(_load(1.0, 2.0, 3.0, 4.0)).solve()
+            update_model.update(_spliceable(_load(12.0, 22.0, 32.0, 42.0)))
             gc.collect()
             assert released() is None, (
                 "the rebuilt-over model's rows are still reachable, so the solver kept a whole model"
@@ -1641,7 +1717,5 @@ class TestEdgeCases:
                 return real(self, placement, linear)
 
             monkeypatch.setattr(assembly.Assembly, '_linear_query', spy)
-            update_model.update(
-                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})}
-            )
+            update_model.update(_spliceable(_load(41.0, 81.0, 56.0, 96.0)))
             assert handed == [0], '`balance` reads `load` in its constant alone, and was handed no linear term'

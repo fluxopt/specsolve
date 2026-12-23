@@ -177,6 +177,7 @@ flowchart TB
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept"]
+        ROUTE["<b>route</b> · <b>follow</b> · in an update of values alone, in place of every other step<br/>where the values land, then the new numbers<br/><i>routes.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -255,8 +256,12 @@ branch laps, as in [the diagram of a build](#the-phases).
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 flowchart TB
     accTitle: An update, fork by fork
-    accDescr: An update passes through tidy and attach, build, and handoff. At each it asks one question, and one branch keeps what the standing build or the loaded solver already holds.
+    accDescr: An update of values alone follows its routes from the caller's table to the solver's numbers. Any other passes through tidy and attach, build, and handoff. At each it asks one question, and one branch keeps what the standing build or the loaded solver already holds.
     UPDATE["Model.update<br/>the names it is passed are the sources that changed"]
+    VALUES{{"is each source the last table with other values,<br/>of a parameter that has routes?"}}
+    FOLLOWED["the new values written along the routes<br/><b>shape</b>, <b>route</b> where the routes are not known yet, and <b>follow</b>"]
+    UPDATE --> VALUES
+    VALUES -->|yes| FOLLOWED
 
     subgraph READS["tidy and attach"]
         direction TB
@@ -269,7 +274,7 @@ flowchart TB
         AGAIN --> EVERY
         KEPT --> EVERY
     end
-    UPDATE --> TOUCHED
+    VALUES -->|no| TOUCHED
 
     subgraph BUILDS["build"]
         direction TB
@@ -291,15 +296,28 @@ flowchart TB
         SAME -->|no| LOADED
     end
     WHOLE --> SAME
+    FOLLOWED --> PUSHED
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,NUMBERS,SAME fork
+    class VALUES,TOUCHED,NUMBERS,SAME fork
 ```
 
-**What an update is passed decides the first fork** (`_api.attach_sources`): a
+**An update of values alone skips all three phases** (`Model._follow`). A
+[route](#internal-names) says which solver numbers a parameter's values land
+in, and at what factor, so new values take one multiplication each and no
+query. `Routes` works them out at the first update of a parameter, by handing
+the parameter to the `QueryBuilder` as a variable: the terms it gives back are
+the routes. **No operator has a second implementation there**, and what the
+builder cannot say as a linear term has no route: `UnroutableError` sends the
+update through the phases, as do a source that is not the last table with
+other values, a coefficient that falls to zero, and a dimension or a mapping
+read from a file. The tables the new numbers belong to are `Renumbered`, each
+made only when something reads it, and HiGHS takes the numbers without one.
+
+**What an update is passed decides the next fork** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed.
-**What the changed parameters feed decides the second**
+**What the changed parameters feed decides the one after it**
 (`assembly.numbers_only`): each must be read for a bound, a constant, a
 cost or a linear constraint's coefficient only, by no condition the data
 settled, and attached at exactly the coordinates it had.
@@ -454,6 +472,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
+| `_engine/routes.py` | where each parameter's values land in the solver's numbers, read off the query builder, and an update that follows them |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
 | `_sinks/capabilities.py` | what a sink can ingest |
@@ -597,6 +616,13 @@ The names the code uses for its own parts. The names a caller meets are in
   pushed, in place of a reload, while the structure digest holds: a digest of
   everything a re-solve may not change, with each quadratic constraint's
   linear part within 1e-12 relative of the one it holds (`Solver.keeps`).
+
+**Route**
+: What one parameter's values, or several's, do to the numbers one entry has in
+  one solver vector: each number is a fixed part plus a factor times each value
+  it reads (`Route`, `routes.py`). An update of values alone follows the routes
+  in place of the phases. The numbers a route gives stand at one `Place`, over
+  the tables of the build it runs through (`Renumbered`, `tables.py`).
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

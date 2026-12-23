@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import specsolve as sps
+from specsolve._engine import routes
 from specsolve._sinks import SOLVERS
 from tests.helpers import PORT_REFERENCES, port_spec
 from tests.models import (
@@ -60,6 +61,21 @@ def solver_name(request: pytest.FixtureRequest) -> str:
     if not SOLVERS[request.param].is_available():
         pytest.skip(f'{request.param} is not installed here')
     return str(request.param)
+
+
+@pytest.fixture
+def followed(monkeypatch) -> list[bool]:
+    """One entry per update written along the routes, which reads nothing of the model."""
+    real = routes.Routes.followed
+    took: list[bool] = []
+
+    def spied(*args: Any) -> Any:
+        built = real(*args)
+        took.extend([True] * (built is not None))
+        return built
+
+    monkeypatch.setattr(routes.Routes, 'followed', spied)
+    return took
 
 
 @pytest.fixture

@@ -28,8 +28,10 @@ import polars as pl
 import pytest
 import yaml as pyyaml
 from mathspec import override, to_spec
+from polars.testing import assert_frame_equal
 
 import specsolve as sps
+from specsolve._names import InternalColumn
 from specsolve._sources import attachable, table_sources
 from tools import constructs
 
@@ -275,6 +277,23 @@ def sources_annotations(functions: dict[str, Any]) -> set[str]:
     import inspect
 
     return {str(inspect.signature(function).parameters['sources'].annotation) for function in functions.values()}
+
+
+def same_tables(got: Any, want: Any, rel_tol: float = 1e-12) -> None:
+    """Two sets of sink tables hold the same model: every table alike, a sum in another order alike to its last bits."""
+    for table in ('cols', 'rows', 'matrix', 'qmatrix', 'quad', 'sos'):
+        assert_frame_equal(
+            getattr(got, table), getattr(want, table), rel_tol=rel_tol, abs_tol=1e-15 if rel_tol > 1e-12 else 0.0
+        )
+    assert_frame_equal(
+        got.obj.sort(InternalColumn.COL),
+        want.obj.sort(InternalColumn.COL),
+        rel_tol=rel_tol,
+        abs_tol=1e-15 if rel_tol > 1e-12 else 0.0,
+    )
+    assert (got.row_starts == want.row_starts).all(), 'the matrix rows start elsewhere'
+    assert (got.column_count, got.row_count) == (want.column_count, want.row_count), 'another shape'
+    assert got.objective_constant == pytest.approx(want.objective_constant, rel=rel_tol), 'another constant'
 
 
 def build_program(program, sources) -> BuiltModel:

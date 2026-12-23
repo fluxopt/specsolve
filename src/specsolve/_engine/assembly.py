@@ -314,7 +314,7 @@ class Assembly:
         """*rows*, *matrix* and its row *starts* with constraint *name*'s share read again, its coefficients where *changed* scales one."""
         placement, c = self.constraints[name], self.program.constraints[name]
         terms = self._lhs_minus_rhs(name, c)
-        scaled = _coefficient_parameters(c) & set(changed)
+        scaled = coefficient_parameters(c) & set(changed)
         affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
         read = self._constant_and_coefficients(name, c, placement, affected)
         share, coefficients = read.rows, read.matrix
@@ -533,7 +533,7 @@ class Assembly:
         if not linear:
             return None
         tables = [
-            self._placed(placement, p).select(
+            placed(self.scope, placement, p).select(
                 InternalColumn.ROW,
                 pl.col(InternalColumn.COL).cast(_DTYPES[InternalColumn.COL]).alias(InternalColumn.COL),
                 pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64),
@@ -551,8 +551,8 @@ class Assembly:
         if not quadratic:
             return None
         stacked = pl.concat(
-            self._placed(placement, p).select(
-                InternalColumn.ROW, *_ordered_pair(), pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64)
+            placed(self.scope, placement, p).select(
+                InternalColumn.ROW, *ordered_pair(), pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64)
             )
             for p in quadratic
         )
@@ -603,19 +603,6 @@ class Assembly:
             }
         )
 
-    def _placed(self, placement: Placement, p: Term) -> pl.LazyFrame:
-        """*p*'s nonzero coefficients beside the row of *placement* each lands on.
-
-        A term over every dimension of a dense constraint computes its row as
-        its row-major position, as [`table`][specsolve._engine.conditions.table]
-        numbers it; any other joins the index table.
-        """
-        terms = _without_zeros(p.table)
-        if placement.dense and set(p.dims) == set(placement.dims):
-            position = self.attached.positions(placement.dims).of(self.scope.position_of)
-            return terms.with_columns((pl.lit(placement.start, dtype=pl.Int64) + position).alias(InternalColumn.ROW))
-        return join_on(placement.table, terms, p.dims, 'inner')
-
     def _build_objective(self, o: program.Objective) -> _ObjectiveShare:
         """The objective's share of the sink tables.
 
@@ -655,11 +642,11 @@ class Assembly:
         """The objective's quadratic part sorted by its pair, and its linear part in no order, each only where it has a term."""
         parts = {
             (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL): [
-                _without_zeros(p.table).select(*_ordered_pair(), pl.col(InternalColumn.COEFFICIENT))
+                without_zeros(p.table).select(*ordered_pair(), pl.col(InternalColumn.COEFFICIENT))
                 for p in terms.quadratic
             ],
             (InternalColumn.COL,): [
-                _without_zeros(p.table).select(
+                without_zeros(p.table).select(
                     pl.col(InternalColumn.COL).cast(_DTYPES[InternalColumn.COL]).alias(InternalColumn.COL),
                     pl.col(InternalColumn.COEFFICIENT),
                 )
@@ -693,7 +680,7 @@ def numbers_only(
     checks ran on those rows.
     """
     specialized = built.attached.program
-    if not set(changed) <= set(specialized.parameters) or set(changed) & _structural_parameters(compiled):
+    if not set(changed) <= set(specialized.parameters) or set(changed) & structural_parameters(compiled):
         return False
     if any(
         name in measured.omitted and program.parameters_of(c.lhs, c.rhs) & set(changed)
@@ -703,7 +690,7 @@ def numbers_only(
     return all(_same_coordinates(built.attached, attached, name, specialized.parameters[name].dims) for name in changed)
 
 
-def _structural_parameters(compiled: Program) -> frozenset[str]:
+def structural_parameters(compiled: Program) -> frozenset[str]:
     """The parameters that decide which coordinates exist or scale a quadratic row, which a splice cannot read again.
 
     Those *compiled* is [`specialized_on`][], the amount of a shift or a
@@ -712,7 +699,7 @@ def _structural_parameters(compiled: Program) -> frozenset[str]:
     names: set[str] = set(specialized_on(compiled))
     for c in compiled.constraints.values():
         if declares_quadratic(c):
-            names |= _coefficient_parameters(c)
+            names |= coefficient_parameters(c)
         for node in program.walk(c.lhs, c.rhs):
             if isinstance(node, program.Translate | program.WindowSum):
                 amount = node.offset if isinstance(node, program.Translate) else node.width
@@ -894,7 +881,7 @@ def _without_gap_columns(built: pl.DataFrame, gaps: Mapping[str, frozenset[str]]
     return built.drop(list(gaps))
 
 
-def _coefficient_parameters(c: program.Constraint) -> frozenset[str]:
+def coefficient_parameters(c: program.Constraint) -> frozenset[str]:
     """The parameters that scale a variable in *c*."""
     names: set[str] = set()
     for node in program.walk(c.lhs, c.rhs):
@@ -907,7 +894,21 @@ def _coefficient_parameters(c: program.Constraint) -> frozenset[str]:
     return frozenset(names)
 
 
-def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:
+def placed(scope: Scope, placement: Placement, p: Term) -> pl.LazyFrame:
+    """*p*'s nonzero coefficients beside the row of *placement* each lands on.
+
+    A term over every dimension of a dense constraint computes its row as
+    its row-major position, as [`table`][specsolve._engine.conditions.table]
+    numbers it; any other joins the index table.
+    """
+    terms = without_zeros(p.table)
+    if placement.dense and set(p.dims) == set(placement.dims):
+        position = scope.attached.positions(placement.dims).of(scope.position_of)
+        return terms.with_columns((pl.lit(placement.start, dtype=pl.Int64) + position).alias(InternalColumn.ROW))
+    return join_on(placement.table, terms, p.dims, 'inner')
+
+
+def ordered_pair() -> tuple[pl.Expr, pl.Expr]:
     """A quadratic pair canonicalised by column index, so ``x·y`` and ``y·x`` land in one row."""
     return (
         pl.min_horizontal(InternalColumn.COL, InternalColumn.SECOND_COL)
@@ -919,7 +920,7 @@ def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:
     )
 
 
-def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
+def without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
     """*terms* without an exactly zero coefficient; a null or a NaN stays for the refusals to see."""
     return terms.filter(pl.col(InternalColumn.COEFFICIENT).ne_missing(0.0))
 

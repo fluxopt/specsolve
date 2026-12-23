@@ -27,6 +27,8 @@ Step = Literal[
     'fill',
     'specialize',
     'assumptions',
+    'route',
+    'follow',
     'splice',
     'variables',
     'sos',

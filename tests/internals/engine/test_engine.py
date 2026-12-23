@@ -191,13 +191,13 @@ def _folded(row: str, objective: str | None = None, **expressions: Any) -> Any:
 
 
 def _zeros(constraints: str | dict, objective: str | None = None) -> Any:
-    """`ZERO_TERMS_SPEC` with *constraints*, for `_without_zeros` switched off."""
+    """`ZERO_TERMS_SPEC` with *constraints*, for `without_zeros` switched off."""
     rows = {'row': {'dims': ['i'], 'expression': constraints}} if isinstance(constraints, str) else constraints
     spec = override(
         ZERO_TERMS_SPEC,
         [{'constraints': rows}, {'objective': {'sense': 'minimize', 'expression': objective}} if objective else {}],
     )
-    return pytest.param(spec, ZERO_TERMS_SOURCES, assembly, '_without_zeros')
+    return pytest.param(spec, ZERO_TERMS_SOURCES, assembly, 'without_zeros')
 
 
 REGION_K = {'k': {'dims': ['i'], 'cases': {'flagged': {'when': 'flag', 'expression': 'a + b'}}, 'otherwise': 0}}
@@ -667,7 +667,7 @@ class TestEdgeCases:
         def test_only_an_exact_zero_leaves_a_term(self):
             """A null and a NaN are coefficients the refusals read, so they stay; no spec here reaches a null, so this asks the filter."""
             terms = pl.LazyFrame({InternalColumn.COEFFICIENT: [0.0, None, math.nan, 2.0, -0.0]})
-            kept = assembly._without_zeros(terms).collect()[InternalColumn.COEFFICIENT].to_list()
+            kept = assembly.without_zeros(terms).collect()[InternalColumn.COEFFICIENT].to_list()
             assert kept[0] is None, 'a null stays for the refusal of a divisor with no value'
             assert math.isnan(kept[1]), 'a NaN stays for the refusal of a coefficient that is not finite'
             assert kept[2:] == [2.0], 'every zero leaves, a negative zero too'

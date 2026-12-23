@@ -35,6 +35,16 @@ coordinates it already has, where the parameter is only a bound, a right-hand
 side, a cost or a coefficient of a linear constraint, also skips most of the
 build: only the entries it feeds are read again. A new coefficient keeps the
 solver loaded: it takes the new numbers in place.
+
+The shortest `update` is the same polars table with other values: the rows and
+their order as you last gave them. The values then go straight to the solver's
+numbers, and the model reads nothing again. That holds for a parameter that is
+only added or multiplied by a number the data fixes. A divisor, a power, a
+coefficient that is zero, a quadratic objective or constraint, and a parameter
+a `where:` or an assumption reads take the longer way, and so do a lazy table,
+a file, a dictionary and a pandas table, and every update of a model that reads
+a dimension or a mapping from a file.
+
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 

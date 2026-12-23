@@ -35,6 +35,7 @@ from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured, numbers_only
 from specsolve._engine.attaching import attach
+from specsolve._engine.routes import Routes, UnroutableError, values_in_place, with_values
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
@@ -251,6 +252,11 @@ class Model:
         self._built: BuiltModel | None = None
         #: Outlives ``_built``.
         self._measured = Measured()
+        #: The routes through ``_built`` of the parameters updated since it was built whole, once one was.
+        self._routes: Routes | None = None
+        #: The parameters routed last, and each set of them found to have no routes.
+        self._routed: frozenset[str] = frozenset()
+        self._unroutable: set[frozenset[str]] = set()
         #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
@@ -333,8 +339,61 @@ class Model:
         """
         self._clock.start()
         self._sources |= as_sources(self._program, sources)
-        self._build(sources.keys())
+        try:
+            followed = self._follow(sources)
+        except BaseException:
+            self.close()
+            raise
+        if not followed:
+            self._routes = None
+            self._build(sources.keys())
         return self
+
+    def _follow(self, sources: Mapping[str, Source]) -> bool:
+        """Write *sources* into the standing build along its [`Routes`][], or change nothing and answer ``False``.
+
+        They are followed where every source is a parameter's table with only
+        its values moved. A file is read again at every update, as its labels
+        may differ, so a model with a dimension or a mapping in one has no
+        routes. The routes are worked out again where a parameter they lack is
+        updated, over the ones already routed too: two parameters may share a
+        number.
+        """
+        standing, parameters = self._built, self._program.parameters
+        names = frozenset(sources)
+        if standing is None or not names or not names <= parameters.keys() or names in self._unroutable:
+            return False
+        if any(isinstance(source, str | Path) for name, source in self._sources.items() if name not in parameters):
+            return False
+        moved: dict[str, pl.Series] = {}
+        for name, given in sources.items():
+            if (values := values_in_place(parameters[name], given, self._tidied[name])) is None:
+                return False
+            moved[name] = values
+            self._clock.lap('tidy', 'shape', name)
+        if self._routes is None or not names <= self._routes.hot:
+            self._routes = self._routes_of(standing, names)
+            self._clock.lap('build', 'route')
+        if self._routes is None or (built := self._routes.followed(standing, self._measured, moved)) is None:
+            return False
+        self._built, self._solved = built, None
+        self._tidied |= {name: with_values(self._tidied[name], values) for name, values in moved.items()}
+        self._clock.lap('build', 'follow')
+        return True
+
+    def _routes_of(self, standing: BuiltModel, names: frozenset[str]) -> Routes | None:
+        """The routes through *standing* of *names* and the parameters routed last, of *names* alone where those have none, or ``None``."""
+        for hot in dict.fromkeys((names | self._routed, names)):
+            if hot in self._unroutable:
+                continue
+            try:
+                routes = Routes(self._program, standing, hot)
+            except UnroutableError:
+                self._unroutable.add(hot)
+            else:
+                self._routed = hot
+                return routes
+        return None
 
     def solve(
         self,
@@ -737,7 +796,10 @@ class Model:
         ``objective``, which has no name; ``matrix``, every constraint's share
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
-        entries build in another order. An update that gives only new numbers
+        entries build in another order. An update that gives the last table
+        with other values logs ``shape`` per parameter and ``follow``, the
+        solver's numbers worked out from them, after ``route`` where it is the
+        first to: where the values land. Any other that gives only new numbers
         logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, mapping and
         parameter, each shaped to its columns and their types, the first
@@ -785,7 +847,7 @@ class Model:
         if self._solver is not None:
             self._solver.close()
             self._solver = None
-        self._built = None
+        self._built = self._routes = None
         self._solved = None
 
     def __enter__(self) -> Model:

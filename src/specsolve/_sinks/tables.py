@@ -6,9 +6,9 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
 import polars as pl
@@ -18,7 +18,6 @@ from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
-    from typing import Self
 
 
 #: A solver index array.
@@ -153,22 +152,27 @@ class SinkTables:
             0.0,
         )
 
+    @property
+    def matrix_columns(self) -> Ints:
+        """The column of each matrix coefficient, by its place in ``matrix``."""
+        return self.matrix[InternalColumn.COL].to_numpy()
+
+    def indices_at(self, at: Ints) -> tuple[Ints, Ints]:
+        """The row and the column of each matrix coefficient *at* names by its place in ``matrix``."""
+        return np.searchsorted(self.row_starts, at, side='right') - 1, self.matrix_columns[at]
+
     def entries_at(self, at: Ints) -> tuple[Ints, Ints, Floats]:
         """The row, the column and the value of each matrix coefficient *at* names by its place in ``matrix``."""
-        return (
-            np.searchsorted(self.row_starts, at, side='right') - 1,
-            self.matrix[InternalColumn.COL].to_numpy()[at],
-            self.matrix[InternalColumn.COEFFICIENT].to_numpy()[at],
-        )
+        return (*self.indices_at(at), self.matrix[InternalColumn.COEFFICIENT].to_numpy()[at])
 
     def dense_rows(self, infinity: float) -> RowVectors:
-        """The row vectors over the row index.
+        """The row vectors over the row index, the constant fresh.
 
         A row absent from ``rows`` gets ``>=`` against ``-infinity``, which
         nothing can fail, rather than an ``== 0`` the model never stated.
         """
         sense = self.rows[InternalColumn.SENSE].to_physical().cast(pl.UInt8).to_numpy()
-        constant = self.rows[InternalColumn.CONSTANT].to_numpy()
+        constant = self.rows[InternalColumn.CONSTANT].to_numpy(writable=True)
         if self.rows.height == self.row_count:
             return RowVectors(sense=sense, constant=constant)
         at = self.rows[InternalColumn.ROW].to_numpy()
@@ -221,7 +225,7 @@ class SinkTables:
                 table = getattr(self, name)
                 return tuple(table[column].to_numpy() for column in table.columns)
 
-    def with_numbers(self, **numbers: Any) -> Self:  # pyrefly: ignore[explicit-any] — each field's own type
+    def with_numbers(self, **numbers: Any) -> SinkTables:  # pyrefly: ignore[explicit-any] — each field's own type
         """These tables with *numbers*, by field, in place of their own, and the digest kept where it still holds.
 
         A [`structure`][] read already is carried over where every vector it
@@ -229,7 +233,7 @@ class SinkTables:
         once. The vectors are compared, never assumed: a coefficient that falls
         to zero moves the pattern.
         """
-        new = replace(self, **numbers)
+        new = SinkTables(**{f.name: getattr(self, f.name) for f in fields(SinkTables)} | numbers)
         if 'structure' in vars(self) and all(
             np.array_equal(was, now)
             for name in _STRUCTURAL
@@ -270,3 +274,122 @@ def ranges(total: int, budget: int, width: float) -> Iterator[tuple[int, int]]:
     per_chunk = max(1, int(budget // max(1.0, width)))
     for lo in range(0, total, per_chunk):
         yield lo, min(lo + per_chunk, total)
+
+
+#: A vector of numbers a solver holds, which an update may write into.
+type Vector = Literal['lb', 'ub', 'cost', 'constant', 'coefficient', 'objective_constant']
+
+#: Which vectors each table of [`SinkTables`][] holds.
+_VECTORS: Mapping[str, tuple[Vector, ...]] = {
+    'cols': ('lb', 'ub'),
+    'obj': ('cost',),
+    'rows': ('constant',),
+    'matrix': ('coefficient',),
+}
+
+
+@dataclass(frozen=True, eq=False)
+class Place:
+    """Where one entry's numbers stand in *vector*: at the indices *at*, ascending, each once, none of a quadratic row."""
+
+    vector: Vector
+    at: slice | Ints
+
+    @cached_property
+    def indices(self) -> np.ndarray[tuple[int, ...], np.dtype[np.int32]]:
+        """*at* as the array a solver takes."""
+        if isinstance(self.at, slice):
+            return np.arange(self.at.start, self.at.stop, dtype=np.int32)
+        return self.at.astype(np.int32)
+
+
+class Renumbered(SinkTables):
+    """*base* with *numbers* written over its own, each table made when it is first read.
+
+    A table no number of which differs from *standing*'s is *standing*'s own,
+    so a sink that asks whether it took a table already is told so.
+
+    Attributes:
+        base: The tables under the numbers, or ``None`` once [`settle`][] has made every table.
+        numbers: The numbers at each place written since *base*.
+    """
+
+    base: SinkTables | None
+    numbers: Mapping[Place, Floats]
+
+    def __init__(self, standing: SinkTables, base: SinkTables, numbers: Mapping[Place, Floats]) -> None:
+        shared = {
+            'has_integral': base.has_integral,
+            'linear_row_count': base.linear_row_count,
+            **{name: value for name, value in vars(base).items() if name not in _VECTORS},
+        }
+        constant = next((float(v[0]) for p, v in numbers.items() if p.vector == 'objective_constant'), None)
+        if constant is not None:
+            shared['objective_constant'] = constant
+        vars(self).update(shared, base=base, numbers=numbers)
+        moved = {place.vector for place in self.moved_since(standing)}
+        vars(self).update(
+            {t: getattr(standing, t) for t in _VECTORS.keys() & vars(standing) if moved.isdisjoint(_VECTORS[t])}
+        )
+
+    def renumbers(self, last: object) -> bool:
+        """Whether these tables differ from *last* in nothing but [`moved_since`][]."""
+        return self.base is not None and (
+            self.base is last or (isinstance(last, Renumbered) and last.base is self.base)
+        )
+
+    def moved_since(self, last: SinkTables) -> dict[Place, Floats]:
+        """The numbers at each place written since *last*, which these tables [`renumbers`][]."""
+        had: Mapping[Place, Floats] = last.numbers if isinstance(last, Renumbered) else {}
+        return {place: values for place, values in self.numbers.items() if had.get(place) is not values}
+
+    def settle(self) -> None:
+        """Make every table and let go of *base*, so that later numbers are written over these tables."""
+        for name in _VECTORS:
+            getattr(self, name)
+        vars(self).update(base=None, numbers={})
+
+    def __getattr__(self, name: str) -> pl.DataFrame:
+        """One of the four tables an update writes into, made on its first read and then kept."""
+        if name not in _VECTORS:
+            raise AttributeError(name)
+        table = vars(self)[name] = self._written(name)
+        return table
+
+    def _written(self, name: str) -> pl.DataFrame:
+        """The base's table *name* with the numbers written in, the base's own where none is in it."""
+        base = self.base
+        assert base is not None, 'settled tables are all made'
+        vectors = {place.vector for place in self.numbers}.intersection(_VECTORS[name])
+        if not vectors:
+            return getattr(base, name)
+        if name == 'obj':
+            cost = self._over('cost', base.dense_cost())
+            at = np.flatnonzero(cost)
+            return pl.DataFrame({InternalColumn.COL: at.astype(np.int32), InternalColumn.COEFFICIENT: cost[at]})
+        table = getattr(base, name)
+        return table.with_columns(
+            pl.Series(_COLUMN[vector], self._over(vector, table[_COLUMN[vector]].to_numpy(writable=True)))
+            for vector in vectors
+        )
+
+    def _over(self, vector: Vector, own: Floats) -> Floats:
+        """*own*, a fresh copy of the base's *vector*, with its numbers written in place."""
+        for place, values in self.numbers.items():
+            if place.vector == vector:
+                own[place.at] = values
+        return own
+
+    @property
+    def matrix_columns(self) -> Ints:
+        """Read off the base, whose pattern this is."""
+        return (self if self.base is None else self.base).matrix[InternalColumn.COL].to_numpy()
+
+
+#: The column of its table each vector is, the cost apart, which is sparse.
+_COLUMN: Mapping[Vector, InternalColumn] = {
+    'lb': InternalColumn.LB,
+    'ub': InternalColumn.UB,
+    'constant': InternalColumn.CONSTANT,
+    'coefficient': InternalColumn.COEFFICIENT,
+}

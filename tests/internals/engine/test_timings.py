@@ -47,7 +47,10 @@ TIMINGS_GROUPED_DATA = {
 }
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 
-#: What a numbers-only update logs in the build: the splice, the one entry the numbers feed, then the sink tables.
+#: The same numbers in a lazy table, which no route is followed for.
+LAZY_NUMBERS = {name: table.lazy() for name, table in NUMBERS.items()}
+
+#: What `LAZY_NUMBERS` log in the build: the splice, the one entry the numbers feed, then the sink tables.
 SPLICED = [('splice', None), ('constraints', 'balance'), ('sink_tables', None)]
 
 
@@ -123,7 +126,7 @@ class TestContract:
             """A push and a reload: each run sums to its result's row, and the whole log to the metrics, to the last bits."""
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 results = [model.solve()]
-                model.update(NUMBERS)
+                model.update(LAZY_NUMBERS)
                 pending = model.timings().filter(run=1)
                 results.append(model.solve())
                 model.update(TIMINGS_GROWN)
@@ -197,7 +200,7 @@ class TestContract:
                     return real(self, name, *args)
 
                 monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', slow)
-                model.update(NUMBERS)
+                model.update(LAZY_NUMBERS)
                 took = model.timings().filter(phase='build', run=0).tail(3)
             rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
             assert rows['balance'] >= 10.0, 'the slowed constraint carries its delay'
@@ -227,7 +230,7 @@ class TestContract:
                     return real(self, *args, **kwargs)
 
                 monkeypatch.setattr(assembly.Assembly, '_linear_query', slow)
-                model.update({'eff': eff.with_columns(pl.col('value') * 0.5)})
+                model.update({'eff': eff.lazy().with_columns(pl.col('value') * 0.5)})
                 took = model.timings().filter(phase='build', run=0).tail(3)
             assert took.select('step', 'entry').rows() == [
                 ('splice', None),
@@ -265,13 +268,28 @@ class TestContract:
             assert took[row] >= 10.0, f'the slowed step lands in the {row} row'
             assert max(s for entry, s in took.items() if entry != row) < 10.0, 'and in no other row'
 
+        def test_an_update_of_values_alone_logs_its_routes_once_and_then_what_it_follows(self) -> None:
+            """The routes are worked out at the first update, and neither update attaches or builds anything."""
+            with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+                before = model.timings().height
+                model.update(NUMBERS)
+                first = model.timings()[before:]
+                model.update({'load': TIMINGS_DATA['load']})
+                second = model.timings()[before + first.height :]
+            follow = [('tidy', 'shape', 'load'), ('build', 'follow', None)]
+            assert second.select('phase', 'step', 'entry').rows() == follow, 'the values checked, then followed'
+            assert first.select('phase', 'step', 'entry').rows() == [follow[0], ('build', 'route', None), follow[1]], (
+                'the routes between the two'
+            )
+
     class TestTheStepsOfEachPhase:
         @pytest.mark.parametrize(
             ('update', 'expected'),
             [
                 pytest.param(None, ['match', 'capability', 'solver_instance', 'solver', 'start'], id='a-first-load'),
+                pytest.param(NUMBERS, ['match', 'capability', 'push', 'solver', 'start'], id='new-numbers-followed'),
                 pytest.param(
-                    NUMBERS, ['digest', 'match', 'capability', 'push', 'solver', 'start'], id='new-numbers-pushed'
+                    LAZY_NUMBERS, ['digest', 'match', 'capability', 'push', 'solver', 'start'], id='new-numbers-pushed'
                 ),
                 pytest.param(
                     TIMINGS_GROWN,
@@ -302,7 +320,7 @@ class TestContract:
                 tidy, attach = _steps(model, 'tidy'), _steps(model, 'attach')
                 sums = _by_phase(model.timings())
                 whole = _clocks(model.metrics())
-                model.update({'load': TIMINGS_GROUPED_DATA['load']})
+                model.update({'load': TIMINGS_GROUPED_DATA['load'].lazy()})
                 again = _steps(model, 'tidy')[len(tidy) :], _steps(model, 'attach')[len(attach) :]
                 stray = pl.DataFrame({'generator': ['g1', 'g3'], 'value': [10.0, 10.0]})
                 with pytest.raises(sps.errors.DataError):

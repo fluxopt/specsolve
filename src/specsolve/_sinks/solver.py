@@ -15,7 +15,7 @@ import polars as pl
 
 from specsolve._clock import Tally
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.tables import SENSE_CODES, Renumbered
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -157,6 +157,10 @@ class InfeasibleSubsystemIndices:
     upper: Ints
 
 
+#: A table of a build that an update may put a new one in place of.
+type TableName = Literal['cols', 'obj', 'quad', 'rows', 'matrix']
+
+
 class Taken:
     """Which tables of a build a solver took last, by weak reference, so it pins none of them.
 
@@ -164,12 +168,13 @@ class Taken:
     place, so the same object is the same numbers.
     """
 
-    def __init__(self, tables: SinkTables) -> None:
-        self._tables = {name: weakref.ref(getattr(tables, name)) for name in ('cols', 'obj', 'quad', 'rows', 'matrix')}
+    def __init__(self, tables: SinkTables, *names: TableName) -> None:
+        """The tables called *names* of *tables*."""
+        self._tables = {name: weakref.ref(getattr(tables, name)) for name in names}
 
-    def holds(self, tables: SinkTables, *names: Literal['cols', 'obj', 'quad', 'rows', 'matrix']) -> bool:
+    def holds(self, tables: SinkTables, *names: TableName) -> bool:
         """Whether each of *names* in *tables* is the table the solver took."""
-        return all(self._tables[name]() is getattr(tables, name) for name in names)
+        return all(name in self._tables and self._tables[name]() is getattr(tables, name) for name in names)
 
 
 class Solver(ABC):
@@ -216,9 +221,10 @@ class Solver(ABC):
         loaded = self._load(tables)
         self.handle = loaded.handle
         self._release: Callable[[], object] | None = loaded.release
-        self._structure: SinkTables | bytes = tables
+        #: The tables taken last, or their digest once [`structure`][] let go of them.
+        self._last: SinkTables | bytes = tables
         self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
-        self._taken = Taken(tables)
+        self._taken = Taken(tables, 'cols', 'obj', 'quad', 'rows', 'matrix')
         self._column_count = tables.column_count
         self._row_count = tables.row_count
         #: Every rule that depends on it reads this, never the solver's own attribute.
@@ -236,19 +242,25 @@ class Solver(ABC):
         return Timed(native, self._tally, under)
 
     def structure(self) -> bytes:
-        """The loaded model's digest, read off its tables once, after which the tables are let go."""
-        if not isinstance(self._structure, bytes):
-            self._structure = self._structure.structure
-        return self._structure
+        """The loaded model's digest, read off the tables taken last, which are then let go."""
+        if not isinstance(self._last, bytes):
+            self._last = self._last.structure
+        return self._last
 
     def keeps(self, tables: SinkTables, solver_options: Mapping[str, Any] | None) -> bool:
         """Whether this solver may keep its load and take *tables* by value.
 
         The same options and [`structure`][], and each quadratic constraint's
         linear coefficients as loaded: a sink loads that row whole, so only a
-        linear row takes a coefficient in place.
+        linear row takes a coefficient in place. Tables that
+        [`renumbers`][specsolve._sinks.tables.Renumbered.renumbers] the
+        ones it holds have both, so nothing is hashed for them.
         """
-        if self._options != dict(solver_options or {}) or self.structure() != tables.structure:
+        if self._options != dict(solver_options or {}):
+            return False
+        if isinstance(tables, Renumbered) and tables.renumbers(self._last):
+            return True
+        if self.structure() != tables.structure:
             return False
         if self._taken.holds(tables, 'matrix'):
             return True
@@ -270,7 +282,8 @@ class Solver(ABC):
             coefficients = self._coefficients.copy()
             coefficients[changed] = new[changed]
             self._coefficients = coefficients
-        self._taken = Taken(tables)
+        self._taken = Taken(tables, 'cols', 'obj', 'quad', 'rows', 'matrix')
+        self._last = tables
 
     @classmethod
     def is_available(cls) -> bool:

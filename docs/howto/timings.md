@@ -124,8 +124,12 @@ the `objective`, then `matrix`, which stacks every constraint into one matrix,
 and `sink_tables`, the rest of what the solver is handed. An
 entry's seconds are its own: they hold when the entries build in another
 order.
-An update that gives only new numbers at the old coordinates reads again
-just the entries those numbers feed. Its build logs `splice`, those entries
+An update that gives the last table with other values builds nothing. It logs
+`shape` for each parameter, its values checked, then `follow`, the new numbers
+worked out from them. The first update of a parameter also logs `route`: where
+its values land in the solver's numbers, which each later update reuses.
+Where that way is closed, an update that gives only new numbers at the old
+coordinates reads again just the entries those numbers feed. Its build logs `splice`, those entries
 and `sink_tables`, with no `matrix` row: a coefficient read again is spliced
 into the matrix within its constraint's row.
 
@@ -149,7 +153,7 @@ them onto it; otherwise it closes it and takes a new `solver_instance`. A
 `digest`
 row comes only from an `update` that rebuilds the model while a solver is loaded:
 the loaded solver reads its fingerprint of its model before the rebuild. Two
-solves with no `update` between them log no `digest`.
+solves with no `update` between them, or one that logs `follow`, log no `digest`.
 
 ## The time inside the solver's library
 
