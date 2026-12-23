@@ -16,6 +16,7 @@ from mathspec import program as mp
 import specsolve as sps
 from specsolve import _api as api
 from specsolve._engine import assembly, queries, readback
+from specsolve._engine.conditions import Placement
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS, solver
@@ -297,19 +298,12 @@ def _built(spec: Any, given: dict[str, Any]) -> tuple[bytes, ...]:
     """The built model to the last bit, the objective through the dense cost vector, since ``obj`` has no order."""
     with sps.build(to_spec(spec).expand(), given) as model:
         tables = model._built.tables
-        numbers = (
-            tables.matrix[InternalColumn.COEFFICIENT],
-            tables.cols[InternalColumn.LB],
-            tables.cols[InternalColumn.UB],
-            tables.quad[InternalColumn.COEFFICIENT],
-            tables.rows[InternalColumn.ROW],
-            tables.rows[InternalColumn.CONSTANT],
-        )
+        ordered = (tables.cols, tables.quad, tables.qmatrix, tables.rows, tables.matrix, tables.sos)
         return (
-            tables.structure,
-            f'{tables.objective_constant}'.encode(),
+            f'{tables.column_count} {tables.row_count} {tables.objective_sense} {tables.objective_constant}'.encode(),
             tables.dense_columns(float('inf')).cost.tobytes(),
-            *(column.to_numpy().tobytes() for column in numbers),
+            tables.row_starts.tobytes(),
+            *(column.to_physical().to_numpy().tobytes() for table in ordered for column in table),
         )
 
 
@@ -1027,7 +1021,7 @@ class TestEdgeCases:
                 assert (one_set.cols.equals(two_sets.cols), one_set.column_count, one_set.row_count) == (True, 2, 0), (
                     'the two builds differ in something other than their sets, so this proves nothing'
                 )
-                assert two_sets.structure != one_set.structure, 'the digest calls a regrouped set the same model'
+                assert not two_sets.same_structure(one_set), 'a regrouped set was taken for the same model'
 
         def test_a_set_that_runs_along_a_leading_dim_still_arrives_grouped(self):
             """A set along the leading dimension interleaves with every other in index order, and still arrives grouped by set."""
@@ -1089,19 +1083,20 @@ class TestEdgeCases:
                     'the emptied set left a gap, so a set number is a position rather than an index'
                 )
 
-    class TestTheRowStarts:
+    class TestTheRowSizes:
         @pytest.mark.parametrize(
-            ('chunks', 'row_count', 'starts'),
+            ('chunks', 'height', 'sizes'),
             [
-                pytest.param([[0, 0, 2, 2, 2, 5]], 7, [0, 2, 2, 5, 5, 5, 6, 6], id='rows-without-a-coefficient'),
-                pytest.param([[0, 0, 2], [2, 2, 5]], 7, [0, 2, 2, 5, 5, 5, 6, 6], id='a-row-across-two-chunks'),
-                pytest.param([[]], 3, [0, 0, 0, 0], id='no-coefficient'),
+                pytest.param([[3, 3, 5, 5, 5, 8]], 7, [2, 0, 3, 0, 0, 1, 0], id='rows-without-a-coefficient'),
+                pytest.param([[3, 3, 5], [5, 5, 8]], 7, [2, 0, 3, 0, 0, 1, 0], id='a-row-across-two-chunks'),
+                pytest.param([[]], 3, [0, 0, 0], id='no-coefficient'),
             ],
         )
-        def test_each_row_starts_at_its_first_coefficient(self, chunks, row_count, starts):
-            """A row with no coefficient starts where the next one does, whatever chunks the matrix arrived in."""
-            matrix = pl.concat(
+        def test_each_row_owns_its_coefficients(self, chunks, height, sizes):
+            """A row with no coefficient owns none, whatever chunks the share arrived in, counted from the constraint's first row."""
+            share = pl.concat(
                 [pl.DataFrame({InternalColumn.ROW: rows}, schema={InternalColumn.ROW: pl.Int64}) for rows in chunks],
                 rechunk=False,
             )
-            assert assembly._row_starts(matrix, row_count).tolist() == starts, 'one start per row and one past the last'
+            placement = Placement(('t',), pl.LazyFrame(), 3, height, None)
+            assert assembly._row_sizes(share, placement).tolist() == sizes, 'one count per row'

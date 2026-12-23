@@ -33,7 +33,7 @@ from specsolve._archive_layout import carried_sources, check_the_target, write_a
 from specsolve._clock import Clock, untimed
 from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
-from specsolve._engine.assembly import Assembly, Measured, numbers_only
+from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
@@ -271,26 +271,18 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive, since a path may be
-        rewritten by then. A change of numbers alone is spliced into the
-        standing build ([`Assembly.splice`][specsolve._engine.assembly.Assembly.splice]).
-        The loaded solver reads its [`structure`][specsolve._sinks.solver.Solver.structure]
-        before the previous build is released, since that read lets go of its tables.
+        rewritten by then. An entry that reads nothing the new data changed is
+        taken from the build before ([`Assembly`][specsolve._engine.assembly.Assembly]).
         """
         lap = self._clock.lap
-        standing, measured = self._built, self._measured
-        last = None if standing is None else (self._tidied, standing.attached)
+        standing = None if self._built is None else (self._built, self._measured)
+        last = None if standing is None else (self._tidied, standing[0].attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
-            if self._solver is not None:
-                self._solver.structure()
-                lap('handoff', 'digest')
             self._built = None
             self._solved = None
-            if standing is not None and changed and numbers_only(self._program, standing, measured, attached, changed):
-                self._built = Assembly(attached, measured, lap).splice(standing, changed)
-                return
             self._measured = Measured()
-            self._built = Assembly(attached, self._measured, lap).run()
+            self._built = Assembly(attached, self._measured, lap, standing).run()
         except BaseException:
             self.close()
             raise
@@ -304,8 +296,8 @@ class Model:
 
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
         whatever changed. Data that changes which coordinates a condition admits
-        renumbers solver indices, so the model is rebuilt and solved cold rather
-        than pushed onto a loaded solver;
+        renumbers solver indices, so the model is loaded into a new solver
+        and solved cold rather than pushed onto a loaded one;
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
 
         Results taken before the update keep reading their own tables, and
@@ -737,9 +729,9 @@ class Model:
         ``objective``, which has no name; ``matrix``, every constraint's share
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
-        entries build in another order. An update that gives only new numbers
-        logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
-        path read at once, and ``shape``, one row per dimension, mapping and
+        entries build in another order. An update logs an entry it takes from
+        the build before as ``kept``, the objective under the name
+        ``objective``. The tidy's steps are ``read``, every path read at once, and ``shape``, one row per dimension, mapping and
         parameter, each shaped to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
         with no entry for the refusal that needs every source read. The
@@ -752,9 +744,7 @@ class Model:
         program rewritten with them; and ``assumptions``, the spec's
         assumptions checked. An update logs a ``shape``, ``encode`` and
         ``content`` row only for a parameter it reads again. The
-        handoff's steps are ``digest``, the loaded solver's fingerprint of its
-        model, read before a rebuild;
-        ``match``, the ``start=`` matched to this build; ``capability``, the
+        handoff's steps are ``match``, the ``start=`` matched to this build; ``capability``, the
         solver checked to take the model; ``push``, the loaded solver kept and the new
         numbers pushed onto it, or ``solver_instance``, a new solver instance
         given the model, the loaded one closed, as

@@ -92,6 +92,13 @@ class Dimension:
         """How many labels the dimension has."""
         return self.labels.len()
 
+    def holds_the_labels_of(self, other: Dimension) -> bool:
+        """Whether *other* has the same labels in the same order and type."""
+        same = self.labels.dtype == other.labels.dtype and self.labels.equals(other.labels)
+        if self.tuples is None or other.tuples is None:
+            return same and self.tuples is other.tuples
+        return same and self.tuples.dtype == other.tuples.dtype and self.tuples.equals(other.tuples)
+
     @cached_property
     def first(self) -> int | None:
         """The first label of consecutive ascending integers, so a label less it is its position, else ``None``."""

@@ -175,18 +175,28 @@ class _Built:
         tables = _tables(self.model)
         #: Each field's spellings, oldest first; the first keys the fingerprint, so two refs compare.
         fields = (
+            ('matrix', ('col',)),
             ('matrix', ('coeff', 'coefficient')),
             ('cols', ('lb',)),
             ('cols', ('ub',)),
             ('quad', ('coeff', 'coefficient')),
+            ('cols', ('domain',)),
+            *((t, (c,)) for t in ('quad', 'qmatrix') for c in ('smaller_col', 'larger_col')),
+            ('qmatrix', ('row',)),
+            ('qmatrix', ('coeff', 'coefficient')),
             ('rows', ('row',)),
+            ('rows', ('sense',)),
             ('rows', ('constant',)),
         )
         return {
-            'structure': np.frombuffer(tables.structure, dtype=np.uint8),
+            'row_starts': tables.row_starts,
             'objective_constant': np.array([tables.objective_constant], dtype=np.float64),
             'cost': _dense_cost(tables),
-            **{f'{table}.{names[0]}': _column(getattr(tables, table), names).to_numpy() for table, names in fields},
+            **{
+                f'{table}.{names[0]}': _column(getattr(tables, table), names).to_physical().to_numpy()
+                for table, names in fields
+            },
+            **{f'sos.{i}': column.to_physical().to_numpy() for i, column in enumerate(tables.sos)},
         }
 
 

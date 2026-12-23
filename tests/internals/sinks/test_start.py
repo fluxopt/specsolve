@@ -22,7 +22,7 @@ from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, Basis, seated
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import NoSolutionError, SpecsolveError, SpecsolveWarning
-from tests.helpers import named_spec
+from tests.helpers import SIMPLEX_ITERATIONS, named_spec
 from tests.models import (
     BASIS_ONLY,
     BUSY_DISPATCH,
@@ -47,14 +47,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from specsolve.types import Result
-
-
-#: Each member's own iteration counter — the noise-free observable of warmth.
-SIMPLEX_ITERATIONS = {
-    'highs': lambda solver: int(solver.handle.getInfo().simplex_iteration_count),
-    'gurobi': lambda solver: int(solver.handle.IterCount),
-    'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
-}
 
 
 def start_snapshots(n: int) -> dict[str, Any]:

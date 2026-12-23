@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, is_dataclass, replace
 from typing import TYPE_CHECKING, get_args
 
 import numpy as np
@@ -32,7 +32,7 @@ from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
-from specsolve._engine.attaching import is_empty, specialized_on
+from specsolve._engine.attaching import is_empty
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
@@ -44,7 +44,6 @@ from specsolve.errors import DataError
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
 
-    from mathspec.program import Program
     from polars._typing import PolarsDataType
 
     from specsolve._attached import AttachedSources
@@ -55,11 +54,12 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class _ConstraintShare:
-    """A constraint's share of the sink tables: its ``rows``, and its parts of the matrix and the quadratic matrix, ``None`` where it has none."""
+    """A constraint's share of the sink tables: its ``rows``, its part of the matrix, how many coefficients each row owns there, and its part of the quadratic matrix."""
 
     rows: pl.DataFrame
-    matrix: pl.DataFrame | None
-    quadratic: pl.DataFrame | None
+    matrix: pl.DataFrame
+    row_sizes: Ints
+    quadratic: pl.DataFrame
 
 
 @dataclass(frozen=True)
@@ -173,20 +173,29 @@ class BuiltModel:
 
 
 class Assembly:
-    """One build in progress: the mutable half, discarded once [`run`][] or [`splice`][] has frozen it.
+    """One build in progress: the mutable half, discarded once [`run`][] has frozen it.
 
     The index tables fill as it goes, because an entry built later reads what
-    earlier ones produced.
+    earlier ones produced. Given the *standing* build, an entry takes from it
+    whatever the data attached now leaves as it was.
     """
 
-    def __init__(self, attached: AttachedSources, measured: Measured, lap: Lap) -> None:
+    def __init__(
+        self,
+        attached: AttachedSources,
+        measured: Measured,
+        lap: Lap,
+        standing: tuple[BuiltModel, Measured] | None = None,
+    ) -> None:
         """Start a build of the program *attached* holds, the expressions it reads twice collected into memory.
 
         *measured* takes the parameters attached short of their product now,
         and what the build measures as it goes; *lap* ends a lap of ``build``
         at each step. It collects in memory where the columns or the rows the
         model would have with no ``where``, whichever is more, stay within
-        [`IN_MEMORY_REACH`][].
+        [`IN_MEMORY_REACH`][]. *standing* is the build before this one and
+        what it measured, left out where its variables were built in another
+        order, as its rows would then list their columns out of order.
         """
         measured.sparse = {
             name: (attached.product_size(p.dims), attached.parameter_rows[name])
@@ -212,47 +221,53 @@ class Assembly:
             for entries in (self.program.variables, self.program.constraints)
         )
         self.collects_in_memory = reach <= IN_MEMORY_REACH
+        self.order = _variable_order(self.program.variables)
+        self.standing: BuiltModel | None
+        self.standing, self.earlier = standing or (None, Measured())
+        if self.standing is not None and list(self.standing.variables) != self.order:
+            self.standing = None
+        #: The names of every dimension and parameter that is not as the standing build read it, and those of them whose
+        #: labels or coordinates differ. A variable built at other coordinates than it had joins both.
+        self.changed, self.moved = set[str](), set[str]()
+        if self.standing is not None:
+            self.changed, self.moved = _changes(self.standing.attached, attached)
+        #: The sink tables no entry read again or moved a part of, so the standing build's are this one's.
+        self.untouched = set() if self.standing is None else {'cols', 'rows', 'matrix', 'qmatrix'}
 
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced; one that raises returns no model.
 
         Variables build in [`_variable_order`][]. Quadratic constraints build
         last, so their rows are a contiguous tail a sink takes as a slice. The
-        matrix and ``rows`` leave in ``(ROW, COL)`` order, as ``SinkTables`` promises.
+        matrix and ``rows`` leave in ``(ROW, COL)`` order, as ``SinkTables``
+        promises: each constraint's share is in that order, over the rows after
+        the last one's. The result is what a build with no *standing* gives.
         """
         variables = self.program.variables
         with in_memory(self.collects_in_memory):
-            cols = [
-                self._timed('variables', name, self._build_variable, name, variables[name])
-                for name in _variable_order(variables)
-            ]
-            sets = [
-                self._timed('sos', name, self._build_sos, s, variables[s.variable])
-                for name, s in self.program.sos.items()
-            ]
+            cols = [self._variable(name, variables[name]) for name in self.order]
+            self.column_moves = self._column_moves()
+            sos = self._sos()
             ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-            built = [self._timed('constraints', name, self._build_constraint, name, c) for name, c in ordered]
-            o = self.program.objective
-            objective = (
-                _ObjectiveShare.empty() if o is None else self._timed('objective', None, self._build_objective, o)
-            )
+            built = [self._constraint(name, c) for name, c in ordered] or [_NO_ROWS]
+            objective = self._objective()
 
-        stacked = _stacked_in_row_order([share.matrix for share in built], 'matrix')
-        matrix_starts = _row_starts(stacked, self.n_rows)
-        matrix = stacked.select(InternalColumn.COL, InternalColumn.COEFFICIENT).rechunk()
+        row_starts = np.concatenate([np.zeros(1, dtype=np.int64), *(share.row_sizes for share in built)]).cumsum()
+        matrix = self._whole('matrix', [share.matrix for share in built])
         self.lap('build', 'matrix', None)
         self.measured.columns = self.n_cols
         self.measured.rows = self.n_rows
         self.measured.nonzeros = matrix.height
+        o = self.program.objective
         tables = sinks.SinkTables(
-            cols=_stack(cols, 'cols'),
+            cols=self._whole('cols', cols),
             obj=objective.linear,
             quad=objective.quadratic,
-            qmatrix=_stacked_in_row_order([share.quadratic for share in built], 'qmatrix'),
-            rows=_stacked_in_row_order([share.rows for share in built], 'rows'),
+            qmatrix=self._whole('qmatrix', [share.quadratic for share in built]),
+            rows=self._whole('rows', [share.rows for share in built]),
             matrix=matrix,
-            sos=_stack(sets, 'sos'),
-            row_starts=matrix_starts,
+            sos=sos,
+            row_starts=row_starts,
             column_count=self.n_cols,
             row_count=self.n_rows,
             objective_sense=None if o is None else o.sense,
@@ -262,70 +277,145 @@ class Assembly:
         self.lap('build', 'sink_tables', None)
         return model
 
-    def splice(self, standing: BuiltModel, changed: Collection[str]) -> BuiltModel:
-        """*standing* with every bound, constant, linear coefficient and objective that reads *changed* read again.
+    def _whole(self, kind: str, shares: Sequence[pl.DataFrame]) -> pl.DataFrame:
+        """Sink table *kind*: the standing build's own where no entry touched it, else *shares* stacked."""
+        if self.standing is not None and kind in self.untouched:
+            return getattr(self.standing.tables, kind)
+        return _stack(shares, kind).rechunk()
 
-        Where [`numbers_only`][] holds, the tables a full build of the data
-        gives. The laps are ``splice``, one per entry read again, ``sink_tables``.
+    def _variable(self, name: str, v: program.Variable) -> pl.DataFrame:
+        """Variable *name*'s share of ``cols``: the standing build's, its bounds read again where they changed, or built where its coordinates may have.
 
-        Raises:
-            DataError: A value the new data leaves out, as a full build would.
+        One built again at the coordinates it had counts as unchanged for the entries that read it.
         """
-        self.variables.update(standing.variables)
-        self.constraints.update(standing.constraints)
-        tables = standing.tables
-        self.n_cols, self.n_rows = tables.column_count, tables.row_count
-        cols, rows, matrix, starts = tables.cols, tables.rows, tables.matrix, tables.row_starts
-        objective = _ObjectiveShare(tables.obj, tables.quad, tables.objective_constant)
-        with in_memory(self.collects_in_memory):
-            self.lap('build', 'splice', None)
-            for name, v in self.program.variables.items():
-                placement = self.variables[name]
-                bounds = program.parameters_of(*(side for side in (v.lower, v.upper) if side is not None))
-                if placement.height and bounds & set(changed):
-                    share = self._timed('variables', name, self._bounds, name, v, placement)
-                    cols = _spliced(cols, placement.start, placement.start + placement.height, share)
-            for name, c in self.program.constraints.items():
-                if self.constraints[name].height and program.parameters_of(c.lhs, c.rhs) & set(changed):
-                    rows, matrix, starts = self._timed(
-                        'constraints', name, self._spliced_constraint, rows, matrix, starts, name, changed
-                    )
-            o = self.program.objective
-            if o is not None and program.parameters_of(o.expression) & set(changed):
-                objective = self._timed('objective', None, self._build_objective, o)
+        standing = self.standing
+        if standing is None:
+            return self._timed('variables', name, self._build_variable, name, v)
+        was, reads = standing.variables[name], Reads.of(v)
+        if v != standing.attached.program.variables[name] or not self._is_placed_as_before(reads):
+            self.untouched.discard('cols')
+            share = self._timed('variables', name, self._build_variable, name, v)
+            if not _at_the_same_coordinates(self.variables[name], was):
+                self.changed.add(name)
+                self.moved.add(name)
+            return share
+        placement = self.variables[name] = _renumbered(was, InternalColumn.COL, self.n_cols)
+        self.n_cols += placement.height
+        if placement.height and reads.arithmetic & self.changed:
+            self.untouched.discard('cols')
+            return self._timed('variables', name, self._bounds, name, v, placement)
+        self._keep_measured(name, 'bounds')
+        self.lap('build', 'kept', name)
+        return standing.tables.cols.slice(was.start, was.height)
 
-        self.measured.nonzeros = matrix.height
-        spliced = replace(
-            tables,
-            cols=cols,
-            rows=rows,
-            matrix=matrix,
-            row_starts=starts,
-            obj=objective.linear,
-            quad=objective.quadratic,
-            objective_constant=objective.constant,
-        )
-        model = BuiltModel(self.attached, self.variables, self.constraints, spliced)
-        self.lap('build', 'sink_tables', None)
-        return model
+    def _constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
+        """Constraint *name*'s share: the standing build's, its constants or its coefficients too read again where they changed, or built where its rows may have."""
+        standing, reads = self.standing, Reads.of(c)
+        if standing is None or c != standing.attached.program.constraints[name] or not self._is_placed_as_before(reads):
+            self.untouched.clear()
+            return self._timed('constraints', name, self._build_constraint, name, c)
+        was = standing.constraints[name]
+        placement = self.constraints[name] = _renumbered(was, InternalColumn.ROW, self.n_rows)
+        self.n_rows += placement.height
+        self._keep_measured(name, 'omitted')
+        if not placement.height:
+            self.lap('build', 'kept', name)
+            return _NO_ROWS
+        if _coefficient_parameters(c) & self.changed:
+            self.untouched.clear()
+            return self._timed('constraints', name, self._read_again, name, c, placement, coefficients=True)
+        kept = self._kept_constraint(standing, was, placement)
+        self._keep_measured(name, 'coefficients')
+        if reads.arithmetic & self.changed:
+            self.untouched.discard('rows')
+            read = self._timed('constraints', name, self._read_again, name, c, placement, coefficients=False)
+            return replace(kept, rows=read.rows)
+        self._keep_measured(name, 'constant')
+        self.lap('build', 'kept', name)
+        return kept
 
-    def _spliced_constraint(
-        self, rows: pl.DataFrame, matrix: pl.DataFrame, starts: Ints, name: str, changed: Collection[str]
-    ) -> tuple[pl.DataFrame, pl.DataFrame, Ints]:
-        """*rows*, *matrix* and its row *starts* with constraint *name*'s share read again, its coefficients where *changed* scales one."""
-        placement, c = self.constraints[name], self.program.constraints[name]
+    def _read_again(
+        self, name: str, c: program.Constraint, placement: Placement, *, coefficients: bool
+    ) -> _ConstraintShare:
+        """Constraint *name*'s constants at the rows it has, and its *coefficients* where asked, read off the data attached now."""
         terms = self._lhs_minus_rhs(name, c)
-        scaled = _coefficient_parameters(c) & set(changed)
-        affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        read = self._constant_and_coefficients(name, c, placement, affected)
-        share, coefficients = read.rows, read.matrix
-        lo, hi = placement.start, placement.start + placement.height
-        at = rows.get_column(InternalColumn.ROW)
-        first_row, last_row = at.search_sorted(lo, 'left'), at.search_sorted(hi, 'left')
-        rows = _spliced(rows, first_row, last_row, share)
-        if coefficients is not None:
-            matrix, starts = _respliced(matrix, starts, lo, hi, coefficients)
-        return rows, matrix, starts
+        read = terms if coefficients else ExpressionTerms(terms.constant)
+        return self._constant_and_coefficients(name, c, placement, read)
+
+    def _kept_constraint(self, standing: BuiltModel, was: Placement, now: Placement) -> _ConstraintShare:
+        """The share of the constraint at *was* in *standing*, its rows and columns numbered as this build has them."""
+        tables, lo, hi = standing.tables, was.start, was.start + was.height
+        coefficients, starts = tables.row_chunk(lo, hi)
+        first, last = np.searchsorted(tables.qmatrix.get_column(InternalColumn.ROW).to_numpy(), [lo, hi]).tolist()
+        rows, quadratic = tables.rows.slice(lo, was.height), tables.qmatrix.slice(first, last - first)
+        if now.start != was.start:
+            row = pl.col(InternalColumn.ROW) + (now.start - was.start)
+            rows, quadratic = rows.with_columns(row), quadratic.with_columns(row)
+        return _ConstraintShare(
+            rows, self._at_new_columns(coefficients), np.diff(starts), self._at_new_columns(quadratic)
+        )
+
+    def _objective(self) -> _ObjectiveShare:
+        """The objective's share: the standing build's where nothing it reads changed, else built."""
+        o = self.program.objective
+        if o is None:
+            return _ObjectiveShare.empty()
+        standing, reads = self.standing, Reads.of(o)
+        if (
+            standing is None
+            or o != standing.attached.program.objective
+            or (reads.placing | reads.arithmetic) & self.changed
+        ):
+            return self._timed('objective', None, self._build_objective, o)
+        self.measured.objective_range = self.earlier.objective_range
+        tables = standing.tables
+        kept = _ObjectiveShare(
+            self._at_new_columns(tables.obj), self._at_new_columns(tables.quad), tables.objective_constant
+        )
+        self.lap('build', 'kept', 'objective')
+        return kept
+
+    def _sos(self) -> pl.DataFrame:
+        """Every set: the standing build's where no column moved, else built."""
+        if self.standing is not None and self.column_moves is None and not self.moved:
+            return self.standing.tables.sos
+        return _stack(
+            [
+                self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
+                for name, s in self.program.sos.items()
+            ],
+            'sos',
+        )
+
+    def _is_placed_as_before(self, reads: Reads) -> bool:
+        """Whether an entry with these *reads*, defined as it was, is built at the coordinates it was, with coefficients at the places they were."""
+        return not reads.placing & self.changed and not reads.arithmetic & self.moved
+
+    def _keep_measured(self, name: str, *kinds: str) -> None:
+        """What the standing build measured of entry *name* for each of *kinds*, a field of [`Measured`][]."""
+        for kind in kinds:
+            if name in (earlier := getattr(self.earlier, kind)):
+                getattr(self.measured, kind)[name] = earlier[name]
+
+    def _column_moves(self) -> np.ndarray | None:
+        """How far each column of the standing build moves in this one, or ``None`` where none does; read only at a variable that kept its coordinates."""
+        if self.standing is None:
+            return None
+        moves = [(self.variables[name].start - was.start, was.height) for name, was in self.standing.variables.items()]
+        if not any(move for move, height in moves if height):
+            return None
+        self.untouched -= {'matrix', 'qmatrix'}
+        return np.repeat(*np.array(moves, dtype=np.int32).T)
+
+    def _at_new_columns(self, table: pl.DataFrame) -> pl.DataFrame:
+        """*table* of the standing build, each column index in it the one this build gives."""
+        if self.column_moves is None:
+            return table
+        indices = [
+            c for c in table.columns if c in {InternalColumn.COL, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL}
+        ]
+        moves = pl.Series(self.column_moves)
+        return table.with_columns(table.get_column(c) + moves.gather(table.get_column(c)) for c in indices)
 
     def _timed[**P, R](
         self, step: Step, entry: str | None, build: Callable[P, R], *args: P.args, **kwargs: P.kwargs
@@ -447,7 +537,7 @@ class Assembly:
         self.constraints[name] = placement
         self.n_rows += placement.height
         if terms is None:
-            return _ConstraintShare(_stack([], 'rows'), None, None)
+            return _NO_ROWS
         return self._constant_and_coefficients(name, c, placement, terms)
 
     def _empty_table(self, dims: tuple[str, ...], index: str) -> pl.DataFrame:
@@ -472,8 +562,8 @@ class Assembly:
         """Constraint *name*'s ``rows``, matrix share and quadratic share, read off *terms* of ``lhs - rhs``.
 
         A share is read only for the kinds of term handed over, so an update
-        that leaves the coefficients alone hands over no linear term; both are
-        ``None`` without one. The queries are gathered into one collect and
+        that leaves the coefficients alone hands over the constant terms alone,
+        and both are empty. The queries are gathered into one collect and
         checked before an aggregate can hide a gap. The rows are sorted here,
         so the stack of every entry's rows needs no sort.
 
@@ -510,7 +600,7 @@ class Assembly:
         )
         self.measured.constant[name] = _read_range(constant_range)
         if not linear and not quadratic:
-            return _ConstraintShare(rows, None, None)
+            return replace(_NO_ROWS, rows=rows, row_sizes=np.zeros(placement.height, dtype=np.int64))
         collapsed = {
             keys: _collapsed(share, fact, keys, divisors, subject)
             for keys, share, fact in zip(asked, shares, facts, strict=True)
@@ -521,12 +611,12 @@ class Assembly:
         if computed is not None:
             coefficients = _CollapsedShare(computed, (1.0, 1.0))
         self.measured.coefficients[name] = coefficients.magnitude_range
+        pairs = (InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
         return _ConstraintShare(
             rows,
-            coefficients.table,
-            collapsed[InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL].table
-            if quadratic
-            else None,
+            coefficients.table.select(InternalColumn.COL, InternalColumn.COEFFICIENT),
+            _row_sizes(coefficients.table, placement),
+            collapsed[pairs].table if quadratic else _stack([], 'qmatrix'),
         )
 
     def _linear_query(self, placement: Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
@@ -621,9 +711,9 @@ class Assembly:
         """The objective's share of the sink tables.
 
         A column's rows are summed here, as the sinks' scatter keeps the last
-        write. The linear part needs no order; the quadratic part is sorted for
-        [`structure`][specsolve._sinks.tables.SinkTables.structure]'s hash, a
-        pair one row at the coefficient written, not halved.
+        write. The linear part needs no order; the quadratic part is sorted so that
+        [`same_structure`][specsolve._sinks.tables.SinkTables.same_structure]
+        compares it, a pair one row at the coefficient written, not halved.
         """
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
         for p in terms.constant:
@@ -676,60 +766,87 @@ class Assembly:
         }
 
 
-def numbers_only(
-    compiled: Program,
-    built: BuiltModel,
-    measured: Measured,
-    attached: AttachedSources,
-    changed: Collection[str],
-) -> bool:
-    """Whether *changed* changes only numbers [`Assembly.splice`][] can read again, so *built* keeps its indices.
+@dataclass(frozen=True)
+class Reads:
+    """The names an entry of a program reads, by what a change of one does to it."""
 
-    No name may decide which coordinates exist (a ``where``, a region, a
-    shift's or window's amount, what *compiled* is [`specialized_on`][]) or
-    scale a quadratic row, which a sink takes whole; each is asked of
-    *compiled* as written, since *built*'s program no longer names what the
-    old data settled. Each must be attached at the coordinates *built* had,
-    and a constraint it feeds must have built every row it indexed, as its
-    checks ran on those rows.
+    #: Those that decide which coordinates it is built at or which coefficients it has: everything but `arithmetic`.
+    placing: frozenset[str]
+    #: The parameters it only does arithmetic with, so new values at the same coordinates change numbers alone.
+    arithmetic: frozenset[str]
+
+    @classmethod
+    def of(cls, entry: object) -> Reads:
+        """What *entry*, a part of a program, reads.
+
+        Every string anywhere in it counts, so a name cannot be missed. One
+        that names nothing, such as a label a condition compares with, costs
+        at most a build that was not needed. A parameter a condition reads
+        places, whichever way the condition reads it.
+        """
+        placing, arithmetic, seen = set[str](), set[str](), set[tuple[int, bool]]()
+
+        def visit(node: object, in_condition: bool) -> None:
+            if isinstance(node, str):
+                placing.add(node)
+            elif isinstance(node, tuple):
+                for part in node:
+                    visit(part, in_condition)
+            elif isinstance(node, program.ParameterReference) and not in_condition:
+                arithmetic.add(node.name)
+                visit(node.dims, in_condition)
+            elif is_dataclass(node) and (id(node), in_condition) not in seen:
+                seen.add((id(node), in_condition))
+                for part in vars(node).values():
+                    visit(part, in_condition or isinstance(node, program.Mask))
+
+        visit(entry, False)
+        return cls(frozenset(placing), frozenset(arithmetic))
+
+
+def _changes(before: AttachedSources, now: AttachedSources) -> tuple[set[str], set[str]]:
+    """The dimensions and parameters *now* holds otherwise than *before*, and those of them that differ in more than a parameter's values.
+
+    A parameter read again is a new object, and counts as changed whatever it
+    holds: a caller who writes into an array and passes it again changed
+    *before*'s values with it.
     """
-    specialized = built.attached.program
-    if not set(changed) <= set(specialized.parameters) or set(changed) & _structural_parameters(compiled):
-        return False
-    if any(
-        name in measured.omitted and program.parameters_of(c.lhs, c.rhs) & set(changed)
-        for name, c in specialized.constraints.items()
-    ):
-        return False
-    return all(_same_coordinates(built.attached, attached, name, specialized.parameters[name].dims) for name in changed)
+    relabelled = {
+        d
+        for d, dimension in now.dimensions.items()
+        if not dimension.holds_the_labels_of(before.dimensions[d])
+        or (d in now.tables and not now.tables[d].pipe(collected).equals(before.tables[d].pipe(collected)))
+    }
+    reread = {name for name, table in now.parameters.items() if table is not before.parameters[name]}
+    moved = {name for name in reread if not _same_coordinates(before, now, name)}
+    return relabelled | reread, relabelled | moved
 
 
-def _structural_parameters(compiled: Program) -> frozenset[str]:
-    """The parameters that decide which coordinates exist or scale a quadratic row, which a splice cannot read again.
-
-    Those *compiled* is [`specialized_on`][], the amount of a shift or a
-    window, and a coefficient of a quadratic constraint.
-    """
-    names: set[str] = set(specialized_on(compiled))
-    for c in compiled.constraints.values():
-        if declares_quadratic(c):
-            names |= _coefficient_parameters(c)
-        for node in program.walk(c.lhs, c.rhs):
-            if isinstance(node, program.Translate | program.WindowSum):
-                amount = node.offset if isinstance(node, program.Translate) else node.width
-                if isinstance(amount, str):
-                    names.add(amount)
-    return frozenset(names)
-
-
-def _same_coordinates(before: AttachedSources, now: AttachedSources, name: str, dims: tuple[str, ...]) -> bool:
+def _same_coordinates(before: AttachedSources, now: AttachedSources, name: str) -> bool:
     """Whether parameter *name* is attached at the coordinates it was: a repeated coordinate is refused, so equal heights and nothing new is the same set."""
+    dims = now.program.parameters[name].dims
     if before.parameter_rows[name] != now.parameter_rows[name]:
         return False
     if not dims:
         return True
-    new = now.parameters[name].select(*dims).join(before.parameters[name].select(*dims), on=list(dims), how='anti')
-    return new.select(pl.len()).pipe(collected).item() == 0
+    was, new = (side.parameters[name].select(*dims).pipe(collected) for side in (before, now))
+    return new.schema == was.schema and (new.equals(was) or not new.join(was, on=list(dims), how='anti').height)
+
+
+def _at_the_same_coordinates(placement: Placement, was: Placement) -> bool:
+    """Whether an entry holds the coordinates it *was* built at, in the same order."""
+    if placement.height != was.height:
+        return False
+    keys = placement.dims or (InternalColumn.UNIT,)
+    now, before = (p.table.select(*keys).pipe(collected) for p in (placement, was))
+    return now.schema == before.schema and now.equals(before)
+
+
+def _renumbered(was: Placement, index: str, start: int) -> Placement:
+    """*was* with its *index* running from *start*."""
+    if was.start == start:
+        return was
+    return replace(was, table=was.table.with_columns(pl.col(index) + (start - was.start)), start=start)
 
 
 def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
@@ -767,25 +884,6 @@ def _sums_in_row_order(placement: Placement, dims: tuple[str, ...]) -> bool:
         and set(condition_dims) <= set(over)
         and placement.dims[first : first + len(condition_dims)] == condition_dims
     )
-
-
-def _spliced(table: pl.DataFrame, lo: int, hi: int, share: pl.DataFrame) -> pl.DataFrame:
-    """*table* with its rows ``[lo, hi)`` replaced by *share*."""
-    return pl.concat([table.slice(0, lo), share, table.slice(hi)])
-
-
-def _respliced(matrix: pl.DataFrame, starts: Ints, lo: int, hi: int, share: pl.DataFrame) -> tuple[pl.DataFrame, Ints]:
-    """The CSR *matrix* and its *starts* with rows ``[lo, hi)`` owning *share*, ``(ROW, COL, COEFFICIENT)`` in that order.
-
-    A coefficient that falls to zero leaves the matrix, so the rows after
-    *hi* move by the difference.
-    """
-    first, last = int(starts[lo]), int(starts[hi])
-    spliced = pl.concat(
-        [matrix.slice(0, first), share.select(InternalColumn.COL, InternalColumn.COEFFICIENT), matrix.slice(last)]
-    ).rechunk()
-    owned = _row_starts(share.with_columns(pl.col(InternalColumn.ROW) - lo), hi - lo) + first
-    return spliced, np.concatenate([starts[:lo], owned, starts[hi + 1 :] + (int(owned[-1]) - last)])
 
 
 def declares_quadratic(c: program.Constraint) -> bool:
@@ -1015,22 +1113,23 @@ def _collapsed(
     return _CollapsedShare(share, magnitude_range)
 
 
-def _row_starts(ordered: pl.DataFrame, row_count: int) -> Ints:
-    """Each row's first coefficient in *ordered*, which ascends in ``InternalColumn.ROW``, searched as one chunk."""
-    rows = ordered.get_column(InternalColumn.ROW).cast(pl.Int64).rechunk()
-    wanted = pl.int_range(0, row_count + 1, dtype=pl.Int64, eager=True)
-    return rows.search_sorted(wanted, side='left').to_numpy().astype(np.int64)
+def _row_sizes(coefficients: pl.DataFrame, placement: Placement) -> Ints:
+    """How many of *coefficients*, which ascend in ``InternalColumn.ROW``, each row of *placement* owns."""
+    rows = coefficients.get_column(InternalColumn.ROW).to_numpy()
+    return np.bincount(rows - placement.start, minlength=placement.height)
 
 
-def _stacked_in_row_order(shares: Sequence[pl.DataFrame | None], kind: str) -> pl.DataFrame:
-    """Every constraint's share of sink table *kind* stacked, then put in row order; a constraint without one adds none."""
-    return conditions.in_position_order(
-        _stack([share for share in shares if share is not None], kind), InternalColumn.ROW
-    )
-
-
-def _stack(tables: list[pl.DataFrame], kind: str) -> pl.DataFrame:
+def _stack(tables: Sequence[pl.DataFrame], kind: str) -> pl.DataFrame:
     """Concatenate *tables*, or an empty table of sink table *kind* when there are none."""
     if tables:
         return pl.concat(tables)
     return pl.DataFrame(schema={name: _DTYPES[name] for name in _SCHEMAS[kind]})
+
+
+#: The share of a constraint with no row.
+_NO_ROWS = _ConstraintShare(
+    _stack([], 'rows'),
+    _stack([], 'matrix').drop(InternalColumn.ROW),
+    np.zeros(0, dtype=np.int64),
+    _stack([], 'qmatrix'),
+)

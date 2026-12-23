@@ -103,11 +103,6 @@ def check_assumptions(program: program.Program, attached: AttachedSources) -> No
             raise DataError(f'{assumption_message(name, assumption)}' + (f'\n  Not so at {at}' if at else ''))
 
 
-def specialized_on(compiled: program.Program) -> frozenset[str]:
-    """The parameters [`specialized`][] rewrites *compiled* by, so an update of one builds again."""
-    return frozenset(name for condition in _conditions(compiled) for name in condition.names_read)
-
-
 def specialized(compiled: program.Program, attached: AttachedSources) -> program.Program:
     """*compiled* with each ``where`` and ``cases:`` region it builds rows from specialized to the atoms *attached* settled.
 

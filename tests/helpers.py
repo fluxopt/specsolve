@@ -50,6 +50,13 @@ if TYPE_CHECKING:
 #: Every spec a test reads, one model to a file: ``<topic>_<name>.yaml``, or a bare name for a skeleton many topics vary.
 SPECS = Path(__file__).parent / 'specs'
 
+#: Each member's own iteration counter — the noise-free observable of warmth.
+SIMPLEX_ITERATIONS = {
+    'highs': lambda solver: int(solver.handle.getInfo().simplex_iteration_count),
+    'gurobi': lambda solver: int(solver.handle.IterCount),
+    'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
+}
+
 
 def named_spec(name: str, *patches: Mapping[str, Any]) -> Spec:
     """``tests/specs/<name>.yaml`` with each patch laid over it in turn by ``mathspec.override``, loaded."""
