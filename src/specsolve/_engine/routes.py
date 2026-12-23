@@ -407,14 +407,14 @@ class Routes:
         return route
 
 
-def values_in_place(p: program.Parameter, given: object, last: pl.DataFrame) -> pl.Series | None:
-    """A copy of the values of *given*, a source of *p*, where it is the table *last* with other finite values, row for row.
+def values_in_place(p: program.Parameter, given: pl.DataFrame, last: pl.DataFrame) -> pl.Series | None:
+    """A copy of the values of *given*, a table for *p*, where it is the table *last* with other finite values, row for row.
 
     A copy, as polars may hold an array of the caller's own memory, and the
     numbers are read from it as late as the next solve. ``None`` for any other
-    source: the full read takes it, or says what is wrong with it.
+    table: the full read takes it, or says what is wrong with it.
     """
-    if not isinstance(given, pl.DataFrame) or set(given.columns) != {*p.dims, PublicColumn.VALUE}:
+    if set(given.columns) != {*p.dims, PublicColumn.VALUE}:
         return None
     for d in p.dims:
         labels, had = given.get_column(d), last.get_column(d)

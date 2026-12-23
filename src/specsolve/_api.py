@@ -31,6 +31,7 @@ from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
+from specsolve._collect import collected, in_memory
 from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured, numbers_only
@@ -39,7 +40,7 @@ from specsolve._engine.routes import Routes, UnroutableError, values_in_place, w
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, tidy_sources
+from specsolve._sources import as_sources, labels_of, parameter_table, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -352,8 +353,8 @@ class Model:
     def _follow(self, sources: Mapping[str, Source]) -> bool:
         """Write *sources* into the standing build along its [`Routes`][], or change nothing and answer ``False``.
 
-        They are followed where every source is a parameter's table with only
-        its values moved. A file is read again at every update, as its labels
+        They are followed where every source is a parameter's, in memory, with
+        only its values moved. A file is read again at every update, as its labels
         may differ, so a model with a dimension or a mapping in one has no
         routes. The routes are worked out again where a parameter they lack is
         updated, over the ones already routed too: two parameters may share a
@@ -367,7 +368,8 @@ class Model:
             return False
         moved: dict[str, pl.Series] = {}
         for name, given in sources.items():
-            if (values := values_in_place(parameters[name], given, self._tidied[name])) is None:
+            table = self._as_given(name, given)
+            if table is None or (values := values_in_place(parameters[name], table, self._tidied[name])) is None:
                 return False
             moved[name] = values
             self._clock.lap('tidy', 'shape', name)
@@ -380,6 +382,21 @@ class Model:
         self._tidied |= {name: with_values(self._tidied[name], values) for name, values in moved.items()}
         self._clock.lap('build', 'follow')
         return True
+
+    def _as_given(self, name: str, given: Source) -> pl.DataFrame | None:
+        """The table of parameter *name* that *given* says, or ``None`` for a file or a lazy table, which only a full read collects.
+
+        Raises:
+            DataError: A column with another count of values than its dimension has labels.
+        """
+        if isinstance(given, pl.DataFrame):
+            return given
+        if isinstance(given, str | Path | pl.LazyFrame):
+            return None
+        p = self._program.parameters[name]
+        labels = {d: labels_of(self._program, self._tidied, d) for d in p.dims}
+        with in_memory():
+            return parameter_table(name, p, self._sources[name], labels).pipe(collected)
 
     def _routes_of(self, standing: BuiltModel, names: frozenset[str]) -> Routes | None:
         """The routes through *standing* of *names* and the parameters routed last, of *names* alone where those have none, or ``None``."""

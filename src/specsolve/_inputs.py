@@ -334,7 +334,7 @@ def _numpy_column(values: np.ndarray, owner: str) -> pl.Series:
 
 def _objects(values: list[object], owner: str) -> pl.Series:
     """Python values, each missing one a null, as one column of the type they share."""
-    present = [None if _is_missing(v) else v for v in values]
+    present = values if {*map(type, values)} <= {str, int} else [None if _is_missing(v) else v for v in values]
     try:
         read = pl.Series(present, strict=True)
     except (TypeError, pl.exceptions.PolarsError) as mixed:

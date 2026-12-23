@@ -38,6 +38,11 @@ DATA = {
 }
 
 
+def _pandas(table: pl.DataFrame) -> Any:
+    pytest.importorskip('pandas')
+    return table.to_pandas()
+
+
 def _lazy(change: dict[str, pl.DataFrame]) -> dict[str, pl.LazyFrame]:
     """*change* as lazy tables, which no route is followed for."""
     return {name: table.lazy() for name, table in change.items()}
@@ -323,7 +328,8 @@ class TestEdgeCases:
                 pytest.param(_by_generator(5.0, 7.0)[::-1], id='rows in another order'),
                 pytest.param(_by_generator(5, 7), id='whole numbers for fractions'),
                 pytest.param(_by_generator(5.0, 7.0).lazy(), id='a lazy table'),
-                pytest.param({'a': 5.0, 'b': 7.0}, id='a dictionary'),
+                pytest.param({'b': 7.0, 'a': 5.0}, id='a dictionary in another order'),
+                pytest.param([5, 7], id='a list of whole numbers for fractions'),
                 pytest.param(_by_generator(5.0, 7.0).cast({'generator': pl.Categorical}), id='labels of another type'),
             ],
         )
@@ -333,8 +339,39 @@ class TestEdgeCases:
             assert not followed, 'the table was read in full'
 
         @pytest.mark.parametrize(
+            'written',
+            [
+                pytest.param(lambda t: dict(t.iter_rows()), id='a dictionary'),
+                pytest.param(lambda t: t['value'].to_list(), id='a list'),
+                pytest.param(lambda t: t['value'], id='a polars Series'),
+                pytest.param(lambda t: t['value'].to_numpy(), id='a numpy array'),
+                pytest.param(lambda t: t.to_arrow(), id='a pyarrow table'),
+                pytest.param(lambda t: _pandas(t), id='a pandas table'),
+                pytest.param(lambda t: _pandas(t).set_index('generator')['value'], id='a pandas Series'),
+            ],
+        )
+        def test_a_source_in_memory_is_followed_however_it_is_written(self, followed, written):
+            """Each says the rows of the last table with other values, and so does the plain table after it."""
+            _agrees(ROLES, [{'cap': written(_by_generator(5.0, 7.0))}, {'cap': _by_generator(6.0, 8.0)}])
+            assert len(followed) == 2, 'both updates were followed'
+
+        def test_one_number_is_followed(self, followed):
+            """It is the whole of a parameter over no dimension, and every row of one over some."""
+            _agrees(ROLES, [{'demand': 9.0}, {'cap': 11.0}])
+            assert len(followed) == 2, 'both updates were followed'
+
+        def test_a_list_after_a_table_in_another_order_is_read_by_the_labels(self, followed):
+            """A list runs in label order, so it is not the last table with other values."""
+            _agrees(ROLES, [{'cap': [5.0, 7.0]}], DATA | {'cap': _by_generator(10.0, 12.0)[::-1]})
+            assert not followed, 'the list was read in full'
+
+        @pytest.mark.parametrize(
             'cap',
             [
+                pytest.param([5.0], id='a list that is too short'),
+                pytest.param({'a': 5.0, 'c': 7.0}, id='a dictionary with a label it lacks'),
+                pytest.param({'a': 5.0, 'b': 'seven'}, id='a dictionary of two types'),
+                pytest.param([5.0, float('nan')], id='a list with no number'),
                 pytest.param(_by_generator(5.0, float('nan')), id='not a number'),
                 pytest.param(_by_generator(5.0, float('inf')), id='an infinite value'),
                 pytest.param(pl.DataFrame({'generator': GENERATORS, 'value': [5.0, None]}), id='no value'),
@@ -346,9 +383,9 @@ class TestEdgeCases:
             """The full read does the refusing, whatever the routes stand ready for."""
             with sps.build(ROLES, DATA) as model:
                 model.update({'cap': _by_generator(9.0, 9.0)})
-                with pytest.raises(sps.errors.DataError) as got:
+                with pytest.raises((sps.errors.DataError, TypeError)) as got:
                     model.update({'cap': cap})
-            with pytest.raises(sps.errors.DataError) as want:
+            with pytest.raises(type(got.value)) as want:
                 sps.build(ROLES, DATA | {'cap': cap})
             assert str(got.value) == str(want.value), 'an update says what a build says'
             assert len(followed) == 1, 'the first update alone was followed'

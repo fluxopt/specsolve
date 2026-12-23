@@ -256,9 +256,9 @@ branch laps, as in [the diagram of a build](#the-phases).
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 flowchart TB
     accTitle: An update, fork by fork
-    accDescr: An update of values alone follows its routes from the caller's table to the solver's numbers. Any other passes through tidy and attach, build, and handoff. At each it asks one question, and one branch keeps what the standing build or the loaded solver already holds.
+    accDescr: An update of values alone follows its routes from the caller's source to the solver's numbers. Any other passes through tidy and attach, build, and handoff. At each it asks one question, and one branch keeps what the standing build or the loaded solver already holds.
     UPDATE["Model.update<br/>the names it is passed are the sources that changed"]
-    VALUES{{"is each source the last table with other values,<br/>of a parameter that has routes?"}}
+    VALUES{{"is each source in memory, the last rows with other values,<br/>of a parameter that has routes?"}}
     FOLLOWED["the new values written along the routes<br/><b>shape</b>, <b>route</b> where the routes are not known yet, and <b>follow</b>"]
     UPDATE --> VALUES
     VALUES -->|yes| FOLLOWED
