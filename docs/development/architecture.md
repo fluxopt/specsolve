@@ -301,6 +301,13 @@ flowchart TB
 **What an update is passed decides the first fork** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed.
+**A dimension with as many labels as before takes the new ones first**
+(`relabelled_build`, `_engine/relabelling.py`). The build reads a label by its
+place, so the build before is put at the new labels, place by place, and what
+follows sees no change of labels. The next time window of a rolling horizon is
+then an update of numbers. A dimension whose labels a condition compares, or a
+`missing: {by: ...}` names, is left out (`compared_dimensions`), and what reads
+it is built again.
 **What an entry reads decides the next two** (`Assembly`, `assembly.py`). There is
 one build, and an update gives it the build before. `Reads.of` collects every name
 found anywhere in an entry, in two sets: the parameters it only does arithmetic
@@ -466,6 +473,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and what an update keeps of the build before |
+| `_engine/relabelling.py` | the build before at other labels, each in the place of its own |
 | `_engine/landings.py` | where each value of a parameter lands in an entry's numbers, as an update follows it |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |

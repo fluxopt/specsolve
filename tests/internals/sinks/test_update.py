@@ -955,7 +955,7 @@ class TestContract:
                 pytest.param(
                     {},
                     {'generator': UPDATE_ROLE_GENERATORS[::-1]},
-                    ['p', 'meet', 'objective'],
+                    [],
                     1,
                     id='a dimension in another order',
                 ),
@@ -1132,9 +1132,14 @@ class TestContract:
                     {'load'},
                     id='a parameter alone',
                 ),
-                pytest.param({'snapshot': UPDATE_SNAPSHOTS}, {'load'}, id='a dimension and the parameter over it'),
+                pytest.param({'snapshot': UPDATE_SNAPSHOTS}, {'load'}, id='the labels a dimension has'),
                 pytest.param(
-                    {'generator': UPDATE_GENERATORS}, {'p_max', 'cost'}, id='a dimension and the parameters over it'
+                    {
+                        'snapshot': UPDATE_SNAPSHOTS[:3],
+                        'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS[:3], 'value': [41.0, 81.0, 56.0]}),
+                    },
+                    {'load'},
+                    id='a dimension and the parameter over it',
                 ),
             ],
         )
@@ -1149,7 +1154,7 @@ class TestContract:
             self, update_model, monkeypatch, change, checked, held, check
         ):
             """A parameter whose own source and whose dimensions' labels an update leaves alone is neither shaped nor checked again, and one at the coordinates it had is only shaped."""
-            if set(change) == {'load'} and held is _encoding:
+            if len(change) == 1 and held is _encoding:
                 checked = set()
             real = getattr(held, check)
             seen: list[str] = []
