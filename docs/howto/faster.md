@@ -29,12 +29,16 @@ for numbers in steps:
     result = model.update(numbers).solve()
 ```
 
+An `update` that gives a parameter new numbers at the coordinates it already
+has skips the build. Only the numbers that follow from that parameter are
+worked out again, and only those that moved go to the solver. The first such
+`update` takes longer, as it works out which numbers follow from what. Data in
+memory is faster to update than a file, which is read and checked first.
+
 An `update` that changes which coordinates a `where:` keeps, or adds a label,
-builds and loads again. An `update` that gives a parameter new numbers at the
-coordinates it already has, where the parameter is only a bound, a right-hand
-side, a cost or a coefficient of a linear constraint, also skips most of the
-build: only the entries it feeds are read again. A new coefficient keeps the
-solver loaded: it takes the new numbers in place.
+builds and loads again. So does one that changes a coefficient of a quadratic
+constraint. A coefficient that becomes zero, or stops being zero, skips the
+build but loads the solver again.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 
