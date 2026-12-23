@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import Floats, Ints, SinkTables
+    from specsolve._sinks.tables import Ints, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -118,8 +118,6 @@ class Solver(ABC):
     name: ClassVar[str]
     #: The packages this member imports lazily, all needed for it to run; the first is its own library.
     requires: ClassVar[tuple[str, ...]]
-    #: One coefficient in this many may move before a push takes the matrix whole; 1 never does.
-    loads_past: ClassVar[int] = 1
     capabilities: ClassVar[Capabilities]
     #: What to tell a caller when [`is_available`][] says no.
     unavailable_message: ClassVar[str]
@@ -164,22 +162,25 @@ class Solver(ABC):
         loaded = self._tables
         if loaded is None or self._options != dict(solver_options or {}) or not tables.same_structure(loaded):
             return False
+        if not tables.qmatrix.height:
+            return True
         linear = int(tables.row_starts[tables.linear_row_count])
-        return tables.matrix is loaded.matrix or not _moved_coefficients(tables, loaded, linear).size
+        return bool((_moved_coefficients(tables, loaded) < linear).all())
 
     def push(self, tables: SinkTables) -> None:
         """The numbers of *tables* that moved onto the loaded model, once [`keeps`][] said yes."""
         was, loaded = self._columns, self._tables
         assert loaded is not None, 'a closed solver keeps no load, so nothing is pushed onto it'
-        columns = tables.dense_columns(self._infinity(), like=(loaded, was))
+        same = tables.cols is loaded.cols and tables.obj is loaded.obj
+        columns = was if same else tables.dense_columns(self._infinity())
         rows = self._rows if tables.rows is loaded.rows else tables.dense_rows(self._infinity())
         moved = MovedNumbers(
             columns=columns,
             rows=rows,
-            costs=_moved((columns.cost, was.cost)),
-            bounds=_moved((columns.lb, was.lb), (columns.ub, was.ub)),
-            constants=_moved((rows.constant, self._rows.constant)),
-            coefficients=_moved_coefficients(tables, loaded, most=tables.matrix.height // self.loads_past),
+            costs=np.flatnonzero(columns.cost != was.cost),
+            bounds=np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)),
+            constants=np.flatnonzero(rows.constant != self._rows.constant),
+            coefficients=_moved_coefficients(tables, loaded),
             quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
         )
         self._push(tables, moved)
@@ -369,28 +370,14 @@ def recoded(values: Any, table: Sequence[int] | Mapping[int, int]) -> np.ndarray
     return np.asarray([table[value] for value in range(len(table))], dtype=np.int64)[np.asarray(values, dtype=np.int64)]
 
 
-def _moved(*pairs: tuple[Floats, Floats]) -> Ints:
-    """The positions where a vector differs from what it was, for any of *pairs*, each now and before."""
-    differ = [now != was for now, was in pairs if now is not was]
-    return np.flatnonzero(np.logical_or.reduce(differ)) if differ else np.empty(0, dtype=np.int64)
-
-
-def _moved_coefficients(tables: SinkTables, loaded: SinkTables, first: int = 0, most: int = 0) -> Ints:
-    """The positions in ``matrix`` from *first* where *tables* has another coefficient than *loaded*, which has its structure.
+def _moved_coefficients(tables: SinkTables, loaded: SinkTables) -> Ints:
+    """The positions in ``matrix`` where *tables* has another coefficient than *loaded*, which has its structure.
 
     One within 1e-12 relative is the same: a coefficient summed over rows in
-    another order moves in its last bits. Compared a block at a time, which
-    keeps every intermediate vector in the cache, and no further once more
-    than *most* have moved, as the caller then takes the matrix whole.
+    another order moves in its last bits.
     """
     if tables.matrix is loaded.matrix:
         return np.empty(0, dtype=np.int64)
     new, was = (t.matrix[InternalColumn.COEFFICIENT].to_numpy() for t in (tables, loaded))
-    block, count, moved = 1 << 14, 0, [np.empty(0, dtype=np.int64)]
-    for lo in range(first, new.size, block):
-        now, before = new[lo : lo + block], was[lo : lo + block]
-        moved.append(np.flatnonzero(np.abs(now - before) > 1e-12 * np.abs(before)) + lo)
-        count += moved[-1].size
-        if count > most:
-            break
-    return np.concatenate(moved)
+    differ = np.flatnonzero(new != was)
+    return differ[np.abs(new[differ] - was[differ]) > 1e-12 * np.abs(was[differ])]
