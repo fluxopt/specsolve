@@ -23,6 +23,7 @@ from mathspec import to_spec
 from mathspec.program import Program
 
 from specsolve import _parquet as parquet
+from specsolve._messages import member_shapes_message
 from specsolve._names import refuse_reserved, refuse_value
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 
@@ -332,8 +333,8 @@ def _objects(values: list[object], owner: str) -> pl.Series:
         kinds = ', '.join(sorted({type(v).__name__ for v in present if v is not None}))
         if any(isinstance(v, tuple) for v in present):
             raise DataError(
-                f'{owner} holds tuples, and a column holds numbers, strings or datetimes. A label of a dimension with '
-                f'members is a struct of them, which pl.struct(...) packs out of one column per member.'
+                f'{owner} holds tuples, and a column holds numbers, strings or datetimes. '
+                + member_shapes_message('A label of a dimension with members')
             ) from mixed
         raise DataError(
             f'{owner} holds values of more than one type ({kinds}), and a column holds one. Convert them to one '

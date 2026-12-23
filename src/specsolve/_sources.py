@@ -30,7 +30,7 @@ from specsolve._inputs import (
     read_table,
     read_tuples,
 )
-from specsolve._messages import coordinates_text
+from specsolve._messages import coordinates_text, member_shapes_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
@@ -756,7 +756,7 @@ def _members_hint(missing: Sequence[str], labels_by_dimension: Mapping[str, pl.S
         listed = labels_by_dimension.get(dim)
         if listed is not None and isinstance(listed.dtype, pl.Struct):
             members = [field.name for field in listed.dtype.fields]
-            return f" '{dim}' is a dimension with members: carry a column for each of its members {members}."
+            return f" '{dim}' is a dimension with members {members}. " + member_shapes_message(f"A label of '{dim}'")
     return ''
 
 
@@ -784,8 +784,8 @@ def _members_typed(
         members = [field.name for field in listed.dtype.fields]
         if not isinstance(given, pl.Struct) or sorted(field.name for field in given.fields) != sorted(members):
             raise DataError(
-                f"{owner} holds '{dim}' as {given}, and a label of '{dim}' is a struct of its members {members}. "
-                f"Pack them into one column: pl.struct({', '.join(map(repr, members))}).alias('{dim}')."
+                f"{owner} holds '{dim}' as {given}, and a label of '{dim}' is one label of each of its members "
+                f'{members}. ' + member_shapes_message('It')
             )
         pairs = [(m, m) for m in members]
         fields = _as_labels(
