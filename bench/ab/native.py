@@ -139,6 +139,39 @@ class NativeHighs:
             raise ValueError('highspy refused the model')
 
 
+class TimedHandle:
+    """A solver's native object, with the seconds of every call made on it from [`listen`][] until ``run``.
+
+    That is what an update spends inside the library: the solve starts at
+    ``run``, and reads its vectors after it. Each call costs two clock reads
+    more, which fall outside *seconds* and so in the caller's own time.
+    """
+
+    def __init__(self, native: Any) -> None:
+        self.native = native
+        self.seconds = 0.0
+        self._listening = False
+
+    def listen(self) -> None:
+        self._listening = True
+
+    def __getattr__(self, name: str) -> Any:
+        method = getattr(self.native, name)
+
+        def timed(*args: Any, **kwargs: Any) -> Any:
+            if name == 'run':
+                self._listening = False
+            start = time.perf_counter()
+            try:
+                return method(*args, **kwargs)
+            finally:
+                if self._listening:
+                    self.seconds += time.perf_counter() - start
+
+        setattr(self, name, timed)
+        return timed
+
+
 def _moved(was: dict[str, np.ndarray], now: dict[str, np.ndarray], *names: str) -> np.ndarray:
     """The indices at which any of *names* differs, as HiGHS reads them."""
     changed = np.logical_or.reduce([was[name] != now[name] for name in names])
