@@ -1335,8 +1335,8 @@ class TestEdgeCases:
             member = SOLVERS[solver_name]
             push, close, closed = member._push, member.close, []
 
-            def stop_after_one(self, tables, rows, cols, values):
-                push(self, tables, rows[:1], cols[:1], values[:1])
+            def stop_after_one(self, tables, rows, cols, values, lap):
+                push(self, tables, rows[:1], cols[:1], values[:1], lap)
                 raise KeyboardInterrupt
 
             def counted(self):

@@ -31,6 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
+    from specsolve._clock import Lap
     from specsolve._sinks.tables import Ints, SinkTables
 
 
@@ -121,23 +122,28 @@ class Xpress(Solver):
         return Loaded(p, p.reset)
 
     def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
+        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]], lap: Lap
     ) -> None:
         """``chgMCoef`` for every coefficient in one call, then whole vectors by index."""
         import xpress
 
         p = self.handle
-        if len(rows):
-            p.chgMCoef(rows, cols, values)
         vectors = tables.dense_columns(xpress.infinity)
         every = np.arange(tables.column_count, dtype=np.int64)
-        p.chgBounds(
+        bounds = (
             np.concatenate([every, every]),
             ['L'] * tables.column_count + ['U'] * tables.column_count,
             np.concatenate([vectors.lb, vectors.ub]),
         )
-        p.chgObj(np.append(every, -1), np.append(vectors.cost, -tables.objective_constant))
-        p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).constant)
+        costs = np.append(every, -1), np.append(vectors.cost, -tables.objective_constant)
+        constants = np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).constant
+        lap('handoff', 'changes', None)
+
+        if len(rows):
+            p.chgMCoef(rows, cols, values)
+        p.chgBounds(*bounds)
+        p.chgObj(*costs)
+        p.chgRHS(*constants)
 
     def _start(self, given: Any) -> None:
         """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.

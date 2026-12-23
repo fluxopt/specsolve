@@ -35,9 +35,11 @@ from bench.ab.compare import (
     Worker,
     _ask,
     _t_tail,
+    _update_seconds,
     checkouts,
     compare,
     judge,
+    native_table,
     p_value,
     phase_table,
     raw,
@@ -47,7 +49,8 @@ from bench.ab.compare import (
     verdict,
 )
 from bench.ab.grid import PYPSA, SHAPES, SIZES, cell, ids, spec, tables
-from bench.ab.updates import update_cell, update_ids
+from bench.ab.native import goal
+from bench.ab.updates import NUMBERS_ONLY, update_cell, update_ids
 from bench.arms import ARMS, solved, unmeasurable
 from bench.arms.specsolve import TIMED_THROUGH, _laps, _tables, checked_sources, unsupported
 from bench.cases import CASES, Shape, _declaration_sweep, _declarations_spec, between_decades, rescaled, shortened
@@ -2357,9 +2360,6 @@ def test_the_in_memory_arm_runs_on_the_in_memory_engine_and_leaves_the_default(
 
 AB_ROOT = Path(__file__).resolve().parent.parent
 
-#: The update changes that move numbers only, which a loaded solver takes by value.
-PUSHED = ('rhs', 'cost', 'bound', 'coefficient')
-
 
 @pytest.mark.parametrize(
     ('ratios', 'expected'),
@@ -2465,11 +2465,12 @@ def test_every_grid_shape_builds_and_solves_where_highs_can(name: str) -> None:
 
 
 def test_an_ab_of_a_checkout_against_itself_builds_one_model() -> None:
+    """The timing verdict is not asserted: at a 5% level one run in twenty calls one checkout faster or slower than itself."""
     [row] = compare(['grid-baseline-tiny'], AB_ROOT, AB_ROOT, rounds=2)
     assert row.error is None, row.error
     assert row.base[0]['fingerprint'] == row.head[0]['fingerprint'], 'one checkout built two different models'
     assert row.base[1]['fingerprint'] is None, 'only the first round digests the model, off the clock'
-    assert row.verdict == 'no change'
+    assert row.verdict != 'differs', 'one model on both sides was judged as two'
 
 
 def test_a_focus_times_one_function_and_says_where_it_is_not_reached() -> None:
@@ -2643,7 +2644,7 @@ def test_every_update_cell_steps_on_from_where_its_last_measurement_stopped(cell
     assert worker._STANDING[target.id].step == 2 * target.steps, 'the second measurement continues the first'
     assert second.numbers()['status'][0] == 'ok', f'{change}: the last step solved'
     assert second.phases.get('solve', 0) > 0, 'a step solves'
-    if change in PUSHED:
+    if change in NUMBERS_ONLY:
         assert first.loads == second.loads == 0, f'{change} changes numbers only, so it pushes onto the loaded solver'
 
 
@@ -2660,6 +2661,85 @@ def test_an_update_ab_reports_each_step_and_the_solver_it_took() -> None:
     assert row.base[0]['fingerprint'] == row.head[0]['fingerprint'], 'one checkout solved two different models'
     assert row.base[0]['loads'] is not None, 'an update cell says how many of its steps loaded a new solver'
     assert 'new solver per step' in table([row], []), 'and the table shows it'
+
+
+def test_a_native_ab_holds_each_side_s_update_to_the_bare_highspy_call() -> None:
+    [row] = compare(['update-coefficient-plain-tiny'], AB_ROOT, AB_ROOT, rounds=1, op='native')
+    assert row.error is None, row.error
+    run = row.head[0]
+    row.base = row.head
+    assert run['native'] > 0, 'the bare call takes some time'
+    assert 0 < run['library'] < sum(run['phases'].values()), 'the library takes part of the step'
+    [line] = [x for x in native_table([row]) if x.startswith('| `update-')]
+    said = 'met' if _update_seconds(run) <= goal(run['native']) else 'missed'
+    assert line.endswith(f'| {said} |'), 'one round, so the medians are its numbers'
+
+
+def test_an_update_ab_takes_no_bare_call() -> None:
+    row = Row('c', base=[_timed_run(1.0, build=1.0)] * 3, head=[_timed_run(1.0, build=1.0)] * 3)
+    assert native_table([row]) == [], 'only --op native prints the comparison'
+
+
+@pytest.mark.parametrize(
+    ('update', 'head', 'said'),
+    [pytest.param(1.3, 1.3, 'met', id='at-the-goal'), pytest.param(1.4, 1.4, 'missed', id='over-it')],
+)
+def test_the_goal_leaves_out_the_solve_and_the_readback(update: float, head: float, said: str) -> None:
+    """A solve ten times the bare call changes no verdict, and the split adds up to the update."""
+    run = _timed_run(20.0, build=update, solve=10.0, readback=5.0) | {'native': 1.0, 'library': 1.1}
+    cells = native_table([Row('c', base=[run] * 3, head=[run] * 3)])[-1].split(' | ')
+    assert cells[6] == f'{head:.3g}', "head's update over the bare call"
+    assert cells[7:9] == ['100', f'{(update - 1.1) * 1e3:.3g}'], 'extra library time, then our own'
+    assert cells[9].startswith(said), 'and the verdict'
+
+
+@pytest.mark.parametrize(
+    ('bare', 'limit'),
+    [
+        pytest.param(0.00006, 0.001, id='a-few-values-get-one-ms'),
+        pytest.param(0.0015, 0.00195, id='a-whole-vector-gets-1.3-times'),
+    ],
+)
+def test_the_goal_is_the_larger_of_a_multiple_and_one_ms(bare: float, limit: float) -> None:
+    """One polars query takes longer than 0.3 times a call that sends three bounds (#2422)."""
+    assert goal(bare) == pytest.approx(limit), 'seconds in, seconds out'
+
+
+@pytest.mark.parametrize('change', NUMBERS_ONLY)
+def test_the_bare_calls_solve_to_what_specsolve_does_at_every_step(change: str) -> None:
+    from bench.ab import worker
+
+    target = update_cell(f'update-{change}-linked-tiny')
+    worker._STANDING.pop(target.id, None)
+    updated = worker._against_native(target)
+    assert updated.native, 'a step whose objectives differ raises, so reaching here is the agreement'
+
+
+def test_a_step_that_loads_a_new_solver_has_no_library_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A load has no ``push`` lap, so its library time would read as none."""
+    from bench.ab import worker
+    from specsolve._sinks.highs import Highs
+
+    target = update_cell('update-rhs-plain-tiny')
+    monkeypatch.setattr(Highs, 'keeps', lambda *args, **kwargs: False)
+    updated = worker._against_native(target)
+    assert updated.loads == 1.0, 'every step loads'
+    assert updated.library is None, 'no split rather than a wrong one'
+
+
+def test_the_native_model_refuses_another_objective_and_another_shape() -> None:
+    import specsolve as sps
+    from bench.ab.native import NativeHighs
+
+    cell = update_cell('update-add-row-plain-tiny')
+    sources = cell.model.sources('tiny')
+    with sps.build(cell.model.spec, sources) as model:
+        bare = NativeHighs(_tables(model), {'threads': 1})
+        with pytest.raises(ValueError, match='and specsolve to -1'):
+            bare.step(_tables(model), -1.0)
+        model.update(cell.model.changes['add-row'](sources, 0))
+        with pytest.raises(ValueError, match='not numbers alone'):
+            bare.step(_tables(model), 0.0)
 
 
 def test_a_solve_cell_reports_the_size_of_the_model_it_solved() -> None:

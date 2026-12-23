@@ -30,6 +30,7 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
+    from specsolve._clock import Lap
     from specsolve._sinks.tables import Ints, SinkTables
 
 
@@ -146,7 +147,7 @@ class Gurobi(Solver):
         return Loaded(m, weakref.finalize(self, release.close))
 
     def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
+        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]], lap: Lap
     ) -> None:
         """Whole vectors, one call each, and ``chgCoeff`` per coefficient, applied by one ``update``.
 
@@ -158,23 +159,31 @@ class Gurobi(Solver):
         import scipy.sparse
 
         m, infinity = self.handle, gurobipy.GRB.INFINITY
-        if len(rows):
-            constraints, variables = m.getConstrs(), m.getVars()
-            for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
-                m.chgCoeff(constraints[row], variables[col], value)
-        vectors = tables.dense_columns(infinity)
-        for attribute, vector in (('LB', vectors.lb), ('UB', vectors.ub), ('Obj', vectors.cost)):
-            m.setAttr(attribute, vector)
-        m.setAttr('RHS', tables.dense_rows(infinity).constant[: m.NumConstrs])
-        m.ObjCon = tables.objective_constant
-        if (quad := tables.quad).height:
-            pairs = scipy.sparse.csr_matrix(
+        coefficients = zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True)
+        vectors, constant = tables.dense_columns(infinity), tables.dense_rows(infinity).constant
+        quad = tables.quad
+        pairs = (
+            None
+            if quad.is_empty()
+            else scipy.sparse.csr_matrix(
                 (
                     quad[InternalColumn.COEFFICIENT].to_numpy(),
                     (quad[InternalColumn.SMALLER_COL].to_numpy(), quad[InternalColumn.LARGER_COL].to_numpy()),
                 ),
                 shape=(tables.column_count, tables.column_count),
             )
+        )
+        lap('handoff', 'changes', None)
+
+        if len(rows):
+            constraints, variables = m.getConstrs(), m.getVars()
+            for row, col, value in coefficients:
+                m.chgCoeff(constraints[row], variables[col], value)
+        for attribute, vector in (('LB', vectors.lb), ('UB', vectors.ub), ('Obj', vectors.cost)):
+            m.setAttr(attribute, vector)
+        m.setAttr('RHS', constant[: m.NumConstrs])
+        m.ObjCon = tables.objective_constant
+        if pairs is not None:
             m.setMObjective(pairs, vectors.cost, tables.objective_constant)
         m.update()
 

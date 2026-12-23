@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 import numpy as np
 import polars as pl
 
+from specsolve._clock import untimed
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence, Sized
 
     from specsolve._answer import SolveStatus
+    from specsolve._clock import Lap
     from specsolve._sinks.capabilities import Capabilities
     from specsolve._sinks.tables import Ints, SinkTables
 
@@ -171,15 +173,18 @@ class Solver(ABC):
             _unchanged(tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[tail:], self._coefficients[tail:]).all()
         )
 
-    def push(self, tables: SinkTables) -> None:
-        """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes."""
+    def push(self, tables: SinkTables, lap: Lap = untimed) -> None:
+        """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes.
+
+        One that raises leaves this solver holding part of them, so its caller closes it.
+        """
         new = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
         unchanged = _unchanged(new, self._coefficients)
         changed = np.flatnonzero(~unchanged)
         rows = np.searchsorted(tables.row_starts, changed, side='right') - 1
-        self._push(tables, rows, tables.matrix[InternalColumn.COL].to_numpy()[changed], new[changed])
         if changed.size:
             self._coefficients = np.where(unchanged, self._coefficients, new)
+        self._push(tables, rows, tables.matrix[InternalColumn.COL].to_numpy()[changed], new[changed], lap)
 
     @classmethod
     def is_available(cls) -> bool:
@@ -287,9 +292,13 @@ class Solver(ABC):
 
     @abstractmethod
     def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
+        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]], lap: Lap
     ) -> None:
-        """*tables*' bounds, costs and constants onto the loaded model, and each existing ``(rows[i], cols[i])`` coefficient set to ``values[i]``."""
+        """*tables*' bounds, costs and constants onto the loaded model, and each existing ``(rows[i], cols[i])`` coefficient set to ``values[i]``.
+
+        A member builds every array it sends, then takes the lap ``changes``,
+        then calls its library, so what is left to ``push`` is the library's time and any loop over its calls.
+        """
 
     @abstractmethod
     def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]] | None) -> None:

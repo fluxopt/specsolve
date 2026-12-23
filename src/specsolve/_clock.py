@@ -35,6 +35,7 @@ Step = Literal[
     'digest',
     'match',
     'capability',
+    'changes',
     'push',
     'solver_instance',
     'start',

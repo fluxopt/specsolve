@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from mathspec import Spec
 
+    from specsolve._clock import Lap
     from specsolve._sinks.tables import SinkTables
     from tests.models import Model
 
@@ -83,7 +84,7 @@ class _Answering(Solver):
     def _load(self, tables: SinkTables) -> Loaded:
         return Loaded(None, lambda: None)
 
-    def _push(self, tables: SinkTables, rows: np.ndarray, cols: np.ndarray, values: np.ndarray) -> None:
+    def _push(self, tables: SinkTables, rows: np.ndarray, cols: np.ndarray, values: np.ndarray, lap: Lap) -> None:
         pass
 
     def _start(self, given: Any) -> None:
