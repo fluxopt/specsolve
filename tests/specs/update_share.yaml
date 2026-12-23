@@ -1,0 +1,6 @@
+# Two rows over three items, where a share that falls to zero leaves the matrix.
+dimensions: {row: {dtype: int}, item: {dtype: int}}
+parameters: {share: {dims: [row, item]}, cost: {dims: [item]}}
+variables: {x: {dims: [item], bounds: {lower: 0}}}
+constraints: {meet: {dims: [row], expression: 'sum(share * x, over=item) >= 1'}}
+objective: {sense: minimize, expression: 'sum(cost * x)'}

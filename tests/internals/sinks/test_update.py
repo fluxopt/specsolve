@@ -1680,6 +1680,27 @@ class TestEdgeCases:
             gc.collect()
             assert released() is None, 'the old structure is still reachable, so the solver kept it'
 
+        @pytest.mark.parametrize(
+            ('before', 'after'),
+            [
+                pytest.param([1, 1, 0, 0, 0, 1], [1, 0, 0, 0, 1, 1], id='the rows start elsewhere'),
+                pytest.param([1, 0, 0, 0, 1, 0], [0, 0, 1, 0, 1, 0], id='a row reads another column'),
+            ],
+        )
+        def test_as_many_coefficients_at_other_places_load_the_solver_again(self, before, after):
+            """A coefficient that falls to zero as another leaves it keeps the count of the matrix, not its pattern."""
+
+            def share(values: list[int]) -> dict[str, pl.DataFrame]:
+                table = {'row': [0, 0, 0, 1, 1, 1], 'item': [0, 1, 2] * 2, 'value': [float(v) for v in values]}
+                return {'share': pl.DataFrame(table)}
+
+            spec = named_spec('update_share')
+            given = {'row': [0, 1], 'item': [0, 1, 2], 'cost': [1.0, 10.0, 100.0]}
+            with sps.build(spec, given | share(before)) as model, sps.solve(spec, given | share(after)) as fresh:
+                assert model.solve().objective != fresh.objective, 'the two answers differ, or this proves nothing'
+                assert model.update(share(after)).solve().objective == fresh.objective, 'a fresh build answers alike'
+                assert model.metrics().solver_instances == 2, 'another pattern is loaded, not pushed'
+
         def test_a_cost_falling_to_zero_shrinks_the_objective_and_keeps_the_solver(self):
             """The objective table may change height across an update, and the solver is not loaded again for it."""
             given = update_reach_sources()

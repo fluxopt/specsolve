@@ -375,6 +375,7 @@ class TestEdgeCases:
                     numbers.append(weakref.ref(model._built.tables.numbers))
                     assert model._built.tables.structure is first.structure, 'no index moved'
                     assert model._built.tables.numbers.cost is first.numbers.cost, 'no cost moved'
+                    assert not model._built.tables.numbers.ub.flags.writeable, 'a solver may hold the bounds'
                 gc.collect()
                 assert [held() is None for held in numbers] == [True, True, False], 'the last numbers alone'
 
