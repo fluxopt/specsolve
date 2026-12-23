@@ -145,7 +145,7 @@ also imports the solver's package. There are as many `solver_instance` rows as
 `metrics().solver_instances` counts.
 
 A later solve keeps the solver it holds where only numbers moved, and `push`es
-them onto it; otherwise it closes it and takes a new `solver_instance`. A
+the ones that did onto it; otherwise it closes it and takes a new `solver_instance`. A
 `digest`
 row comes only from an `update` that changes more than numbers while a solver is
 loaded: the loaded solver takes a fingerprint of its model before the rebuild.

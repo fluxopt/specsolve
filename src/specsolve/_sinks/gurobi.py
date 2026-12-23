@@ -30,7 +30,9 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Ints, SinkTables
+    from collections.abc import Sequence
+
+    from specsolve._sinks.tables import Changes, Floats, SinkTables, VectorChange
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
@@ -89,39 +91,53 @@ class Gurobi(Solver):
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'no_gain'})
     capabilities = Capabilities(supports=frozenset(CAPABILITIES))
 
+    _environment: Any
+    #: The loaded model, in a list so that what releases it finds the one [`_load_again`][] put there.
+    _models: list[Any]
+    #: Gurobi's own objects by the method that lists them, read once: a copy of either list costs more than an update of a few numbers.
+    _objects: dict[str, list[Any]]
+
     def _load(self, tables: SinkTables) -> Loaded:
-        """Columns, linear rows and the objective in one ``loadModel`` call, then [`_completed`][].
+        """A new environment, then [`_model`][].
 
         Options go on the environment, since a licence parameter such as
         ``WLSAccessID`` can only be set before one starts; ``OutputFlag`` leads
         so a caller can put the log back. A load that raises disposes what it
-        started. ``loadModel`` reads the matrix by column, and takes the senses
-        as bytes, which it would otherwise convert one character at a time.
+        started.
+        """
+        import gurobipy
+
+        with contextlib.ExitStack() as started:
+            self._environment = self.timed(gurobipy).Env(params={'OutputFlag': 0, **self._options})
+            started.callback(self._environment.dispose)
+            m = self._model(tables)
+            self._models = models = [m]
+            started.callback(lambda: models[0].dispose())
+            release = started.pop_all()
+        return Loaded(m, weakref.finalize(self, release.close))
+
+    def _model(self, tables: SinkTables) -> Any:
+        """Columns, linear rows and the objective in one ``loadModel`` call, then [`_completed`][].
+
+        ``loadModel`` reads the matrix by column, and takes the senses as
+        bytes, which it would otherwise convert one character at a time.
         """
         import gurobipy
         import scipy.sparse
 
-        grb, library = gurobipy.GRB, self.timed(gurobipy)
-        with contextlib.ExitStack() as started:
-            environment = library.Env(params={'OutputFlag': 0, **self._options})
-            started.callback(environment.dispose)
-            cols, rows = tables.dense_columns(grb.INFINITY), tables.dense_rows(grb.INFINITY)
-            spelling = np.array(
-                [{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES]
-            )
-            linear = tables.linear_row_count
-            coefficients, starts = tables.row_chunk(0, linear)
-            matrix = scipy.sparse.csr_matrix(
-                (
-                    coefficients[InternalColumn.COEFFICIENT].to_numpy(),
-                    coefficients[InternalColumn.COL].to_numpy(),
-                    starts,
-                ),
-                shape=(linear, tables.column_count),
-            ).tocsc()
-            quad = tables.quad
-            m = library.loadModel(
-                env=environment,
+        grb = gurobipy.GRB
+        cols, rows = tables.dense_columns(grb.INFINITY), tables.dense_rows(grb.INFINITY)
+        spelling = np.array([{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES])
+        linear = tables.linear_row_count
+        coefficients, starts = tables.row_chunk(0, linear)
+        matrix = scipy.sparse.csr_matrix(
+            (coefficients[InternalColumn.COEFFICIENT].to_numpy(), coefficients[InternalColumn.COL].to_numpy(), starts),
+            shape=(linear, tables.column_count),
+        ).tocsc()
+        quad = tables.quad
+        m = self.timed(
+            self.timed(gurobipy).loadModel(
+                env=self._environment,
                 numvars=tables.column_count,
                 numconstrs=linear,
                 modelsense=grb.MAXIMIZE if tables.objective_sense == 'maximize' else grb.MINIMIZE,
@@ -138,37 +154,47 @@ class Gurobi(Solver):
                     (quad[InternalColumn.SMALLER_COL].to_numpy(), quad[InternalColumn.LARGER_COL].to_numpy()),
                 ),
             )
-            m = self.timed(m)
+        )
+        with contextlib.ExitStack() as started:
             started.callback(m.dispose)
             m.update()
             if tables.sos.height or tables.qmatrix.height:
                 _completed(m, tables, spelling[rows.sense], rows.constant, grb)
-            release = started.pop_all()
-        return Loaded(m, weakref.finalize(self, release.close))
+            started.pop_all()
+        self._objects = {}
+        return m
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """Whole vectors, one call each, and ``chgCoeff`` per coefficient, applied by one ``update``.
+    def _send(self, tables: SinkTables, changes: Changes) -> None:
+        """Only what moved, applied by one ``update``, or the whole model in one [`_load_again`][] where many coefficients did.
 
-        A row here is linear, so its index is its ``Constr``'s. A quadratic
-        objective goes through ``setMObjective``, which sets the whole
-        objective, so the costs go again.
+        Until gurobipy 14, ``update`` reads much of the matrix for each
+        coefficient ``chgCoeff`` set, so a large model goes again at a fixed
+        count and a smaller one at a share. ``setMObjective`` sets the whole
+        objective, so the costs go again with a quadratic one.
         """
-        import gurobipy
         import scipy.sparse
 
-        m, infinity = self.handle, gurobipy.GRB.INFINITY
-        if len(rows):
-            constraints, variables = m.getConstrs(), m.getVars()
-            for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
+        m, coefficient = self.handle, changes['coefficient']
+        if coefficient.at.size > max(500, min(tables.parts.nonzeros // 8, 20_000)):
+            self._load_again(tables)
+            return
+        if coefficient.at.size:
+            constraints, variables = self._listed('getConstrs'), self._listed('getVars')
+            rows, cols = tables.coordinates_of(coefficient.at)
+            for row, col, value in zip(rows.tolist(), cols.tolist(), coefficient.values.tolist(), strict=True):
                 m.chgCoeff(constraints[row], variables[col], value)
-        vectors = tables.dense_columns(infinity)
-        for attribute, vector in (('LB', vectors.lb), ('UB', vectors.ub), ('Obj', vectors.cost)):
-            m.setAttr(attribute, vector)
-        m.setAttr('RHS', tables.dense_rows(infinity).constant[: m.NumConstrs])
-        m.ObjCon = tables.objective_constant
-        if (quad := tables.quad).height:
+        for vector, attribute, objects, count in (
+            ('cost', 'Obj', 'getVars', tables.column_count),
+            ('lb', 'LB', 'getVars', tables.column_count),
+            ('ub', 'UB', 'getVars', tables.column_count),
+            ('constant', 'RHS', 'getConstrs', tables.linear_row_count),
+        ):
+            if changes[vector].at.size:
+                self._set(attribute, objects, tables.parts.vectors[vector], count, changes[vector])
+        if changes['objective_constant'].at.size:
+            m.ObjCon = tables.objective_constant
+        if changes['quadratic'].at.size:
+            quad = tables.quad
             pairs = scipy.sparse.csr_matrix(
                 (
                     quad[InternalColumn.COEFFICIENT].to_numpy(),
@@ -176,8 +202,49 @@ class Gurobi(Solver):
                 ),
                 shape=(tables.column_count, tables.column_count),
             )
-            m.setMObjective(pairs, vectors.cost, tables.objective_constant)
+            m.setMObjective(pairs, tables.parts.objective.cost, tables.objective_constant)
         m.update()
+
+    def _set(self, attribute: str, objects: str, vector: Sequence[Floats], count: int, change: VectorChange) -> None:
+        """*attribute* of the first *count* that the method *objects* lists: whole from *vector* where more than a quarter of it moved, as an element set by its object costs about four times one set by position.
+
+        A list goes over faster than an array, which gurobipy reads one numpy scalar at a time.
+        """
+        import gurobipy
+
+        infinity = gurobipy.GRB.INFINITY
+        if change.at.size * 4 > count:
+            whole = np.concatenate(vector)[:count]
+            self.handle.setAttr(attribute, np.clip(whole, -infinity, infinity).tolist())
+            return
+        listed = self._listed(objects)
+        self.handle.setAttr(
+            attribute, [listed[at] for at in change.at.tolist()], np.clip(change.values, -infinity, infinity).tolist()
+        )
+
+    def _listed(self, objects: str) -> list[Any]:
+        """What the model's method *objects* returns, asked once per load."""
+        if objects not in self._objects:
+            self._objects[objects] = getattr(self.handle, objects)()
+        return self._objects[objects]
+
+    def _load_again(self, tables: SinkTables) -> None:
+        """A new [`_model`][] in the same environment, started where the old one ended: from its basis, or a discrete one from its solution."""
+        import gurobipy
+
+        old = self.handle
+        ended: dict[str, list[float]] = {}
+        with contextlib.suppress(AttributeError, gurobipy.GurobiError):
+            ended = (
+                {'Start': old.getAttr('X')}
+                if self._is_discrete
+                else {name: old.getAttr(name) for name in ('VBasis', 'CBasis')}
+            )
+        self.handle = self._models[0] = self._model(tables)
+        old.dispose()
+        for name, values in ended.items():
+            self.handle.setAttr(name, values)
+        self.handle.update()
 
     def _start(self, given: Any) -> None:
         """``Model.reset``, which keeps the model and its parameters; ``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""

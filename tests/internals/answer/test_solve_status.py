@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
     from mathspec import Spec
 
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.tables import Changes, SinkTables
     from tests.models import Model
 
 LIBRARY = {'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}
@@ -83,7 +83,7 @@ class _Answering(Solver):
     def _load(self, tables: SinkTables) -> Loaded:
         return Loaded(None, lambda: None)
 
-    def _push(self, tables: SinkTables, rows: np.ndarray, cols: np.ndarray, values: np.ndarray) -> None:
+    def _send(self, tables: SinkTables, changes: Changes) -> None:
         pass
 
     def _start(self, given: Any) -> None:

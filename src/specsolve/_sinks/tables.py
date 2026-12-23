@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 import numpy as np
 import polars as pl
@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 #: A solver index array.
 type Ints = np.ndarray[tuple[int, ...], np.dtype[np.int64]]
+#: Indices as a solver library takes them.
+type Indices = np.ndarray[tuple[int, ...], np.dtype[np.int32]]
 #: A number per column or per row.
 type Floats = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
 
@@ -39,6 +41,13 @@ SENSE_LETTERS: Mapping[str, str] = {sense: {'<=': 'L', '>=': 'G', '==': 'E'}[sen
 
 #: Whether a ``cols`` row takes whole values: every domain but ``continuous`` does.
 IS_INTEGRAL = pl.col(InternalColumn.DOMAIN) != 'continuous'
+
+
+#: A vector of numbers a loaded model holds, which an update may change.
+type VectorName = Literal['lb', 'ub', 'cost', 'constant', 'coefficient', 'quadratic', 'objective_constant']
+
+#: Each vector as the arrays of the parts it runs over, in index order.
+type PartVectors = Mapping[VectorName, Sequence[Floats]]
 
 
 @dataclass(frozen=True)
@@ -141,7 +150,7 @@ class ModelStructure:
 
 @dataclass(frozen=True, eq=False)
 class ModelNumbers:
-    """Every number an update may change, a vector each, never written to: an update puts a new array in place of one."""
+    """The parts' numbers end to end, a vector each, as a load, a writer and a reader of one row take them."""
 
     lb: Floats
     ub: Floats
@@ -149,7 +158,18 @@ class ModelNumbers:
     constant: Floats
     coefficient: Floats
     quadratic: Floats
-    objective_constant: float
+
+
+@dataclass(frozen=True, eq=False)
+class VectorChange:
+    """The elements of one vector that moved: each one's index in the whole vector, ascending, and what it is now."""
+
+    at: Indices
+    values: Floats
+
+
+#: What an update moved, vector by vector.
+type Changes = Mapping[VectorName, VectorChange]
 
 
 @dataclass(frozen=True, eq=False)
@@ -203,6 +223,25 @@ class ModelParts:
     constraints: Mapping[str, ConstraintPart]
     objective: ObjectivePart
 
+    @property
+    def nonzeros(self) -> int:
+        """How many linear coefficients the constraints hold."""
+        return sum(part.coefficient.size for part in self.constraints.values())
+
+    @cached_property
+    def vectors(self) -> PartVectors:
+        """The numbers alone, which is what a loaded solver keeps to compare the next ones with: never written to, an update puts a new array in place of one."""
+        variables, constraints, objective = self.variables.values(), self.constraints.values(), self.objective
+        return {
+            'lb': [part.lb for part in variables],
+            'ub': [part.ub for part in variables],
+            'cost': [objective.cost],
+            'constant': [part.constant for part in constraints],
+            'coefficient': [part.coefficient for part in constraints],
+            'quadratic': [objective.quadratic],
+            'objective_constant': [np.array([objective.constant])],
+        }
+
 
 @dataclass(frozen=True)
 class SinkTables:
@@ -237,12 +276,13 @@ class SinkTables:
     SOS_WEIGHT)`` order, one row
     per member.
 
-    An update of numbers keeps ``structure`` and puts new ``numbers`` beside
-    it, and the tables above are spelled out of the two when read.
+    An update of numbers keeps ``structure`` and puts new ``parts`` beside
+    it. The tables above are spelled out of the two when read, so an update
+    that only sends what moved never joins the parts.
     """
 
     structure: ModelStructure
-    numbers: ModelNumbers
+    parts: ModelParts
 
     @classmethod
     def of(
@@ -261,37 +301,41 @@ class SinkTables:
         objective_sense: program.ObjectiveSense | None,
         objective_constant: float,
     ) -> SinkTables:
-        """The tables a build makes, split into structure and numbers."""
+        """The tables a build makes, split into structure and numbers, as one variable and one constraint until [`cut_at`][] says which there are."""
         c = InternalColumn
         constant = rows[c.CONSTANT].to_numpy()
         tail = rows[c.ROW].search_sorted(qmatrix[c.ROW][0], 'left') if qmatrix.height else rows.height
-        return cls(
-            ModelStructure(
-                domains=cols[c.DOMAIN],
-                senses=rows.select(c.ROW, c.SENSE),
-                matrix_columns=matrix[c.COL].to_numpy(),
-                row_starts=row_starts,
-                pairs=quad.select(c.SMALLER_COL, c.LARGER_COL),
-                qmatrix=qmatrix,
-                sos=sos,
-                quadratic_constants=constant[tail:],
-                column_count=column_count,
-                row_count=row_count,
-                objective_sense=objective_sense,
-            ),
-            ModelNumbers(
-                lb=cols[c.LB].to_numpy(),
-                ub=cols[c.UB].to_numpy(),
-                cost=scattered(column_count, obj[c.COL].to_numpy(), obj[c.COEFFICIENT].to_numpy(), 0.0),
-                constant=constant,
-                coefficient=matrix[c.COEFFICIENT].to_numpy(),
-                quadratic=quad[c.COEFFICIENT].to_numpy(),
-                objective_constant=objective_constant,
-            ),
+        structure = ModelStructure(
+            domains=cols[c.DOMAIN],
+            senses=rows.select(c.ROW, c.SENSE),
+            matrix_columns=matrix[c.COL].to_numpy(),
+            row_starts=row_starts,
+            pairs=quad.select(c.SMALLER_COL, c.LARGER_COL),
+            qmatrix=qmatrix,
+            sos=sos,
+            quadratic_constants=constant[tail:],
+            column_count=column_count,
+            row_count=row_count,
+            objective_sense=objective_sense,
         )
+        cost = scattered(column_count, obj[c.COL].to_numpy(), obj[c.COEFFICIENT].to_numpy(), 0.0)
+        parts = ModelParts(
+            {'': VariablePart(structure.domains, cols[c.LB].to_numpy(), cols[c.UB].to_numpy())},
+            {
+                '': ConstraintPart(
+                    ConstraintStructure(structure.senses, structure.matrix_columns, row_starts),
+                    constant,
+                    matrix[c.COEFFICIENT].to_numpy(),
+                )
+            },
+            ObjectivePart(cost, structure.pairs, quad[c.COEFFICIENT].to_numpy(), objective_constant),
+        )
+        return cls(structure, parts)
 
-    def parts(self, variables: Mapping[str, tuple[int, int]], constraints: Mapping[str, tuple[int, int]]) -> ModelParts:
-        """The tables cut at the ``(first, past the last)`` index of each entry, every vector a view."""
+    def cut_at(
+        self, variables: Mapping[str, tuple[int, int]], constraints: Mapping[str, tuple[int, int]]
+    ) -> SinkTables:
+        """These with a part per entry, cut at each one's ``(first, past the last)`` index: a vector of a part is a view."""
         s, n = self.structure, self.numbers
         cut = {}
         for name, (lo, hi) in constraints.items():
@@ -301,19 +345,22 @@ class SinkTables:
                 n.constant[lo:hi],
                 n.coefficient[first:last],
             )
-        return ModelParts(
+        parts = ModelParts(
             {name: VariablePart(s.domains[lo:hi], n.lb[lo:hi], n.ub[lo:hi]) for name, (lo, hi) in variables.items()},
             cut,
-            ObjectivePart(n.cost, s.pairs, n.quadratic, n.objective_constant),
+            self.parts.objective,
         )
+        tables = SinkTables(s, parts)
+        vars(tables)['numbers'] = n
+        return tables
 
-    def with_parts(self, parts: ModelParts, last: ModelParts) -> SinkTables:
-        """These, cut into *last*, with *parts* in its place at the same rows and columns.
+    def with_parts(self, parts: ModelParts) -> SinkTables:
+        """These with *parts* in place of their own, at the same rows and columns.
 
-        A vector no part moved is shared, and so is the structure where no
-        coefficient appeared or went and no quadratic row has another constant.
+        The structure is shared where no coefficient appeared or went and no
+        quadratic row has another constant.
         """
-        s, n = self.structure, self.numbers
+        s, last = self.structure, self.parts
         now, had = parts.constraints.values(), last.constraints.values()
         if any(a.structure is not b.structure for a, b in zip(now, had, strict=True)):
             counts = np.concatenate([np.diff(part.structure.row_starts) for part in now])
@@ -324,20 +371,27 @@ class SinkTables:
             )
         if parts.objective.pairs is not last.objective.pairs:
             s = replace(s, pairs=parts.objective.pairs)
-        constant = _joined([c.constant for c in now], [c.constant for c in had], n.constant)
-        if not np.array_equal(constant[s.linear_row_count :], s.quadratic_constants):
-            s = replace(s, quadratic_constants=constant[s.linear_row_count :])
-        variables, before = parts.variables.values(), last.variables.values()
-        numbers = ModelNumbers(
-            lb=_joined([v.lb for v in variables], [v.lb for v in before], n.lb),
-            ub=_joined([v.ub for v in variables], [v.ub for v in before], n.ub),
-            cost=parts.objective.cost,
-            constant=constant,
-            coefficient=_joined([c.coefficient for c in now], [c.coefficient for c in had], n.coefficient),
-            quadratic=parts.objective.quadratic,
-            objective_constant=parts.objective.constant,
+        tables = SinkTables(s, parts)
+        if s.linear_row_count < s.row_count and any(
+            a.constant is not b.constant for a, b in zip(now, had, strict=True)
+        ):
+            constant = tables.numbers.constant[s.linear_row_count :]
+            if not np.array_equal(constant, s.quadratic_constants):
+                tables = SinkTables(replace(s, quadratic_constants=constant), parts)
+        return tables
+
+    @cached_property
+    def numbers(self) -> ModelNumbers:
+        """The whole vectors, joined when something first reads one: a load, a writer or a readback of a row."""
+        v = self.parts.vectors
+        return ModelNumbers(
+            lb=_end_to_end(v['lb']),
+            ub=_end_to_end(v['ub']),
+            cost=_end_to_end(v['cost']),
+            constant=_end_to_end(v['constant']),
+            coefficient=_end_to_end(v['coefficient']),
+            quadratic=_end_to_end(v['quadratic']),
         )
-        return SinkTables(s, numbers)
 
     @property
     def column_count(self) -> int:
@@ -357,7 +411,7 @@ class SinkTables:
 
     @property
     def objective_constant(self) -> float:
-        return self.numbers.objective_constant
+        return self.parts.objective.constant
 
     @property
     def qmatrix(self) -> pl.DataFrame:
@@ -428,6 +482,10 @@ class SinkTables:
             constant = scattered(self.row_count, senses[InternalColumn.ROW].to_numpy(), constant, -infinity)
         return RowVectors(sense=self.structure.dense_senses, constant=constant)
 
+    def coordinates_of(self, at: Indices) -> tuple[Ints, Ints]:
+        """The row and the column of each coefficient *at* names by its position in ``matrix``."""
+        return np.searchsorted(self.row_starts, at, side='right') - 1, self.structure.matrix_columns[at]
+
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.
 
@@ -447,9 +505,43 @@ class SinkTables:
         return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
 
 
-def _joined(vectors: Sequence[Floats], last: Sequence[Floats], whole: Floats) -> Floats:
-    """*vectors* end to end: *whole*, which is *last* end to end, where none of them is another."""
-    return whole if all(a is b for a, b in zip(vectors, last, strict=True)) else np.concatenate(vectors)
+def _end_to_end(vectors: Sequence[Floats]) -> Floats:
+    """*vectors* as one, which is the only one itself where there is no other."""
+    return vectors[0] if len(vectors) == 1 else np.concatenate([np.empty(0), *vectors])
+
+
+def values_at(vector: Sequence[Floats], at: Indices) -> Floats:
+    """The elements the ascending indices *at* name of *vector*, given as the arrays of its parts, which are not joined for it."""
+    ends = np.cumsum([part.size for part in vector])
+    cuts = np.searchsorted(at, ends)
+    return np.concatenate(
+        [
+            part[at[first:last] - (end - part.size)]
+            for part, end, first, last in zip(vector, ends, [0, *cuts], cuts, strict=False)
+        ]
+    )
+
+
+def moved_since(now: PartVectors, last: PartVectors, vector: VectorName) -> VectorChange:
+    """What moved in *vector* between two models of one structure.
+
+    An array that is the object *last* holds is not read, so the work is that
+    of the parts an update made anew. A rebuild may cut the same structure at
+    other entries, and then the whole vectors are compared.
+    """
+    new, old = now[vector], last[vector]
+    if [part.size for part in new] != [part.size for part in old]:
+        new, old = [_end_to_end(new)], [_end_to_end(old)]
+    at: list[Indices] = [np.empty(0, dtype=np.int32)]
+    values: list[Floats] = [np.empty(0)]
+    start = 0
+    for part, was in zip(new, old, strict=True):
+        if part is not was:
+            moved = moved_at(part, was) if vector == 'coefficient' else np.flatnonzero(part != was)
+            at.append((moved + start).astype(np.int32))
+            values.append(part[moved])
+        start += part.size
+    return VectorChange(np.concatenate(at), np.concatenate(values))
 
 
 def moved_at(new: Floats, previous: Floats) -> Ints:

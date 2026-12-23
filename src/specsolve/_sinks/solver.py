@@ -14,7 +14,7 @@ import polars as pl
 
 from specsolve._clock import LibrarySeconds
 from specsolve._names import PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, moved_at
+from specsolve._sinks.tables import SENSE_CODES, moved_since
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import Ints, ModelStructure, SinkTables
+    from specsolve._sinks.tables import Changes, Ints, ModelStructure, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -202,7 +202,8 @@ class Solver(ABC):
         self._release: Callable[[], object] | None = loaded.release
         #: The structure loaded, or its digest once [`forget_structure`][] let go of it.
         self._structure: ModelStructure | bytes = tables.structure
-        self._coefficients = tables.numbers.coefficient
+        #: The numbers the loaded model holds.
+        self._numbers = tables.parts.vectors
         self._column_count = tables.column_count
         self._row_count = tables.row_count
         #: Every rule that depends on it reads this, never the solver's own attribute.
@@ -225,7 +226,7 @@ class Solver(ABC):
             self._structure = self._structure.digest
 
     def keeps(self, tables: SinkTables, solver_options: Mapping[str, Any] | None) -> bool:
-        """Whether this solver may keep its load and take *tables* by value.
+        """Whether this solver may keep its load and take *tables*' numbers.
 
         The same options and structure, and each quadratic constraint's
         linear coefficients as loaded: a sink loads that row whole, so only a
@@ -239,15 +240,16 @@ class Solver(ABC):
                 return False
             self._structure = tables.structure
         tail = int(tables.row_starts[tables.linear_row_count])
-        return moved_at(tables.numbers.coefficient[tail:], self._coefficients[tail:]).size == 0
+        if tail == tables.parts.nonzeros:
+            return True
+        moved = moved_since(tables.parts.vectors, self._numbers, 'coefficient').at
+        return not moved.size or int(moved[-1]) < tail
 
     def push(self, tables: SinkTables) -> None:
-        """*tables*' bounds, costs, constants and changed coefficients onto the loaded model, once [`keeps`][] said yes."""
-        new = tables.numbers.coefficient
-        moved = moved_at(new, self._coefficients)
-        rows = np.searchsorted(tables.row_starts, moved, side='right') - 1
-        self._push(tables, rows, tables.structure.matrix_columns[moved], new[moved])
-        self._coefficients = new
+        """What moved of *tables*' numbers onto the loaded model, once [`keeps`][] said yes; a part that is the one loaded is not read."""
+        now = tables.parts.vectors
+        self._send(tables, {vector: moved_since(now, self._numbers, vector) for vector in now})
+        self._numbers = now
 
     @classmethod
     def is_available(cls) -> bool:
@@ -354,10 +356,8 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """*tables*' bounds, costs and constants onto the loaded model, and each existing ``(rows[i], cols[i])`` coefficient set to ``values[i]``."""
+    def _send(self, tables: SinkTables, changes: Changes) -> None:
+        """*changes*, which turn the loaded model into *tables*, onto it: only linear rows have a coefficient among them."""
 
     @abstractmethod
     def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]] | None) -> None:

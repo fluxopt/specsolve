@@ -409,9 +409,10 @@ attached to it row for row. Every other read is a join.
 
 **Solver indices are contiguous `0..n-1`, row-major over the coordinate product, absent coordinates skipped.**
 So `COL` is the solver column, `ROW` is the solver row, and a build is
-the same from run to run. `update` puts new bounds, costs and constants
-onto a loaded solver by position. A loaded solver takes a linear row's changed
-coefficients in place. Where an update changes only bounds, costs, right-hand
+the same from run to run. `update` puts the numbers that moved onto a loaded
+solver by position, a linear row's coefficients included. Where many
+coefficients moved, HiGHS and Gurobi take the whole model again, with the basis
+they had, as that is faster than one call for each. Where an update changes only bounds, costs, right-hand
 sides or a linear constraint's coefficients, at the coordinates they had, the
 engine keeps the indices and reads again only the entries they feed
 (`Assembly.splice`).
@@ -594,10 +595,11 @@ The names the code uses for its own parts. The names a caller meets are in
 **Splice**, **push** and **structure digest**
 : An update that changes only bounds, costs, constants and linear
   coefficients reads them again into new parts, in place of a build, and
-  splices those among the standing build's other parts (`Assembly.splice`). A loaded solver takes the same numbers
-  pushed, in place of a reload, while the model's structure is the one it
+  splices those among the standing build's other parts (`Assembly.splice`). A
+  loaded solver keeps its load while the model's structure is the one it
   loaded, with each quadratic constraint's linear part within 1e-12 relative
-  of the one it holds (`Solver.keeps`). A splice hands the same
+  of the one it holds (`Solver.keeps`). It is then pushed the numbers that
+  moved, and no others. A splice hands the same
   `ModelStructure` on, so nothing is compared. A model built again is compared
   against the structure digest the solver kept, as the old build is released.
 
@@ -619,6 +621,12 @@ The names the code uses for its own parts. The names a caller meets are in
   `tables.py`). An update puts a new part in place of each one it reads again
   and hands the others on as the same objects, so what did not change is
   known without a comparison.
+
+**Changes**
+: The numbers that moved since the loaded solver last took any: for each
+  vector, the indices that moved and their new values (`Changes`,
+  `VectorChange`, `tables.py`). Only the arrays of a part made anew are
+  compared to find them (`moved_since`).
 
 **Answer** and **kind**
 : What one solve answered, as plain data: its record, its metrics, its tables

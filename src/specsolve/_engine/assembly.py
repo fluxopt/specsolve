@@ -185,8 +185,6 @@ class BuiltModel:
     variables: dict[str, Placement]
     constraints: dict[str, Placement]
     tables: sinks.SinkTables
-    #: The same model cut at its entries.
-    parts: ModelParts
 
 
 class Assembly:
@@ -275,13 +273,13 @@ class Assembly:
             objective_sense=None if o is None else o.sense,
             objective_constant=objective.constant,
         )
-        parts = tables.parts(
+        tables = tables.cut_at(
             *(
                 {name: (p.start, p.start + p.height) for name, p in placements.items()}
                 for placements in (self.variables, self.constraints)
             )
         )
-        model = BuiltModel(self.attached, self.variables, self.constraints, tables, parts)
+        model = BuiltModel(self.attached, self.variables, self.constraints, tables)
         self.lap('build', 'sink_tables', None)
         return model
 
@@ -296,7 +294,7 @@ class Assembly:
         """
         self.variables.update(standing.variables)
         self.constraints.update(standing.constraints)
-        parts, tables = standing.parts, standing.tables
+        tables, parts = standing.tables, standing.tables.parts
         self.n_cols, self.n_rows = tables.column_count, tables.row_count
         variables, constraints, objective = dict(parts.variables), dict(parts.constraints), parts.objective
         with in_memory(self.collects_in_memory):
@@ -318,9 +316,8 @@ class Assembly:
                 objective = self._timed('objective', None, self._build_objective, o).part(self.n_cols, objective)
 
         read = ModelParts(variables, constraints, objective)
-        spliced = tables.with_parts(read, parts)
-        self.measured.nonzeros = spliced.numbers.coefficient.size
-        model = BuiltModel(self.attached, self.variables, self.constraints, spliced, read)
+        self.measured.nonzeros = read.nonzeros
+        model = BuiltModel(self.attached, self.variables, self.constraints, tables.with_parts(read))
         self.lap('build', 'sink_tables', None)
         return model
 

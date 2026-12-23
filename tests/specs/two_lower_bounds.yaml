@@ -1,0 +1,7 @@
+# Two variables over a dimension each, so one count of columns is cut in more than one way.
+dimensions: {i: {dtype: str}, j: {dtype: str}}
+parameters: {low: {dims: [i]}, least: {dims: [j]}}
+variables:
+  x: {dims: [i], bounds: {lower: low}}
+  y: {dims: [j], bounds: {lower: least}}
+objective: {sense: minimize, expression: 'sum(x, over=i) + sum(y, over=j)'}
