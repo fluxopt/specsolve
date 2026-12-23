@@ -189,7 +189,7 @@ flowchart TB
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
         GIVEN["<b>start</b><br/>the start given to the solver"]
-        INSIDEHANDOFF["<b>solver</b> · after each lap that called the solver's library<br/>the time inside it, a row per function, split off that lap<br/><i>Timed, _sinks/solver.py</i>"]
+        INSIDEHANDOFF["<b>solver</b> · after each lap that called the solver's library<br/>the time inside it, a row per function, split off that lap<br/><i>TimedLibrary, _sinks/solver.py</i>"]
         MATCH --> CAPABILITY --> LOADS --> GIVEN
         LOADS -.- INSIDEHANDOFF
     end
@@ -490,13 +490,14 @@ The names the code uses for its own parts. The names a caller meets are in
   literal, and an entry it empties holds no row (`attaching.specialized`). The
   attached sources hold the specialized program, and a build reads it.
 
-**Timed**
-: The proxy every solver reaches its library through (`Timed`,
+**TimedLibrary**
+: The proxy every solver reaches its library through (`TimedLibrary`,
   `_sinks/solver.py`). Each attribute read or set on the native object it
   wraps, and each method called on it, adds its wall time to the model's
-  tally (`Tally`, `_clock.py`), and the next lap logs that time as its own
-  `solver` row. A member wraps its library's module and each object it
-  creates in `_load`, before calling them.
+  `LibrarySeconds` (`_clock.py`), and the next lap logs that time as its own
+  `solver` row. A call that starts the clock first drops it, as after an
+  `infeasible_subsystem` between two solves. A member wraps its library's
+  module and each object it creates in `_load`, before calling them.
 
 **Read source**
 : A source as `as_sources` leaves it for every reader after a verb's entry

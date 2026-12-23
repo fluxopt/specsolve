@@ -191,8 +191,9 @@ class Highs(Solver):
             _accepted(h, h.setSolution(len(at), at, given[at]), 'the starting values')
             return
         native = {BASIC: 1, AT_LOWER: 0, AT_UPPER: 2, FIXED: 0, SUPERBASIC: 3}
-        members = np.array([highspy.HighsBasisStatus(native[code]) for code in range(len(native))], dtype=object)
-        hint = highspy.HighsBasis()
+        module = self.timed(highspy, 'setBasis')
+        members = np.array([module.HighsBasisStatus(native[code]) for code in range(len(native))], dtype=object)
+        hint = module.HighsBasis()
         filled = self.timed(hint, 'setBasis')
         filled.col_status = members[given.columns].tolist()
         filled.row_status = members[given.rows].tolist()
@@ -212,7 +213,7 @@ class Highs(Solver):
 
         h = self.handle
         if h.getOptionValue('threads')[1]:
-            highspy.Highs.resetGlobalScheduler(True)
+            self.timed(highspy.Highs).resetGlobalScheduler(True)
         if h.run() == highspy.HighsStatus.kError and tables.quad.height:
             raise SpecsolveError(
                 'the highs sink refused to run this quadratic objective, and a Hessian that is not '

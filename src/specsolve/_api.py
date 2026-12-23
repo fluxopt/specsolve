@@ -510,7 +510,7 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, tally=self._clock.library)
+        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, library=self._clock.library)
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
