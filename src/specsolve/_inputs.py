@@ -24,7 +24,7 @@ from mathspec.program import Program
 
 from specsolve import _parquet as parquet
 from specsolve._messages import member_shapes_message
-from specsolve._names import PublicColumn, refuse_reserved, refuse_value
+from specsolve._names import refuse_reserved, refuse_value
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -240,15 +240,6 @@ def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) ->
         except (TypeError, ValueError, pl.exceptions.PolarsError):
             return None
     return None
-
-
-def series_to_table(series: pd.Series, dim: str) -> pd.DataFrame:
-    """A pandas Series over *dim* with its one index level promoted to a column, named *dim* where the level has no name.
-
-    Renaming a named level would transpose the data when two dimensions share
-    a label space.
-    """
-    return (series.rename_axis(dim) if series.index.name is None else series).rename(PublicColumn.VALUE).reset_index()
 
 
 def from_pandas(table: pd.DataFrame, owner: str, members: Mapping[str, Sequence[str]]) -> pl.LazyFrame:
