@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): an update that replaces the numbers of one parameter writes them where they stood in the model ([#2498](https://github.com/fluxopt/specsolve/pull/2498))
 - perf(engine): an update builds again only the parts of a model its data changes, and sends the solver only the numbers that moved ([#2493](https://github.com/fluxopt/specsolve/pull/2493))
 - fix(data): a refusal over a dimension with members names every shape its labels can be written in ([#2482](https://github.com/fluxopt/specsolve/pull/2482))
 - fix(data): a pandas table with a column whose name is not a string is read, and that column is ignored ([#2468](https://github.com/fluxopt/specsolve/pull/2468))
