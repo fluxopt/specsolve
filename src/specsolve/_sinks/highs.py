@@ -180,8 +180,9 @@ class Highs(InPlace):
             if basis.valid:
                 _accepted(h, h.setBasis(basis), 'the basis')
             return
-        for row, col, value in zip(*(x.tolist() for x in (*tables.indices_at(changed), values)), strict=True):
-            _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
+        if changed.size:
+            for row, col, value in zip(*(x.tolist() for x in (*tables.indices_at(changed), values)), strict=True):
+                _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
         for at, cost in sent['cost']:
             _accepted(h, h.changeColsCost(at.size, at, cost), 'new costs')
         for at, _ in (*sent['lb'], *sent['ub']):
