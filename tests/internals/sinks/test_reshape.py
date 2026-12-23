@@ -105,14 +105,13 @@ CHANGES = [
 
 def _held(solver: Any) -> dict[str, np.ndarray]:
     """The model *solver* has loaded, read back off its library, each index the tables'."""
-    import scipy.sparse as sp
-
     h = solver.handle
     if solver.name == 'highs':
         lp = h.getLp()
-        a, shape = lp.a_matrix_, (lp.num_row_, lp.num_col_)
-        parts = (np.asarray(a.value_), np.asarray(a.index_), np.asarray(a.start_))
-        matrix = (sp.csr_matrix if 'Row' in str(a.format_) else sp.csc_matrix)(parts, shape=shape).toarray()
+        a, matrix = lp.a_matrix_, np.zeros((lp.num_row_, lp.num_col_))
+        by_row = 'Row' in str(a.format_)
+        owners = np.repeat(np.arange(lp.num_row_ if by_row else lp.num_col_), np.diff(a.start_))
+        matrix[(owners, a.index_) if by_row else (a.index_, owners)] = a.value_
         columns = {'cost': lp.col_cost_, 'lb': lp.col_lower_, 'ub': lp.col_upper_}
         columns['integral'] = [int(kind) for kind in lp.integrality_] or [0] * lp.num_col_
         rows = {'lower': lp.row_lower_, 'upper': lp.row_upper_}
