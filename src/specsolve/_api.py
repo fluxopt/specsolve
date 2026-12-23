@@ -35,10 +35,11 @@ from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
+from specsolve._engine.relabelling import relabelled_build
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, mapping_columns, mapping_sources, tidy_sources
+from specsolve._sources import as_sources, labels_of, mapping_columns, mapping_sources, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -126,19 +127,25 @@ def attach_sources(
     program: Program,
     sources: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: tuple[Mapping[str, pl.DataFrame], AttachedSources] | None = None,
+    last: tuple[dict[str, pl.DataFrame], BuiltModel] | None = None,
     changed: Collection[str] = (),
-) -> tuple[dict[str, pl.DataFrame], AttachedSources]:
+) -> tuple[dict[str, pl.DataFrame], AttachedSources, BuiltModel | None]:
     """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
 
     A source that those named *changed* leave alone, with the labels it is
     over, is taken from *last* unread and unchecked, and so is a condition or
-    an assumption that reads nothing that changed.
+    an assumption that reads nothing that changed. The build in *last* comes
+    back at the labels the data has now, where only those differ.
     """
-    read, previous = last if last is not None else (None, None)
-    kept = frozenset() if read is None else _unchanged(program, changed)
-    tables = tidy_sources(program, sources, lap, read, kept)
-    return tables, attach(program, encoded(program, tables, lap, previous, kept, read or {}), lap, previous)
+    if last is None:
+        tables = tidy_sources(program, sources, lap)
+        return tables, attach(program, encoded(program, tables, lap), lap), None
+    (read, build), kept = last, _unchanged(program, changed)
+    checks = build.attached.checks
+    tables = tidy_sources(program, sources, lap, read, kept, () if checks is None else checks.compared)
+    build = relabelled_build(build, {d: labels_of(program, read, d) for d in program.dimensions})
+    attached = encoded(program, tables, lap, build.attached, kept, read)
+    return tables, attach(program, attached, lap, build.attached), build
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
@@ -217,7 +224,7 @@ def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Ma
             f'variable has no value until a solver picks one. Solve it with sps.solve(spec, sources), or '
             f'drop the decision to evaluate the arithmetic that remains.'
         )
-    _, attached = attach_sources(program, as_sources(program, sources))
+    _, attached, _ = attach_sources(program, as_sources(program, sources))
     return readback.expressions_of(attached, partial(expression_node, spec)).value(expression)
 
 
@@ -268,10 +275,10 @@ class Model:
         taken from the build before ([`Assembly`][specsolve._engine.assembly.Assembly]).
         """
         lap = self._clock.lap
-        standing = None if self._built is None else (self._built, self._measured)
-        last = None if standing is None else (self._tidied, standing[0].attached)
+        last = None if self._built is None else (self._tidied, self._built)
         try:
-            self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
+            self._tidied, attached, build = attach_sources(self._program, self._sources, lap, last, changed)
+            standing = None if build is None else (build, self._measured)
             self._built = None
             self._solved = None
             self._measured = Measured()

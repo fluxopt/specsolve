@@ -27,6 +27,7 @@ from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve._sources import (
     as_parameter_source,
     checked_parameter,
+    in_own_memory,
     labels_of,
     mapping_columns,
     member_columns,
@@ -54,13 +55,14 @@ def encoded(
 
     A parameter in *kept* is taken from *last* as it left it, filled, and is
     neither encoded nor checked again; its dimensions must hold the labels
-    they had in *last*. One that lists the coordinates it had in *was*, the
-    tidy tables behind *last*, takes them from there, checked.
+    they had in *last*. A dimension with the labels it had in *was*, the tidy
+    tables behind *last*, is taken from *last*, and a parameter that lists the
+    coordinates it had there takes them from there, checked.
     """
     dimensions = {
         d: last.dimensions[d]
-        if last is not None and (declared.alias or d) in kept
-        else Dimension.of(d, _copied(labels_of(program, tidy, d).to_frame()).to_series())
+        if last is not None and ((declared.alias or d) in kept or _same_labels(program, tidy, was, d))
+        else Dimension.of(d, labels_of(program, tidy, d))
         for d, declared in program.dimensions.items()
     }
     tables: dict[str, pl.LazyFrame] = {}
@@ -68,7 +70,7 @@ def encoded(
         if last is not None and {name, *(mapping_source(name, m) for m in program.mappings_of(name))} <= {*kept}:
             tables[name] = last.tables[name]
             continue
-        tables[name] = _copied(_table(program, name, tidy, dimensions)).lazy()
+        tables[name] = in_own_memory(_table(program, name, tidy, dimensions)).lazy()
         lap('attach', 'encode', name)
         lap('attach', 'content', name)
     parameters: dict[str, pl.LazyFrame] = {}
@@ -102,9 +104,10 @@ def encoded(
     )
 
 
-def _copied(table: pl.DataFrame) -> pl.DataFrame:
-    """*table* in memory of its own, so a caller who writes into an array and passes it again is seen to have changed it."""
-    return table.select(pl.all().gather(pl.int_range(pl.len())))
+def _same_labels(program: Program, tidy: Mapping[str, pl.DataFrame], was: Mapping[str, pl.DataFrame], dim: str) -> bool:
+    """Whether *dim* has the labels in *tidy* that it has in *was*, in the same order and type."""
+    now, before = labels_of(program, tidy, dim), labels_of(program, was, dim)
+    return now.dtype == before.dtype and now.equals(before)
 
 
 def _lists_the_same(

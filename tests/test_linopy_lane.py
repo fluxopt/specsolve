@@ -579,7 +579,7 @@ class TestTheLoaderTakesEveryShapeOfAParameter:
     def test_refused_shapes(self, dims, params, data, match):
         s = _schema(dims=dims, params=params)
         with pytest.raises(ValueError, match=match):
-            tidy, _ = attach_sources(_program(s), as_sources(_program(s), data))
+            tidy, *_ = attach_sources(_program(s), as_sources(_program(s), data))
             loader.load_parameters(_program(s), tidy, *loader.dimension_coords(_program(s), tidy))
 
 

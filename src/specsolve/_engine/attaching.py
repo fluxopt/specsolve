@@ -7,6 +7,7 @@ place that takes a shortcut.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -25,7 +26,7 @@ from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Mapping
+    from collections.abc import Iterable, Iterator
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
@@ -85,7 +86,33 @@ def _checks(compiled: program.Program) -> Checks:
     """The checks of *compiled*, as written."""
     conditions = [(c, frozenset(names_in(c))) for c in _conditions(compiled)]
     assumptions = [(name, frozenset(names_in(a))) for name, a in compiled.assumptions.items()]
-    return Checks(conditions, assumptions, filled_parameters(compiled))
+    return Checks(conditions, assumptions, filled_parameters(compiled), compared_dimensions(compiled))
+
+
+def compared_dimensions(compiled: program.Program) -> frozenset[str]:
+    """The dimensions whose labels *compiled* compares, each alias as the dimension it stands for.
+
+    Everything else reads a label's position, so other labels in their places
+    give the same model.
+    """
+
+    def compared(node: object) -> Iterator[str]:
+        if isinstance(node, program.DimensionComparison):
+            yield node.name
+        elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison | MissingBy):
+            table = node.by if isinstance(node, MissingBy) else node.name
+            yield dict(compiled.dimension_tables[table].columns)[node.column]
+        if isinstance(node, Mapping):
+            for part in node.values():
+                yield from compared(part)
+        elif isinstance(node, tuple):
+            for part in node:
+                yield from compared(part)
+        elif is_dataclass(node):
+            for part in vars(node).values():
+                yield from compared(part)
+
+    return frozenset(compiled.dimensions[d].alias or d for d in compared(compiled))
 
 
 def names_in(node: object) -> Iterator[str]:
