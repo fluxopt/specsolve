@@ -383,7 +383,7 @@ def _moved_coefficients(tables: SinkTables, loaded: SinkTables, first: int = 0) 
     if tables.matrix is loaded.matrix:
         return np.empty(0, dtype=np.int64)
     new, was = (t.matrix[InternalColumn.COEFFICIENT].to_numpy() for t in (tables, loaded))
-    block = 1 << 16
+    block = 1 << 14
     moved = [
         np.flatnonzero(np.abs(new[lo : lo + block] - was[lo : lo + block]) > 1e-12 * np.abs(was[lo : lo + block])) + lo
         for lo in range(first, new.size, block)

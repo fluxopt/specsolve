@@ -353,7 +353,8 @@ class Assembly:
             if not _at_the_same_coordinates(self.variables[name], was):
                 self.changed.add(name)
                 self.moved.add(name)
-            return share
+                return share
+            return _Kept(was, self.variables[name], {('cols', c): _numbers(share, c) for c in _BOUNDS})
         placement = self.variables[name] = _renumbered(was, InternalColumn.COL, self.n_cols)
         self.n_cols += placement.height
         if placement.height and reads.arithmetic & self.changed:
@@ -367,7 +368,10 @@ class Assembly:
         """Constraint *name*'s share: kept, its constants or its coefficients too as the data has them now where they changed, or built where its rows may have."""
         standing, reads = self.standing, self._reads('constraint', name, c)
         if standing is None or c != standing.attached.program.constraints[name] or not self._is_placed_as_before(reads):
-            return self._timed('constraints', name, self._build_constraint, name, c)
+            share = self._timed('constraints', name, self._build_constraint, name, c)
+            if standing is None or not _at_the_same_coordinates(self.constraints[name], standing.constraints[name]):
+                return share
+            return self._as_kept(share, _Kept(standing.constraints[name], self.constraints[name]))
         was = standing.constraints[name]
         placement = self.constraints[name] = _renumbered(was, InternalColumn.ROW, self.n_rows)
         self.n_rows += placement.height
@@ -406,9 +410,14 @@ class Assembly:
             return replace(kept, numbers={place: new for place, new in numbers.items() if new is not None})
         terms = self._lhs_minus_rhs(name, c)
         share = self._constant_and_coefficients(name, c, kept.now, terms if scales else ExpressionTerms(terms.constant))
-        numbers = {('rows', InternalColumn.CONSTANT): _numbers(share.rows, InternalColumn.CONSTANT)}
         if not scales:
-            return replace(kept, numbers=numbers)
+            return replace(
+                kept, numbers={('rows', InternalColumn.CONSTANT): _numbers(share.rows, InternalColumn.CONSTANT)}
+            )
+        return self._as_kept(share, kept)
+
+    def _as_kept(self, share: _ConstraintShare, kept: _Kept) -> _Kept | _ConstraintShare:
+        """*share* as new numbers for the *kept* constraint at the same coordinates, or itself where its coefficients are at other places."""
         before = self._kept_rows(kept)
         if not (
             np.array_equal(share.row_sizes, before.row_sizes)
@@ -416,8 +425,9 @@ class Assembly:
             and share.quadratic.equals(before.quadratic)
         ):
             return share
-        numbers['matrix', InternalColumn.COEFFICIENT] = _numbers(share.matrix, InternalColumn.COEFFICIENT)
-        return replace(kept, numbers=numbers)
+        places = (('rows', InternalColumn.CONSTANT), ('matrix', InternalColumn.COEFFICIENT))
+        numbers = (_numbers(share.rows, places[0][1]), _numbers(share.matrix, places[1][1]))
+        return replace(kept, numbers=dict(zip(places, numbers, strict=True)))
 
     def _landing_in(self, parameter: str, name: str, c: program.Constraint, kept: _Kept, at: slice) -> Landing | None:
         """Where *parameter* lands in the *kept* constraint *name*, whose coefficients are *at* that slice of the standing matrix."""
@@ -1274,10 +1284,11 @@ def _patched(table: pl.DataFrame, kind: str, shares: Sequence[tuple[_Kept, int]]
     new: dict[InternalColumn, Floats] = {}
     for share, start in shares:
         for (of, column), numbers in share.numbers.items():
-            if of == kind:
-                if column not in new:
-                    new[column] = _numbers(table, column).copy()
-                new[column][start : start + numbers.size] = numbers
+            if of != kind or np.array_equal(_numbers(table, column)[start : start + numbers.size], numbers):
+                continue
+            if column not in new:
+                new[column] = _numbers(table, column).copy()
+            new[column][start : start + numbers.size] = numbers
     return table.with_columns(pl.Series(column, numbers) for column, numbers in new.items()) if new else table
 
 
@@ -1307,7 +1318,8 @@ def _magnitudes(numbers: Floats) -> tuple[float, float] | None:
     """The smallest and largest finite nonzero magnitude in *numbers*, as [`_magnitude_range`][] reads a table's."""
     if not numbers.size:
         return None
-    low, high = float(numbers.min()), float(numbers.max())
+    magnitudes = np.abs(numbers)
+    low, high = float(magnitudes.min()), float(magnitudes.max())
     if low > 0 and high < math.inf:
         return low, high
     return _magnitude_range(pl.DataFrame({InternalColumn.COEFFICIENT: numbers}), InternalColumn.COEFFICIENT)
