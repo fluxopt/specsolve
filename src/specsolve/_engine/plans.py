@@ -151,12 +151,9 @@ class VariablePlan:
     def vectors(self) -> tuple[VectorPlan, ...]:
         return self.lb, self.ub
 
-    def apply(self, part: VariablePart, moved: Collection[str]) -> VariablePart | None:
-        """*part* with the bounds *moved* gives, or ``None`` where one is not a number."""
-        lb, ub = self.lb.apply(moved), self.ub.apply(moved)
-        if np.isnan(lb).any() or np.isnan(ub).any():
-            return None
-        return replace(part, lb=lb, ub=ub)
+    def apply(self, part: VariablePart, moved: Collection[str]) -> VariablePart:
+        """*part* with the bounds *moved* gives."""
+        return replace(part, lb=self.lb.apply(moved), ub=self.ub.apply(moved))
 
 
 @dataclass(eq=False)
@@ -322,9 +319,7 @@ class UpdatePlan:
         lap('build', 'plan', None)
         variables, constraints, objective = dict(parts.variables), dict(parts.constraints), parts.objective
         for name in sorted(reached.variables):
-            if (variable := self.variables[name].apply(variables[name], given)) is None:
-                return None
-            variables[name] = variable
+            variables[name] = self.variables[name].apply(variables[name], given)
             lap('build', 'variables', name)
         for name in sorted(reached.constraints):
             if (constraint := self.constraints[name].apply(constraints[name], given)) is None:
@@ -713,8 +708,6 @@ def values_in_place(p: program.Parameter, given: pl.DataFrame, last: pl.DataFram
     values = given.get_column(PublicColumn.VALUE)
     dtype = values.dtype
     if values.len() != last.height or dtype != last.get_column(PublicColumn.VALUE).dtype or not dtype.is_numeric():
-        return None
-    if values.null_count():
         return None
     return values if np.isfinite(values.to_numpy()).all() else None
 

@@ -280,6 +280,31 @@ class TestEdgeCases:
             _agrees(_patched(**patch), steps)
             assert not applied, 'neither step was applied'
 
+        def test_a_plan_ends_with_the_model_it_was_worked_out_on(self, applied):
+            """An update applied, one that changes the coordinates, and one more of numbers: the last follows the new model."""
+            spec = _patched(**_each('eff * p >= 1', where='on > 0'))
+            numbers = [{'eff': _by_generator(2.0, 3.0)}, {'eff': _by_generator(4.0, 5.0)}]
+            _agrees(spec, [numbers[0], {'on': _by_generator(0.0, 1.0)}, numbers[1]])
+            assert len(applied) == 2, 'the first and the last were applied'
+
+        def test_an_assumption_the_new_values_break_is_refused(self):
+            """An update of numbers alone is checked by the spec's assumptions, as a build is."""
+            spec = _patched(
+                assumptions={'warm': {'holds': 'eff > 0.4'}}, **_meet('sum(eff * p, over=generator) >= demand')
+            )
+            cold = {'eff': _by_generator(0.1, 1.5)}
+            with sps.build(spec, DATA) as model:
+                got = _refusal(lambda: model.update(cold))
+            assert got is not None, 'the assumption does not hold'
+            assert got == _refusal(lambda: sps.build(spec, DATA | cold)), 'an update says what a build says'
+
+        def test_a_parameter_with_rows_filled_in_is_read_in_full(self, applied):
+            """The model reads a row the source lacks, so the source's rows are not the model's."""
+            spec = _patched(parameters={'eff': {'missing': 1}}, **_meet('sum(p / eff, over=generator) >= demand'))
+            some = {'eff': pl.DataFrame({'generator': ['b'], 'value': [2.0]})}
+            _agrees(spec, [{'eff': some['eff'].with_columns(value=pl.lit(4.0))}], DATA | some)
+            assert len(applied) == 1, 'its values alone moved, once the fill was written in'
+
         def test_numbers_the_plan_does_not_give_as_built_are_not_applied(self, applied, monkeypatch):
             """A formula is checked against the numbers it would replace, so one that is wrong is never applied."""
             read = plans.placed
@@ -323,11 +348,14 @@ class TestEdgeCases:
                 zero = dict(model._built.tables.parts.constraints)
                 model.update({'eff': _by_generator(0.0, 1.7)})
                 again = model._built.tables.parts.constraints['meet']
+                model.update({'demand': _scalar(9.0)})
+                after = model._built.tables.parts.constraints['meet']
             assert zero['meet'].structure.matrix_columns.tolist() == [1], 'the zero is not in the pattern'
             assert zero['each'] is first['each'], 'the constraint that does not read it is the same object'
             assert again.structure is zero['meet'].structure, 'the same zeros keep the same pattern'
             assert again.coefficient.tolist() == [1.7], 'with the new number in it, and no zero beside it'
-            assert len(applied) == 2, 'both updates were applied'
+            assert after.coefficient is again.coefficient, 'a new constant leaves the coefficients the same object'
+            assert len(applied) == 3, 'every update was applied'
 
         @pytest.mark.parametrize(
             ('patch', 'change'),
@@ -430,6 +458,7 @@ class TestEdgeCases:
                 pytest.param(pl.DataFrame({'generator': GENERATORS, 'value': [5.0, None]}), id='no value'),
                 pytest.param(pl.DataFrame({'generator': ['a', 'c'], 'value': [5.0, 7.0]}), id='a label it lacks'),
                 pytest.param(pl.DataFrame({'generator': ['a'], 'value': [5.0]}), id='a missing row'),
+                pytest.param(pl.DataFrame({'plant': GENERATORS, 'value': [5.0, 7.0]}), id='a column it lacks'),
             ],
         )
         def test_a_table_a_build_refuses_is_refused_in_the_same_words(self, applied, cap):
@@ -442,6 +471,20 @@ class TestEdgeCases:
                 sps.build(ROLES, DATA | {'cap': cap})
             assert str(got.value) == str(want.value), 'an update says what a build says'
             assert len(applied) == 1, 'the first update alone was applied'
+
+        def test_a_power_of_a_table_in_another_order_is_put_in_place(self, applied):
+            """The rows of what the table is raised to come in the table's order, and the matrix reads them by the labels."""
+            spec = _patched(**_meet('sum(eff ** 2 * p, over=generator) >= demand'))
+            steps = [{'eff': _by_generator(0.6, 1.5)[::-1]}, {'eff': _by_generator(0.8, 1.1)}]
+            _agrees(spec, steps, DATA | {'eff': _by_generator(0.5, 2.0)[::-1]})
+            assert len(applied) == 2, 'both updates were applied'
+
+        def test_the_ranges_after_a_close_are_those_of_the_last_update(self):
+            """They are worked out where they are read, so a close reads them before it lets the model go."""
+            with sps.build(ROLES, DATA) as model, sps.build(ROLES, DATA | {'demand': _scalar(9.0)}) as fresh:
+                model.update({'demand': _scalar(9.0)})
+                model.close()
+                assert_frame_equal(model.diagnostics().constant_range, fresh.diagnostics().constant_range)
 
         def test_the_table_applied_is_the_one_an_archive_and_a_read_give_back(self, applied, tmp_path):
             """A parameter reads its new values wherever the model's data is read."""
