@@ -309,13 +309,13 @@ changed, or where a parameter of the first has a row at other coordinates than
 before. A variable built at the coordinates it had counts as unchanged for the
 entries that read it. So a changed mask builds its variable and the entries that
 read that variable, and the rest are kept, whatever their new indices.
-**An entry whose numbers alone change learns where they land** (`Landing`,
-`landings.py`). At the second change in a row of one parameter, the queries that
-build the entry run once more with that parameter as a variable, one column a
-value. Its coefficients are then the map from the values to the entry's numbers,
-and the next change of that parameter follows the map and runs no query. An
-entry that is not linear in the parameter is read again each time, and so is one
-in which another parameter changed as well.
+**An entry whose numbers alone change notes where they land** (`Landing`,
+`landings.py`). The update reads it with the changed parameter as a variable,
+one column a value. Its coefficients are then the map from the values to the
+entry's numbers. The map gives the new numbers, and the next change of that
+parameter follows it and runs no query. An entry that is not linear in the
+parameter is read again each time, and so is one in which another parameter
+changed as well.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
 holds the tables it was last given, compares the new ones with them, and takes
 only the numbers that moved. An update that adds or drops a row, a column or a

@@ -152,18 +152,18 @@ class TestContract:
             assert max(s for entry, s in took.items() if entry != 'cap') < 10.0, 'and no other entry does'
 
         def test_a_slow_entry_read_again_shows_in_its_own_row(self, monkeypatch):
-            """Ten seconds added to `balance`'s constant, read again where it stands, land in its row alone."""
+            """Ten seconds added to `balance`, whose constant alone changes, land in its row alone."""
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly._constant_and_coefficients
+                real = assembly.Assembly._renewed_constraint
 
                 def slow(self, name, *args):
                     if name == 'balance':
                         added[0] += 10.0
                     return real(self, name, *args)
 
-                monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', slow)
+                monkeypatch.setattr(assembly.Assembly, '_renewed_constraint', slow)
                 model.update(NUMBERS)
                 took = model.timings().filter(phase='build', run=0).tail(len(READ_AGAIN))
             rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())

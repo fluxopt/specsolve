@@ -541,13 +541,26 @@ def _moved(given: Any) -> Any | None:
     return given.with_columns(pl.col('value') * 2) if dtype.is_integer() else None
 
 
+def _same_words(line: str, other: str) -> bool:
+    """Whether two lines of an LP file have the same words, a number within 1e-12 relative of the other's."""
+
+    def same(word: str, there: str) -> bool:
+        try:
+            return float(word) == pytest.approx(float(there), rel=1e-12, abs=0.0)
+        except ValueError:
+            return word == there
+
+    words, others = line.split(), other.split()
+    return len(words) == len(others) and all(map(same, words, others))
+
+
 def _first_difference(got: Any, expected: Any, path: Path) -> str | None:
-    """The first line where the files *got* and *expected* write part, or ``None`` where they write the same file."""
+    """The first line where the files *got* and *expected* write part, or ``None`` where they write the same file up to the last bits of a number."""
     got.write(path / 'got.lp')
     expected.write(path / 'expected.lp')
     lines = [(path / name).read_text().splitlines() for name in ('got.lp', 'expected.lp')]
     for number, (a, b) in enumerate(zip(*lines, strict=False), start=1):
-        if a != b:
+        if a != b and not _same_words(a, b):
             return f'line {number}: {a!r}, a fresh build writes {b!r}'
     return None if len(lines[0]) == len(lines[1]) else f'{len(lines[0])} lines, a fresh build writes {len(lines[1])}'
 
@@ -873,7 +886,7 @@ class TestContract:
             [
                 pytest.param({}, {'cap': [8.0, 9.0]}, [], 1, id='a bound'),
                 pytest.param({}, {'demand': [5.0]}, [], 1, id='a constant'),
-                pytest.param({}, {'price': [3.0, 1.0]}, ['objective'], 1, id='a cost'),
+                pytest.param({}, {'price': [3.0, 1.0]}, [], 1, id='a cost'),
                 pytest.param(
                     {}, {'price': [0.0, 2.0]}, ['objective'], 1, id='a cost falling to zero shrinks the objective'
                 ),
@@ -938,9 +951,7 @@ class TestContract:
                     1,
                     id='fewer coordinates',
                 ),
-                pytest.param(
-                    {}, {'generator': UPDATE_ROLE_GENERATORS}, ['objective'], 1, id='the labels a dimension has'
-                ),
+                pytest.param({}, {'generator': UPDATE_ROLE_GENERATORS}, [], 1, id='the labels a dimension has'),
                 pytest.param(
                     {},
                     {'generator': UPDATE_ROLE_GENERATORS[::-1]},
@@ -1683,17 +1694,10 @@ class TestEdgeCases:
                 assert model.metrics().solver_instances == 2, 'a quadratic row with a new number was kept'
 
     class TestWhatAnUpdateReadsAgain:
-        def test_an_update_of_a_constant_reads_no_coefficient_again(self, update_model, monkeypatch):
-            """A parameter that scales no variable changes no coefficient, so the constraint that reads it hands over no linear term."""
-            real = assembly.Assembly._linear_query
-            handed: list[int] = []
-
-            def spy(self, placement, linear):
-                handed.append(len(linear))
-                return real(self, placement, linear)
-
-            monkeypatch.setattr(assembly.Assembly, '_linear_query', spy)
+        def test_an_update_of_a_constant_leaves_the_coefficients_alone(self, update_model):
+            """A parameter that scales no variable changes no coefficient, so the matrix is the one the last build made."""
+            before = update_model._built.tables.matrix
             update_model.update(
                 {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})}
             )
-            assert handed == [0], '`balance` reads `load` in its constant alone, and was handed no linear term'
+            assert update_model._built.tables.matrix is before, 'nothing wrote a coefficient'
