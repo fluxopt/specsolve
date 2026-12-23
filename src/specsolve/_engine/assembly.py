@@ -436,7 +436,7 @@ class Assembly:
                 None if pairs is None else pairs.filter(larger >= n).select(row * n + smaller, larger - n, number),
                 None if linear is None else linear.filter(column < n).select(row * n + column, number),
             ),
-            np.repeat(np.arange(placement.height), sizes) * n + columns,
+            np.repeat(np.arange(placement.height, dtype=np.int64), sizes.astype(np.intp)) * n + columns,
         )
 
     def _landed(
