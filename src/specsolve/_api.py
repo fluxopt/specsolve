@@ -358,9 +358,9 @@ class Model:
                 the ``[xpress]`` extra.
             solver_options: Forwarded to the solver verbatim, in its own
                 vocabulary, so a time limit is ``time_limit``, ``TimeLimit`` or
-                ``timelimit``. Gurobi's are applied when its environment is
-                created, so ``ComputeServer``, ``TokenServer`` and
-                ``WLSAccessID`` reach it too. The result's
+                ``timelimit``, and each solve gets all of it. Gurobi's are
+                applied when its environment is created, so ``ComputeServer``,
+                ``TokenServer`` and ``WLSAccessID`` reach it too. The result's
                 [`provenance`][specsolve._answer.result.Result.provenance]
                 records the value of an option that changes the answer, such
                 as a time limit or a gap, and the name alone of any other.
