@@ -35,10 +35,10 @@ that evidence at the load; a member owns **the handoff**:
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
-| `Solver.push(tables)` | only after `keeps` matched the digest: the coefficients that changed, then `_push` |
+| `Solver.push(tables, lap)` | only after `keeps` matched the digest: the coefficients that changed, then `_push` |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
-| `_push(tables, rows, cols, values)` | new bounds, costs and constants, and existing coefficients set to new values |
+| `_push(tables, rows, cols, values, lap)` | new bounds, costs and constants, and existing coefficients set to new values: every array built, the lap `changes`, then the library's calls |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=, basis=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |

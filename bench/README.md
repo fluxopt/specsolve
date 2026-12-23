@@ -887,11 +887,10 @@ multiple of the bare call. The goal is at most 1.3, or 1 ms where that is more:
 a change of a few values takes the solver 0.1 ms or less, and one polars query
 takes three times that. The solve and the readback are left out of that number
 and stay in the phase table, since a call can make the next solve slower. What
-an update takes beyond the bare call is split in two: more time inside highspy,
-which another choice of call removes, and specsolve's own time. The worker times
-highspy by wrapping the loaded solver's handle while it measures, so `src/` has
-no part in it, and a side that loaded a new solver in a step shows no split. A
-faster bare call goes into `ab/native.py` first, so the goal tightens before a change is
+an update takes beyond the bare call is split in two: more time in the `push`
+lap, the calls into highspy, which another choice of call removes, and the rest,
+specsolve's own time. A faster bare
+call goes into `ab/native.py` first, so the goal tightens before a change is
 held to it. HiGHS only, and not yet for rows or columns that come and go.
 
 **`--sizes pypsa` adds PyPSA's own `carbon_management`** as

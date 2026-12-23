@@ -13,6 +13,7 @@ from specsolve import _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
 from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.highs import Highs
+from specsolve._sinks.tables import SinkTables
 from specsolve.types import Model
 from tests.helpers import named_spec
 from tests.models import (
@@ -229,7 +230,9 @@ class TestContract:
             ('update', 'expected'),
             [
                 pytest.param(None, ['match', 'capability', 'solver_instance', 'start'], id='a-first-load'),
-                pytest.param(NUMBERS, ['digest', 'match', 'capability', 'push', 'start'], id='new-numbers-pushed'),
+                pytest.param(
+                    NUMBERS, ['digest', 'match', 'capability', 'changes', 'push', 'start'], id='new-numbers-pushed'
+                ),
                 pytest.param(
                     TIMINGS_GROWN, ['digest', 'match', 'capability', 'solver_instance', 'start'], id='a-reload'
                 ),
@@ -311,6 +314,45 @@ class TestContract:
             took = dict(took.iter_rows())
             assert took[step] >= 10.0, f'the slowed step lands in {step}'
             assert max(s for name, s in took.items() if name != step) < 10.0, 'and in no other step'
+
+        @pytest.mark.parametrize('slowed', ['changes', 'push'])
+        def test_a_push_holds_every_library_call_and_none_of_the_arrays_built_for_it(
+            self, monkeypatch, solver_name: str, slowed: str
+        ) -> None:
+            """Ten seconds on each vector specsolve builds land in ``changes``, ten on each call to the solver in ``push``."""
+            added = [0.0]
+            monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
+
+            def slow(real):
+                def slower(*args, **kwargs):
+                    added[0] += 10.0
+                    return real(*args, **kwargs)
+
+                return slower
+
+            class SlowHandle:
+                def __init__(self, native):
+                    object.__setattr__(self, 'native', native)
+
+                def __getattr__(self, name):
+                    value = getattr(self.native, name)
+                    return slow(value) if callable(value) else value
+
+                def __setattr__(self, name, value):
+                    setattr(self.native, name, value)
+
+            with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
+                model.solve(solver_name=solver_name)
+                model.update(NUMBERS)
+                if slowed == 'push':
+                    model._solver.handle = SlowHandle(model._solver.handle)
+                else:
+                    for vectors in ('dense_columns', 'dense_rows'):
+                        monkeypatch.setattr(SinkTables, vectors, slow(getattr(SinkTables, vectors)))
+                model.solve(solver_name=solver_name)
+                took = dict(model.timings().filter(phase='handoff', run=1).select('step', 'seconds').iter_rows())
+            assert took.pop(slowed) >= 10.0, f'the slowed work lands in {slowed}'
+            assert max(took.values()) < 10.0, 'and in no other step'
 
     class TestTheStepsOfATidy:
         @pytest.mark.parametrize(

@@ -2715,50 +2715,8 @@ def test_the_bare_calls_solve_to_what_specsolve_does_at_every_step(change: str) 
     assert updated.native, 'a step whose objectives differ raises, so reaching here is the agreement'
 
 
-def test_only_the_calls_from_listen_until_run_count_as_the_update_s(monkeypatch: pytest.MonkeyPatch) -> None:
-    from bench.ab import native
-
-    now = [0.0]
-    monkeypatch.setattr(native.time, 'perf_counter', lambda: now[0])
-
-    class Highs:
-        def send(self) -> None:
-            now[0] += 1.0
-
-        def run(self) -> None:
-            now[0] += 10.0
-
-        def read(self) -> None:
-            now[0] += 100.0
-
-    handle = native.TimedHandle(Highs())
-    handle.read()
-    for _ in range(2):
-        handle.listen()
-        handle.send()
-        now[0] += 1000.0
-        handle.send()
-        handle.run()
-        handle.read()
-    assert handle.seconds == 4.0, (
-        'two steps of two calls, without the run, the reads after it or the time between calls'
-    )
-
-
-def test_a_measurement_leaves_the_solver_s_own_handle_behind() -> None:
-    from bench.ab import worker
-    from bench.ab.native import TimedHandle
-
-    target = update_cell('update-rhs-plain-tiny')
-    worker._against_native(target)
-    solver = worker._STANDING[target.id].model._solver
-    assert not isinstance(solver.handle, TimedHandle), (
-        'a wrapper left on would be wrapped again by the next measurement'
-    )
-
-
 def test_a_step_that_loads_a_new_solver_has_no_library_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The new solver's handle is not the one that was wrapped, so its seconds would read as next to none."""
+    """A load has no ``push`` lap, so its library time would read as none."""
     from bench.ab import worker
     from specsolve._sinks.highs import Highs
 

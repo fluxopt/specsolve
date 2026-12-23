@@ -263,11 +263,13 @@ class _Updated:
             for phase, seconds in laps.group_by('phase', maintain_order=True).agg(pl.col('seconds').sum()).iter_rows()
             if seconds
         }
+        #: Seconds a step's ``push`` took, the calls into the solver's library, or ``None`` where a step loaded a new
+        #: solver or the checkout is from before ``changes`` had a lap of its own, so its ``push`` held both.
+        split = laps.filter(step='changes').height == steps
+        self.library = laps.filter(step='push').get_column('seconds').sum() / steps if split else None
         #: The bare calls' seconds over every step, and the steps' own without them, where they were asked for.
         self.native: float | None = None
         self.stepping = 0.0
-        #: Seconds a step's update spent inside highspy, beside *native*; ``None`` where a step loaded a new solver, which no [`TimedHandle`][bench.ab.native.TimedHandle] saw.
-        self.library: float | None = None
         self._last = (status, objective)
 
     def numbers(self) -> dict[str, np.ndarray]:
@@ -289,17 +291,13 @@ def _update(target: updates.UpdateCell, *, native: bool = False) -> _Updated:
     standing = _STANDING[target.id]
     model, change, read = standing.model, target.model.changes[target.change], target.model.read
     laps_before, loads_before = model.timings().height, model.metrics().solver_instances
-    solver, inside = model._solver, None
-    if native:
-        from bench.ab.native import NativeHighs, TimedHandle
+    if native and standing.native is None:
+        from bench.ab.native import NativeHighs
 
-        standing.native = standing.native or NativeHighs(_tables(model), ONE_THREAD)
-        solver.handle = inside = TimedHandle(solver.handle)
+        standing.native = NativeHighs(_tables(model), ONE_THREAD)
     status, objective, bare, stepping = '', float('nan'), 0.0, 0.0
     for _ in range(target.steps):
         moved = change(standing.sources, standing.step)
-        if inside:
-            inside.listen()
         start = time.perf_counter()
         model.update(moved)
         with model.solve(solver_name='highs', solver_options=ONE_THREAD) as result:
@@ -311,10 +309,8 @@ def _update(target: updates.UpdateCell, *, native: bool = False) -> _Updated:
         standing.step += 1
     loads = model.metrics().solver_instances - loads_before
     updated = _Updated(standing, model.timings().slice(laps_before), target.steps, loads, status, objective)
-    if inside:
+    if native:
         updated.native, updated.stepping = bare, stepping
-        updated.library = None if loads else inside.seconds / target.steps
-        solver.handle = inside.native
     return updated
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from specsolve._clock import untimed
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Refusal, required
 from specsolve._sinks.gurobi import Gurobi
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
 
+    from specsolve._clock import Lap
     from specsolve._sinks.capabilities import Capability
     from specsolve._sinks.writers import Names
 
@@ -73,6 +75,7 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
+    lap: Lap = untimed,
 ) -> Solver:
     """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
@@ -83,7 +86,7 @@ def loaded(
     if current is not None:
         if type(current) is wanted and current.keeps(tables, solver_options):
             try:
-                current.push(tables)
+                current.push(tables, lap)
             except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
                 current.close()
                 raise

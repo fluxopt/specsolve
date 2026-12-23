@@ -34,6 +34,7 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from specsolve._clock import Lap
     from specsolve._sinks.tables import ColumnVectors, Ints, RowVectors, SinkTables
 
 
@@ -147,7 +148,7 @@ class Highs(Solver):
         return Loaded(h, h.clear)
 
     def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
+        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]], lap: Lap
     ) -> None:
         """Only the elements that moved: HiGHS spends its time per element sent, moved or not.
 
@@ -159,19 +160,24 @@ class Highs(Solver):
         h = self.handle
         if len(values):
             _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
-        for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
-            _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
-
+        coefficients = zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True)
         inf = highspy.kHighsInf
         columns, was = tables.dense_columns(inf), self._columns
         row_vectors, had = tables.dense_rows(inf), self._rows
         at = np.flatnonzero(columns.cost != was.cost).astype(np.int32)
-        _accepted(h, h.changeColsCost(len(at), at, columns.cost[at]), 'new costs')
+        costs = len(at), at, columns.cost[at]
         at = np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)).astype(np.int32)
-        _accepted(h, h.changeColsBounds(len(at), at, columns.lb[at], columns.ub[at]), 'new bounds')
+        bounds = len(at), at, columns.lb[at], columns.ub[at]
         at = np.flatnonzero((row_vectors.sense != had.sense) | (row_vectors.constant != had.constant)).astype(np.int32)
         lower, upper = _row_bounds(row_vectors, inf)
-        _accepted(h, h.changeRowsBounds(len(at), at, lower[at], upper[at]), 'new constants')
+        constants = len(at), at, lower[at], upper[at]
+        lap('handoff', 'changes', None)
+
+        for row, col, value in coefficients:
+            _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
+        _accepted(h, h.changeColsCost(*costs), 'new costs')
+        _accepted(h, h.changeColsBounds(*bounds), 'new bounds')
+        _accepted(h, h.changeRowsBounds(*constants), 'new constants')
         self._columns, self._rows = columns, row_vectors
         _pass_hessian(h, tables)
 

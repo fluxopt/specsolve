@@ -187,7 +187,7 @@ flowchart TB
         DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
-        LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
+        LOADS["<b>solver_instance</b>, or <b>changes</b> then <b>push</b><br/>a solver loaded, or the numbers that moved found and sent to the loaded one"]
         GIVEN["<b>start</b><br/>the start given to the solver"]
         MATCH --> CAPABILITY --> LOADS --> GIVEN
     end
@@ -585,6 +585,10 @@ The names the code uses for its own parts. The names a caller meets are in
   pushed, in place of a reload, while the structure digest holds: a digest of
   everything a re-solve may not change, with each quadratic constraint's
   linear part within 1e-12 relative of the one it holds (`Solver.keeps`).
+  A member builds what it sends before it calls its library, with the lap
+  `changes` between the two, so the `push` lap is the library's time and any
+  loop over its calls. A quadratic objective on HiGHS is the exception: its
+  Hessian is built inside `push`.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the
