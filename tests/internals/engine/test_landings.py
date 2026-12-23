@@ -122,6 +122,12 @@ class TestEdgeCases:
             landings = _updated(patch, 'eff', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
             assert landings[entry].coefficients is None, 'the entry follows no map'
 
+        def test_a_parameter_with_gaps_a_value_fills_is_filled_at_every_change(self):
+            """What the update passes has a row less than what the build filled, so its values do not stand beside those rows."""
+            sparse = [_over_t(1.0 * i, 3.0, 0.5).head(2) for i in range(1, 5)]
+            landings = _updated({'parameters': {'need': {'missing': 6}}}, 'need', *sparse)
+            assert landings['constraint', 'each'].constants is not None, 'a filled value lands as any other'
+
         def test_a_shift_that_fills_its_edge_is_read_again(self):
             """The edge is a number no value of `need` gives, so the entry is not linear in it."""
             patch = _each('x >= shift(need, along=t, offset=1, edge=3)')

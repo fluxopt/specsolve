@@ -14,7 +14,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import polars as pl
-from mathspec.program import MissingBy, Parameter, Program
+from mathspec.program import Parameter, Program
 
 from specsolve._answer import ENTRIES
 from specsolve._attached import AttachedSources, Dimension, Positions, label_product
@@ -110,13 +110,9 @@ def _copied(table: pl.DataFrame) -> pl.DataFrame:
 def _lists_the_same(
     p: Parameter, tidy: pl.DataFrame, was: pl.DataFrame, dimensions: Mapping[str, Dimension], last: AttachedSources
 ) -> bool:
-    """Whether *tidy*, a table for *p*, lists the coordinates *was* does in the same order, over dimensions as they are in *last*.
-
-    A ``missing: {by: ...}`` reads a mapping as well, so its rows may differ all the same.
-    """
+    """Whether *tidy*, a table for *p*, lists the coordinates *was* does in the same order, over dimensions as they are in *last*."""
     return (
-        not isinstance(p.missing, MissingBy)
-        and all(dimensions[d] is last.dimensions[d] for d in p.dims)
+        all(dimensions[d] is last.dimensions[d] for d in p.dims)
         and tidy.schema == was.schema
         and all(tidy.get_column(d).equals(was.get_column(d)) for d in p.dims)
         and tidy.height == was.height

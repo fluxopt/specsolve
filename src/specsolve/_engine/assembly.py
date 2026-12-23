@@ -304,9 +304,7 @@ class Assembly:
             row_count=self.n_rows,
             objective_sense=None if o is None else o.sense,
             objective_constant=objective.constant,
-            pattern=standing.tables.pattern
-            if standing is not None and in_place and self.column_moves is None
-            else object(),
+            pattern=standing.tables.pattern if standing is not None and in_place else object(),
         )
         model = BuiltModel(
             self.attached, self.variables, self.constraints, tables, self.reads, self.landings, self.shared
