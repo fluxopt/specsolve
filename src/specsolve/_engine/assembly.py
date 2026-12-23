@@ -318,7 +318,9 @@ class Assembly:
         self.measured.columns = self.measured.rows = self.measured.nonzeros = 0
         c, cols, rows = InternalColumn, list[pl.DataFrame](), list[pl.DataFrame]()
         products = list[pl.DataFrame | None]()
-        blocks = [(np.empty(0, dtype=np.int32), np.empty(0), np.empty(0, dtype=np.int64))]
+        blocks: list[tuple[Indices, Floats, Ints]] = [
+            (np.empty(0, dtype=np.int32), np.empty(0), np.empty(0, dtype=np.int64))
+        ]
         with in_memory(self.collects_in_memory):
             for name in _variable_order(p.variables):
                 if name in kept.variables:

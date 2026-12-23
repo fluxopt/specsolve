@@ -382,7 +382,7 @@ class UpdatePlan:
         self, standing: BuiltModel, structure: ModelStructure, numbers: ModelNumbers, patterns: Mapping[str, Floats]
     ) -> tuple[ModelStructure, ModelNumbers]:
         """*structure* and *numbers* with the coefficients *patterns* says, each at the places its plan keeps now."""
-        columns, coefficients, counts = [], [], np.diff(structure.row_starts)
+        columns, coefficients, counts = list[np.ndarray](), list[Floats](), np.diff(structure.row_starts)
         for name, placement in standing.constraints.items():
             at = _coefficients(standing, name)
             if name in patterns:
