@@ -16,6 +16,7 @@ from specsolve import _collect as collect
 from specsolve import _parquet as parquet
 from specsolve._names import InternalColumn
 from specsolve._sources import as_sources, attachable, tidy_sources
+from tests.helpers import edited_tables
 from tests.models import (
     BASIS_ONLY,
     DATA_PARITY_MAP,
@@ -206,7 +207,9 @@ class TestContract:
                 assert first.is_ok
 
                 built = model._built
-                negated = replace(built.tables, obj=built.tables.obj.with_columns(-pl.col(InternalColumn.COEFFICIENT)))
+                negated = edited_tables(
+                    built.tables, obj=built.tables.obj.with_columns(-pl.col(InternalColumn.COEFFICIENT))
+                )
                 model._built = replace(built, tables=negated)
                 second = model.solve()
 

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import gc
 import weakref
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import polars as pl
@@ -20,7 +19,7 @@ from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
-from tests.helpers import named_spec, port_sources
+from tests.helpers import edited_tables, named_spec, port_sources
 from tests.models import (
     DISPATCH_YAML,
     KNAPSACK,
@@ -439,13 +438,13 @@ def _hashes(monkeypatch) -> list[int]:
     A plain property in place of the `cached_property`, so one object asked
     twice counts twice. Each count below is one object asked once.
     """
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.tables import ModelStructure
 
     taken: list[int] = []
-    real = SinkTables.structure.func
+    real = ModelStructure.digest.func
     monkeypatch.setattr(
-        SinkTables,
-        'structure',
+        ModelStructure,
+        'digest',
         property(lambda self: (taken.append(1), real(self))[1]),
     )
     return taken
@@ -1316,18 +1315,20 @@ class TestEdgeCases:
             if count is None:
                 moved = _reach_tables(override(UPDATE_REACH, [edited]))
             else:
-                moved = replace(tables, **{count: getattr(tables, count) + 1})
-            assert moved.structure != tables.structure, (
+                moved = edited_tables(tables, **{count: getattr(tables, count) + 1})
+            assert moved.structure.digest != tables.structure.digest, (
                 'a model a re-solve may not be pushed onto has to hash differently'
             )
 
         def test_a_pushed_update_pins_no_old_model(self, update_model):
-            """The solver compares the incoming model's digest with the outgoing one's, not the model itself (#1608)."""
+            """The solver keeps the structure the update shares and the numbers it holds, not the model before (#1608)."""
             update_model.solve()
-            released = weakref.ref(update_model._built.tables.rows)
+            released = weakref.ref(update_model._built.tables.numbers)
             update_model.update(_load(10.0, 20.0, 30.0, 40.0)).solve()
             gc.collect()
-            assert released() is None, "the rebuilt-over model's rows are still reachable, so the solver kept a model"
+            assert released() is None, (
+                "the updated-over model's numbers are still reachable, so the solver kept a model"
+            )
             assert update_model.metrics().solver_instances == 1, 'a pushable update still takes the fast path'
 
         def test_a_push_that_raises_part_way_closes_and_drops_the_solver(self, monkeypatch, solver_name):
@@ -1367,24 +1368,21 @@ class TestEdgeCases:
                 f'a first solve has nothing to compare against, so it hashed {len(taken)} time(s) for nothing'
             )
 
-        def test_a_rebuild_takes_the_evidence_and_the_fast_path_still_holds(self, update_model, monkeypatch):
-            """One digest per solve, and the fast path still holds (#1608)."""
+        def test_an_update_of_numbers_hashes_nothing_and_a_rebuild_hashes_both_models(self, update_model, monkeypatch):
+            """An update of numbers hands its structure on, so nothing is hashed; a rebuild compares two digests (#1608)."""
             taken = _hashes(monkeypatch)
             update_model.solve()
             update_model.update(
                 {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})}
             ).solve()
             assert update_model.metrics().solver_instances == 1, 'a pushable update still takes the fast path'
-            assert len(taken) == 2, (
-                f'two solves take two digests — the outgoing model at the rebuild and the incoming one at the '
-                f'comparison — and not {len(taken)}'
-            )
+            assert taken == [], 'the updated model has the structure the solver loaded, the same object'
 
-            update_model.update(
-                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [11.0, 21.0, 31.0, 41.0]})}
-            ).solve()
-            assert update_model.metrics().solver_instances == 1, 'and again'
-            assert len(taken) == 3, f'each further solve adds one, not two: {len(taken)} after three solves'
+            update_model.update(_by_generator('p_max', 100.0, 60.0, 0.0)).solve()
+            assert update_model.metrics().solver_instances == 2, 'a column fewer loads the model again'
+            assert len(taken) == 2, (
+                f'the outgoing model at the rebuild and the incoming one at the comparison, not {len(taken)}'
+            )
 
         def test_solving_the_same_model_twice_keeps_it_without_a_rebuild_between(self, update_model, monkeypatch):
             """A second solve of an *unchanged* model still takes the fast path (#1608)."""
@@ -1392,18 +1390,16 @@ class TestEdgeCases:
             update_model.solve()
             update_model.solve()
             assert update_model.metrics().solver_instances == 1, 'and keeping it means not loading it twice'
-            assert len(taken) == 2, f'the outgoing model and the incoming one, as ever, not {len(taken)}'
+            assert taken == [], 'the model is the one loaded, so there is nothing to compare'
 
         def test_a_rebuild_leaves_the_held_solver_pinning_none_of_the_old_model(self, update_model):
             """What outlives a build is the digest, never the rows a new `load` replaces (#1608)."""
             update_model.solve()
-            released = weakref.ref(update_model._built.tables.rows)
-            update_model.update(
-                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [12.0, 22.0, 32.0, 42.0]})}
-            )
+            released = weakref.ref(update_model._built.tables.structure)
+            update_model.update(_by_generator('p_max', 100.0, 60.0, 0.0))
             gc.collect()
             assert released() is None, (
-                "the rebuilt-over model's rows are still reachable, so the solver kept a whole model"
+                "the rebuilt-over model's structure is still reachable, so the solver kept a whole model"
             )
 
         def test_a_cost_falling_to_zero_shrinks_the_objective_and_keeps_the_solver(self):

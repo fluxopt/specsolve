@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, NamedTuple, get_args
 
+import polars as pl
 import pytest
 import yaml
 
@@ -312,18 +313,20 @@ class TestContract:
             timed.check()
 
         def test_the_digest_a_held_solver_reads_at_an_update_is_in_the_handoff(self, tmp_path, monkeypatch, clock):
-            """An update makes the loaded solver read its model's digest before the build lets the tables go."""
-            load = dispatch_table_inputs()['load']
-            halved = {'load': load.with_columns(value=load['value'] * 0.5)}
+            """An update that builds again makes the loaded solver read its model's digest before the build lets the tables go."""
+            p_max = dispatch_table_inputs()['p_max']
+            fewer = {
+                'p_max': p_max.with_columns(value=pl.when(pl.int_range(pl.len()) == 0).then(0.0).otherwise('value'))
+            }
             out = tmp_path / 'case.zip'
-            monkeypatch.setattr(Solver, 'structure', _slowed(Solver.structure, clock))
+            monkeypatch.setattr(Solver, 'forget_structure', _slowed(Solver.forget_structure, clock))
 
             sources = dispatch_table_inputs()
 
             def call() -> sps.types.Model:
                 model = sps.build(DISPATCH_YAML, sources)
                 model.solve()
-                model.update(halved)
+                model.update(fewer)
                 model.solve(archive=out)
                 return model
 

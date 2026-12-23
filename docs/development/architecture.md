@@ -184,7 +184,7 @@ flowchart TB
 
     subgraph HANDOFF["handoff · Model._handoff"]
         direction TB
-        DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
+        DIGEST["<b>digest</b> · in an update that builds again, where a solver is loaded<br/>the loaded structure kept as a digest, and its build let go"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
@@ -594,14 +594,23 @@ The names the code uses for its own parts. The names a caller meets are in
 : An update that changes only bounds, costs, constants and linear
   coefficients splices them into the standing build's sink tables, in place
   of a build (`Assembly.splice`). A loaded solver takes the same numbers
-  pushed, in place of a reload, while the structure digest holds: a digest of
-  everything a re-solve may not change, with each quadratic constraint's
-  linear part within 1e-12 relative of the one it holds (`Solver.keeps`).
+  pushed, in place of a reload, while the model's structure is the one it
+  loaded, with each quadratic constraint's linear part within 1e-12 relative
+  of the one it holds (`Solver.keeps`). A splice hands the same
+  `ModelStructure` on, so nothing is compared. A model built again is compared
+  against the structure digest the solver kept, as the old build is released.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the
   column and row vectors, the matrix a chunk at a time (`SinkTables`,
   `tables.py`).
+
+**Structure** and **numbers**
+: The two halves of the sink tables. The structure is what a loaded solver
+  cannot take in place: the counts, the sparsity pattern, each row's
+  comparison, each column's type, every set and each quadratic constraint
+  (`ModelStructure`). The numbers are the vectors an update may change: the
+  bounds, costs, constants and coefficients (`ModelNumbers`).
 
 **Answer** and **kind**
 : What one solve answered, as plain data: its record, its metrics, its tables

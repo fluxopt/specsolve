@@ -178,6 +178,7 @@ class _Built:
     def numbers(self) -> dict[str, np.ndarray]:
         """The fields two builds of one model are held to."""
         tables = _tables(self.model)
+        structure = tables.structure
         #: Each field's spellings, oldest first; the first keys the fingerprint, so two refs compare.
         fields = (
             ('matrix', ('coeff', 'coefficient')),
@@ -188,7 +189,7 @@ class _Built:
             ('rows', ('constant',)),
         )
         return {
-            'structure': np.frombuffer(tables.structure, dtype=np.uint8),
+            'structure': np.frombuffer(getattr(structure, 'digest', structure), dtype=np.uint8),
             'objective_constant': np.array([tables.objective_constant], dtype=np.float64),
             'cost': _dense_cost(tables),
             **{f'{table}.{names[0]}': _column(getattr(tables, table), names).to_numpy() for table, names in fields},

@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import polars as pl
 import pytest
 from mathspec import override
 
 import specsolve as sps
 from specsolve._names import InternalColumn
-from tests.helpers import named_spec, recomputed_row_values
+from tests.helpers import edited_tables, named_spec, recomputed_row_values
 from tests.models import QUADRATIC_ROW
 
 gurobipy = pytest.importorskip('gurobipy', reason='a quadratic constraint has no other solver sink')
@@ -100,8 +98,10 @@ class TestEdgeCases:
             with sps.build(*QUADRATIC_ROW.inputs) as model:
                 tables = model._built.tables
                 assert tables.qmatrix.height, 'the model under test carries a quadratic row'
-                moved = replace(tables, qmatrix=tables.qmatrix.with_columns(pl.col(InternalColumn.LARGER_COL) + 1))
-                assert moved.structure != tables.structure, (
+                moved = edited_tables(
+                    tables, qmatrix=tables.qmatrix.with_columns(pl.col(InternalColumn.LARGER_COL) + 1)
+                )
+                assert moved.structure.digest != tables.structure.digest, (
                     'the same coefficient on a different pair is a different row, and a digest that '
                     'missed it would push new numbers onto a solver holding the old constraint'
                 )

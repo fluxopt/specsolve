@@ -244,7 +244,7 @@ class Assembly:
         self.measured.columns = self.n_cols
         self.measured.rows = self.n_rows
         self.measured.nonzeros = matrix.height
-        tables = sinks.SinkTables(
+        tables = sinks.SinkTables.of(
             cols=_stack(cols, 'cols'),
             obj=objective.linear,
             quad=objective.quadratic,
@@ -266,7 +266,8 @@ class Assembly:
         """*standing* with every bound, constant, linear coefficient and objective that reads *changed* read again.
 
         Where [`numbers_only`][] holds, the tables a full build of the data
-        gives. The laps are ``splice``, one per entry read again, ``sink_tables``.
+        gives, with *standing*'s own structure where no coefficient appeared
+        or went. The laps are ``splice``, one per entry read again, ``sink_tables``.
 
         Raises:
             DataError: A value the new data leaves out, as a full build would.
@@ -295,16 +296,22 @@ class Assembly:
                 objective = self._timed('objective', None, self._build_objective, o)
 
         self.measured.nonzeros = matrix.height
-        spliced = replace(
-            tables,
+        spliced = sinks.SinkTables.of(
             cols=cols,
-            rows=rows,
-            matrix=matrix,
-            row_starts=starts,
             obj=objective.linear,
             quad=objective.quadratic,
+            qmatrix=tables.qmatrix,
+            rows=rows,
+            matrix=matrix,
+            sos=tables.sos,
+            row_starts=starts,
+            column_count=self.n_cols,
+            row_count=self.n_rows,
+            objective_sense=tables.objective_sense,
             objective_constant=objective.constant,
         )
+        if spliced.structure.same_as(tables.structure):
+            spliced = replace(spliced, structure=tables.structure)
         model = BuiltModel(self.attached, self.variables, self.constraints, spliced)
         self.lap('build', 'sink_tables', None)
         return model
@@ -622,7 +629,7 @@ class Assembly:
 
         A column's rows are summed here, as the sinks' scatter keeps the last
         write. The linear part needs no order; the quadratic part is sorted for
-        [`structure`][specsolve._sinks.tables.SinkTables.structure]'s hash, a
+        [`ModelStructure`][specsolve._sinks.tables.ModelStructure]'s hash, a
         pair one row at the coefficient written, not halved.
         """
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
