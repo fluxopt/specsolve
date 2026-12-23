@@ -218,7 +218,7 @@ class Xpress(Solver):
         """``getDualRay``, which is ``None`` where presolve found the infeasibility."""
         return self.handle.getDualRay()
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``firstIIS``, emphasising a small subsystem over a quick one; a fixed column is both of its bounds."""
         if self.handle.firstIIS(1) != 0:
             return None

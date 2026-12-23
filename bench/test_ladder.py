@@ -42,7 +42,7 @@ SWEPT_SIZES = ('2xs', 'xs', 's')
 FRESH_SIZES = ('2xs', 'xs')
 
 #: Each window change, and whether it should load the solver from scratch.
-RELOADS = {'values': False, 'shape': True, 'one': False, 'coefficient': False, 'cold': True}
+RELOADS = {'values': False, 'shape': False, 'one': False, 'coefficient': False, 'cold': True}
 
 
 def _rounds(benchmark: Any, request: pytest.FixtureRequest, fn: Any, *args: Any, setup: Any = None) -> Any:
@@ -194,7 +194,7 @@ def test_window(
 
     `test_emit` prices the first window. *change* is what the second one moves:
     ``values`` re-attaches the same data, which a loaded solver takes by value;
-    ``shape`` attaches the rung one snapshot shorter, which it cannot; ``one``
+    ``shape`` attaches the rung one snapshot shorter, whose rows and columns HiGHS and Gurobi delete on the loaded model; ``one``
     updates one parameter alone, which rebuilds only what it feeds where it changes only numbers;
     ``coefficient`` updates the case's parameter inside the matrix, which a
     loaded solver takes in place, so only a case that names one has it; and ``cold`` re-attaches the same data after dropping the loaded solver. An arm carries

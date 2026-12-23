@@ -76,12 +76,12 @@ longer = model.update({'snapshot': two_days['snapshot'], 'load': two_days, 'p_ma
 after_rows = model.metrics()
 
 print(longer.objective)
-print(f'{after_rows.solver_instances} solver instances, {after_rows.solves} solves')
+print(f'{after_rows.solver_instances} solver instance, {after_rows.solves} solves')
 ```
 
-Two days cost twice one day. New snapshots add new columns, so the solver
-loaded the model a second time.
-[Starting from an earlier answer](howto/warm-start.md#start-from-an-earlier-answer) starts the new solve from an earlier answer.
+Two days cost twice one day. The new snapshots are new columns and rows, which
+HiGHS added to the model it had loaded.
+[Which updates keep the solver](howto/warm-start.md#which-updates-keep-the-solver) says when a solver has to load the model again.
 
 ## Next
 

@@ -120,7 +120,7 @@ class _Answering(Solver):
     def _dual_ray(self) -> pl.Series:
         return self._zeros('dual_ray', self._row_count)
 
-    def infeasible_subsystem(self) -> None:
+    def _infeasible_subsystem(self) -> None:
         return None
 
 

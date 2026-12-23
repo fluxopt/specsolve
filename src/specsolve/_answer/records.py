@@ -222,7 +222,7 @@ class Metrics(NamedTuple):
     result, an archive and a sweep's slice, whose clocks are that solve's own
     share, from where the answer before it was handed back. There
     [`solver_instances`][] is ``1`` where the solve took a new solver and
-    ``0`` where its values were pushed onto the one loaded, and
+    ``0`` where what changed was put onto the one loaded, and
     [`load_seconds`][] is on the row of the answer that built the model. A
     slice's [`write_seconds`][] and [`archive_seconds`][] are zero: a sweep
     writes no model file, and cutting, stitching and archiving the sweep are
@@ -243,9 +243,9 @@ class Metrics(NamedTuple):
     #: these solves.
     solves: int
     #: How many solver instances those solves took: a new one wherever the
-    #: solver could not keep the model and take its new values. As many as
-    #: there are solves on an iterating driver means the model has a
-    #: condition on a parameter that varies.
+    #: solver could not keep the model and take what changed. As many as
+    #: there are solves on an iterating driver means each solve began from
+    #: nothing ([`update`][specsolve._api.Model.update] says when).
     solver_instances: int
     #: mathspec's load: ``to_spec`` on the spec as given, a path read and
     #: parsed, every rule that needs no data checked, and the program
@@ -261,7 +261,7 @@ class Metrics(NamedTuple):
     #: Every entry into the model's columns, rows and matrix.
     build_seconds: float
     #: A ``start=`` read and matched to this build, the solver checked to take
-    #: the model, the model loaded into a new solver or its new numbers pushed
+    #: the model, the model loaded into a new solver or what changed put
     #: onto the one loaded, and the start given.
     handoff_seconds: float
     #: The solver's own run, up to the vectors it returns.

@@ -287,15 +287,20 @@ flowchart TB
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
-        SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
+        SAME{{"where a solver is loaded with these options:<br/>same structure,<br/>every quadratic row's coefficient as it was loaded?"}}
+        RESHAPES{{"a solver that reshapes,<br/>both models linear,<br/>a row in both, none out of order?"}}
+        RESHAPED["the rows and columns gone deleted,<br/>the new ones added, the basis kept"]
         PUSHED["<b>push</b><br/>the bounds, costs, constants and linear<br/>coefficients that moved, onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
         SAME -->|yes| PUSHED
-        SAME -->|no| LOADED
+        SAME -->|no| RESHAPES
+        RESHAPES -->|yes| RESHAPED
+        RESHAPES -->|no| LOADED
+        RESHAPED --> PUSHED
     end
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,PLACED,NUMBERS,SAME fork
+    class TOUCHED,PLACED,NUMBERS,SAME,RESHAPES fork
 ```
 
 **What an update is passed decides the first fork** (`_api.attach_sources`): a
@@ -309,10 +314,16 @@ changed, or where a parameter of the first has a row at other coordinates than
 before. A variable built at the coordinates it had counts as unchanged for the
 entries that read it. So a changed mask builds its variable and the entries that
 read that variable, and the rest are kept, whatever their new indices.
-**The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
+**The loaded solver decides the last** (`Solver.takes`, `_sinks/solver.py`): it
 holds the tables it was last given, compares the new ones with them, and takes
-only the numbers that moved. An update that adds or drops a row, a column or a
-coefficient loads the solver again.
+only the numbers that moved. Where an update adds or drops a row, a column or a
+coefficient, HiGHS and Gurobi first reshape the loaded model
+(`_sinks/reshaping.py`). The engine tells which index each coordinate had
+(`readback.matched_indices`). A solver adds what is new at its end, and the
+tables hold it with its entry, so from then on the two number differently: the
+base class keeps the `Order` of each and translates every vector and index on
+its way in and out, and no member sees the tables' numbers. A row with a
+coefficient at another place is deleted and added.
 
 ## The public API
 
@@ -591,9 +602,15 @@ The names the code uses for its own parts. The names a caller meets are in
 : An update takes an entry that reads nothing it changed from the standing
   build, and only renumbers it: a kept entry (`Assembly`, the step `kept`). A
   loaded solver takes the numbers that moved pushed, in place of a reload,
-  where the two models have one structure: everything a re-solve may not
+  where the two models have one structure: everything numbers alone do not
   change (`SinkTables.same_structure`), and each quadratic constraint's linear
-  part within 1e-12 relative of the one it holds (`Solver.keeps`).
+  part within 1e-12 relative of the one it holds (`Solver.takes`).
+
+**Reshape** and **order**
+: Where the structure differs, a loaded solver that `reshapes` deletes the rows
+  and columns the model lost and adds the ones it gained, and then takes the
+  push (`Reshape`, `_sinks/reshaping.py`). An order says which index of the
+  tables each index of the solver is after that (`Order`).
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

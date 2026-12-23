@@ -35,8 +35,9 @@ entry from the build before.
 
 New bounds, costs, constants and coefficients go onto the solver that
 holds the model. An `update` that changes which coordinates a `where:` keeps,
-which coefficients are zero, or the labels of a dimension, loads the solver
-again.
+which coefficients are zero, or the labels of a dimension deletes and adds only
+those rows and columns, where
+[the solver can](warm-start.md#which-updates-keep-the-solver).
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 

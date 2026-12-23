@@ -24,13 +24,15 @@ from specsolve._sinks.solver import (
     Loaded,
     SolutionVectors,
     Solver,
+    counted,
     recoded,
 )
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import MovedNumbers, SinkTables
+    from specsolve._sinks.reshaping import Reshape
+    from specsolve._sinks.tables import ColumnVectors, MovedNumbers, RowVectors, SinkTables
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
@@ -88,6 +90,7 @@ class Gurobi(Solver):
     #: No quadratic exclusion, as ``tests/test_sink_capability_probes.py`` measures.
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'no_gain'})
     capabilities = Capabilities(supports=frozenset(CAPABILITIES))
+    reshapes = True
 
     def _load(self, tables: SinkTables) -> Loaded:
         """Columns, linear rows and the objective in one ``loadModel`` call, then [`_completed`][].
@@ -175,25 +178,79 @@ class Gurobi(Solver):
         On 1.2 million coefficients, a call per coefficient took eight times
         as long as replacing the rows (#2493).
         """
-        import gurobipy
-
         m = self.handle
         if moved.coefficients.size * 8 <= tables.matrix.height:
             constraints, variables = m.getConstrs(), m.getVars()
             values = tables.matrix[InternalColumn.COEFFICIENT].gather(moved.coefficients)
-            rows, cols = tables.coordinates(moved.coefficients)
+            rows, cols = self._coordinates(tables, moved.coefficients)
             for row, col, value in zip(rows.tolist(), cols.tolist(), values.to_list(), strict=True):
                 m.chgCoeff(constraints[row], variables[col], value)
             return
-        basis: dict[str, list[int]] = {}
-        with contextlib.suppress(gurobipy.GurobiError, AttributeError):
-            basis = {'VBasis': m.getAttr('VBasis'), 'CBasis': m.getAttr('CBasis')}
+        had = self._basis()
         linear = tables.linear_row_count
         m.remove(m.getConstrs())
-        m.addMConstr(_linear_rows(tables), None, _senses()[moved.rows.sense[:linear]], moved.rows.constant[:linear])
+        m.addMConstr(
+            _linear_rows(self._in_solver_order(tables)),
+            None,
+            _senses()[moved.rows.sense[:linear]],
+            moved.rows.constant[:linear],
+        )
         m.update()
-        for attribute, statuses in basis.items():
-            m.setAttr(attribute, statuses)
+        if had is not None:
+            self._start(had)
+
+    def _reshape(self, change: Reshape, columns: ColumnVectors, rows: RowVectors) -> None:
+        """``remove``, ``addMVar`` with a ``chgCoeff`` per coefficient in a row that stays, and ``addMConstr``.
+
+        A removal leaves Gurobi without its basis, so the one it had goes back
+        on what stays, [`counted`][], as Gurobi drops one with too many
+        basic statuses or too few. A new column enters nonbasic, a new row basic.
+        """
+        import scipy.sparse
+
+        m = self.handle
+        had = self._basis()
+        constraints, variables = m.getConstrs(), m.getVars()
+        m.remove([constraints[row] for row in change.gone_rows.tolist()])
+        m.remove([variables[column] for column in change.gone_columns.tolist()])
+        m.update()
+        new, new_rows = slice(m.NumVars, None), slice(m.NumConstrs, None)
+        constraints = m.getConstrs()
+        added = m.addMVar(
+            change.column_starts.size - 1,
+            lb=columns.lb[new],
+            ub=columns.ub[new],
+            obj=columns.cost[new],
+            vtype=np.where(columns.integral[new], 'I', 'C'),
+        ).tolist()
+        owners = np.repeat(np.arange(len(added)), np.diff(change.column_starts)).tolist()
+        for row, owner, value in zip(change.column_rows.tolist(), owners, change.column_values.tolist(), strict=True):
+            m.chgCoeff(constraints[row], added[owner], value)
+        m.update()
+        coefficients = scipy.sparse.csr_matrix(
+            (change.row_values, change.row_columns, change.row_starts), shape=(change.row_starts.size - 1, m.NumVars)
+        )
+        m.addMConstr(coefficients, None, _senses()[rows.sense[new_rows]], rows.constant[new_rows])
+        m.update()
+        if had is not None:
+            stay, rows_stay = np.delete(had.columns, change.gone_columns), np.delete(had.rows, change.gone_rows)
+            self._start(
+                counted(
+                    np.append(stay, np.full(m.NumVars - stay.size, AT_LOWER)),
+                    np.append(rows_stay, np.full(m.NumConstrs - rows_stay.size, BASIC)),
+                )
+            )
+
+    def _basis(self) -> Basis | None:
+        """``VBasis`` and ``CBasis``, or ``None`` where Gurobi refuses them, having none. A status is ``0`` or below, so negated it indexes."""
+        import gurobipy
+
+        try:
+            columns, rows = (-np.asarray(self.handle.getAttr(name), dtype=np.int64) for name in ('VBasis', 'CBasis'))
+        except (AttributeError, gurobipy.GurobiError):
+            return None
+        columns, rows = recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)), recoded(rows, (BASIC, AT_LOWER))
+        return Basis(columns.astype(np.int8), rows.astype(np.int8))
 
     @classmethod
     def _infinity(cls) -> float:
@@ -255,9 +312,7 @@ class Gurobi(Solver):
 
         ``QCSlack`` covers all of a quadratic row's terms,
         :math:`x^\top Q x + a^\top x`. Gurobi refuses ``QCPi`` unless
-        ``solver_options={'QCPDual': 1}``, and a basis where it holds none,
-        which reads as ``None``. A basis status is ``0`` or below, so negated
-        it indexes.
+        ``solver_options={'QCPDual': 1}``, which reads as ``None``.
         """
         import gurobipy
 
@@ -268,15 +323,8 @@ class Gurobi(Solver):
         if dual:
             with contextlib.suppress(*refused):
                 read = replace(read, dual=m.getAttr('Pi') + m.getAttr('QCPi'))
-        if basis:
-            with contextlib.suppress(*refused):
-                columns = -np.asarray(m.getAttr('VBasis'), dtype=np.int64)
-                rows = -np.asarray(m.getAttr('CBasis'), dtype=np.int64)
-                read = replace(
-                    read,
-                    column_basis=recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)),
-                    row_basis=recoded(rows, (BASIC, AT_LOWER)),
-                )
+        if basis and (ended_on := self._basis()) is not None:
+            read = replace(read, column_basis=ended_on.columns, row_basis=ended_on.rows)
         return read
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
@@ -303,7 +351,7 @@ class Gurobi(Solver):
         except (AttributeError, gurobipy.GurobiError):
             return None
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``computeIIS``, kept only where Gurobi reports it minimal, which a search a limit stops is not."""
         import gurobipy
 

@@ -99,6 +99,21 @@ class Dimension:
             return same and self.tuples is other.tuples
         return same and self.tuples.dtype == other.tuples.dtype and self.tuples.equals(other.tuples)
 
+    @property
+    def _as_given(self) -> pl.Series:
+        """The labels in a type another dimension's may have too: an ``Enum`` is of its own labels alone."""
+        if self.tuples is not None:
+            return self.tuples
+        return self.labels if self.encoding is None else self.labels.cast(pl.String)
+
+    def positions_in(self, other: Dimension) -> np.ndarray:
+        """Each label's position among *other*'s, ``-1`` where *other* does not have it."""
+        positions = pl.DataFrame({InternalColumn.LABEL: other._as_given}).with_row_index(InternalColumn.POSITION)
+        found = pl.DataFrame({InternalColumn.LABEL: self._as_given}).join(
+            positions, on=InternalColumn.LABEL, how='left', maintain_order='left'
+        )
+        return found[InternalColumn.POSITION].cast(pl.Int64).fill_null(-1).to_numpy()
+
     @cached_property
     def first(self) -> int | None:
         """The first label of consecutive ascending integers, so a label less it is its position, else ``None``."""
