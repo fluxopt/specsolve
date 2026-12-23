@@ -22,7 +22,6 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import (
     as_table,
-    from_pandas,
     is_dense_array,
     is_multi_indexed,
     is_pandas_series,
@@ -30,7 +29,6 @@ from specsolve._inputs import (
     read_column,
     read_table,
     read_tuples,
-    series_to_table,
 )
 from specsolve._messages import coordinates_text
 from specsolve._names import InternalColumn, PublicColumn
@@ -153,14 +151,12 @@ def as_parameter_source(
     """
     owner = f"{kind} '{name}'"
     members = {d: program.dimensions[d].over for d in dims if program.dimensions[d].over}
-    if is_multi_indexed(obj):
-        obj = _levels_as_columns(owner, cast('pd.Series', obj), [m for d in dims for m in members.get(d, (d,))])
+    if is_multi_indexed(obj) or (is_pandas_series(obj) and len(dims) == 1):
+        obj = _series_as_table(owner, cast('pd.Series', obj), dims, members)
     if (table := _as_table_or_path(owner, obj, [*dims, PublicColumn.VALUE], members)) is not None:
         return _with_members_packed(table, members) if members else table
     if isinstance(obj, (bool, int, float)):
         return obj
-    if is_pandas_series(obj) and len(dims) == 1:
-        return from_pandas(series_to_table(cast('pd.Series', obj), dims[0]), owner, members)
     if isinstance(obj, Mapping) or _is_sequence(obj):
         if len(dims) != 1:
             said = (
@@ -185,15 +181,30 @@ def as_parameter_source(
     )
 
 
-def _levels_as_columns(owner: str, series: pd.Series, names: Sequence[str]) -> pd.DataFrame:
-    """A pandas Series over several levels, each a column; refused where the levels are not *names*, in any order."""
-    levels = list(series.index.names)
-    if len(levels) != len(names) or set(levels) != set(names):
-        raise DataError(
-            f'{owner}: a pandas Series with a MultiIndex is read by the names of its levels, and this one has the '
-            f'levels {levels}, not {list(names)}. Name each level after the member or the dimension it holds: '
-            f'series.rename_axis([...]).'
-        )
+def _series_as_table(
+    owner: str, series: pd.Series, dims: Sequence[str], members: Mapping[str, Sequence[str]]
+) -> pd.DataFrame:
+    """A pandas Series over *dims* as a table of its index levels, each a column, and its values.
+
+    One level is the one dimension, named after it where it has no name:
+    renaming a named level would transpose the data when two dimensions share
+    a label space. Several levels are read by name, one per dimension or, for
+    a dimension with *members*, one per member, in any order.
+
+    Raises:
+        DataError: Several levels that are not those names.
+    """
+    if series.index.nlevels == 1:
+        series = series.rename_axis(dims[0]) if series.index.name is None else series
+    else:
+        names = [m for d in dims for m in members.get(d, (d,))]
+        levels = list(series.index.names)
+        if len(levels) != len(names) or set(levels) != set(names):
+            raise DataError(
+                f'{owner}: a pandas Series with a MultiIndex is read by the names of its levels, and this one has the '
+                f'levels {levels}, not {names}. Name each level after the member or the dimension it holds: '
+                f'series.rename_axis([...]).'
+            )
     return series.rename(PublicColumn.VALUE).reset_index()
 
 
