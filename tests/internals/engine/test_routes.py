@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import weakref
+from importlib.util import find_spec
 from typing import Any
 
 import polars as pl
@@ -345,7 +346,11 @@ class TestEdgeCases:
                 pytest.param(lambda t: t['value'].to_list(), id='a list'),
                 pytest.param(lambda t: t['value'], id='a polars Series'),
                 pytest.param(lambda t: t['value'].to_numpy(), id='a numpy array'),
-                pytest.param(lambda t: t.to_arrow(), id='a pyarrow table'),
+                pytest.param(
+                    lambda t: t.to_arrow(),
+                    id='a pyarrow table',
+                    marks=pytest.mark.skipif(find_spec('pyarrow') is None, reason='pyarrow is optional'),
+                ),
                 pytest.param(lambda t: _pandas(t), id='a pandas table'),
                 pytest.param(lambda t: _pandas(t).set_index('generator')['value'], id='a pandas Series'),
             ],
