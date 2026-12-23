@@ -80,7 +80,7 @@ def reshape_to(
     *columns* and *rows* give each index of *tables* the index in *loaded* of
     the same coordinate, or ``-1``. A row that has a coefficient at another of
     the columns that stay goes and comes again: HiGHS takes a coefficient at a
-    new place one at a time, 0.3 ms each on a model of 400,000.
+    new place one at a time, 0.3 ms each on a model of 400,000 (#2497).
     """
     stay = rows[rows >= 0]
     if not stay.size or (np.diff(stay) <= 0).any():
