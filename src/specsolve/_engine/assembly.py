@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, get_args
 
 import numpy as np
@@ -38,11 +38,11 @@ from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
 from specsolve._names import InternalColumn
-from specsolve._sinks.tables import SENSE, scattered
+from specsolve._sinks.tables import SENSE
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from mathspec.program import Program
     from polars._typing import PolarsDataType
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
-    from specsolve._sinks.tables import Floats, Indices, Ints
+    from specsolve._sinks.tables import Ints
 
 
 @dataclass(frozen=True)
@@ -173,7 +173,7 @@ class BuiltModel:
 
 
 class Assembly:
-    """One build in progress: the mutable half, discarded once [`run`][] or [`splice`][] has frozen it.
+    """One build in progress: the mutable half, discarded once [`run`][] has frozen it.
 
     The index tables fill as it goes, because an entry built later reads what
     earlier ones produced.
@@ -261,94 +261,6 @@ class Assembly:
         model = BuiltModel(self.attached, self.variables, self.constraints, tables)
         self.lap('build', 'sink_tables', None)
         return model
-
-    def splice(self, standing: BuiltModel, changed: Collection[str]) -> BuiltModel:
-        """*standing* with every bound, constant, linear coefficient and objective that reads *changed* read again.
-
-        Where [`numbers_only`][] holds, the tables a full build of the data
-        gives. A vector no entry read again stays the object *standing* holds. The laps are ``splice``, one per entry read again, ``sink_tables``.
-
-        Raises:
-            DataError: A value the new data leaves out, as a full build would.
-        """
-        self.variables.update(standing.variables)
-        self.constraints.update(standing.constraints)
-        tables = standing.tables
-        self.n_cols, self.n_rows = tables.column_count, tables.row_count
-        bounds, shares, objective = dict[str, pl.DataFrame](), dict[str, _ConstraintShare](), None
-        with in_memory(self.collects_in_memory):
-            self.lap('build', 'splice', None)
-            for name, v in self.program.variables.items():
-                read = program.parameters_of(*(side for side in (v.lower, v.upper) if side is not None))
-                if self.variables[name].height and read & set(changed):
-                    bounds[name] = self._timed('variables', name, self._bounds, name, v, self.variables[name])
-            for name, c in self.program.constraints.items():
-                if self.constraints[name].height and program.parameters_of(c.lhs, c.rhs) & set(changed):
-                    shares[name] = self._timed('constraints', name, self._read_again, name, changed)
-            o = self.program.objective
-            if o is not None and program.parameters_of(o.expression) & set(changed):
-                objective = self._timed('objective', None, self._build_objective, o)
-
-        spliced = self._spliced(tables, bounds, shares, objective)
-        self.measured.nonzeros = spliced.numbers.coefficient.size
-        model = BuiltModel(self.attached, self.variables, self.constraints, spliced)
-        self.lap('build', 'sink_tables', None)
-        return model
-
-    def _read_again(self, name: str, changed: Collection[str]) -> _ConstraintShare:
-        """Constraint *name*'s constants read again, and its coefficients where *changed* scales one."""
-        c = self.program.constraints[name]
-        terms = self._lhs_minus_rhs(name, c)
-        scaled = _coefficient_parameters(c) & set(changed)
-        affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        return self._constant_and_coefficients(name, c, self.constraints[name], affected)
-
-    def _spliced(
-        self,
-        tables: sinks.SinkTables,
-        bounds: Mapping[str, pl.DataFrame],
-        shares: Mapping[str, _ConstraintShare],
-        objective: _ObjectiveShare | None,
-    ) -> sinks.SinkTables:
-        """*tables* with the entries read again in place of their own numbers, and a new structure only where a coefficient or a product came or went."""
-        c, structure, numbers = InternalColumn, tables.structure, tables.numbers
-        spans = {name: self.constraints[name].span for name in shares}
-        numbers = replace(
-            numbers,
-            lb=_rewritten(numbers.lb, {self.variables[n].span: share[c.LB] for n, share in bounds.items()}),
-            ub=_rewritten(numbers.ub, {self.variables[n].span: share[c.UB] for n, share in bounds.items()}),
-            constant=_rewritten(numbers.constant, {spans[n]: share.rows[c.CONSTANT] for n, share in shares.items()}),
-        )
-        quadratic_constants = numbers.constant[structure.linear_row_count :]
-        if not np.array_equal(quadratic_constants, structure.quadratic_constants):
-            structure = replace(structure, quadratic_constants=quadratic_constants)
-        blocks = {
-            n: _block(share.matrix, self.constraints[n]) for n, share in shares.items() if share.matrix is not None
-        }
-        if blocks:
-            standing = {n: _standing_block(tables, placement) for n, placement in self.constraints.items()}
-            if all(np.array_equal(a, b) for n in blocks for a, b in zip(blocks[n][:2], standing[n][:2], strict=True)):
-                starts = structure.row_starts
-                at = {slice(int(starts[spans[n].start]), int(starts[spans[n].stop])): blocks[n][2] for n in blocks}
-                numbers = replace(numbers, coefficient=_rewritten(numbers.coefficient, at))
-            else:
-                counts, columns, coefficient = _joined((standing | blocks).values())
-                structure = replace(
-                    structure, matrix_columns=columns, row_starts=np.concatenate([[0], np.cumsum(counts)])
-                )
-                numbers = replace(numbers, coefficient=coefficient)
-        if objective is not None:
-            linear, quad = objective.linear, objective.quadratic
-            numbers = replace(
-                numbers,
-                cost=scattered(tables.column_count, linear[c.COL].to_numpy(), linear[c.COEFFICIENT].to_numpy(), 0.0),
-                quadratic=quad[c.COEFFICIENT].to_numpy(),
-                objective_constant=np.array([objective.constant]),
-            )
-            pairs = quad.select(c.SMALLER_COL, c.LARGER_COL)
-            if not pairs.equals(structure.pairs):
-                structure = replace(structure, pairs=pairs)
-        return sinks.SinkTables(structure, numbers)
 
     def _timed[**P, R](
         self, step: Step, entry: str | None, build: Callable[P, R], *args: P.args, **kwargs: P.kwargs
@@ -557,7 +469,7 @@ class Assembly:
         if not linear:
             return None
         tables = [
-            self._placed(placement, p).select(
+            placed(self.scope, placement, p).select(
                 InternalColumn.ROW,
                 pl.col(InternalColumn.COL).cast(_DTYPES[InternalColumn.COL]).alias(InternalColumn.COL),
                 pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64),
@@ -575,8 +487,8 @@ class Assembly:
         if not quadratic:
             return None
         stacked = pl.concat(
-            self._placed(placement, p).select(
-                InternalColumn.ROW, *_ordered_pair(), pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64)
+            placed(self.scope, placement, p).select(
+                InternalColumn.ROW, *ordered_pair(), pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64)
             )
             for p in quadratic
         )
@@ -627,19 +539,6 @@ class Assembly:
             }
         )
 
-    def _placed(self, placement: Placement, p: Term) -> pl.LazyFrame:
-        """*p*'s nonzero coefficients beside the row of *placement* each lands on.
-
-        A term over every dimension of a dense constraint computes its row as
-        its row-major position, as [`table`][specsolve._engine.conditions.table]
-        numbers it; any other joins the index table.
-        """
-        terms = _without_zeros(p.table)
-        if placement.dense and set(p.dims) == set(placement.dims):
-            position = self.attached.positions(placement.dims).of(self.scope.position_of)
-            return terms.with_columns((pl.lit(placement.start, dtype=pl.Int64) + position).alias(InternalColumn.ROW))
-        return join_on(placement.table, terms, p.dims, 'inner')
-
     def _build_objective(self, o: program.Objective) -> _ObjectiveShare:
         """The objective's share of the sink tables.
 
@@ -679,7 +578,7 @@ class Assembly:
         """The objective's quadratic part sorted by its pair, and its linear part in no order, each only where it has a term."""
         parts = {
             (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL): [
-                _without_zeros(p.table).select(*_ordered_pair(), pl.col(InternalColumn.COEFFICIENT))
+                _without_zeros(p.table).select(*ordered_pair(), pl.col(InternalColumn.COEFFICIENT))
                 for p in terms.quadratic
             ],
             (InternalColumn.COL,): [
@@ -699,60 +598,21 @@ class Assembly:
         }
 
 
-def numbers_only(
-    compiled: Program,
-    built: BuiltModel,
-    measured: Measured,
-    attached: AttachedSources,
-    changed: Collection[str],
-) -> bool:
-    """Whether *changed* changes only numbers [`Assembly.splice`][] can read again, so *built* keeps its indices.
-
-    No name may decide which coordinates exist (a ``where``, a region, a
-    shift's or window's amount, what *compiled* is [`specialized_on`][]) or
-    scale a quadratic row, which a sink takes whole; each is asked of
-    *compiled* as written, since *built*'s program no longer names what the
-    old data settled. Each must be attached at the coordinates *built* had,
-    and a constraint it feeds must have built every row it indexed, as its
-    checks ran on those rows.
-    """
-    specialized = built.attached.program
-    if not set(changed) <= set(specialized.parameters) or set(changed) & _structural_parameters(compiled):
-        return False
-    if any(
-        name in measured.omitted and program.parameters_of(c.lhs, c.rhs) & set(changed)
-        for name, c in specialized.constraints.items()
-    ):
-        return False
-    return all(_same_coordinates(built.attached, attached, name, specialized.parameters[name].dims) for name in changed)
+def structural_parameters(compiled: Program) -> frozenset[str]:
+    """The parameters that decide which coordinates exist: those *compiled* is [`specialized_on`][], and the amount of a shift or a window."""
+    amounts = {
+        node.offset if isinstance(node, program.Translate) else node.width
+        for node in program.walk(*compiled.roots)
+        if isinstance(node, program.Translate | program.WindowSum)
+    }
+    return frozenset(specialized_on(compiled)) | {amount for amount in amounts if isinstance(amount, str)}
 
 
-def _structural_parameters(compiled: Program) -> frozenset[str]:
-    """The parameters that decide which coordinates exist or scale a quadratic row, which a splice cannot read again.
-
-    Those *compiled* is [`specialized_on`][], the amount of a shift or a
-    window, and a coefficient of a quadratic constraint.
-    """
-    names: set[str] = set(specialized_on(compiled))
-    for c in compiled.constraints.values():
-        if declares_quadratic(c):
-            names |= _coefficient_parameters(c)
-        for node in program.walk(c.lhs, c.rhs):
-            if isinstance(node, program.Translate | program.WindowSum):
-                amount = node.offset if isinstance(node, program.Translate) else node.width
-                if isinstance(amount, str):
-                    names.add(amount)
-    return frozenset(names)
-
-
-def _same_coordinates(before: AttachedSources, now: AttachedSources, name: str, dims: tuple[str, ...]) -> bool:
-    """Whether parameter *name* is attached at the coordinates it was: a repeated coordinate is refused, so equal heights and nothing new is the same set."""
-    if before.parameter_rows[name] != now.parameter_rows[name]:
-        return False
-    if not dims:
-        return True
-    new = now.parameters[name].select(*dims).join(before.parameters[name].select(*dims), on=list(dims), how='anti')
-    return new.select(pl.len()).pipe(collected).item() == 0
+def quadratic_row_parameters(compiled: Program) -> frozenset[str]:
+    """The parameters that scale a row of a quadratic constraint, which a sink takes whole."""
+    return frozenset[str]().union(
+        *(_coefficient_parameters(c) for c in compiled.constraints.values() if declares_quadratic(c))
+    )
 
 
 def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
@@ -790,40 +650,6 @@ def _sums_in_row_order(placement: Placement, dims: tuple[str, ...]) -> bool:
         and set(condition_dims) <= set(over)
         and placement.dims[first : first + len(condition_dims)] == condition_dims
     )
-
-
-#: The rows of one constraint: how many coefficients each has, and the column and the number of each.
-type _Block = tuple[Ints, Indices, Floats]
-
-
-def _block(matrix: pl.DataFrame, placement: Placement) -> _Block:
-    """*matrix*, ``(ROW, COL, COEFFICIENT)`` in that order, as the rows of the constraint at *placement*."""
-    c = InternalColumn
-    starts = _row_starts(matrix.with_columns(pl.col(c.ROW) - placement.start), placement.height)
-    return np.diff(starts), matrix[c.COL].to_numpy(), matrix[c.COEFFICIENT].to_numpy()
-
-
-def _standing_block(tables: sinks.SinkTables, placement: Placement) -> _Block:
-    """The rows of the constraint at *placement* in *tables*, as views."""
-    starts = tables.row_starts[placement.start : placement.start + placement.height + 1]
-    run = slice(int(starts[0]), int(starts[-1]))
-    return np.diff(starts), tables.structure.matrix_columns[run], tables.numbers.coefficient[run]
-
-
-def _joined(blocks: Iterable[_Block]) -> _Block:
-    """*blocks* end to end."""
-    counts, columns, coefficients = (np.concatenate(vectors) for vectors in zip(*blocks, strict=True))
-    return counts, columns, coefficients
-
-
-def _rewritten(vector: Floats, shares: Mapping[slice, pl.Series | Floats]) -> Floats:
-    """A copy of *vector* with each of *shares* at its slice, or *vector* itself where there is none."""
-    if not shares:
-        return vector
-    vector = vector.copy()
-    for at, values in shares.items():
-        vector[at] = values
-    return vector
 
 
 def declares_quadratic(c: program.Constraint) -> bool:
@@ -946,7 +772,21 @@ def _coefficient_parameters(c: program.Constraint) -> frozenset[str]:
     return frozenset(names)
 
 
-def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:
+def placed(scope: Scope, placement: Placement, p: Term) -> pl.LazyFrame:
+    """*p*'s nonzero coefficients beside the row of *placement* each lands on.
+
+    A term over every dimension of a dense constraint computes its row as
+    its row-major position, as [`table`][specsolve._engine.conditions.table]
+    numbers it; any other joins the index table.
+    """
+    terms = _without_zeros(p.table)
+    if placement.dense and set(p.dims) == set(placement.dims):
+        position = scope.attached.positions(placement.dims).of(scope.position_of)
+        return terms.with_columns((pl.lit(placement.start, dtype=pl.Int64) + position).alias(InternalColumn.ROW))
+    return join_on(placement.table, terms, p.dims, 'inner')
+
+
+def ordered_pair() -> tuple[pl.Expr, pl.Expr]:
     """A quadratic pair canonicalised by column index, so ``x·y`` and ``y·x`` land in one row."""
     return (
         pl.min_horizontal(InternalColumn.COL, InternalColumn.SECOND_COL)

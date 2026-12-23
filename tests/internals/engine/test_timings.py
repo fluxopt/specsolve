@@ -12,7 +12,7 @@ from mathspec import override
 import specsolve as sps
 from specsolve import _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
-from specsolve._engine import assembly, attaching, readback
+from specsolve._engine import assembly, attaching, plans, readback
 from specsolve._sinks import highs
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
@@ -47,8 +47,8 @@ TIMINGS_GROUPED_DATA = {
 }
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 
-#: What a numbers-only update logs in the build: the splice, the one entry the numbers feed, then the sink tables.
-SPLICED = [('splice', None), ('constraints', 'balance'), ('sink_tables', None)]
+#: What a numbers-only update logs in the build: the plan, the one entry the numbers feed, then the sink tables.
+PLANNED = [('plan', None), ('constraints', 'balance'), ('sink_tables', None)]
 
 
 def _by_phase(laps: pl.DataFrame) -> dict[str, float]:
@@ -132,8 +132,8 @@ class TestContract:
                 results.append(model.solve())
                 timings, metrics = model.timings(), model.metrics()
 
-            assert set(pending.get_column('phase')) >= {'tidy', 'attach', 'build'}, 'an update opens the next run'
-            assert pending.filter(phase='build').select('step', 'entry').rows() == SPLICED, (
+            assert set(pending.get_column('phase')) == {'tidy', 'build'}, 'an update opens the next run'
+            assert pending.filter(phase='build').select('step', 'entry').rows() == PLANNED, (
                 'balance again, and no matrix'
             )
             assert timings.get_column('run').unique().sort().to_list() == [0, 1, 2], 'one run per result handed back'
@@ -184,29 +184,9 @@ class TestContract:
             assert took['cap'] >= 10.0, 'the slowed constraint carries its delay'
             assert max(s for entry, s in took.items() if entry != 'cap') < 10.0, 'and no other entry does'
 
-        def test_a_slow_entry_read_again_shows_in_its_own_row(self, monkeypatch):
-            """Ten seconds added to `balance`'s constant, read again on the old indices, land in its row alone."""
-            with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
-                added = [0.0]
-                monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly._constant_and_coefficients
-
-                def slow(self, name, *args):
-                    if name == 'balance':
-                        added[0] += 10.0
-                    return real(self, name, *args)
-
-                monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', slow)
-                model.update(NUMBERS)
-                took = model.timings().filter(phase='build', run=0).tail(3)
-            rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
-            assert rows['balance'] >= 10.0, 'the slowed constraint carries its delay'
-            assert max(s for entry, s in rows.items() if entry != 'balance') < 10.0, (
-                'and neither the splice nor the sink tables do'
-            )
-
-        def test_a_coefficient_read_again_lands_in_its_constraint_row(self, monkeypatch):
-            """Ten seconds added to re-reading `balance`'s coefficients land in its row, not in a `matrix` row of their own."""
+        @pytest.mark.parametrize('moved', ['load', 'eff'], ids=['a constant', 'a coefficient'])
+        def test_a_slow_entry_worked_out_again_shows_in_its_own_row(self, monkeypatch, moved):
+            """Ten seconds added to `balance`'s new numbers land in its row alone, and none in a `matrix` row."""
             spec = override(
                 TIMINGS_SPEC,
                 [
@@ -217,25 +197,25 @@ class TestContract:
                 ],
             )
             eff = pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 0.9, 0.8]})
+            change = {'load': NUMBERS['load'], 'eff': eff.with_columns(pl.col('value') * 0.5)}[moved]
             with sps.build(spec, TIMINGS_DATA | {'eff': eff}) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly._linear_query
+                real = plans.PatternPlan.apply
 
-                def slow(self, *args, **kwargs):
+                def slow(self, *args):
                     added[0] += 10.0
-                    return real(self, *args, **kwargs)
+                    return real(self, *args)
 
-                monkeypatch.setattr(assembly.Assembly, '_linear_query', slow)
-                model.update({'eff': eff.with_columns(pl.col('value') * 0.5)})
+                monkeypatch.setattr(plans.PatternPlan, 'apply', slow)
+                model.update({moved: change})
                 took = model.timings().filter(phase='build', run=0).tail(3)
-            assert took.select('step', 'entry').rows() == [
-                ('splice', None),
-                ('constraints', 'balance'),
-                ('sink_tables', None),
-            ], 'the coefficients are read again within the one constraint they scale'
+            assert took.select('step', 'entry').rows() == PLANNED, 'only the constraint that reads it is worked out'
             rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
-            assert rows['balance'] >= 10.0, 'the slowed coefficients carry their delay in their constraint row'
+            assert rows['balance'] >= 10.0, 'the slowed constraint carries its delay'
+            assert max(s for entry, s in rows.items() if entry != 'balance') < 10.0, (
+                'and neither the plan nor the sink tables do'
+            )
 
         @pytest.mark.parametrize(
             ('module', 'slowed', 'row'),
@@ -323,9 +303,8 @@ class TestContract:
             assert attach == [*checked, ('encode', 'p_max'), ('content', 'p_max'), *settled], (
                 'attach: once each, in order'
             )
-            assert again == ([*read, ('shape', None)], [*checked, *settled]), (
-                'a kept parameter, p_max, is not read again'
-            )
+            assert again == ([('shape', 'load')], []), 'new numbers from memory are shaped, and nothing else is read'
+
             assert refused == [('encode', 'generator'), ('content', 'generator'), ('encode', 'p_max')], (
                 'the rows up to the refused content check, none for it or after it, and none for the kept load'
             )

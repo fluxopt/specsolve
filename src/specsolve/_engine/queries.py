@@ -109,7 +109,7 @@ def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
     if len(terms) < 2:
         return terms
     dims = terms[0].dims
-    if any(set(p.dims) != set(dims) or p.presences for p in terms):
+    if any(set(p.dims) != set(dims) or p.presences or p.places for p in terms):
         return terms
     stacked = Term(dims, pl.concat([p.table.select(*dims, InternalColumn.CONSTANT_TERM) for p in terms]), 'constant')
     parameters = frozenset[str]().union(*(p.parameters for p in terms))
@@ -364,7 +364,7 @@ class QueryBuilder:
         stays out. The regions go: a sum reaches past the coordinates its
         operand's regions claim, and has a value at each it reaches.
         """
-        if p.kind != 'constant':
+        if p.kind != 'constant' or p.places:
             return p
         if not p.dims:
             zero = pl.LazyFrame(
@@ -552,6 +552,8 @@ class _ExpressionQuery:
         absent = everywhere.join(present, on=list(dims), how='anti').with_columns(
             pl.lit(float(fill), dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
         )
+        if any(p.places for p in kept.constant):
+            return ExpressionTerms((*kept.every, Term(dims, absent, 'constant')))
         written = pl.concat([self.builder.summed_onto(kept.constant, present, absent='zero'), absent])
         return ExpressionTerms((*kept.linear, *kept.quadratic, Term(dims, written, 'constant')))
 
@@ -639,7 +641,9 @@ class _ExpressionQuery:
         terms = self.terms(operand)
         if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
             return terms
-        return map_terms(terms, lambda p: replace(p, table=_totalled(p)) if p.kind == 'constant' else p)
+        return map_terms(
+            terms, lambda p: replace(p, table=_totalled(p)) if p.kind == 'constant' and not p.places else p
+        )
 
     def _quotient(self, e: program.Divide) -> ExpressionTerms:
         """``a / b``, where *b* carries no variable, added up first to one value per coordinate.
@@ -706,7 +710,7 @@ class _ExpressionQuery:
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
-        summed = Term(keep, table, p.kind, parameters=p.parameters)
+        summed = Term(keep, table, p.kind, parameters=p.parameters, places=p.places)
         return self.builder._empty_sums(
             summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable)
         )
@@ -727,7 +731,7 @@ class _ExpressionQuery:
         """Trade the dimensions *columns* drops for the ones it adds, through its table."""
         mapped = mapping(self.scope.attached.tables, columns)
         table, dims = table_join(p.table, mapped, columns, p.dims, p.carried)
-        return Term(dims, table, p.kind, parameters=p.parameters)
+        return Term(dims, table, p.kind, parameters=p.parameters, places=p.places)
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept where the region applies; the regions are disjoint.

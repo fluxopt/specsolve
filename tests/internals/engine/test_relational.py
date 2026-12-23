@@ -831,8 +831,8 @@ class TestEdgeCases:
             assert (odd / 'solution' / 'answer' / 'primal' / 'x.parquet').exists()
 
     class TestTheConstantSideOfAConstraint:
-        def test_a_rhs_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
-            """An update splices a constraint's rows over the ones it owns with no sort of its own, so they are handed over in row order."""
+        def test_a_rhs_read_out_of_order_lands_on_its_own_rows(self, monkeypatch):
+            """The constants are put at their rows, whatever order the query hands them over in."""
             t = [0, 1, 2]
             constant_query = assembly.constant_query
 
@@ -840,9 +840,8 @@ class TestEdgeCases:
                 query, gaps = constant_query(*args)
                 return query.sort(InternalColumn.ROW, descending=True), gaps
 
-            with sps.build(RHS_SPEC, {'t': t, 'rhs': pl.DataFrame({'t': t, 'value': [1.0, 2.0, 3.0]})}) as model:
-                monkeypatch.setattr(assembly, 'constant_query', backwards)
-                model.update({'rhs': pl.DataFrame({'t': t, 'value': [5.0, 6.0, 7.0]})})
+            monkeypatch.setattr(assembly, 'constant_query', backwards)
+            with sps.build(RHS_SPEC, {'t': t, 'rhs': pl.DataFrame({'t': t, 'value': [5.0, 6.0, 7.0]})}) as model:
                 rows = model._built.tables.rows
             assert rows.select(InternalColumn.ROW, InternalColumn.CONSTANT).rows() == [(0, 5.0), (1, 6.0), (2, 7.0)], (
                 'each row beside its own new value'

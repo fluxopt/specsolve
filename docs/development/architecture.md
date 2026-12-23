@@ -176,7 +176,7 @@ flowchart TB
         ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
-        SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept"]
+        PLAN["<b>plan</b> · in an update that changes numbers alone, in place of matrix<br/>how the numbers of each entry it reaches follow from the parameters<br/><i>plans.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -247,7 +247,7 @@ after the archive, and no phase holds it.
 
 ## An update
 
-**`Model.update` runs the phases again and decides, at three of them, what it
+**`Model.update` runs the phases again and decides, at each fork, what it
 can keep.** A six-sided box is a fork. A bold word is the step the
 branch laps, as in [the diagram of a build](#the-phases).
 
@@ -260,27 +260,32 @@ flowchart TB
 
     subgraph READS["tidy and attach"]
         direction TB
+        INMEMORY{{"is every changed source a parameter in memory,<br/>at the coordinates it had, read as numbers alone,<br/>and no dimension or mapping read from a file?"}}
+        VALUES["its values taken, no attach<br/>a <b>shape</b> lap for it"]
         TOUCHED{{"for each parameter:<br/>was its own source replaced,<br/>or the labels of one of its dimensions?"}}
         AGAIN["read and checked again<br/>a <b>shape</b>, an <b>encode</b> and a <b>content</b> lap for it"]
         KEPT["taken as the standing build read it<br/>no lap"]
         EVERY["every time: each dimension and mapping,<br/>then <b>fill</b>, <b>specialize</b> and <b>assumptions</b>"]
+        INMEMORY -->|yes| VALUES
+        INMEMORY -->|no| TOUCHED
         TOUCHED -->|yes| AGAIN
         TOUCHED -->|no| KEPT
         AGAIN --> EVERY
         KEPT --> EVERY
     end
-    UPDATE --> TOUCHED
+    UPDATE --> INMEMORY
 
     subgraph BUILDS["build"]
         direction TB
         NUMBERS{{"do the changed sources change numbers alone,<br/>at the coordinates they had?"}}
-        SPLICED["spliced into the standing build<br/>its indices kept, and only the bounds, constants, costs<br/>and linear coefficients those numbers feed read again<br/><b>splice</b>, those entries and <b>sink_tables</b>, with no <b>matrix</b>"]
+        APPLIED["applied to the standing build<br/>its indices kept, and only the entries those numbers feed worked out again<br/><b>plan</b>, those entries and <b>sink_tables</b>, with no <b>matrix</b>"]
         WHOLE["built whole<br/>every step, as a first build takes them"]
-        NUMBERS -->|yes| SPLICED
+        NUMBERS -->|yes| APPLIED
         NUMBERS -->|no| WHOLE
     end
     EVERY --> NUMBERS
-    SPLICED --> SAME
+    VALUES --> APPLIED
+    APPLIED --> SAME
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
@@ -293,19 +298,20 @@ flowchart TB
     WHOLE --> SAME
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,NUMBERS,SAME fork
+    class INMEMORY,TOUCHED,NUMBERS,SAME fork
 ```
 
 **What an update is passed decides the first fork** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed.
-**What the changed parameters feed decides the second**
-(`assembly.numbers_only`): each must be read for a bound, a constant, a
-cost or a linear constraint's coefficient only, by no condition the data
-settled, and attached at exactly the coordinates it had.
-`Assembly.splice` then builds from the standing build, a coefficient
-spliced into the matrix within its constraint's row. A changed coefficient
-takes the `instance` branch at the handoff.
+**What the changed parameters feed decides the next** (`plans.moved_values`):
+each must have the coordinates it had, and every condition and amount that
+reads one must read as it did. No quadratic constraint's coefficients may read
+one. `UpdatePlan.apply` then works out the numbers of the entries that read
+them, and a vector none of them is in stays the same object. A coefficient
+that becomes zero, or stops being zero, changes the pattern of its own
+constraint: the matrix holds exactly the coefficients a build would give. A model
+whose structure changed takes the `solver_instance` branch at the handoff.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`).
 
 ## The public API
@@ -414,8 +420,8 @@ solver by position, a linear row's coefficients included. Where many
 coefficients moved, HiGHS and Gurobi take the whole model again, with the basis
 they had, as that is faster than one call for each. Where an update changes only bounds, costs, right-hand
 sides or a linear constraint's coefficients, at the coordinates they had, the
-engine keeps the indices and reads again only the entries they feed
-(`Assembly.splice`).
+engine keeps the indices and works out only the entries they feed
+(`UpdatePlan`).
 
 **The program is affine.** No node adds variables or constraints. Binary and
 integer are a column type, `sos:` is a table of its own, and `Spec.expand` writes
@@ -454,7 +460,8 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/tables.py` | a dimension table as a join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
-| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
+| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read |
+| `_engine/plans.py` | how each entry's numbers follow from the parameters, worked out once and applied by every update of numbers |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
 | `_sinks/capabilities.py` | what a sink can ingest |
@@ -592,15 +599,26 @@ The names the code uses for its own parts. The names a caller meets are in
   `assembly.py`). A share is collapsed once its repeats are summed and its
   zeros dropped (`_CollapsedShare`).
 
-**Splice**, **push** and **structure digest**
-: An update that changes only bounds, costs, constants and linear
-  coefficients reads those again in place of a build, and writes them into a
-  copy of each vector they are in (`Assembly.splice`). A
-  loaded solver keeps its load while the model's structure is the one it
+**Update plan**, **formula** and **factor**
+: An update plan is how the numbers of each entry follow from the parameters
+  (`UpdatePlan`, `plans.py`). An entry gets its plan when an update first
+  reaches it (`VariablePlan`, `ConstraintPlan`, `ObjectivePlan`, each a
+  `VectorPlan` per vector), read off the query builder that built it. A
+  formula is a run of numbers of one entry: a sum of products, and what stands
+  beside them that no parameter moves (`Formula`, `Product`). A factor is a
+  parameter, or a quotient or power of parameters, which no product gives
+  (`Factor`). What an update reached is the entries that read a parameter that
+  moved (`Reached`). A constraint's plan has a place for every coefficient some
+  value could make nonzero, and what it gives leaves the zeros out, as a
+  build does. A full build answers where a number is infinite or has no value,
+  or where a formula does not give the number that stands.
+
+**Push** and **structure digest**
+: A loaded solver keeps its load while the model's structure is the one it
   loaded, with each quadratic constraint's linear part within 1e-12 relative
   of the one it holds (`Solver.keeps`). It is then pushed the numbers that
-  moved, and no others. A splice hands the same
-  `ModelStructure` on, so nothing is compared. A model built again is compared
+  moved, and no others. An update that leaves every pattern as it was hands
+  the same `ModelStructure` on, so nothing is compared. A model built again is compared
   against the structure digest the solver kept, as the old build is released.
 
 **Sink tables**
@@ -614,7 +632,7 @@ The names the code uses for its own parts. The names a caller meets are in
   comparison, each column's type, every set and each quadratic constraint
   (`ModelStructure`). The numbers are the vectors an update may change: the
   bounds, costs, constants and coefficients (`ModelNumbers`). An update hands
-  a vector it does not read again on as the same object, so one that did not
+  a vector it does not work out again on as the same object, so one that did not
   change is known without a comparison.
 
 **Changes**

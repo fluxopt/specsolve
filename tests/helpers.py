@@ -29,6 +29,7 @@ import polars as pl
 import pytest
 import yaml as pyyaml
 from mathspec import override, to_spec
+from polars.testing import assert_frame_equal
 
 import specsolve as sps
 from specsolve._sources import attachable, table_sources
@@ -283,6 +284,23 @@ def edited_tables(tables: SinkTables, **edits: Any) -> SinkTables:
     """*tables* with the tables and counts *edits* name in place of its own, as a build of another model would give them."""
     names = [name for name in inspect.signature(type(tables).of).parameters if name != 'cls']
     return type(tables).of(**{name: getattr(tables, name) for name in names} | edits)
+
+
+def same_tables(got: Any, want: Any) -> None:
+    """Two sets of sink tables hold the same model: every table alike, a sum in another order alike to its last bits."""
+    from specsolve._names import InternalColumn
+
+    for table in ('cols', 'rows', 'matrix', 'qmatrix', 'quad', 'sos'):
+        assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=1e-12)
+    assert_frame_equal(
+        got.obj.sort(InternalColumn.COL),
+        want.obj.sort(InternalColumn.COL),
+        rel_tol=1e-12,
+        abs_tol=1e-12,
+    )
+    assert (got.row_starts == want.row_starts).all(), 'the matrix rows start elsewhere'
+    assert (got.column_count, got.row_count) == (want.column_count, want.row_count), 'another shape'
+    assert got.objective_constant == pytest.approx(want.objective_constant, rel=1e-12, abs=1e-12), 'another constant'
 
 
 def build_program(program, sources) -> BuiltModel:

@@ -225,7 +225,7 @@ A table read back from an archive attaches as the original did.
 
 **Do not write into data while a model or its answers are in use.** A model
 keeps tables without a copy, so writing into the numpy array under a polars
-table changes what [`evaluate`](api.md#specsolve.types.Result.evaluate) reads
-and what a save records. An update that passes the same array again finds
+table changes what [`evaluate`](api.md#specsolve.types.Result.evaluate) reads,
+what a save records and what the next `update` works from. An update that passes the same array again finds
 nothing changed, since it compares the array with itself. A parquet path is
 read once. Change data through `update` with a new array, or pass a copy.
