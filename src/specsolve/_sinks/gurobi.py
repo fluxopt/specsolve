@@ -228,7 +228,8 @@ class Gurobi(InPlace):
         """A new [`_model`][] in the same environment, started where the old one ended: from its basis, or a discrete one from its solution."""
         import gurobipy
 
-        old, ended = self.handle, {}
+        old = self.handle
+        ended: dict[str, list[float]] = {}
         with contextlib.suppress(AttributeError, gurobipy.GurobiError):
             ended = (
                 {'Start': old.getAttr('X')}
