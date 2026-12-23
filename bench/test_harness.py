@@ -2705,29 +2705,33 @@ def test_the_goal_is_the_larger_of_a_multiple_and_one_ms(bare: float, limit: flo
     assert goal(bare) == pytest.approx(limit), 'seconds in, seconds out'
 
 
+@pytest.mark.parametrize('solver', ['highs', 'gurobi'])
 @pytest.mark.parametrize('change', NUMBERS_ONLY)
-def test_the_bare_calls_solve_to_what_specsolve_does_at_every_step(change: str) -> None:
+def test_the_bare_calls_solve_to_what_specsolve_does_at_every_step(change: str, solver: str) -> None:
     from bench.ab import worker
+
+    if solver == 'gurobi':
+        pytest.importorskip('gurobipy', reason='the gurobi twin needs the [gurobi] extra')
 
     target = update_cell(f'update-{change}-linked-tiny')
     worker._STANDING.pop(target.id, None)
-    updated = worker._against_native(target)
+    updated = worker._against_native(target, solver=solver)
     assert updated.native, 'a step whose objectives differ raises, so reaching here is the agreement'
 
 
-def test_the_native_model_refuses_another_objective_and_another_shape() -> None:
+def test_a_twin_refuses_another_objective_and_another_shape() -> None:
     import specsolve as sps
     from bench.ab.native import NativeHighs
 
     cell = update_cell('update-add-row-plain-tiny')
     sources = cell.model.sources('tiny')
     with sps.build(cell.model.spec, sources) as model:
-        bare = NativeHighs(_tables(model), {'threads': 1})
+        twin = NativeHighs(_tables(model), {'threads': 1})
         with pytest.raises(ValueError, match='and specsolve to -1'):
-            bare.step(_tables(model), -1.0)
+            twin.step(_tables(model), -1.0)
         model.update(cell.model.changes['add-row'](sources, 0))
         with pytest.raises(ValueError, match='not numbers alone'):
-            bare.step(_tables(model), 0.0)
+            twin.step(_tables(model), 0.0)
 
 
 def test_a_solve_cell_reports_the_size_of_the_model_it_solved() -> None:

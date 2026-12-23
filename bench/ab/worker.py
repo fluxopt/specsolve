@@ -1,6 +1,6 @@
 """A process that measures cells for one checkout, one request per line on stdin.
 
-    python -m bench.ab.worker --tree <checkout> [--op solve|update|native] [--focus module:Class.method] [--memory]
+    python -m bench.ab.worker --tree <checkout> [--op solve|update|native] [--solver highs|gurobi] [--focus module:Class.method] [--memory]
 
 Each request is a JSON line ``{"cell": <id>, "fingerprint": <path or null>}``, and each
 answer one JSON line: the seconds, the peak resident memory of the process, the
@@ -8,7 +8,7 @@ model's size and, where asked, a digest of what the build or the solve
 produced. With ``--op update`` a measurement is one cell's steps on a model the
 worker keeps between measurements, and its seconds and phases are per step
 (`bench.ab.updates`), and with ``--op native`` each step is followed, off its
-clock, by the bare highspy calls for the same change (`bench.ab.native`). The numbers behind the digest are saved at the path, so that two
+clock, by the bare solver calls for the same change (`bench.ab.native`). The numbers behind the digest are saved at the path, so that two
 digests that differ can be compared number by number. The first request for a cell builds it once off the
 clock, so every timed build is a warm one. With ``--memory`` nothing runs off
 the clock, and the peak is that of a process asked once.
@@ -35,6 +35,7 @@ import json
 import resource
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--tree', type=Path, required=True)
     parser.add_argument('--op', choices=('build', 'solve', 'update', 'native'), default='build')
+    parser.add_argument('--solver', choices=tuple(ONE_THREAD), default='highs')
     parser.add_argument('--focus')
     parser.add_argument('--memory', action='store_true')
     args = parser.parse_args()
@@ -59,7 +61,12 @@ def main() -> None:
     if not loaded.is_relative_to(args.tree.resolve()):
         raise SystemExit(f'specsolve was imported from {loaded}, not from the checkout under test {args.tree}')
 
-    run = {'build': _build, 'solve': _solve, 'update': _update, 'native': _against_native}[args.op]
+    run = {
+        'build': _build,
+        'solve': _solve,
+        'update': partial(_update, solver=args.solver),
+        'native': partial(_against_native, solver=args.solver),
+    }[args.op]
     named = updates.update_cell if args.op in ('update', 'native') else cell
     clock = _Clock(args.focus) if args.focus else None
     warm: set[str] = set()
@@ -232,17 +239,18 @@ def _solve(target: Cell) -> _Solved:
 #: moving to another cell closes it, so a worker holds one model at a time.
 _STANDING: dict[str, _Standing] = {}
 
-#: Every solve of an update cell: one thread, so a step's solve is the same work on both sides.
-ONE_THREAD = {'threads': 1}
+#: The options of every solve of an update cell, by solver: one thread, so a step's solve is the same work on both sides.
+ONE_THREAD = {'highs': {'threads': 1}, 'gurobi': {'Threads': 1}}
 
 
 class _Standing:
     """An update cell's model, the sources it was built from, and the next step its change takes."""
 
-    def __init__(self, target: updates.UpdateCell) -> None:
+    def __init__(self, target: updates.UpdateCell, solver: str) -> None:
         self.sources = target.model.sources(target.size)
         self.model = sps.build(target.model.spec, self.sources)
-        self.model.solve(solver_name='highs', solver_options=ONE_THREAD).close()
+        self.model.solve(solver_name=solver, solver_options=ONE_THREAD[solver]).close()
+        self.solver = solver
         self.step = 0
         self.native: Any = None
 
@@ -276,31 +284,31 @@ class _Updated:
         return {'status': np.array([self._last[0]]), 'objective': np.array([self._last[1]])}
 
 
-def _against_native(target: updates.UpdateCell) -> _Updated:
-    """[`_update`][], each step followed by the bare highspy calls that make the same change to a `highspy.Highs` of its own."""
-    return _update(target, native=True)
+def _against_native(target: updates.UpdateCell, *, solver: str = 'highs') -> _Updated:
+    """[`_update`][], each step followed by the bare solver calls that make the same change to a model of their own."""
+    return _update(target, native=True, solver=solver)
 
 
-def _update(target: updates.UpdateCell, *, native: bool = False) -> _Updated:
+def _update(target: updates.UpdateCell, *, native: bool = False, solver: str = 'highs') -> _Updated:
     """*target*'s steps on its standing model, each an update, a solve and the readback a loop takes before its next step."""
-    if target.id not in _STANDING:
+    if target.id not in _STANDING or _STANDING[target.id].solver != solver:
         for done in _STANDING.values():
             done.model.close()
         _STANDING.clear()
-        _STANDING[target.id] = _Standing(target)
+        _STANDING[target.id] = _Standing(target, solver)
     standing = _STANDING[target.id]
     model, change, read = standing.model, target.model.changes[target.change], target.model.read
     laps_before, loads_before = model.timings().height, model.metrics().solver_instances
     if native and standing.native is None:
-        from bench.ab.native import NativeHighs
+        from bench.ab.native import NATIVE_MODELS
 
-        standing.native = NativeHighs(_tables(model), ONE_THREAD)
+        standing.native = NATIVE_MODELS[solver](_tables(model), ONE_THREAD[solver])
     status, objective, bare, stepping = '', float('nan'), 0.0, 0.0
     for _ in range(target.steps):
         moved = change(standing.sources, standing.step)
         start = time.perf_counter()
         model.update(moved)
-        with model.solve(solver_name='highs', solver_options=ONE_THREAD) as result:
+        with model.solve(solver_name=solver, solver_options=ONE_THREAD[solver]) as result:
             status, objective = result.status, result.objective
             result.primal(read)
         stepping += time.perf_counter() - start

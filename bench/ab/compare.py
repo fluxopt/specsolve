@@ -1,7 +1,7 @@
 """Is the new code faster than the old? An A/B of two git refs over every cell of the grid.
 
     pixi run -e bench python -m bench.ab.compare <base-ref> <head-ref> [--sizes tiny s below above pypsa]
-        [--rounds 6] [--op build|solve|update|native] [--focus module:Class.method] [--memory] [-k <substring>] [--out ab.md]
+        [--rounds 6] [--op build|solve|update|native] [--solver highs|gurobi] [--focus module:Class.method] [--memory] [-k <substring>] [--out ab.md]
         [--raw ab.parquet]
 
 Each ref is checked out with ``git worktree add --detach``; nothing is
@@ -15,8 +15,9 @@ the last bits, the cell *differs* and fails however fast it is. ``--op update``
 measures `bench.ab.updates` instead of the grid: one kind of change per cell,
 each a few steps of ``update``, ``solve`` and readback on a model that stands
 between them, timed per step. ``--op native`` takes the update cells that move
-numbers alone and holds each side's update to the bare highspy call for the
-same change (`bench.ab.native`). Where floats
+numbers alone and holds each side's update to the bare solver call for the
+same change (`bench.ab.native`). ``--solver`` says which solver either of the
+two updates. Where floats
 differ only within ``LAST_BITS`` of themselves or of the largest number of their
 array, the sums ran in another order: the cell keeps its verdict, marked *last bits*.
 
@@ -54,7 +55,7 @@ import polars as pl
 import pytest
 
 from bench.ab.grid import SIZES, cell, ids
-from bench.ab.native import GOAL, SMALL_CHANGE, UPDATE_PHASES, goal
+from bench.ab.native import GOAL, NATIVE_MODELS, SMALL_CHANGE, UPDATE_PHASES, goal
 from bench.ab.updates import UPDATE_SIZES, native_ids, update_cell, update_ids
 from bench.conftest import BENCH_LOCK, refuse_unless_idle, take_lock
 
@@ -209,8 +210,8 @@ def _git(*args: str) -> str:
 class Worker:
     """A worker process measuring cells against the ``specsolve`` in *tree*, until closed."""
 
-    def __init__(self, tree: Path, *, op: str, focus: str | None, memory: bool = False) -> None:
-        command = [sys.executable, '-m', 'bench.ab.worker', '--tree', str(tree), '--op', op]
+    def __init__(self, tree: Path, *, op: str, focus: str | None, memory: bool = False, solver: str = 'highs') -> None:
+        command = [sys.executable, '-m', 'bench.ab.worker', '--tree', str(tree), '--op', op, '--solver', solver]
         if focus:
             command += ['--focus', focus]
         if memory:
@@ -260,6 +261,7 @@ def compare(
     op: str = 'build',
     focus: str | None = None,
     memory: bool = False,
+    solver: str = 'highs',
 ) -> list[Row]:
     """Every cell of *cells* measured *rounds* times on each side, ABBA, the first round fingerprinted.
 
@@ -272,7 +274,7 @@ def compare(
     trees = {'base': base, 'head': head}
     rows = {c: Row(c, metric='peak_mb' if memory else 'seconds') for c in cells}
     with tempfile.TemporaryDirectory(prefix='ab-numbers-') as numbers:
-        _rounds(rows, trees, Path(numbers), rounds=rounds, op=op, focus=focus, memory=memory)
+        _rounds(rows, trees, Path(numbers), rounds=rounds, op=op, focus=focus, memory=memory, solver=solver)
     judge(list(rows.values()))
     return list(rows.values())
 
@@ -286,10 +288,13 @@ def _rounds(
     op: str,
     focus: str | None,
     memory: bool,
+    solver: str,
 ) -> None:
     """[`compare`][]'s rounds, the first saving each side's numbers under *numbers* and judging the model by them."""
     for i in range(rounds):
-        workers = {} if memory else {side: Worker(tree, op=op, focus=focus) for side, tree in trees.items()}
+        workers = (
+            {} if memory else {side: Worker(tree, op=op, focus=focus, solver=solver) for side, tree in trees.items()}
+        )
         try:
             for row in rows.values():
                 if row.error:
@@ -297,7 +302,9 @@ def _rounds(
                 saved = {side: numbers / f'{row.cell}-{side}.npz' for side in trees} if i == 0 else {}
                 try:
                     for side in ('base', 'head') if i % 2 == 0 else ('head', 'base'):
-                        getattr(row, side).append(_ask(workers, trees, side, row.cell, op, focus, saved.get(side)))
+                        getattr(row, side).append(
+                            _ask(workers, trees, side, row.cell, op, focus, saved.get(side), solver)
+                        )
                 except RuntimeError as e:
                     row.error = str(e)
                 if saved and not row.error and row.base[0]['fingerprint'] != row.head[0]['fingerprint']:
@@ -345,6 +352,7 @@ def _ask(
     op: str,
     focus: str | None,
     fingerprint: Path | None,
+    solver: str = 'highs',
 ) -> dict[str, Any]:
     """One measurement on *side*: in its worker for the round, or in a process of its own where there is none.
 
@@ -352,14 +360,14 @@ def _ask(
     that died on a cell is replaced, so the cells after it are still measured.
     """
     if side not in workers:
-        own = Worker(trees[side], op=op, focus=focus, memory=True)
+        own = Worker(trees[side], op=op, focus=focus, memory=True, solver=solver)
         try:
             return own.ask(cell_id, fingerprint=fingerprint)
         finally:
             own.close()
     if not workers[side].alive:
         workers[side].close()
-        workers[side] = Worker(trees[side], op=op, focus=focus)
+        workers[side] = Worker(trees[side], op=op, focus=focus, solver=solver)
     return workers[side].ask(cell_id, fingerprint=fingerprint)
 
 
@@ -417,7 +425,7 @@ def table(rows: list[Row], header: list[str], *, memory: bool = False) -> str:
 
 
 def native_table(rows: list[Row]) -> list[str]:
-    """Each side's update against the bare highspy call for the same change, or nothing where no cell took one.
+    """Each side's update against the bare solver call for the same change, or nothing where no cell took one.
 
     The update is the tidy, attach, build and handoff; the solve and the
     readback are left out. What it takes beyond the bare call is split into
@@ -428,8 +436,8 @@ def native_table(rows: list[Row]) -> list[str]:
         return []
     lines = [
         '',
-        f'The update without solve and readback, against the bare highspy call with its arrays ready. The goal is {GOAL:g} times that call, or {_ms(SMALL_CHANGE)} ms where that is more. '
-        "*Extra library* is head's time inside highspy beyond the bare call, *own* the rest of head's update.",
+        f'The update without solve and readback, against the bare solver call with its arrays ready. The goal is {GOAL:g} times that call, or {_ms(SMALL_CHANGE)} ms where that is more. '
+        "*Extra library* is head's time inside the solver's library beyond the bare call, *own* the rest of head's update.",
         '',
         '| cell | bare call ms | goal ms | base ms | head ms | base, times bare | head, times bare | extra library ms | own ms | goal |',
         '|---|--:|--:|--:|--:|--:|--:|--:|--:|---|',
@@ -520,6 +528,9 @@ def main() -> None:
     )
     parser.add_argument('--rounds', type=int, default=6)
     parser.add_argument('--op', choices=('build', 'solve', 'update', 'native'), default='build')
+    parser.add_argument(
+        '--solver', choices=tuple(NATIVE_MODELS), default='highs', help='the solver that --op update and native update'
+    )
     parser.add_argument('--focus', help='module:Qual.name of one function, to time it alone')
     parser.add_argument(
         '--memory', action='store_true', help='the verdict on peak memory, a fresh process and one run per measurement'
@@ -555,14 +566,23 @@ def _run(args: argparse.Namespace) -> None:
         update_cell(c) if updating else cell(c)
     before = os.getloadavg()
     with checkouts(args.base, args.head) as ((base_sha, base), (head_sha, head)):
-        rows = compare(selected, base, head, rounds=args.rounds, op=args.op, focus=args.focus, memory=args.memory)
+        rows = compare(
+            selected,
+            base,
+            head,
+            rounds=args.rounds,
+            op=args.op,
+            focus=args.focus,
+            memory=args.memory,
+            solver=args.solver,
+        )
     after = os.getloadavg()
 
     if args.memory:
         counted = f'the peak resident memory of a fresh process that ran `sps.{args.op}` once'
     elif updating:
         counted = (
-            'one step of `Model.update`, `solve` on one thread and reading back the objective and one variable, '
+            f'one step of `Model.update`, `solve` in {args.solver} on one thread and reading back the objective and one variable, '
             'averaged over a measurement of several steps, warm, a fresh process per side per round'
         )
     elif args.focus:
