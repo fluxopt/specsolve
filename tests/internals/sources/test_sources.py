@@ -394,9 +394,9 @@ class TestEdgeCases:
 
             reads, real = [], reading._labels_table
 
-            def counted(source, dim, dtype):
+            def counted(source, dim, *given):
                 reads.append(dim)
-                return real(source, dim, dtype)
+                return real(source, dim, *given)
 
             monkeypatch.setattr(reading, '_labels_table', counted)
             spec = override(

@@ -1,0 +1,30 @@
+dimensions:
+  t: {dtype: int, ordered: true}
+  g: {dtype: str}
+  r: {dtype: int, ordered: true}
+  h: {alias: g}
+mappings:
+  g:
+    region: {dim: r}
+parameters:
+  'on': {dims: [t]}
+  cap: {dims: [g]}
+  load: {dims: [t]}
+  most: {dims: [r]}
+  few: {dims: [g], missing: absent}
+  share: {dims: [h]}
+  scale: {dims: []}
+variables:
+  first: {dims: [r], bounds: {lower: 0, upper: most}}
+  p: {dims: [t, g], where: 'on > 0', bounds: {lower: 0, upper: cap}}
+  z: {dims: [r], bounds: {lower: 0, upper: 9}}
+sos:
+  one: {variable: z, along: r, type: 1}
+constraints:
+  meet: {dims: [t], where: 'on > 0', expression: 'sum(p, over=g) >= load'}
+  landed: {dims: [t, r], expression: 'sum(p, over=g, by=g[region]) <= 90'}
+  some: {dims: [g], where: few, expression: 'sum(p, over=t) >= few'}
+  shared: {dims: [h], expression: 'share * at(first, by=h[region]) <= 50'}
+  alone: {dims: [r], expression: 'scale * z + first <= 40'}
+  square: {dims: [r], expression: 'z * z + first <= 60'}
+objective: {sense: minimize, expression: sum(p) - sum(z) + sum(first)}

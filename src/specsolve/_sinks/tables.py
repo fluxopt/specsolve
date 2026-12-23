@@ -135,8 +135,7 @@ class ModelStructure:
 
     def same_as(self, other: ModelStructure) -> bool:
         """Whether *other* is the same structure, found out without a digest of either."""
-        counts = [(s.column_count, s.row_count, s.objective_sense) for s in (self, other)]
-        return counts[0] == counts[1] and all(
+        return self.objective_sense == other.objective_sense and all(
             np.array_equal(a, b) for a, b in zip(self._vectors(), other._vectors(), strict=True)
         )
 

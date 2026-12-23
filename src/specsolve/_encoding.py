@@ -19,9 +19,8 @@ from specsolve._answer import ENTRIES
 from specsolve._attached import AttachedSources, Dimension, Positions, label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected
-from specsolve._inputs import mapping_source
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
-from specsolve._names import InternalColumn, PublicColumn
+from specsolve._names import InternalColumn, PublicColumn, mapping_source
 from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve._sources import (
     as_parameter_source,
@@ -50,13 +49,24 @@ def encoded(
 ) -> AttachedSources:
     """The tidy tables of *program* in its dimensions' own types, refused where they do not fit what it declares.
 
-    A parameter in *kept* is taken from *last* as it left it, filled, and is
-    neither encoded nor checked again; its dimensions must hold the labels
-    they had in *last*.
+    A source in *kept* is taken from *last* as it left it, a parameter
+    filled, and is neither encoded nor checked again; its dimensions must hold
+    the labels they had in *last*.
     """
-    dimensions = {d: Dimension.of(d, labels_of(program, tidy, d)) for d in program.dimensions}
+    dimensions = {
+        d: last.dimensions[d]
+        if last is not None and (declared.alias or d) in kept
+        else Dimension.of(d, labels_of(program, tidy, d))
+        for d, declared in program.dimensions.items()
+    }
     tables: dict[str, pl.LazyFrame] = {}
-    for name in program.dimension_tables:
+    for name, columns in program.dimension_tables.items():
+        subject = program.dimensions[name].alias or name
+        read = {program.dimensions[d].alias or d for _, d in columns.columns}
+        read |= {mapping_source(subject, mapping) for mapping in program.mappings_of(subject)}
+        if last is not None and read <= set(kept):
+            tables[name] = last.tables[name]
+            continue
         tables[name] = _table(program, name, tidy, dimensions).lazy()
         lap('attach', 'encode', name)
         lap('attach', 'content', name)

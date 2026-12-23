@@ -173,7 +173,7 @@ flowchart TB
 
     subgraph BUILD["build · Assembly, _engine/assembly.py"]
         direction TB
-        ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py</i>"]
+        ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices;<br/>an update takes the entries that read no change as they stand<br/><i>queries.py, conditions.py, terms.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         PLAN["<b>plan</b> · in an update that changes numbers alone, in place of matrix<br/>how the numbers of each entry it reaches follow from the parameters<br/><i>plans.py</i>"]
@@ -184,7 +184,7 @@ flowchart TB
 
     subgraph HANDOFF["handoff · Model._handoff"]
         direction TB
-        DIGEST["<b>digest</b> · in an update that builds again, where a solver is loaded<br/>the loaded structure kept as a digest, and its build let go"]
+        DIGEST["<b>digest</b> · in an update that builds every entry again, where a solver is loaded<br/>the loaded structure kept as a digest, and its build let go"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
@@ -461,6 +461,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read |
+| `_engine/reads.py` | the sources each entry reads, so an update knows which entries a change reaches |
 | `_engine/plans.py` | how each entry's numbers follow from the parameters, worked out once and applied by every update of numbers |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
@@ -592,6 +593,15 @@ The names the code uses for its own parts. The names a caller meets are in
   `assembly.py`), and a `BuiltModel` freezes it. The standing build is the
   `BuiltModel` an update starts from.
 
+**Kept entry**
+: An entry of the standing build that reads no source an update moved, and no
+  variable that does (`Kept`, `assembly.py`; `EntryReads`, `reads.py`). Its
+  slices of the standing vectors are copied into the new build. Where an entry
+  before it grew or shrank, its columns are numbered again and nothing else of
+  it changes
+  (`Assembly.run_again`). A moved source is one whose table is another table,
+  so one given again as it was moves nothing.
+
 **Share**
 : What one entry adds to the sink tables: a constraint's rows, its part of
   the matrix and of the quadratic matrix; the objective's linear and
@@ -618,8 +628,10 @@ The names the code uses for its own parts. The names a caller meets are in
   loaded, with each quadratic constraint's linear part within 1e-12 relative
   of the one it holds (`Solver.keeps`). It is then pushed the numbers that
   moved, and no others. An update that leaves every pattern as it was hands
-  the same `ModelStructure` on, so nothing is compared. A model built again is compared
-  against the structure digest the solver kept, as the old build is released.
+  the same `ModelStructure` on, so nothing is compared. A model with entries
+  built again is compared against the structure that was loaded, or, where no
+  entry was kept, against the digest the solver kept of it, as the old build is
+  released.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

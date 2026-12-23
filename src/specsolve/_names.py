@@ -295,6 +295,11 @@ class PublicColumn(enum.StrEnum):
     """A term's coefficient, in a [`ConstraintRow`][specsolve.types.ConstraintRow]'s terms."""
 
 
+def mapping_source(subject: str, mapping: str) -> str:
+    """The key the rows of *subject*'s *mapping* arrive under in the sources: ``subject.mapping``."""
+    return f'{subject}.{mapping}'
+
+
 def refuse_value(name: str, which: str) -> None:
     """Refuse *name*, which *which* describes, where it is [`PublicColumn.VALUE`][] in any letter case.
 

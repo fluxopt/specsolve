@@ -23,7 +23,7 @@ from mathspec import to_spec
 from mathspec.program import Program
 
 from specsolve import _parquet as parquet
-from specsolve._names import PublicColumn, refuse_reserved, refuse_value
+from specsolve._names import PublicColumn, mapping_source, refuse_reserved, refuse_value
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -73,11 +73,6 @@ def as_program(spec: SpecLike) -> Program:
     _refuse_reserved_names(program)
     _refuse_a_dimension_named_value(program)
     return program
-
-
-def mapping_source(subject: str, mapping: str) -> str:
-    """The key the rows of *subject*'s *mapping* arrive under in the sources: ``subject.mapping``."""
-    return f'{subject}.{mapping}'
 
 
 def _one_namespace(program: Program) -> tuple[tuple[str, str], ...]:

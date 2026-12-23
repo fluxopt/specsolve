@@ -128,7 +128,9 @@ An update that gives only new numbers at the old coordinates works out just
 the entries those numbers feed. Its build logs `plan`, those entries and
 `sink_tables`, with no `matrix` row. `plan` is how each entry's numbers follow
 from the parameters. It is worked out by the first update that reaches the
-entry, so later updates spend little there.
+entry, so later updates spend little there. An update that changes labels, a
+mapping or what a `where:` keeps logs a row for each entry it builds again, and
+none for the others.
 
 ## The steps of a handoff
 
@@ -148,7 +150,7 @@ also imports the solver's package. There are as many `solver_instance` rows as
 A later solve keeps the solver it holds where only numbers moved, and `push`es
 the ones that did onto it; otherwise it closes it and takes a new `solver_instance`. A
 `digest`
-row comes only from an `update` that changes more than numbers while a solver is
+row comes only from an `update` that builds every entry again while a solver is
 loaded: the loaded solver takes a fingerprint of its model before the rebuild.
 
 ## The time inside the solver's library
