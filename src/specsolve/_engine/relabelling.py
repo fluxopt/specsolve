@@ -15,7 +15,6 @@ if TYPE_CHECKING:
 
     from specsolve._engine.assembly import BuiltModel
     from specsolve._engine.conditions import Placement
-    from specsolve._engine.terms import Presence
 
 
 def relabelled_build(build: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltModel:
@@ -38,19 +37,11 @@ def relabelled_build(build: BuiltModel, labels: Mapping[str, pl.Series]) -> Buil
         over = {column: changes[d] for column, d in columns.items() if d in changes}
         return at_labels(table.pipe(collected), over).lazy() if over else table
 
-    def present(presence: Presence) -> Presence:
-        return replace(
-            presence,
-            table=moved(presence.table, {d: d for d in presence.keys}),
-            unclaimed=tuple(present(region) for region in presence.unclaimed),
-        )
-
     def placed(placement: Placement) -> Placement:
-        return replace(
-            placement,
-            table=moved(placement.table, {d: d for d in placement.dims}),
-            present=None if placement.present is None else present(placement.present),
-        )
+        present = placement.present
+        if present is not None:
+            present = replace(present, table=moved(present.table, {d: d for d in present.keys}))
+        return replace(placement, table=moved(placement.table, {d: d for d in placement.dims}), present=present)
 
     over = {name: {d: d for d in p.dims} for name, p in attached.program.parameters.items()}
     tables = attached.program.dimension_tables

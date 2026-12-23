@@ -73,7 +73,7 @@ class TestContract:
             assert _built_again(spec, given([0, 1, 2]), given([3, 4, 5])) == {'x', 'c'}, 'the sum is kept'
 
         def test_cases_keep_the_places_they_claim(self):
-            """What a region of a case leaves over is moved with the region."""
+            """A row that reads a variable with cases is read at the new labels."""
             spec = named_spec('cases_moved')
 
             def given(labels: list[int]) -> dict[str, Any]:
@@ -106,7 +106,45 @@ class TestContract:
 
             assert not _built_again(named_spec('dimension_tables_two_roles'), given(0), given(3)), 'every entry is kept'
 
+        def test_labels_of_another_type_are_read_whole(self):
+            """Names passed as a categorical after plain ones are the names they are."""
+            now = pl.Series(['b', 'c', 'd'], dtype=pl.Categorical)
+            _built_again(
+                named_spec('api_labels_str'), _labelled(['a', 'b', 'c']), _labelled(['b', 'c', 'd']) | {'d': now}
+            )
+
     class TestLabelsAConditionCompares:
+        def test_a_label_read_through_a_member_is_compared_at_the_new_ones(self):
+            """A row on the period of a unit stands at other units once the periods move."""
+            spec = named_spec('dimension_tables_units', {'constraints': {'capped': {'where': 'unit[period] > 2'}}})
+
+            def given(first: int) -> dict[str, Any]:
+                units = pl.DataFrame({'plant': ['a', 'a', 'b'], 'period': [first, first + 1, first + 1]})
+                cap = units.with_columns(value=pl.Series([1.0, 2.0, 3.0]))
+                return {'period': [first, first + 1], 'plant': ['a', 'b'], 'unit': units, 'cap': cap}
+
+            assert 'capped' in _built_again(spec, given(0), given(2)), 'no unit was above 2, and now two are'
+
+        def test_a_missing_row_reads_the_kind_it_now_has(self):
+            """Two kinds that swap places swap what a missing row reads."""
+            spec = named_spec('missing_over_the_members')
+
+            def given(kinds: list[str]) -> dict[str, Any]:
+                at = pl.DataFrame({'bus': ['n', 's'], 'generator': ['g', 'g']})
+                return {
+                    'generator': ['g'],
+                    'bus': ['n', 's'],
+                    'kind': kinds,
+                    'connection': at,
+                    'connection.kind': at.with_columns(kind=pl.Series(kinds)),
+                }
+
+            cap = pl.DataFrame(
+                {'bus': [], 'generator': [], 'value': []},
+                schema={'bus': pl.String, 'generator': pl.String, 'value': pl.Float64},
+            )
+            _built_again(spec, given(['main', 'spare']) | {'cap': cap}, given(['spare', 'main']))
+
         @pytest.mark.parametrize('where', ['d > 3', 'late > 3'], ids=['the dimension', 'its alias'])
         def test_the_condition_is_read_at_the_new_ones(self, where):
             """A label a condition states stands at another place once the window moves, whichever name reads it."""
