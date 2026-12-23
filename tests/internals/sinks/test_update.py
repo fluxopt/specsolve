@@ -1071,13 +1071,22 @@ class TestContract:
                 pytest.param({}, ['zone'], id='a sum'),
                 pytest.param(
                     {'constraints': {'north': {'dims': ['g'], 'where': "g[z] == 'n'", 'expression': 'x <= 7'}}},
-                    ['zone', 'north'],
+                    ['north', 'zone'],
                     id='a condition as well',
                 ),
                 pytest.param(
                     {'constraints': {'each': {'dims': ['g'], 'expression': 'x <= at(limit, by=g[z])'}}},
-                    ['zone', 'each'],
+                    ['each', 'zone'],
                     id='a parameter read through it as well',
+                ),
+                pytest.param(
+                    {
+                        'dimensions': {'h': {'alias': 'g'}},
+                        'variables': {'w': {'dims': ['h'], 'bounds': {'lower': 0, 'upper': 1}}},
+                        'constraints': {'other': {'dims': ['z'], 'expression': 'sum(w, over=h, by=h[z]) <= limit'}},
+                    },
+                    ['other', 'zone'],
+                    id='an alias, whose own variable does not read it',
                 ),
             ],
         )
@@ -1095,7 +1104,7 @@ class TestContract:
             with sps.build(spec, first) as model, sps.build(spec, first | change) as fresh:
                 built.clear()
                 model.update(change)
-                assert built == rebuilt, 'the constraints that read the mapping, in the order they are declared'
+                assert built == rebuilt, 'the constraints that read the mapping, by name'
                 same_tables(model._built.tables, fresh._built.tables)
 
         def test_variables_that_swap_places_leave_no_row_in_the_old_order(self):

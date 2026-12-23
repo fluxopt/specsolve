@@ -134,8 +134,8 @@ def changed_names(before: AttachedSources, now: AttachedSources) -> set[str]:
 def relabelled(before: AttachedSources, now: AttachedSources) -> set[str]:
     """The dimensions whose labels, and the mappings whose own, differ between *before* and *now*.
 
-    A mapping has no entry read again that is over its subject and does not
-    read the mapping, so it counts under its own name.
+    A mapping counts under its own name, so an entry over the dimension it
+    maps that does not read the mapping is not built again.
     """
     differing = {
         d
@@ -146,7 +146,7 @@ def relabelled(before: AttachedSources, now: AttachedSources) -> set[str]:
         if now.tables[d] is not before.tables[d]:
             new, was = now.tables[d].pipe(collected), before.tables[d].pipe(collected)
             mappings = now.program.mappings_of(now.program.dimensions[d].alias or d)
-            differing |= {c if c in mappings else d for c in new.columns if not new.select(c).equals(was.select(c))}
+            differing |= {m for m in mappings if not new.select(m).equals(was.select(m))}
     return differing
 
 
