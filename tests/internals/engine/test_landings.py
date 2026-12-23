@@ -1,4 +1,4 @@
-"""Where a parameter's values land in an entry's numbers: learned at its second change in a row, followed from the third on."""
+"""Where a parameter's values land in an entry's numbers: found at its first change, and followed for as long as it alone changes."""
 
 from __future__ import annotations
 
@@ -67,13 +67,10 @@ class TestContract:
                 ),
             ],
         )
-        def test_a_parameter_an_entry_is_linear_in_lands_from_its_third_change(
-            self, patch, name, entry, constants, coefficients
-        ):
+        def test_a_parameter_an_entry_is_linear_in_lands(self, patch, name, entry, constants, coefficients):
             """Each of four updates in a row holds what a fresh build does, and the entry knows where the values land."""
             landings = _updated(patch, name, *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
             landing = landings[entry]
-            assert landing.learned
             assert (landing.constants is not None, landing.coefficients is not None) == (constants, coefficients), (
                 'the numbers the parameter is in'
             )
@@ -92,9 +89,7 @@ class TestEdgeCases:
         def test_an_entry_not_linear_in_a_parameter_is_read_again_at_every_change(self, expression, name):
             """No map gives these, so none is kept, and each update still holds what a fresh build does."""
             landings = _updated(_each(expression), name, *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
-            landing = landings['constraint', 'each']
-            assert landing.learned
-            assert landing.coefficients is None, 'the entry follows no map'
+            assert ('constraint', 'each') not in landings, 'the entry follows no map'
 
         @pytest.mark.parametrize(
             ('patch', 'entry'),
@@ -120,7 +115,7 @@ class TestEdgeCases:
         def test_a_factor_in_a_quadratic_entry_is_read_again(self, patch, entry):
             """No map says where a value lands among pairs of columns."""
             landings = _updated(patch, 'eff', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
-            assert landings[entry].coefficients is None, 'the entry follows no map'
+            assert entry not in landings, 'the entry follows no map'
 
         def test_a_parameter_with_gaps_a_value_fills_is_filled_at_every_change(self):
             """What the update passes has a row less than what the build filled, so its values do not stand beside those rows."""
@@ -128,11 +123,17 @@ class TestEdgeCases:
             landings = _updated({'parameters': {'need': {'missing': 6}}}, 'need', *sparse)
             assert landings['constraint', 'each'].constants is not None, 'a filled value lands as any other'
 
+        def test_a_coefficient_another_term_cancels_comes_back(self):
+            """It is gone while the two add up to zero, and what the other adds is there again when they do not."""
+            patch = _each('eff * x - price * x + x >= need')
+            tables = [_over_t(0.0, 3.0, 5.0), _over_t(0.0, 4.0, 6.0), _over_t(1.0, 1.0, 1.0), _over_t(0.0, 4.0, 3.0)]
+            _updated(patch, 'eff', *tables)
+
         def test_a_shift_that_fills_its_edge_is_read_again(self):
             """The edge is a number no value of `need` gives, so the entry is not linear in it."""
             patch = _each('x >= shift(need, along=t, offset=1, edge=3)')
             landings = _updated(patch, 'need', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
-            assert landings['constraint', 'each'].constants is None, 'the entry follows no map'
+            assert ('constraint', 'each') not in landings, 'the entry follows no map'
 
         @pytest.mark.parametrize('value', [float('inf'), float('nan'), None], ids=['infinite', 'nan', 'missing'])
         def test_a_value_that_is_no_number_is_answered_as_a_fresh_build_answers_it(self, value):

@@ -1,10 +1,10 @@
 """Where each value of a parameter lands in the numbers of an entry, read off the entry's own queries.
 
-An entry that is linear in a parameter reads it as it reads a variable. So the
-queries that build an entry, run once with the parameter standing in as a
-variable of one column per value, give the map from its values to the entry's
-numbers as coefficients, sums and lookups and all. A later update of that
-parameter alone follows the map and runs no query.
+An entry that is linear in a parameter reads it as it reads a variable. So an
+update reads the entry with the changed parameter standing in as a variable of
+one column per value: its coefficients are the map from the values to the
+entry's numbers, sums and lookups and all, and the map gives the numbers. A
+later update of that parameter alone follows the map and runs no query.
 """
 
 from __future__ import annotations
@@ -53,13 +53,6 @@ class LinearMap:
         out[self.at] = landed
         return out
 
-    def beside(self, values: Floats, was: Floats) -> LinearMap:
-        """This map with the offsets that give the numbers *was* over *values*: what other terms add, zero up to rounding."""
-        landed, now = self.of(values), was[self.at]
-        offset = now - landed
-        offset[np.abs(offset) <= 1e-12 * (np.abs(now) + np.abs(landed))] = 0.0
-        return replace(self, offset=offset if offset.any() else None)
-
 
 @dataclass(frozen=True)
 class Landing:
@@ -71,8 +64,6 @@ class Landing:
     coefficients: LinearMap | None = None
     #: The coefficients the entry has no place for, as they were zero; any other value builds it again.
     dropped: LinearMap | None = None
-    #: Whether the maps are worked out: an entry not linear in the parameter stays without.
-    learned: bool = False
 
 
 class LandingBuilder(QueryBuilder):
@@ -131,8 +122,11 @@ def values_of(table: pl.LazyFrame) -> Floats | None:
     return column.cast(pl.Float64).to_numpy() if column.dtype.is_numeric() else None
 
 
-def linear_map(at: Ints, source: Ints, scale: Floats) -> LinearMap | None:
-    """The map of each value at *source*, times *scale*, onto the number *at* it, or ``None`` without a value."""
+def linear_map(at: Ints, source: Ints, scale: Floats, offset: Floats | None = None) -> LinearMap | None:
+    """The map of each value at *source*, times *scale*, onto the number *at* it, or ``None`` without a value.
+
+    *offset* has one number for each place in *at*, ascending and without repeats.
+    """
     if not at.size:
         return None
     if (np.diff(at) < 0).any():
@@ -141,4 +135,4 @@ def linear_map(at: Ints, source: Ints, scale: Floats) -> LinearMap | None:
     first = np.diff(at, prepend=at[0] - 1) != 0
     starts = None if first.all() else np.flatnonzero(first)
     one = float(scale[0]) if (scale == scale[0]).all() else scale
-    return LinearMap(as_run(at if starts is None else at[starts]), as_run(source), one, starts)
+    return LinearMap(as_run(at if starts is None else at[starts]), as_run(source), one, starts, offset)

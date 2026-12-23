@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
+    from specsolve._engine.landings import LinearMap
     from specsolve._sinks.tables import Floats, Ints
 
 
@@ -392,39 +393,26 @@ class Assembly:
         coefficients = _numbers(tables.matrix, InternalColumn.COEFFICIENT)[at]
         scales = bool(reads.scaling & self.changed)
 
-        def learn(parameter: str) -> Landing | None:
+        def find(parameter: str) -> Landing | None:
             if not (is_linear_in(c.lhs, parameter) and is_linear_in(c.rhs, parameter)):
                 return None
             if scales and reads.quadratic:
                 return None
             return self._landing_in(parameter, name, c, kept, at)
 
-        def read() -> _Kept | _ConstraintShare:
-            terms = self._lhs_minus_rhs(name, c)
-            share = self._constant_and_coefficients(
-                name, c, kept.now, terms if scales else ExpressionTerms(terms.constant)
-            )
-            if scales:
-                return self._as_kept(share, kept)
-            constant = InternalColumn.CONSTANT
-            return replace(kept, numbers={('rows', constant): _numbers(share.rows, constant)})
-
-        def numbers_read() -> tuple[Floats, Floats] | None:
-            share = read()
-            if not isinstance(share, _Kept):
-                return None
-            return share.numbers['rows', InternalColumn.CONSTANT], share.numbers.get(
-                ('matrix', InternalColumn.COEFFICIENT), coefficients
-            )
-
-        landed = self._landed(('constraint', name), reads, (constants, coefficients), learn, numbers_read)
+        landed = self._landed(('constraint', name), reads, (constants, coefficients), find)
         if landed is not None:
             numbers = {('rows', InternalColumn.CONSTANT): landed[0], ('matrix', InternalColumn.COEFFICIENT): landed[1]}
             for measured, new in zip((self.measured.constant, self.measured.coefficients), landed, strict=True):
                 if new is not None:
                     measured[name] = _magnitudes(new)
             return replace(kept, numbers={place: new for place, new in numbers.items() if new is not None})
-        return read()
+        terms = self._lhs_minus_rhs(name, c)
+        share = self._constant_and_coefficients(name, c, kept.now, terms if scales else ExpressionTerms(terms.constant))
+        if scales:
+            return self._as_kept(share, kept)
+        constant = InternalColumn.CONSTANT
+        return replace(kept, numbers={('rows', constant): _numbers(share.rows, constant)})
 
     def _as_kept(self, share: _ConstraintShare, kept: _Kept) -> _Kept | _ConstraintShare:
         """*share* as new numbers for the *kept* constraint at the same coordinates, or itself where its coefficients are at other places."""
@@ -439,93 +427,71 @@ class Assembly:
         numbers = (_numbers(share.rows, places[0][1]), _numbers(share.matrix, places[1][1]))
         return replace(kept, numbers=dict(zip(places, numbers, strict=True)))
 
-    def _landing_in(self, parameter: str, name: str, c: program.Constraint, kept: _Kept, at: slice) -> Landing | None:
+    def _landing_in(self, parameter: str, name: str, c: program.Constraint, kept: _Kept, at: slice) -> Landing:
         """Where *parameter* lands in the *kept* constraint *name*, whose coefficients are *at* that slice of the standing matrix."""
         standing, placement = self.standing, kept.now
         assert standing is not None, 'only a constraint built before has numbers to land in'
         terms = self._lhs_minus_rhs(name, c, LandingBuilder.beside(self.builder, parameter, self.n_cols))
-        queries = [
-            self._linear_query(placement, terms.linear),
-            self._quadratic_query(placement, terms.quadratic),
-        ]
-        row = pl.col(InternalColumn.ROW) - placement.start
-        reads = [
-            None
-            if query is None
-            else query.filter(pl.col(last) >= self.n_cols).select(
-                (row if column is None else row * self.n_cols + pl.col(column))
-                .cast(pl.Int64)
-                .alias(InternalColumn.ROW),
-                pl.col(last).cast(pl.Int64) - self.n_cols,
-                InternalColumn.COEFFICIENT,
-            )
-            for query, last, column in zip(
-                queries,
-                (InternalColumn.COL, InternalColumn.LARGER_COL),
-                (None, InternalColumn.SMALLER_COL),
-                strict=True,
-            )
-        ]
-        constants, coefficients = (None if query is None else _triples(query.pipe(collected)) for query in reads)
-        landing = Landing(parameter, learned=True)
-        if constants is not None:
-            rows, source, scale = constants
-            landing = replace(landing, constants=linear_map(rows, source, -scale))
-        if coefficients is None:
+        row = (pl.col(InternalColumn.ROW) - placement.start).cast(pl.Int64)
+        of_row, coefficient = row * self.n_cols, InternalColumn.COEFFICIENT
+        landing = Landing(parameter)
+        if (alone := self._linear_query(placement, _within(terms.linear, self.n_cols))) is not None:
+            value = pl.col(InternalColumn.COL).cast(pl.Int64) - self.n_cols
+            rows, source, scale = _triples(alone.select(row, value, coefficient).pipe(collected))
+            others = None
+            if rows.size and terms.constant:
+                query, _ = constant_query(self.scope, placement.table, terms.constant, c)
+                built = conditions.in_position_order(query.pipe(collected), InternalColumn.ROW)
+                others = _numbers(built, InternalColumn.CONSTANT)[np.unique(rows)]
+            landing = replace(landing, constants=linear_map(rows, source, -scale, others))
+        if (pairs := self._quadratic_query(placement, terms.quadratic)) is None:
             return landing
+        value = pl.col(InternalColumn.LARGER_COL).cast(pl.Int64) - self.n_cols
+        at_value = pairs.select(of_row + pl.col(InternalColumn.SMALLER_COL), value, coefficient)
+        coefficients = _triples(at_value.filter(pl.col(InternalColumn.LARGER_COL) >= 0).pipe(collected))
+        if not coefficients[0].size:
+            return landing
+        scaled = coefficients[0] % self.n_cols
+        beside = self._linear_query(placement, _within(terms.linear, int(scaled.min()), int(scaled.max())))
+        if beside is not None:
+            beside = beside.select(of_row + pl.col(InternalColumn.COL), coefficient)
         starts = standing.tables.row_starts[kept.was.start : kept.was.start + kept.was.height + 1]
         columns = self._at_new_columns(standing.tables.matrix[at].select(InternalColumn.COL)).to_series().to_numpy()
         places = np.repeat(np.arange(placement.height), np.diff(starts)) * self.n_cols + columns
-        return _landing_among(landing, places, *coefficients)
+        return _landing_among(landing, places, coefficients, beside)
 
     def _landed(
         self,
         key: tuple[str, str],
         reads: Reads,
         had: tuple[Floats, Floats],
-        learn: Callable[[str], Landing | None],
-        read: Callable[[], tuple[Floats, Floats] | None],
+        find: Callable[[str], Landing | None],
     ) -> tuple[Floats | None, Floats | None] | None:
         """Entry *key*'s new constants and coefficients where its one changed parameter lands in those it *had*, each ``None`` where it does not.
 
-        ``None`` for both together where they have to be read again. *learn*
-        runs at the second change in a row of one parameter, so a single
-        update never pays for it. What else adds to a number is told from what
-        *read* gives over the new values: a caller may have written into the
-        array the last ones were in.
+        ``None`` for both together where they have to be read again. *find*
+        reads the entry for where the values land, once for as long as no other
+        parameter it reads changes.
         """
         assert self.standing is not None, 'only an entry built before has numbers to land in'
         names = reads.arithmetic & self.changed
         if len(names) != 1:
             return None
         (name,) = names
-        last = self.standing.landings.get(key)
-        self.landings[key] = Landing(name)
-        if last is None or last.parameter != name or name not in self.attached.in_place:
-            return None
         values = values_of(self.attached.parameters[name])
         if values is None:
             return None
-        if not last.learned:
-            found = learn(name)
-            if found is not None and (now := read()) is not None:
-                self.landings[key] = _with_offsets(found, values, *now)
-                return now
-            if found is not None:
-                return None
-            last = Landing(name, learned=True)
-        self.landings[key] = last
+        landing = self.standing.landings.get(key)
+        if landing is None or landing.parameter != name or name not in self.attached.in_place:
+            landing = find(name)
+        if landing is None or (landing.dropped is not None and landing.dropped.of(values).any()):
+            return None
         constants, coefficients = had
-        if last.constants is None and last.coefficients is None and last.dropped is None:
-            return None
-        if last.dropped is not None and last.dropped.of(values).any():
-            self.landings[key] = Landing(name)
-            return None
-        new = None if last.coefficients is None else last.coefficients.over(values, coefficients)
+        new = None if landing.coefficients is None else landing.coefficients.over(values, coefficients)
         if new is not None and not new.all():
-            self.landings[key] = Landing(name)
             return None
-        return None if last.constants is None else last.constants.over(values, constants), new
+        self.landings[key] = landing
+        return None if landing.constants is None else landing.constants.over(values, constants), new
 
     def _keep_landing(self, kind: str, name: str) -> None:
         """What the standing build knew of where values land in the entry, which reads nothing that changed."""
@@ -579,43 +545,46 @@ class Assembly:
         """The share *kept* with the numbers the data attached now gives: where they land, or built again."""
         costs = _numbers(kept.linear, InternalColumn.COEFFICIENT)
 
-        def learn(parameter: str) -> Landing | None:
+        def find(parameter: str) -> Landing | None:
             if not is_linear_in(o.expression, parameter):
                 return None
             builder = LandingBuilder.beside(self.builder, parameter, self.n_cols)
             terms = builder.expression(o.expression, 'objective', admits_quadratic=True)
-            of = pl.col(InternalColumn.LARGER_COL).cast(pl.Int64) - self.n_cols
+            column, coefficient = pl.col(InternalColumn.COL).cast(pl.Int64), InternalColumn.COEFFICIENT
+
+            def costs_of(linear: Sequence[Term]) -> pl.LazyFrame:
+                return pl.concat(_without_zeros(p.table).select(column, coefficient) for p in linear)
+
+            landing = Landing(parameter)
+            if terms.linear:
+                table = costs_of(_within(terms.linear, self.n_cols)).pipe(collected)
+                source, scale = (table.to_series(i).to_numpy() for i in range(2))
+                sums = [p.table.select(pl.col(InternalColumn.CONSTANT_TERM).sum()) for p in terms.constant]
+                others = np.array([sum(total.item() or 0.0 for total in collected_all(sums))])
+                at = np.zeros(source.size, dtype=np.int64)
+                landing = replace(landing, constants=linear_map(at, source - self.n_cols, scale, others))
             pairs = [
                 _without_zeros(p.table)
-                .select(*_ordered_pair(), InternalColumn.COEFFICIENT)
-                .filter(of >= 0)
-                .select(pl.col(InternalColumn.SMALLER_COL).cast(pl.Int64), of, InternalColumn.COEFFICIENT)
+                .select(*_ordered_pair(), coefficient)
+                .filter(pl.col(InternalColumn.LARGER_COL) >= self.n_cols)
+                .select(
+                    pl.col(InternalColumn.SMALLER_COL).cast(pl.Int64),
+                    pl.col(InternalColumn.LARGER_COL).cast(pl.Int64) - self.n_cols,
+                    coefficient,
+                )
                 for p in terms.quadratic
             ]
-            at = pl.col(InternalColumn.COL).cast(pl.Int64) - self.n_cols
-            alone = [
-                _without_zeros(p.table)
-                .filter(at >= 0)
-                .select(pl.lit(0, dtype=pl.Int64).alias(InternalColumn.ROW), at, InternalColumn.COEFFICIENT)
-                for p in terms.linear
-            ]
-            landing = Landing(parameter, learned=True)
-            if alone:
-                landing = replace(landing, constants=linear_map(*_triples(pl.concat(alone).pipe(collected))))
             if not pairs:
                 return landing
+            coefficients = _triples(pl.concat(pairs).pipe(collected))
+            beside = None
+            if terms.linear and coefficients[0].size:
+                lowest, highest = int(coefficients[0].min()), int(coefficients[0].max())
+                beside = costs_of(_within(terms.linear, lowest, highest))
             places = kept.linear.get_column(InternalColumn.COL).to_numpy()
-            return _landing_among(landing, places, *_triples(pl.concat(pairs).pipe(collected)))
+            return _landing_among(landing, places, coefficients, beside)
 
-        def read() -> tuple[Floats, Floats] | None:
-            share = self._build_objective(o)
-            same = all(
-                now.drop(InternalColumn.COEFFICIENT).equals(was.drop(InternalColumn.COEFFICIENT))
-                for now, was in ((share.linear, kept.linear), (share.quadratic, kept.quadratic))
-            )
-            return (np.array([share.constant]), _numbers(share.linear, InternalColumn.COEFFICIENT)) if same else None
-
-        landed = self._landed(('objective', ''), reads, (np.array([kept.constant]), costs), learn, read)
+        landed = self._landed(('objective', ''), reads, (np.array([kept.constant]), costs), find)
         if landed is None:
             return self._build_objective(o)
         constant, new = landed
@@ -1320,26 +1289,45 @@ def _patched(table: pl.DataFrame, kind: str, shares: Sequence[tuple[_Kept, int]]
     return table.with_columns(pl.Series(column, numbers) for column, numbers in new.items()) if new else table
 
 
-def _landing_among(landing: Landing, places: Ints, at: Ints, source: Ints, scale: Floats) -> Landing:
-    """*landing* with the coefficients each value at *source* scales, by where *at* stands among the ascending *places* built."""
+def _within(linear: Sequence[Term], first: int, last: int | None = None) -> list[Term]:
+    """*linear* at the columns from *first*, to *last* where given, alone."""
+    column = pl.col(InternalColumn.COL)
+    near = column >= first if last is None else column.is_between(first, last)
+    return [replace(p, table=p.table.filter(near)) for p in linear]
+
+
+def _landing_among(
+    landing: Landing, places: Ints, coefficients: tuple[Ints, Ints, Floats], beside: pl.LazyFrame | None
+) -> Landing:
+    """*landing* with the *coefficients*, each a place, the value that lands there and its scale, by where they stand among the ascending *places* built.
+
+    *beside* has the place and the number of what else adds to a coefficient.
+    """
+    at, source, scale = coefficients
+    if not at.size:
+        return landing
+    adds = None
+    if beside is not None and (table := beside.pipe(collected)).height:
+        place, number = (table.to_series(i).to_numpy() for i in range(2))
+        adds = place, number
+    place = np.minimum(np.searchsorted(places, at), max(places.size - 1, 0))
+    there = places[place] == at if places.size else np.zeros(at.size, dtype=bool)
+
+    def mapped(among: np.ndarray, to: Ints) -> LinearMap | None:
+        return linear_map(
+            to[among], source[among], scale[among], None if adds is None else _added(np.unique(at[among]), *adds)
+        )
+
+    return replace(landing, coefficients=mapped(there, place), dropped=None if there.all() else mapped(~there, at))
+
+
+def _added(places: Ints, at: Ints, numbers: Floats) -> Floats | None:
+    """The sum of *numbers* at each of the ascending *places*, or ``None`` where none is *at* one."""
     if not places.size:
-        return replace(landing, dropped=linear_map(at, source, scale))
+        return None
     place = np.minimum(np.searchsorted(places, at), places.size - 1)
     there = places[place] == at
-    return replace(
-        landing,
-        coefficients=linear_map(place[there], source[there], scale[there]),
-        dropped=None if there.all() else linear_map(at[~there], source[~there], scale[~there]),
-    )
-
-
-def _with_offsets(landing: Landing, values: Floats, constants: Floats, coefficients: Floats) -> Landing:
-    """*landing* with what else adds to each number, read off the numbers *values* gave."""
-    maps = landing.constants, landing.coefficients
-    constant, coefficient = (
-        None if m is None else m.beside(values, was) for m, was in zip(maps, (constants, coefficients), strict=True)
-    )
-    return replace(landing, constants=constant, coefficients=coefficient)
+    return np.bincount(place[there], numbers[there], places.size) if there.any() else None
 
 
 def _magnitudes(numbers: Floats) -> tuple[float, float] | None:
