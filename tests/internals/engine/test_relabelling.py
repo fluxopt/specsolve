@@ -72,6 +72,23 @@ class TestContract:
 
             assert _built_again(spec, given([0, 1, 2]), given([3, 4, 5])) == {'x', 'c'}, 'the sum is kept'
 
+        def test_a_row_built_again_finds_a_kept_variable_at_the_new_ones(self):
+            """A variable placed by position is kept, and a row whose own mask is new still knows where it is absent."""
+            spec = named_spec(
+                'api_labels_int',
+                {
+                    'dimensions': {'d': {'ordered': True}},
+                    'parameters': {'on': {'dims': ['d'], 'missing': 'absent'}},
+                    'variables': {'x': {'where': 'position(d) > 0'}},
+                    'constraints': {'c': {'where': 'on'}},
+                },
+            )
+
+            def given(labels: list[int]) -> dict[str, Any]:
+                return _labelled(labels) | {'on': _over('d', labels[:2], [1.0, 1.0])}
+
+            assert _built_again(spec, given([0, 1, 2]), given([3, 4, 5])) == {'c'}, 'x stands where it stood'
+
         def test_cases_keep_the_places_they_claim(self):
             """A row that reads a variable with cases is read at the new labels."""
             spec = named_spec('cases_moved')

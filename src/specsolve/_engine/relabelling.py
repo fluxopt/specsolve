@@ -43,15 +43,16 @@ def relabelled_build(build: BuiltModel, labels: Mapping[str, pl.Series]) -> Buil
             present = replace(present, table=moved(present.table, {d: d for d in present.keys}))
         return replace(placement, table=moved(placement.table, {d: d for d in placement.dims}), present=present)
 
-    over = {name: {d: d for d in p.dims} for name, p in attached.program.parameters.items()}
     tables = attached.program.dimension_tables
     return replace(
         build,
         attached=replace(
             attached,
             dimensions=dimensions,
-            parameters={name: moved(table, over[name]) for name, table in attached.parameters.items()},
-            given={name: moved(table, over[name]) for name, table in attached.given.items()},
+            parameters={
+                name: moved(table, {d: d for d in attached.program.parameters[name].dims})
+                for name, table in attached.parameters.items()
+            },
             tables={name: moved(table, dict(tables[name].columns)) for name, table in attached.tables.items()},
         ),
         variables={name: placed(p) for name, p in build.variables.items()},
