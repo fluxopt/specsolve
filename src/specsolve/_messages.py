@@ -36,6 +36,15 @@ def coordinates_text(dims: Sequence[str], rows: Iterable[Sequence[object]]) -> s
     return '; '.join(coordinate_text(dict(zip(dims, row, strict=True))) for row in rows)
 
 
+def member_shapes_message(label: str) -> str:
+    """Every shape a source writes *label*, a label of a dimension with members, in; one sentence, *label* its subject."""
+    return (
+        f'{label} is written as one column per member, as one struct column of them, as a pandas MultiIndex with '
+        f'one level per member, or as a tuple of them in alphabetical order, in a pandas index or column or as a '
+        f'dict key.'
+    )
+
+
 def missing_row_message(kind: str, name: str, coordinate: str, missing: int) -> str:
     """The message for a parameter, a mapping or a dimension's tuples with no row at a coordinate, where the spec refuses that."""
     more = f', and {missing - 1} more coordinates have no row' if missing > 1 else ''

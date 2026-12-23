@@ -23,7 +23,8 @@ from mathspec import to_spec
 from mathspec.program import Program
 
 from specsolve import _parquet as parquet
-from specsolve._names import PublicColumn, refuse_reserved, refuse_value
+from specsolve._messages import member_shapes_message
+from specsolve._names import refuse_reserved, refuse_value
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -241,15 +242,6 @@ def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) ->
     return None
 
 
-def series_to_table(series: pd.Series, dim: str) -> pd.DataFrame:
-    """A pandas Series over *dim* with its one index level promoted to a column, named *dim* where the level has no name.
-
-    Renaming a named level would transpose the data when two dimensions share
-    a label space.
-    """
-    return (series.rename_axis(dim) if series.index.name is None else series).rename(PublicColumn.VALUE).reset_index()
-
-
 def from_pandas(table: pd.DataFrame, owner: str, members: Mapping[str, Sequence[str]]) -> pl.LazyFrame:
     """A pandas table, each column read by [`read_column`][] and named in a refusal as a column of *owner*.
 
@@ -341,8 +333,8 @@ def _objects(values: list[object], owner: str) -> pl.Series:
         kinds = ', '.join(sorted({type(v).__name__ for v in present if v is not None}))
         if any(isinstance(v, tuple) for v in present):
             raise DataError(
-                f'{owner} holds tuples, and a column holds numbers, strings or datetimes. A label of a dimension with '
-                f'members is a struct of them, which pl.struct(...) packs out of one column per member.'
+                f'{owner} holds tuples, and a column holds numbers, strings or datetimes. '
+                + member_shapes_message('A label of a dimension with members')
             ) from mixed
         raise DataError(
             f'{owner} holds values of more than one type ({kinds}), and a column holds one. Convert them to one '
