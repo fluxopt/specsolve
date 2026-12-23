@@ -7,7 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- perf(solver): an update that moves numbers of a loaded Gurobi model sends only the ones that moved ([#0000](https://github.com/fluxopt/specsolve/pull/0000))
+- perf(solver): an update that moves numbers of a loaded Gurobi model sends only the ones that moved ([#2479](https://github.com/fluxopt/specsolve/pull/2479))
 - perf(engine): an update that gives a table with new values costs little more than the HiGHS calls that change the numbers ([#2478](https://github.com/fluxopt/specsolve/pull/2478))
 - perf(solver): many new coefficients reach HiGHS in one call rather than one call each ([#2477](https://github.com/fluxopt/specsolve/pull/2477))
 - perf(solver): an update sends the solver its new numbers without hashing and comparing the whole model ([#2474](https://github.com/fluxopt/specsolve/pull/2474))
