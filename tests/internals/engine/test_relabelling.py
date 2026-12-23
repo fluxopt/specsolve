@@ -25,7 +25,7 @@ def _hours(day: int, *hours: int) -> list[dt.datetime]:
 
 
 def _built_again(spec: Any, before: dict[str, Any], change: dict[str, Any]) -> set[str]:
-    """The entries that an update from *before* by *change* does not keep, its tables and its answers held to a fresh build's."""
+    """The entries that an update from *before* by *change* does not keep, its tables and its answers checked against a fresh build's."""
     with sps.build(spec, before) as model, sps.build(spec, before | change) as fresh:
         model.solve()
         since = model.timings().height
@@ -61,7 +61,7 @@ class TestContract:
             assert again == {'c'}, 'only `p` is new'
 
         def test_a_mask_at_the_places_it_had_moves_nothing_else(self):
-            """The masked variable is placed again, and what reads it is kept."""
+            """The variable under the mask is placed again, and what reads it is kept."""
             on = {'parameters': {'on': {'dims': ['d'], 'missing': 'absent'}}, 'variables': {'x': {'where': 'on'}}}
             spec = named_spec(
                 'api_labels_int', on | {'constraints': {'all': {'dims': [], 'expression': 'sum(x) >= 11'}}}
@@ -93,7 +93,8 @@ class TestContract:
                 cap = units.with_columns(value=pl.Series([1.0, 2.0, 3.0]))
                 return {'period': [first, first + 1], 'plant': ['a', 'b'], 'unit': units, 'cap': cap}
 
-            assert _built_again(named_spec('dimension_tables_units'), given(0), given(2)) <= {'capped'}
+            again = _built_again(named_spec('dimension_tables_units'), given(0), given(2))
+            assert again <= {'capped'}, 'the variable is kept, and its row has new numbers at most'
 
         def test_an_alias_and_a_window_over_it_follow_the_dimension(self):
             """A dimension read under two names moves under both."""
