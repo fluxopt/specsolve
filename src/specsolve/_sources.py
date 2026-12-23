@@ -314,7 +314,7 @@ def tidy_sources(
     """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-    A parameter in *kept* is taken from *last* unread, with no lap. The
+    A source in *kept* is taken from *last* unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap.
     """
@@ -323,6 +323,11 @@ def tidy_sources(
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
+    if last is not None:
+        sources |= {name: last[name] for name in kept if name not in program.parameters}
+        labels_by_dimension |= {
+            dim: labels_of(program, last, dim) for dim, d in program.dimensions.items() if (d.alias or dim) in kept
+        }
     for dim, declared in program.dimensions.items():
         if dim in data and not declared.over:
             sources[dim] = _labels_table(data[dim], dim, declared.dtype)
@@ -339,6 +344,8 @@ def tidy_sources(
                 labels_by_dimension[dim] = labels_of(program, sources, dim)
             lap('tidy', 'shape', dim)
     for subject, source, mapping in mapping_sources(program):
+        if source in kept:
+            continue
         columns = mapping_columns(program, subject, mapping)
         key = subject_key(program, subject)
         sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
@@ -348,12 +355,24 @@ def tidy_sources(
         if name in kept:
             sources[name] = (last or {})[name]
             continue
-        sources[name] = checked_parameter(name, p, shaped[name], labels_by_dimension)
+        same = None if last is None else _new_values(p, data[name], last[name])
+        sources[name] = checked_parameter(name, p, shaped[name], labels_by_dimension) if same is None else same
         lap('tidy', 'shape', name)
 
     _refuse_a_dimension_without_labels(program, sources)
     lap('tidy', 'shape', None)
     return sources
+
+
+def _new_values(p: Parameter, given: ReadSource, last: pl.DataFrame) -> pl.DataFrame | None:
+    """*given* as the checked table of *p*, where it is *last*, row for row, with other finite values; else ``None``, for the full check."""
+    if not isinstance(given, pl.DataFrame) or given.height != last.height or {*given.columns} != {*last.columns}:
+        return None
+    given = given.select(last.columns)
+    values = given.get_column(PublicColumn.VALUE)
+    if given.schema != last.schema or not values.dtype.is_float() or not values.is_finite().all():
+        return None
+    return given if given.select(p.dims).equals(last.select(p.dims)) else None
 
 
 def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:

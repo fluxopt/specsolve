@@ -27,6 +27,14 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
+class Checks:
+    """The conditions and the assumptions of a program, each with every name in it: worked out once, as no data changes them."""
+
+    conditions: list[tuple[program.Mask, frozenset[str]]]
+    assumptions: list[tuple[str, frozenset[str]]]
+
+
+@dataclass(frozen=True)
 class Positions:
     """The product of *dims*, of *sizes* labels each, each coordinate at its row-major position, the last running fastest."""
 
@@ -197,6 +205,8 @@ class AttachedSources:
     program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
+    #: What the data is checked for, by what each check reads; `None` before `attach`.
+    checks: Checks | None = None
 
     def positions(self, dims: tuple[str, ...]) -> Positions:
         """The product of *dims*, each coordinate at its row-major position."""

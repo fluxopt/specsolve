@@ -167,9 +167,11 @@ class Solver(ABC):
 
     def push(self, tables: SinkTables) -> None:
         """The numbers of *tables* that moved onto the loaded model, once [`keeps`][] said yes."""
-        columns, rows = tables.dense_columns(self._infinity()), tables.dense_rows(self._infinity())
         was, loaded = self._columns, self._tables
         assert loaded is not None, 'a closed solver keeps no load, so nothing is pushed onto it'
+        same_columns = tables.cols is loaded.cols and tables.obj is loaded.obj
+        columns = was if same_columns else tables.dense_columns(self._infinity())
+        rows = self._rows if tables.rows is loaded.rows else tables.dense_rows(self._infinity())
         moved = MovedNumbers(
             columns=columns,
             rows=rows,

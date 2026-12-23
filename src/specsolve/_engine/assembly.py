@@ -32,7 +32,7 @@ from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
-from specsolve._engine.attaching import is_empty
+from specsolve._engine.attaching import is_empty, relabelled
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
@@ -170,6 +170,8 @@ class BuiltModel:
     variables: dict[str, Placement]
     constraints: dict[str, Placement]
     tables: sinks.SinkTables
+    #: Each entry by kind and name, with what it reads.
+    reads: Mapping[tuple[str, str], tuple[object, Reads]]
 
 
 class Assembly:
@@ -221,6 +223,7 @@ class Assembly:
             for entries in (self.program.variables, self.program.constraints)
         )
         self.collects_in_memory = reach <= IN_MEMORY_REACH
+        self.reads: dict[tuple[str, str], tuple[object, Reads]] = {}
         self.order = _variable_order(self.program.variables)
         self.standing: BuiltModel | None
         self.standing, self.earlier = standing or (None, Measured())
@@ -252,7 +255,10 @@ class Assembly:
             built = [self._constraint(name, c) for name, c in ordered] or [_NO_ROWS]
             objective = self._objective()
 
-        row_starts = np.concatenate([np.zeros(1, dtype=np.int64), *(share.row_sizes for share in built)]).cumsum()
+        if self.standing is not None and 'matrix' in self.untouched:
+            row_starts = self.standing.tables.row_starts
+        else:
+            row_starts = np.concatenate([np.zeros(1, dtype=np.int64), *(share.row_sizes for share in built)]).cumsum()
         matrix = self._whole('matrix', [share.matrix for share in built])
         self.lap('build', 'matrix', None)
         self.measured.columns = self.n_cols
@@ -273,7 +279,7 @@ class Assembly:
             objective_sense=None if o is None else o.sense,
             objective_constant=objective.constant,
         )
-        model = BuiltModel(self.attached, self.variables, self.constraints, tables)
+        model = BuiltModel(self.attached, self.variables, self.constraints, tables, self.reads)
         self.lap('build', 'sink_tables', None)
         return model
 
@@ -291,7 +297,7 @@ class Assembly:
         standing = self.standing
         if standing is None:
             return self._timed('variables', name, self._build_variable, name, v)
-        was, reads = standing.variables[name], Reads.of(v)
+        was, reads = standing.variables[name], self._reads('variable', name, v)
         if v != standing.attached.program.variables[name] or not self._is_placed_as_before(reads):
             self.untouched.discard('cols')
             share = self._timed('variables', name, self._build_variable, name, v)
@@ -310,7 +316,7 @@ class Assembly:
 
     def _constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
         """Constraint *name*'s share: the standing build's, its constants or its coefficients too read again where they changed, or built where its rows may have."""
-        standing, reads = self.standing, Reads.of(c)
+        standing, reads = self.standing, self._reads('constraint', name, c)
         if standing is None or c != standing.attached.program.constraints[name] or not self._is_placed_as_before(reads):
             self.untouched.clear()
             return self._timed('constraints', name, self._build_constraint, name, c)
@@ -360,7 +366,7 @@ class Assembly:
         o = self.program.objective
         if o is None:
             return _ObjectiveShare.empty()
-        standing, reads = self.standing, Reads.of(o)
+        standing, reads = self.standing, self._reads('objective', '', o)
         if (
             standing is None
             or o != standing.attached.program.objective
@@ -386,6 +392,12 @@ class Assembly:
             ],
             'sos',
         )
+
+    def _reads(self, kind: str, name: str, entry: object) -> Reads:
+        """What *entry* reads, worked out once for as long as it is the same object."""
+        had = None if self.standing is None else self.standing.reads.get((kind, name))
+        self.reads[kind, name] = had if had is not None and had[0] is entry else (entry, Reads.of(entry))
+        return self.reads[kind, name][1]
 
     def _is_placed_as_before(self, reads: Reads) -> bool:
         """Whether an entry with these *reads*, defined as it was, is built at the coordinates it was, with coefficients at the places they were."""
@@ -811,15 +823,10 @@ def _changes(before: AttachedSources, now: AttachedSources) -> tuple[set[str], s
     holds: a caller who writes into an array and passes it again changed
     *before*'s values with it.
     """
-    relabelled = {
-        d
-        for d, dimension in now.dimensions.items()
-        if not dimension.holds_the_labels_of(before.dimensions[d])
-        or (d in now.tables and not now.tables[d].pipe(collected).equals(before.tables[d].pipe(collected)))
-    }
     reread = {name for name, table in now.parameters.items() if table is not before.parameters[name]}
     moved = {name for name in reread if not _same_coordinates(before, now, name)}
-    return relabelled | reread, relabelled | moved
+    labels = relabelled(before, now)
+    return labels | reread, labels | moved
 
 
 def _same_coordinates(before: AttachedSources, now: AttachedSources, name: str) -> bool:

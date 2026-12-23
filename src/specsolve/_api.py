@@ -38,7 +38,7 @@ from specsolve._engine.attaching import attach
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, tidy_sources
+from specsolve._sources import as_sources, mapping_columns, mapping_sources, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -131,30 +131,34 @@ def attach_sources(
 ) -> tuple[dict[str, pl.DataFrame], AttachedSources]:
     """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
 
-    A parameter that the sources named *changed* leave alone, with its
-    dimensions' labels, is taken from *last* unread and unchecked. Dimensions,
-    mappings and assumptions are read every time, and a dimension whose labels
-    differ from *last*'s, as a file rewritten in place, counts as changed.
+    A source that those named *changed* leave alone, with the labels it is
+    over, is taken from *last* unread and unchecked, and so is a condition or
+    an assumption that reads nothing that changed.
     """
     read, previous = last if last is not None else (None, None)
     kept = frozenset() if read is None else _unchanged(program, changed)
     tables = tidy_sources(program, sources, lap, read, kept)
-    if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
-        return attach_sources(program, sources, lap, last, {*changed, *relabelled})
-    return tables, attach(program, encoded(program, tables, lap, previous, kept), lap)
+    return tables, attach(program, encoded(program, tables, lap, previous, kept), lap, previous)
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
-    """The parameters of *program* that a replacement of the sources named *changed* leaves as they were checked.
+    """The sources of *program* that a replacement of those named *changed* leaves as they were checked.
 
-    A parameter's checks read its own source and the labels of each of its
-    dimensions, an alias's being those of the dimension it aliases, and a
+    A source's checks read its own table and the labels of each dimension it
+    is over or maps to, an alias's being those of the dimension it aliases, and a
     ``missing: {by: ...}`` the table it reads a label from, so it is
     unchanged only where none of them is in *changed*.
     """
-    read = {
-        name: {name, *(program.dimensions[d].alias or d for d in p.dims), *_read_by(program, p)}
-        for name, p in program.parameters.items()
+
+    def labels(dims: Iterable[str]) -> set[str]:
+        own = {program.dimensions[d].alias or d for d in dims}
+        return own | {m for d in own for m in program.dimensions[d].over}
+
+    read = {name: {name, *labels(p.dims), *_read_by(program, p)} for name, p in program.parameters.items()}
+    read |= {d: labels([d]) for d, declared in program.dimensions.items() if declared.alias is None}
+    read |= {
+        source: {source, *labels([subject, *(d for _, d in mapping_columns(program, subject, mapping))])}
+        for subject, source, mapping in mapping_sources(program)
     }
     return frozenset(name for name, names in read.items() if not names & set(changed))
 
@@ -168,17 +172,6 @@ def _read_by(program: Program, p: Parameter) -> set[str]:
         return set()
     subject = program.dimensions[p.missing.by].alias or p.missing.by
     return {subject, mapping_source(subject, p.missing.column)}
-
-
-def _relabelled(
-    program: Program, tables: Mapping[str, pl.DataFrame], read: Mapping[str, pl.DataFrame], changed: Collection[str]
-) -> set[str]:
-    """The dimensions outside *changed* whose labels *tables* holds otherwise than *read*.
-
-    A dimension is read again on every update, so a file rewritten in place
-    at its path brings new labels though its name is not in *changed*.
-    """
-    return {d for d in tables.keys() & program.dimensions.keys() if d not in changed and not tables[d].equals(read[d])}
 
 
 def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Mapping[str, object]) -> pl.DataFrame:

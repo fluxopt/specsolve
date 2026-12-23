@@ -55,11 +55,17 @@ def encoded(
     they had in *last*.
     """
     dimensions = {
-        d: Dimension.of(d, _copied(labels_of(program, tidy, d).to_frame()).to_series()) for d in program.dimensions
+        d: last.dimensions[d]
+        if last is not None and (declared.alias or d) in kept
+        else Dimension.of(d, labels_of(program, tidy, d))
+        for d, declared in program.dimensions.items()
     }
     tables: dict[str, pl.LazyFrame] = {}
     for name in program.dimension_tables:
-        tables[name] = _copied(_table(program, name, tidy, dimensions)).lazy()
+        if last is not None and {name, *(mapping_source(name, m) for m in program.mappings_of(name))} <= {*kept}:
+            tables[name] = last.tables[name]
+            continue
+        tables[name] = _table(program, name, tidy, dimensions).lazy()
         lap('attach', 'encode', name)
         lap('attach', 'content', name)
     parameters: dict[str, pl.LazyFrame] = {}
@@ -83,11 +89,6 @@ def encoded(
     )
 
 
-def _copied(table: pl.DataFrame) -> pl.DataFrame:
-    """*table* in memory of its own, so a caller who writes into an array and passes it again is seen to have changed it."""
-    return table.select(pl.all().gather(pl.int_range(pl.len())))
-
-
 def _encoded_parameter(
     name: str, p: Parameter, tidy: pl.DataFrame, dimensions: Mapping[str, Dimension], lap: Lap
 ) -> pl.DataFrame:
@@ -99,7 +100,7 @@ def _encoded_parameter(
     if p.missing == 'refused':
         _refuse_a_missing_row('parameter', name, table, {d: dimensions[d] for d in p.dims})
     lap('attach', 'content', name)
-    return table.select(pl.all().gather(pl.int_range(pl.len())))
+    return table
 
 
 def start_parameter(program: Program, reader: str, name: str) -> tuple[Parameter, str]:
