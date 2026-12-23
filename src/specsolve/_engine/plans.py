@@ -345,8 +345,6 @@ class UpdatePlan:
         unmeasured = Reached(
             due.variables & kept.variables, due.constraints & kept.constraints, due.objective and kept.objective
         )
-        if self.spent:
-            return UpdatePlan(unmeasured=unmeasured)
         compiled = now.attached.program
         constraints = {name: plan for name, plan in self.constraints.items() if name in kept.constraints}
         if (columns := renumbering(before, now.variables, kept.variables)) is not None:

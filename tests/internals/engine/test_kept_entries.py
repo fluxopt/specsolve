@@ -122,7 +122,7 @@ class TestContract:
             before = {'cap': _over('g', ['a', 'b'], 3.0, 4.0), 'scale': pl.DataFrame({'value': [3.0]})}
             after = {
                 'cap': _over('g', ['a', 'b'], 5.0, 0.5),
-                'scale': pl.DataFrame({'value': [0.5]}),
+                'scale': pl.DataFrame({'value': [0.0]}),
                 'share': _over('h', ['a', 'b'], 0.0, 4.0),
             }
             with sps.build(ENTRIES, DATA) as model:
@@ -160,11 +160,22 @@ class TestEdgeCases:
                 ENTRIES, [{'objective': {'sense': 'minimize', 'expression': 'sum(z * z) - sum(scale * z)'}}]
             )
             with sps.build(spec, DATA) as model:
+                model.update({'scale': pl.DataFrame({'value': [4.0]})})
+                model.update({'scale': DATA['scale']})
                 assert 'objective' not in _built_again(model, FOUR), 'it reads nothing that changed'
                 _is_a_fresh_build(model, spec, DATA | FOUR)
                 more = {'scale': pl.DataFrame({'value': [5.0]})}
                 model.update(more)
                 _is_a_fresh_build(model, spec, DATA | FOUR | more)
+
+        def test_new_numbers_of_an_objective_built_again_follow_its_new_columns(self):
+            """`p` keeps as many columns at other labels, whose costs differ, so the plan made before is another one's."""
+            spec = override(ENTRIES, [{'objective': {'sense': 'minimize', 'expression': 'sum(scale * load * p)'}}])
+            steps = [{'scale': pl.DataFrame({'value': [v]})} for v in (4.0, 5.0)]
+            moved = {'on': _over('t', [0, 1, 2], 0.0, 1.0, 1.0)}
+            with sps.build(spec, DATA) as model:
+                model.update(steps[0]).update(moved).update(steps[1])
+                _is_a_fresh_build(model, spec, DATA | moved | steps[1])
 
         def test_a_solver_stays_loaded_where_what_was_built_again_has_the_same_places(self):
             """A mapping swapped and swapped back gives the loaded structure, compared with it and not with a digest."""
@@ -177,6 +188,39 @@ class TestEdgeCases:
                 assert model.metrics().solver_instances == 1, 'the solver was loaded once'
                 model.update(swapped).solve()
                 assert model.metrics().solver_instances == 2, 'another place of a coefficient loads it again'
+
+        def test_sets_are_built_again_where_their_variable_keeps_as_many_columns(self):
+            """`p` has two columns per label of `t` as before, but at another label, which is the weight in the set."""
+            spec = override(ENTRIES, [{'sos': {'one': {'variable': 'p', 'along': 't', 'type': 1}}}])
+            moved = {'on': _over('t', [0, 1, 2], 0.0, 1.0, 1.0)}
+            with sps.build(spec, DATA) as model:
+                model.update(moved)
+                _is_a_fresh_build(model, spec, DATA | moved)
+
+        def test_a_variable_between_one_that_shrinks_and_one_that_grows_as_much_moves(self):
+            """The model has as many columns as before, and `p` is one further on."""
+            on, off = ({'dims': ['t'], 'where': f'on {op} 0', 'bounds': {'lower': 0, 'upper': 1}} for op in ('>', '<='))
+            limits = {n: {'dims': ['t'], 'expression': f'{v} <= 1'} for n, v in (('a1', 'a_on'), ('a2', 'z_off'))}
+            spec = override(
+                ENTRIES,
+                [
+                    {'variables': {'p': {'where': None}, 'a_on': on, 'z_off': off}},
+                    {'constraints': {'meet': {'where': None}, **limits}},
+                ],
+            )
+            moved = {'on': _over('t', [0, 1, 2], 1.0, 0.0, 0.0)}
+            with sps.build(spec, DATA) as model:
+                columns = model.metrics().columns
+                assert 'p' not in _built_again(model, moved), '`p` has no `where:` here'
+                assert model.metrics().columns == columns, 'as many columns as before'
+                _is_a_fresh_build(model, spec, DATA | moved)
+
+        def test_new_numbers_beside_labels_in_another_order_give_what_a_fresh_build_gives(self):
+            """`cap` is over the labels that move, so its numbers are not taken in the old order."""
+            change = {'g': ['b', 'a'], 'cap': _over('g', ['a', 'b'], 1.0, 2.0)}
+            with sps.build(ENTRIES, DATA) as model:
+                model.update({'cap': _over('g', ['a', 'b'], 3.0, 4.0)}).update(change)
+                _is_a_fresh_build(model, ENTRIES, DATA | change)
 
         def test_variables_that_build_in_another_order_are_all_built_again(self):
             """`u` builds after `z` until its `where:` holds nowhere and names no variable, so `p` and `z` change places."""
@@ -192,6 +236,12 @@ class TestEdgeCases:
                 _is_a_fresh_build(model, spec, DATA | {'on': _over('t', [0, 1, 2], 0.0, 0.0, 0.0)})
 
     class TestWhatAnUpdateReadsAgain:
+        def test_a_mapping_onto_a_label_that_goes_is_refused(self):
+            """The mapping was not given again, but the labels it maps onto were."""
+            fewer = {'r': [1], 'most': _over('r', [1], 7.0)}
+            with sps.build(ENTRIES, DATA) as model, pytest.raises(sps.errors.DataError, match=r'g\.region'):
+                model.update(fewer)
+
         def test_an_assumption_is_checked_where_it_reads_the_change(self):
             """`cap` still covers `few` after a change of `load`, and no longer once `few` grows."""
             spec = override(ENTRIES, [{'assumptions': {'covered': {'where': 'few', 'holds': 'cap >= few'}}}])

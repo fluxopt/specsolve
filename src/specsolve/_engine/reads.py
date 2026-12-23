@@ -39,28 +39,23 @@ def sources_of(p: program.Program, *nodes: object) -> frozenset[str]:
     """The sources that *nodes* of *p* read, and the variables they name.
 
     A parameter is read with the dimensions it is over and what its
-    ``missing:`` reads, an alias with the dimension it aliases, a dimension
-    with its members, and a mapping with the dimension of its labels.
+    ``missing:`` reads, an alias with the dimension it aliases, and a
+    dimension with its members.
     """
-    mappings: dict[str, list[tuple[str, str]]] = {}
-    for subject, table in p.dimension_tables.items():
+    mappings: dict[str, list[str]] = {}
+    for subject in p.dimension_tables:
         for mapping in p.mappings_of(subject):
-            mappings.setdefault(mapping, []).append((mapping_source(subject, mapping), table.dim(mapping)))
+            mappings.setdefault(mapping, []).append(mapping_source(subject, mapping))
     found: set[str] = set()
     pending = list(_names(nodes))
     while pending:
         if (name := pending.pop()) in found:
             continue
-        for source, dim in mappings.get(name, ()):
-            if source not in found:
-                found.add(source)
-                pending.append(dim)
+        found.update(mappings.get(name, ()))
         if name in p.parameters:
             pending += [*p.parameters[name].dims, *_names(p.parameters[name].missing)]
         elif name in p.dimensions:
             pending += [*filter(None, [p.dimensions[name].alias]), *p.dimensions[name].over]
-        elif name in p.conditions:
-            pending += _names(p.conditions[name].condition)
         elif name not in p.variables:
             continue
         found.add(name)
