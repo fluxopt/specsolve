@@ -142,7 +142,7 @@ flowchart TB
 
     subgraph TIDY["tidy · tidy_sources, _sources.py"]
         direction TB
-        READ["<b>read</b><br/>every parquet path, at once"]
+        READ["<b>read</b><br/>every parquet path and lazy table, at once"]
         SHAPE["<b>shape</b> · once per entry, then once over all<br/>its columns, their types, no null, each label once"]
         READ --> SHAPE
     end
@@ -308,7 +308,8 @@ passes every check that table passed, so its values alone are read
 (`relabelled_build`, `_engine/relabelling.py`). The build reads a label by its
 place, so the build before is put at the new labels, place by place, and what
 follows sees no change of labels. The next time window of a rolling horizon is
-then an update of numbers. A dimension whose labels a condition compares is left out
+then an update of numbers, and `solve_over` passes it the cut and the carried
+sources alone. A dimension whose labels a condition compares is left out
 (`compared_dimensions`), and what reads it is built again.
 **What an entry reads decides the next two.** `Reads.of` (`assembly.py`) collects
 every name found anywhere in an entry, in two sets: the parameters it only does

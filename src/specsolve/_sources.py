@@ -18,7 +18,7 @@ import polars as pl
 import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
-from specsolve._attached import at_labels
+from specsolve._attached import Relabelling, at_labels
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import (
@@ -324,7 +324,7 @@ def tidy_sources(
     """
     data = {name: source for name, source in data.items() if name not in kept} if kept else data
     _refuse_unsupplied_or_misplaced_mappings(program, data, kept)
-    data = _read_paths_at_once(program, data)
+    data = _read_at_once(program, data)
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
@@ -429,7 +429,7 @@ def _relabel(
 ) -> None:
     """Put *last* at the new *labels* of each dimension not in *compared* that has as many as it had, position by position."""
     changes = {
-        d: (was, labels[d])
+        d: Relabelling(was, labels[d])
         for d, declared in program.dimensions.items()
         if d in labels
         and (declared.alias or d) not in compared
@@ -440,13 +440,14 @@ def _relabel(
     last |= {name: at_labels(last[name], changes) for name, p in program.parameters.items() if {*p.dims} & {*changes}}
 
 
-def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
-    """*data* with every parquet path read in one concurrent pass, since a file costs a fixed time however small.
+def _read_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
+    """*data* with every parquet path and lazy table read in one concurrent pass, since a file costs a fixed time however small.
 
-    A file short of a column its entry reads stays a path, so the reader that
-    names the missing column refuses it.
+    A table short of a column its entry reads stays as it is, so the reader
+    that names the missing column refuses it.
     """
-    if not any(isinstance(source, (str, Path)) for source in data.values()):
+    unread = {name: source for name, source in data.items() if isinstance(source, (str, Path, pl.LazyFrame))}
+    if not unread:
         return dict(data)
     wanted = (
         {name: list(subject_key(program, name)) for name in program.dimensions}
@@ -457,12 +458,9 @@ def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dic
         | {name: [*p.dims, PublicColumn.VALUE] for name, p in program.parameters.items()}
     )
     scans: dict[str, pl.LazyFrame] = {}
-    for name, source in data.items():
-        if (
-            isinstance(source, (str, Path))
-            and (table := as_table(source)) is not None
-            and set(wanted[name]) <= set(table.collect_schema().names())
-        ):
+    for name, source in unread.items():
+        table = as_table(source)
+        if table is not None and set(wanted[name]) <= set(table.collect_schema().names()):
             scans[name] = table.select(wanted[name])
     return {**data, **dict(zip(scans, collected_all(scans.values()), strict=True))}
 
@@ -596,8 +594,9 @@ def _of_declared_dtype(dim: str, labels: pl.DataFrame, dtype: str) -> pl.DataFra
 
 def _refuse_repeated_labels(dim: str, labels: pl.Series, *, given_as_table: bool) -> None:
     """Refuse labels that hold one twice: a label's position is the row it is on."""
-    if not (twice := labels.filter(labels.is_duplicated()).unique(maintain_order=True).to_list()):
+    if labels.n_unique() == labels.len():
         return
+    twice = labels.filter(labels.is_duplicated()).unique(maintain_order=True).to_list()
     shown = ', '.join(repr(label) for label in twice[:5]) + (' …' if len(twice) > 5 else '')
     rewrite = (
         f'Pass the label column alone, each label once: table.select({dim!r}).unique(maintain_order=True)'

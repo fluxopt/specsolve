@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from specsolve._attached import Dimension, at_labels
+from specsolve._attached import Dimension, Relabelling, at_labels
 from specsolve._collect import collected, in_memory
 
 if TYPE_CHECKING:
@@ -29,7 +29,7 @@ def relabelled_build(build: BuiltModel, labels: Mapping[str, pl.Series]) -> Buil
     was = attached.dimensions
     dimensions = {d: Dimension.of(d, series) for d, series in labels.items()}
     dimensions = {d: now for d, now in dimensions.items() if not now.holds_the_labels_of(was[d])}
-    changes = {d: (was[d].labels, now.labels) for d, now in dimensions.items()}
+    changes = {d: Relabelling(was[d].labels, now.labels) for d, now in dimensions.items()}
     if not changes:
         return build
 
