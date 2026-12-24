@@ -309,7 +309,8 @@ passes every check that table passed, so its values alone are read
 place, so the build before is put at the new labels, place by place, and what
 follows sees no change of labels. The next time window of a rolling horizon is
 then an update of numbers. A dimension whose labels a condition compares is left out
-(`compared_dimensions`), and what reads it is built again.
+(`compared_dimensions`), and what reads it is built again. So is what reads a
+dimension whose new labels have members in other places.
 **What an entry reads decides the next two.** `Reads.of` (`assembly.py`) collects
 every name found anywhere in an entry, in two sets: the parameters it only does
 arithmetic with, and every other name. An entry stands where no name of the

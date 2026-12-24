@@ -1856,6 +1856,34 @@ class TestEdgeCases:
                 with sps.build(spec, numbers | {'t': labels}) as fresh:
                     same_tables(model._built.tables, fresh._built.tables)
 
+        @pytest.mark.parametrize(
+            ('spec', 'data', 'name', 'table'),
+            [
+                pytest.param(
+                    named_spec('data_parity_mapping_int'),
+                    {'g': ['w', 's'], 'b': [1, 2], 'p_max': pl.DataFrame({'g': ['w', 's'], 'value': [8.0, 9.0]})},
+                    'g.b',
+                    lambda labels: pl.DataFrame({'g': ['w', 's'], 'b': labels}),
+                    id='a-mapping',
+                ),
+                pytest.param(
+                    named_spec('dimension_tables_two_roles'),
+                    {'snapshot': [1, 2], 'cost': pl.DataFrame({'snapshot': [1, 2], 'value': [1.0, 2.0]})},
+                    'cover',
+                    lambda labels: pl.DataFrame({'start': labels, 'snapshot': [1, 2]}),
+                    id='a-dimension-with-members',
+                ),
+            ],
+        )
+        def test_a_table_of_labels_written_into_and_passed_again_is_seen_to_have_changed(self, spec, data, name, table):
+            """A caller may write other labels into a numpy array and pass its table once more (#2511)."""
+            labels = np.array([1, 1])
+            with sps.build(spec, data | {name: table(labels)}) as model:
+                labels[:] = [1, 2]
+                model.update({name: table(labels)})
+                with sps.build(spec, data | {name: table(labels)}) as fresh:
+                    same_tables(model._built.tables, fresh._built.tables)
+
         def test_solving_the_same_model_twice_keeps_the_solver(self, update_model):
             """A second solve of an *unchanged* model takes the loaded solver (#1608)."""
             update_model.solve()
