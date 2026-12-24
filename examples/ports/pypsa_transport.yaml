@@ -17,19 +17,12 @@ dimensions:
     description: controllable connections, each joining two buses
     dtype: str
 
-relations:
-  gen_bus:
-    description: the bus a generator sits on
-    key: generator
-    values: bus
-  link_from:
-    description: the bus a link leaves
-    key: link
-    values: bus
-  link_to:
-    description: the bus a link arrives at
-    key: link
-    values: bus
+mappings:
+  generator:
+    bus: {dim: bus, description: the bus a generator sits on}
+  link:
+    link_from: {dim: bus, description: the bus a link leaves}
+    link_to: {dim: bus, description: the bus a link arrives at}
 
 parameters:
   p_nom:
@@ -69,9 +62,9 @@ constraints:
     description: what is generated at a bus plus what arrives over the links meets the load there
     dims: [snapshot, bus]
     expression: >-
-      sum(p, over=generator, by=gen_bus[bus])
-      + sum(f, over=link, by=link_to[bus])
-      - sum(f, over=link, by=link_from[bus])
+      sum(p, over=generator, by=generator[bus])
+      + sum(f, over=link, by=link[link_to])
+      - sum(f, over=link, by=link[link_from])
       == load
 
 objective:

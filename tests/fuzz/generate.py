@@ -1,16 +1,4 @@
-"""A random model and random data for it, from one seed.
-
-The generator knows the entries it made, so every expression it writes
-reads names that exist, carries the dimensions it says it carries, and stays
-inside degree two. It does not try to know every rule the loader holds a file
-to: a spec the language refuses is counted as *rejected*, not as a finding, and
-:mod:`tests.fuzz.run` reports the rate so a generator that drifts out of the
-language shows. The data is written against the same entries, dense where
-a parameter refuses a missing row and sparse where its ``missing:`` allows one.
-
-Everything is drawn from one ``random.Random(seed)``, so a seed is the whole
-reproduction.
-"""
+"""A random model and its data, drawn from one ``random.Random(seed)``, so a seed is the whole reproduction."""
 
 from __future__ import annotations
 
@@ -37,15 +25,7 @@ LITERALS = ('1', '2', '0.5', '3', '1.5')
 
 @dataclass(frozen=True)
 class Node:
-    """One generated expression and what the language would say about it.
-
-    Attributes:
-        text: The expression as the file writes it.
-        dims: The dimensions it carries.
-        degree: 0 for data, 1 linear, 2 quadratic.
-        reduced: Whether a sum of terms sits at the top, which a product of two
-            variable factors refuses on both sides.
-    """
+    """One generated expression, and whether a sum of terms sits at its top, which a product of two variables refuses."""
 
     text: str
     dims: frozenset[str]
@@ -64,14 +44,14 @@ class Dimension:
 
 
 @dataclass
-class Relation:
-    """A keyed map from *key* to *value*, or with ``bare`` a set of ``(key, value)`` pairs."""
+class PairTable:
+    """A mapping of *key* into *value*, read ``key[name]``, or with ``members`` a dimension with members over ``(key, value)`` pairs."""
 
     key: str
     value: str
     missing: str
     rows: list[tuple[Any, Any]]
-    bare: bool = False
+    members: bool = False
 
 
 @dataclass
@@ -106,21 +86,17 @@ class Generator:
         self.seed = seed
         self.rng = random.Random(seed)
         self.dims: dict[str, Dimension] = {}
-        self.relations: dict[str, Relation] = {}
+        self.pair_tables: dict[str, PairTable] = {}
         self.params: dict[str, Parameter] = {}
         self.variables: dict[str, Variable] = {}
         self.named: dict[str, Node] = {}
         self.named_entries: dict[str, Any] = {}
         self.masks: dict[str, tuple[str, frozenset[str]]] = {}
 
-    # ------------------------------------------------------------------
-    # entries
-    # ------------------------------------------------------------------
-
     def case(self) -> Case:
         r = self.rng
         self._dimensions()
-        self._relations()
+        self._pair_tables()
         self._parameters()
         for i in range(r.choice((0, 0, 1))):
             self._named_mask(f'm{i}')
@@ -144,8 +120,11 @@ class Generator:
             },
             'variables': {name: v.entry for name, v in self.variables.items()},
         }
-        if self.relations:
-            spec['relations'] = {name: _relation_entry(rel) for name, rel in self.relations.items()}
+        for name, pt in self.pair_tables.items():
+            if pt.members:
+                spec['dimensions'][name] = {'over': [pt.key, pt.value], 'missing': 'absent'}
+            else:
+                spec.setdefault('mappings', {}).setdefault(pt.key, {})[name] = _mapping_entry(pt)
         if self.masks:
             spec['conditions'] = {name: text for name, (text, _) in self.masks.items()}
         if self.params:
@@ -174,7 +153,7 @@ class Generator:
                 labels = [f'{name}{i}' for i in r.sample(range(9), size)]
             self.dims[name] = Dimension(dtype, ordered, labels)
 
-    def _relations(self) -> None:
+    def _pair_tables(self) -> None:
         r = self.rng
         names = list(self.dims)
         for i in range(r.choice((0, 1, 1, 2))):
@@ -183,13 +162,13 @@ class Generator:
             key, value = r.sample(names, 2)
             if r.random() < 0.25:
                 pairs = [(k, v) for k in self.dims[key].labels for v in self.dims[value].labels if r.random() < 0.5]
-                self.relations[f'r{i}'] = Relation(key, value, 'absent', pairs, bare=True)
+                self.pair_tables[f'r{i}'] = PairTable(key, value, 'absent', pairs, members=True)
                 continue
             missing = r.choice(('refused', 'refused', 'absent'))
             rows = [(k, r.choice(self.dims[value].labels)) for k in self.dims[key].labels]
             if missing == 'absent':
                 rows = [row for row in rows if r.random() < 0.7]
-            self.relations[f'r{i}'] = Relation(key, value, missing, rows)
+            self.pair_tables[f'r{i}'] = PairTable(key, value, missing, rows)
 
     def _parameters(self) -> None:
         r = self.rng
@@ -272,18 +251,14 @@ class Generator:
             coords = [(*c, label) for c in coords for label in self.dims[d].labels]
         return coords
 
-    # ------------------------------------------------------------------
-    # conditions
-    # ------------------------------------------------------------------
-
     def _named_mask(self, name: str) -> None:
         table = frozenset(self._some_dims(at_least=1))
-        text = self._mask(table)
+        text = self._mask(table, tuples=False)
         if text is not None:
             self.masks[name] = (text, table)
 
-    def _atoms(self, table: frozenset[str]) -> list[str]:
-        """Every condition the generator writes whose dimensions fit inside *table*."""
+    def _atoms(self, table: frozenset[str], *, tuples: bool = True) -> list[str]:
+        """Every condition the generator writes whose dimensions fit inside *table*, a tuple test only where *tuples*."""
         r = self.rng
         atoms = []
         for name, p in self.params.items():
@@ -294,7 +269,7 @@ class Generator:
                     atoms += [name, f'NOT {name}']
                 elif p.dtype in ('float', 'int'):
                     atoms.append(f'{name} {r.choice((">", ">=", "!=", "<"))} {r.choice((0, 1))}')
-                    if p.dtype == 'float':
+                    if p.dtype == 'float' and p.missing != 'refused':
                         atoms.append(name)
             if p.dtype == 'bool':
                 for d in p.dims:
@@ -302,25 +277,27 @@ class Generator:
                         atoms.append(f'count({name}, over={d}) {r.choice((">=", "==", "<="))} 1')
                     if self.dims[d].ordered and set(p.dims) <= table:
                         atoms.append(f'shift({name}, along={d}, offset={r.choice((1, -1))})')
-                for rel_name, rel in self.relations.items():
+                for pt_name, pt in self.pair_tables.items():
                     if (
-                        not rel.bare
-                        and rel.value in p.dims
-                        and rel.key not in p.dims
-                        and (set(p.dims) - {rel.value}) | {rel.key} <= table
+                        not pt.members
+                        and pt.value in p.dims
+                        and pt.key not in p.dims
+                        and (set(p.dims) - {pt.value}) | {pt.key} <= table
                     ):
-                        atoms.append(f'at({name}, by={rel_name}[{rel.value}])')
+                        atoms.append(f'at({name}, by={pt.key}[{pt_name}])')
         for d in sorted(table):
             dim = self.dims[d]
             if dim.ordered:
                 atoms.append(f'position({d}) {r.choice((">", "==", "<"))} {r.choice((0, 1, -1))}')
-                for rel_name, rel in self.relations.items():
-                    if not rel.bare and rel.key == d:
-                        atoms.append(f'position({d}, within={rel_name}[{rel.value}]) == 0')
+                for pt_name, pt in self.pair_tables.items():
+                    if not pt.members and pt.key == d:
+                        atoms.append(f'position({d}, within={d}[{pt_name}]) == 0')
             atoms.append(f'{d} != {self._quoted(r.choice(dim.labels))}')
-        for name, rel in self.relations.items():
-            if rel.key in table and (not rel.bare or rel.value in table):
-                atoms.append(name)
+        for name, pt in self.pair_tables.items():
+            if pt.members and tuples and {pt.key, pt.value} <= table:
+                atoms.append(f'{name}[{", ".join(sorted((pt.key, pt.value)))}]')
+            elif not pt.members and pt.missing == 'absent' and pt.key in table:
+                atoms.append(f'{pt.key}[{name}]')
         for name, v in self.variables.items():
             if v.dims and set(v.dims) <= table:
                 atoms.append(name)
@@ -329,9 +306,9 @@ class Generator:
                 atoms += [name, f'NOT {name}']
         return atoms
 
-    def _mask(self, table: frozenset[str]) -> str | None:
+    def _mask(self, table: frozenset[str], *, tuples: bool = True) -> str | None:
         """A ``where`` string over no dimension outside *table*, or None if none fits."""
-        atoms = self._atoms(table)
+        atoms = self._atoms(table, tuples=tuples)
         if not atoms:
             return None
         mask = self.rng.choice(atoms)
@@ -342,10 +319,6 @@ class Generator:
     @staticmethod
     def _quoted(label: Any) -> str:
         return f"'{label}'" if isinstance(label, str) else str(label)
-
-    # ------------------------------------------------------------------
-    # expressions
-    # ------------------------------------------------------------------
 
     def expression(self, depth: int, *, variable_free: bool = False) -> Node | None:
         """One expression up to *depth* deep, or None where a draw found nothing that fits."""
@@ -430,32 +403,33 @@ class Generator:
         return Node(f'sum({a}, over={written})', a.dims - set(over), a.degree, reduced=True)
 
     def _sum_by(self, depth: int, vf: bool) -> Node | None:
-        """A sum through a relation: through a map from key to value, and through a bare relation either way."""
-        if not self.relations:
+        """A sum through a mapping from key to value, or through a dimension with two members either way."""
+        if not self.pair_tables:
             return None
-        name = self.rng.choice(sorted(self.relations))
-        rel = self.relations[name]
-        over, by = (rel.value, rel.key) if rel.bare and self.rng.random() < 0.5 else (rel.key, rel.value)
+        name = self.rng.choice(sorted(self.pair_tables))
+        pt = self.pair_tables[name]
+        over, by = (pt.value, pt.key) if pt.members and self.rng.random() < 0.5 else (pt.key, pt.value)
         a = self.expression(depth, variable_free=vf)
         if a is None or over not in a.dims or by in a.dims:
             return None
-        return Node(f'sum({a}, over={over}, by={name}[{by}])', (a.dims - {over}) | {by}, a.degree, reduced=True)
+        read = f'{name}[{by}]' if pt.members else f'{pt.key}[{name}]'
+        return Node(f'sum({a}, over={over}, by={read})', (a.dims - {over}) | {by}, a.degree, reduced=True)
 
     def _at(self, depth: int, vf: bool) -> Node | None:
-        if not self.relations:
+        if not self.pair_tables:
             return None
-        name = self.rng.choice(sorted(self.relations))
-        rel = self.relations[name]
+        name = self.rng.choice(sorted(self.pair_tables))
+        pt = self.pair_tables[name]
         a = self.expression(depth, variable_free=vf)
-        if a is None or rel.bare or rel.value not in a.dims or rel.key in a.dims:
+        if a is None or pt.members or pt.value not in a.dims or pt.key in a.dims:
             return None
-        return Node(f'at({a}, by={name}[{rel.value}])', (a.dims - {rel.value}) | {rel.key}, a.degree, a.reduced)
+        return Node(f'at({a}, by={pt.key}[{name}])', (a.dims - {pt.value}) | {pt.key}, a.degree, a.reduced)
 
     def _ordered_in(self, dims: frozenset[str]) -> list[str]:
         return sorted(d for d in dims if self.dims[d].ordered)
 
     def _partition(self, along: str) -> str | None:
-        fits = [f'{name}[{rel.value}]' for name, rel in self.relations.items() if rel.key == along and not rel.bare]
+        fits = [f'{along}[{name}]' for name, pt in self.pair_tables.items() if pt.key == along and not pt.members]
         return self.rng.choice(fits) if fits and self.rng.random() < 0.4 else None
 
     def _amount(self, dims: frozenset[str], along: str, literals: tuple[int, ...]) -> str:
@@ -505,10 +479,6 @@ class Generator:
         if within is not None:
             args.append(f'within={within}')
         return Node(f'sum_back({a}, {", ".join(args)})', a.dims, a.degree, reduced=True)
-
-    # ------------------------------------------------------------------
-    # entries
-    # ------------------------------------------------------------------
 
     def _named_expression(self, name: str) -> None:
         r = self.rng
@@ -562,10 +532,6 @@ class Generator:
             body = Node(f'sum({body})', frozenset(), body.degree, reduced=True)
         return body
 
-    # ------------------------------------------------------------------
-    # data
-    # ------------------------------------------------------------------
-
     def _sources(self) -> dict[str, Any]:
         r = self.rng
         sources: dict[str, Any] = {}
@@ -590,21 +556,20 @@ class Generator:
             if schema['value'] == pl.Int64 and p.dtype == 'float':
                 columns['value'] = [int(v) for v in columns['value']]
             sources[name] = pl.DataFrame(columns, schema=schema)
-        for name, rel in self.relations.items():
-            sources[name] = pl.DataFrame(
-                {rel.key: [k for k, _ in rel.rows], rel.value: [v for _, v in rel.rows]},
+        for name, pt in self.pair_tables.items():
+            column = pt.value if pt.members else name
+            sources[name if pt.members else f'{pt.key}.{name}'] = pl.DataFrame(
+                {pt.key: [k for k, _ in pt.rows], column: [v for _, v in pt.rows]},
                 schema={
-                    rel.key: _polars_dtype(self.dims[rel.key].dtype),
-                    rel.value: _polars_dtype(self.dims[rel.value].dtype),
+                    pt.key: _polars_dtype(self.dims[pt.key].dtype),
+                    column: _polars_dtype(self.dims[pt.value].dtype),
                 },
             )
         return sources
 
 
-def _relation_entry(rel: Relation) -> dict[str, Any]:
-    if rel.bare:
-        return {'key': [rel.key, rel.value], 'missing': 'absent'}
-    return {'key': rel.key, 'values': rel.value, **({'missing': 'absent'} if rel.missing == 'absent' else {})}
+def _mapping_entry(pt: PairTable) -> dict[str, Any]:
+    return {'dim': pt.value, **({'missing': 'absent'} if pt.missing == 'absent' else {})}
 
 
 def _polars_dtype(dtype: str) -> Any:

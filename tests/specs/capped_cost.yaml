@@ -1,0 +1,6 @@
+# A cost and a cap over string labels, the cost read as zero where it has no row.
+dimensions: {f: {dtype: str}}
+parameters: {cost: {dims: [f], missing: 0}, cap: {dims: [f]}}
+variables: {x: {dims: [f], bounds: {lower: 0, upper: cap}}}
+constraints: {k: {dims: [f], expression: x <= cap}}
+objective: {sense: maximize, expression: sum(x * cost)}

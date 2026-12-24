@@ -28,7 +28,7 @@ Each row lives in `tests/linopy_lane/builder.py`.
 
 | Entry | linopy |
 |---|---|
-| `variables:` | `Model.add_variables(lower, upper, coords, name, mask, binary, integer)` |
+| `variables:` | `Model.add_variables(lower, upper, coords, name, mask, binary, integer)`; a bound `at(p, by=r[c])` is read as in an expression, and open where it reads nothing |
 | `sos:` | `Model.add_sos_constraints(variable, sos_type, sos_dim)`, the block handed over rather than a formulation rebuilt |
 | `constraints:` | `Model.add_constraints(lhs, sign, rhs, name, mask)`, one rule per entry |
 | `objective:` | `Model.add_objective(expr, sense)`, each additive term summed over the dimensions it carries |
@@ -41,7 +41,7 @@ Each row lives in `tests/linopy_lane/builder.py`.
 | `+` `-` `*` `/` | the Python operators linopy overloads |
 | `sum(x, over=t)` | `.sum('t')` |
 | `sum(x, over=c, by=r[d])` | the column joined to attached as a coordinate, then `.groupby()`, reindexed onto its dimension's declared labels; a join to two columns groups onto both at once, and a key of several columns groups by the value and the rest of the key |
-| `at(p, by=r[c])` | `.sel({into: relation})`, xarray's vectorised selection; a read of two columns reads a tuple of labels at once |
+| `at(p, by=r[c])` | `.sel({into: mapping})`, xarray's vectorised selection; a read of two columns reads a tuple of labels at once; `missing=v` is `.fillna(v)` on what the selection leaves absent |
 | `shift(x, along=t, offset=n)` | `.shift({t: n})`; `.roll({t: n})` under `edge: wrap`; a `.sel()` gather where the offset differs per entity or `by=` groups it |
 | `sum_back(x, along=t, window=w)` | a sum of `w` scalar gathers, each unreachable position contributing zero; under `by=` each gather reads inside the group, so the window stops at its edge |
 | `dual(c)` | `Model.constraints['c'].dual`, at a read only; the language keeps a dual out of the math, and a solve that stored none refuses the read |
@@ -63,8 +63,9 @@ Three files pass `check` and build on one side only.
 - **An objective with a constant** builds only in specsolve, because
   `linopy.Objective` holds none (`osemosys_utopia`,
   [#894](https://github.com/fluxopt/specsolve/issues/894)).
-- **A relation that is not a single-valued map** builds only in specsolve,
-  because the linopy lane holds each relation as one dense array.
+- **A `shift`, `sum_back` or `position` grouped through a dimension with
+  members** builds only in specsolve, because the linopy lane groups one only
+  by a mapping of the dimension it steps along.
 - **An operator along a dimension a constant term does not carry**, such as
   `sum(x * k + d, over=t)` with a scalar `d`, builds only in the linopy lane. The
   refusal says to declare the parameter over the dimension
@@ -152,7 +153,7 @@ construct, or every combination.
 | [piecewise_ragged](../examples/piecewise_ragged.md) | **✔** 426 | **✓** | · | · | **✓** | · | **✓** | **✓** | **✓** | · | · |
 | [reserves](../examples/reserves.md) | **✔** 915 | **✓** | **✓** | **✓** | · | · | · | **✓** | · | · | · |
 | [seasons](../examples/seasons.md) | · | **✓** | · | · | · | **✓** | · | **✓** | · | · | · |
-| `sos` | · | **✓** | · | · | · | · | **✓** | **✓** | **✓** | **✓** | · |
+| `sos` | · | **✓** | · | · | · | · | · | **✓** | **✓** | **✓** | · |
 | [storage](../examples/storage.md) | **✔** 5650 | **✓** | · | · | · | **✓** | · | **✓** | · | · | · |
 | [transport](../examples/transport.md) | **✔** 4400 | **✓** | **✓** | · | · | · | · | **✓** | · | · | · |
 | [facility_location](../examples/facility_location.md) | **✔** 932616 | **✓** | · | · | · | · | · | **✓** | · | · | **✓** |
@@ -186,8 +187,8 @@ construct, or every combination.
 | [telephone_routing](../examples/telephone_routing.md) | **✔** 380 | **✓** | **✓** | · | · | · | · | **✓** | · | · | **✓** |
 | [transport_dantzig](../examples/transport_dantzig.md) | **✔** 153.675 | **✓** | · | · | · | · | · | **✓** | · | · | · |
 | [transport_modes](../examples/transport_modes.md) | **✔** 1715 | **✓** | **✓** | · | · | · | · | **✓** | · | · | · |
-| [transport_pwl](../examples/transport_pwl.md) | **✔** 8.78685 | **✓** | · | · | · | · | **✓** | **✓** | **✓** | · | **✓** |
-| [tsp_mtz](../examples/tsp_mtz.md) | **✔** 2085 | **✓** | **✓** | · | · | · | **✓** | **✓** | · | · | **✓** |
+| [transport_pwl](../examples/transport_pwl.md) | **✔** 8.78685 | **✓** | · | · | · | · | · | **✓** | **✓** | · | **✓** |
+| [tsp_mtz](../examples/tsp_mtz.md) | **✔** 2085 | **✓** | · | **✓** | · | · | **✓** | **✓** | · | · | **✓** |
 <!-- constructs:end -->
 
 The witness for `roll / shift` is
@@ -206,7 +207,7 @@ the pages from `differential/pypsa/`.
 
 [`examples/benders/`](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md)
 writes Benders decomposition as a loop over three specs.
-`tests/test_benders_example.py` checks that it reaches the optimum of the
+`tests/test_examples.py` checks that it reaches the optimum of the
 monolith.
 
 ## What a port could not say

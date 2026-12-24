@@ -1,0 +1,24 @@
+# `soc` is pinned to 5 where the `where` of `pin` holds, which each case writes, and a positive price holds it at 0 elsewhere.
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  period: {dtype: int, ordered: true}
+
+mappings:
+  snapshot:
+    period: {dim: period, missing: absent}
+
+parameters:
+  price: {dims: [snapshot]}
+
+variables:
+  soc: {dims: [snapshot], bounds: {lower: 0, upper: 100}}
+
+constraints:
+  pin:
+    dims: [snapshot]
+    where: price > 0
+    expression: soc == 5
+
+objective:
+  sense: minimize
+  expression: sum(soc * price, over=snapshot)

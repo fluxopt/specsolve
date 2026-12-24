@@ -6,7 +6,7 @@ Column conventions, relied on by the engine:
 table                columns
 ===================  ==========================================
 dimension table      ``InternalColumn.LABEL``, ``POSITION``
-relation table       its declared columns, each under its own name
+mapping table        its columns, each under its own name; null where a mapping gives none
 parameter table      ``dims…``, ``value``
 variable table       ``dims…``, ``InternalColumn.COL``
 ===================  ==========================================
@@ -25,14 +25,13 @@ from mathspec import program
 
 from specsolve._collect import collected, collected_all
 from specsolve._engine.conditions import admitted, narrowed, query_condition
-from specsolve._engine.relations import mapping, relation_join, shift_keys, translate_term, window_term
 from specsolve._engine.scope import Scope, join_on, missing_value
+from specsolve._engine.tables import mapping, shift_keys, table_join, translate_term, window_term
 from specsolve._engine.terms import (
     ExpressionTerms,
     Presence,
     Term,
     acted_along,
-    both_regions,
     combined,
     constant_scalar,
     fan_in,
@@ -40,7 +39,6 @@ from specsolve._engine.terms import (
     presences_of,
     propagate_absence,
     refuse_a_term_without_the_dims,
-    region_over,
     spread_term,
     where_present,
 )
@@ -66,23 +64,28 @@ def _totalled(p: Term) -> pl.LazyFrame:
 
 
 def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
-    """*terms* with every table they read, presences and claims included, collected in one pass, a shared one once."""
+    """*terms* with every table they read, presences, regions and claims included, collected in one pass, a shared one once."""
     tables: dict[int, pl.LazyFrame] = {}
     for p in terms.every:
         tables.setdefault(id(p.table), p.table)
-        for x in p.presences:
+        for x in (*p.presences, *p.regions):
             tables.setdefault(id(x.table), x.table)
             for u in x.unclaimed:
                 tables.setdefault(id(u.table), u.table)
     kept = dict(zip(tables, (frame.lazy() for frame in collected_all(list(tables.values()))), strict=True))
-    out = []
-    for p in terms.every:
-        presences = []
-        for x in p.presences:
-            unclaimed = tuple(replace(u, table=kept[id(u.table)]) for u in x.unclaimed)
-            presences.append(replace(x, table=kept[id(x.table)], unclaimed=unclaimed))
-        out.append(replace(p, table=kept[id(p.table)], presences=tuple(presences)))
-    return ExpressionTerms(tuple(out))
+
+    def gathered(x: Presence) -> Presence:
+        return replace(x, table=kept[id(x.table)], unclaimed=tuple(gathered(u) for u in x.unclaimed))
+
+    return map_terms(
+        terms,
+        lambda p: replace(
+            p,
+            table=kept[id(p.table)],
+            presences=tuple(gathered(x) for x in p.presences),
+            regions=tuple(gathered(x) for x in p.regions),
+        ),
+    )
 
 
 def _refuse_a_negative_window(scope: Scope, width: str) -> None:
@@ -175,8 +178,16 @@ class QueryBuilder:
             else:
                 subject = f"bound parameter '{name}' of variable '{variable}'"
                 table = self.scope.parameter_join(table, name, v.dims, alias, subject, maintain_order='left')
+        looked: dict[tuple[object, ...], str] = {}
+        for e in (v.lower, v.upper):
+            if isinstance(e, program.Join) and (key := _bound_key(e)) not in looked:
+                looked[key] = InternalColumn.BOUND_PARAMETER.of(len(columns) + len(looked))
+                table = self._looked_up(table, looked[key], e)
 
         def bound(e: program.Expression | None, open_side: float) -> pl.Expr:
+            if isinstance(e, program.Join):
+                read = pl.col(looked[_bound_key(e)]).cast(pl.Float64)
+                return read.fill_null(open_side if e.fill is None else e.fill)
             if e is None:
                 return pl.lit(open_side, dtype=pl.Float64)
             if isinstance(e, program.Constant):
@@ -193,6 +204,25 @@ class QueryBuilder:
         return table.with_columns(
             bound(v.lower, -math.inf).alias(InternalColumn.LB), bound(v.upper, math.inf).alias(InternalColumn.UB)
         )
+
+    def _looked_up(self, table: pl.LazyFrame, alias: str, at: program.Join) -> pl.LazyFrame:
+        """*table* with the bound ``at(parameter, by=…)`` reads under *alias*, null where the lookup reaches no row.
+
+        A missing row of the parameter that a number stands in for is filled
+        before the lookup: left sparse, the lookup would reach nothing there
+        and read the side as open.
+        """
+        assert isinstance(at.operand, program.ParameterReference), 'a bound looks up a parameter and nothing else'
+        name = at.operand.name
+        dims = self.scope.program.parameters[name].dims
+        values = self.scope.attached.parameters[name].select(*dims, pl.col(PublicColumn.VALUE).alias(alias))
+        fill = missing_value(self.scope.program, name)
+        if fill is not None and not self.scope.attached.is_dense(name):
+            values = join_on(self.scope.product(dims).select(*dims), values, dims, 'left').with_columns(
+                pl.col(alias).fill_null(float(fill))
+            )
+        read, over = table_join(values, mapping(self.scope.attached.tables, at.columns), at.columns, dims, (alias,))
+        return join_on(table, read, over, 'left', maintain_order='left')
 
     def expression(
         self, expr: program.Expression, context: str, *, admits_quadratic: bool = False, reported: bool = False
@@ -282,7 +312,7 @@ class QueryBuilder:
         if terms.linear or terms.quadratic:
             return terms
         constant = terms.constant
-        if len(constant) == 1 and constant[0].region is None:
+        if len(constant) == 1 and not constant[0].regions:
             if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
                 return terms
             return ExpressionTerms((replace(constant[0], table=_totalled(constant[0])),))
@@ -299,8 +329,8 @@ class QueryBuilder:
 
         *absent* is what a term with no value adds: ``zero``; ``gap``, null
         where no term has one; ``spreads``, null where any term has none inside
-        its ``cases:`` region. Outside its region a term reads zero, as the
-        regions are disjoint.
+        its ``cases:`` regions. Outside them a term reads zero, as the
+        regions of one block are disjoint.
         """
         assert terms, 'an expression has at least one term'
         assert all(p.kind == 'constant' for p in terms), 'a read turns every variable into its value'
@@ -308,10 +338,10 @@ class QueryBuilder:
         dims = self.scope.spanned(terms)
         for p, column in zip(terms, columns, strict=True):
             rows = join_on(rows, constant_scalar(p).rename({InternalColumn.CONSTANT_TERM: column}), p.dims, 'left')
-            if absent == 'spreads' and p.region is not None:
+            if absent == 'spreads' and p.regions:
                 keys = list(dims or (InternalColumn.UNIT,))
                 claimed = (
-                    narrowed(self.scope, dims, p.region)
+                    where_present(self.scope.product(dims), p.regions)
                     .select(*keys)
                     .with_columns(pl.lit(True).alias(InternalColumn.IN_REGION))
                 )
@@ -331,7 +361,8 @@ class QueryBuilder:
 
         An empty sum is zero, and the coverage check cannot tell a missing row
         from a gap. A window whose width is absent is no window, so its zero
-        stays out.
+        stays out. The regions go: a sum reaches past the coordinates its
+        operand's regions claim, and has a value at each it reaches.
         """
         if p.kind != 'constant':
             return p
@@ -346,34 +377,36 @@ class QueryBuilder:
         zeros = where_present(empty, p.presences).with_columns(
             pl.lit(0.0, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
         )
-        return replace(p, table=pl.concat([p.table.select(*p.dims, *p.carried), zeros.select(*p.dims, *p.carried)]))
+        filled = pl.concat([p.table.select(*p.dims, *p.carried), zeros.select(*p.dims, *p.carried)])
+        return replace(p, table=filled, regions=())
 
-    def _pulled_back(self, p: Term, a: program.JoinColumns) -> tuple[Presence, ...]:
-        """Where a lookup's variables exist, over the fine dimensions they now span.
+    def _pulled_back(self, p: Term, a: program.JoinColumns) -> tuple[tuple[Presence, ...], tuple[Presence, ...]]:
+        """Where a lookup's variables exist, then its regions, over the fine dimensions they now span.
 
         The remap's inner join swallows the operand's absence and the
-        relation's; unreported, the row would assert ``x <= 0`` where the model
+        table's; unreported, the row would assert ``x <= 0`` where the model
         said nothing.
         """
         kept = tuple(a.dim(role) for role in a.kept)
         fine = (*kept, *a.added_dims)
-        table = mapping(self.scope.attached.relations, a)
+        table = mapping(self.scope.attached.tables, a)
         reachable = table.select(*kept, *(pl.col(InternalColumn.ADDED.of(d)).alias(d) for d in a.added_dims)).unique()
-        if not p.presences:
-            total = self.scope.attached.product_size(fine)
-            reached = reachable.select(pl.len()).pipe(collected).item()
-            return () if reached == total else (Presence(reachable, fine),)
 
         def pulled(presence: Presence) -> Presence:
             presence = presence.written_out(self.scope)
             if not presence.keys:
                 return Presence(presence.narrow(reachable), fine)
             if all(i in presence.keys for i in a.joined_dims):
-                return Presence(*relation_join(presence.table, table, a, presence.keys))
+                return Presence(*table_join(presence.table, table, a, presence.keys))
             widened = self.scope.widen(presence.table, presence.keys, p.dims)
-            return Presence(*relation_join(widened, table, a, p.dims))
+            return Presence(*table_join(widened, table, a, p.dims))
 
-        return tuple(pulled(x) for x in p.presences)
+        regions = tuple(pulled(x) for x in p.regions)
+        if p.presences:
+            return tuple(pulled(x) for x in p.presences), regions
+        total = self.scope.attached.product_size(fine)
+        reached = reachable.select(pl.len()).pipe(collected).item()
+        return () if reached == total else (Presence(reachable, fine),), regions
 
 
 @dataclass(frozen=True)
@@ -459,10 +492,10 @@ class _ExpressionQuery:
         return ExpressionTerms((combined(a.constant[0], b.constant[0], '**'),))
 
     def _sum(self, e: program.Sum) -> ExpressionTerms:
-        """A sum over dimensions, or through a relation, which sums exactly the axes the join under it opens."""
+        """A sum over dimensions, or through a table, which sums exactly the axes the join under it opens."""
         if isinstance(e.operand, program.Join) and e.operand.columns.axes:
             columns = e.operand.columns
-            assert e.over == columns.axes, 'a sum through a relation sums exactly the axes its join opens'
+            assert e.over == columns.axes, 'a sum through a table sums exactly the axes its join opens'
             inner = self.terms(e.operand.operand)
             return self._shaped(
                 e, lambda p: self._group_term(p, columns), columns.joined_dims, columns.dropped_dims, inner
@@ -471,21 +504,73 @@ class _ExpressionQuery:
         over = tuple(axis.dimension for axis in e.over)
         return self._shaped(e, lambda p: self._sum_term(p, over), over, over)
 
+    def _read_elsewhere(self, operand: program.Expression) -> ExpressionTerms:
+        """The terms of a shift's or a lookup's *operand*, or one with no row where it builds none.
+
+        A ``cases:`` block worth zero wherever it applies builds no term
+        ([`_cases`][]), and the coordinates the operator leaves absent, or
+        writes a fill at, are written on a term.
+        """
+        terms = self.terms(operand)
+        if terms.every:
+            return terms
+        nowhere = self.scope.product(operand.dims).select(*operand.dims).clear()
+        worth = pl.lit(0.0, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
+        claim = Presence(nowhere, operand.dims)
+        return ExpressionTerms((Term(operand.dims, nowhere.with_columns(worth), 'constant', regions=(claim,)),))
+
     def _lookup(self, e: program.Join) -> ExpressionTerms:
-        """``at(by=)``: each term read at the coordinates the relation maps it to."""
+        """``at(by=)``: each term read at the coordinates the table maps it to."""
         columns = e.columns
         assert not columns.axes, f'in {self.context}: a join that opens axes stands under the sum over them'
-        return self._shaped(e, lambda p: self._at_term(p, columns), columns.joined_dims, columns.dropped_dims)
+        inner = self._read_elsewhere(e.operand)
+        looked = self._shaped(e, lambda p: self._at_term(p, columns), columns.joined_dims, columns.dropped_dims, inner)
+        return looked if e.fill is None else self._filled(looked, e.dims, e.fill)
+
+    def _filled(self, terms: ExpressionTerms, dims: tuple[str, ...], fill: float) -> ExpressionTerms:
+        """``at(x, by=…, missing=fill)``: *terms* present at every coordinate of *dims*, *fill* where the bare lookup is absent.
+
+        Each term is cut to where the whole lookup is present and drops its
+        presences. The constant terms become one, written at every
+        coordinate, *fill* included and ``0`` too: a divisor or a power reads
+        the lookup as one value, and a coordinate with no row would read as a
+        missing divisor, or as 0 rather than 1 under a power. That term owes
+        the coverage check nothing, since every coordinate has its value.
+        Over a variable alone a fill writes nothing: the coordinate
+        contributes no term, and the program admits no nonzero fill over a
+        variable.
+        """
+        presences = presences_of(terms.every)
+        if not presences:
+            return terms
+        kept = map_terms(propagate_absence(terms, self.scope, ()), lambda p: replace(p, presences=()))
+        if not kept.constant:
+            assert fill == 0, 'the program admits no nonzero fill over a variable'
+            return kept
+        everywhere = self.scope.product(dims).select(*dims)
+        present = where_present(everywhere, presences)
+        absent = everywhere.join(present, on=list(dims), how='anti').with_columns(
+            pl.lit(float(fill), dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
+        )
+        written = pl.concat([self.builder.summed_onto(kept.constant, present, absent='zero'), absent])
+        return ExpressionTerms((*kept.linear, *kept.quadratic, Term(dims, written, 'constant')))
 
     def _translate(self, e: program.Translate) -> ExpressionTerms:
-        """A shift along one dimension; whether its operand carries a variable decides what a fill writes."""
-        inner = self.terms(e.operand)
+        """A shift along one dimension, its nonzero fill written by the first term alone: the terms are added, so each one's fill would be too."""
+        inner = self._read_elsewhere(e.operand)
+        if not e.fill:
+            return self._translated(e, inner)
+        assert not (inner.linear or inner.quadratic), 'the program admits no nonzero fill over a variable'
+        first, rest = ExpressionTerms(inner.every[:1]), ExpressionTerms(inner.every[1:])
+        return self._translated(e, first) + self._translated(replace(e, fill=0.0), rest)
+
+    def _translated(self, e: program.Translate, inner: ExpressionTerms) -> ExpressionTerms:
+        """The terms *inner* of *e*'s operand shifted; whether one carries a variable decides what a fill writes."""
         over_a_variable = bool(inner.linear or inner.quadratic)
-        keys = shift_keys(self.scope, e)
         return self._shaped(
             e,
             lambda p: translate_term(self.scope, p, e, self.context, over_a_variable=over_a_variable),
-            keys,
+            shift_keys(self.scope, e),
             (e.along,),
             inner,
         )
@@ -621,13 +706,13 @@ class _ExpressionQuery:
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
-        summed = Term(keep, table, p.kind, region=region_over(p.region, keep), parameters=p.parameters)
+        summed = Term(keep, table, p.kind, parameters=p.parameters)
         return self.builder._empty_sums(
             summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable)
         )
 
     def _group_term(self, p: Term, columns: program.JoinColumns) -> Term:
-        """*p* through a sum through a relation: the dimensions the join drops relabelled to the ones it adds."""
+        """*p* through a sum through a table: the dimensions the join drops relabelled to the ones it adds."""
         over = columns.dropped_dims
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(by=) over {list(over)}')
         return self.builder._empty_sums(self._remap_term(p, columns))
@@ -635,13 +720,14 @@ class _ExpressionQuery:
     def _at_term(self, p: Term, columns: program.JoinColumns) -> Term:
         """*p* through a lookup, which is pointwise, so it reports absence ([`_pulled_back`][specsolve._engine.queries.QueryBuilder._pulled_back])."""
         refuse_a_term_without_the_dims(p, columns.dropped_dims, self.context, 'at(by=)')
-        return replace(self._remap_term(p, columns), presences=self.builder._pulled_back(p, columns))
+        presences, regions = self.builder._pulled_back(p, columns)
+        return replace(self._remap_term(p, columns), presences=presences, regions=regions)
 
     def _remap_term(self, p: Term, columns: program.JoinColumns) -> Term:
-        """Trade the dimensions *columns* drops for the ones it adds, through its relation."""
-        relation = mapping(self.scope.attached.relations, columns)
-        table, dims = relation_join(p.table, relation, columns, p.dims, p.carried)
-        return Term(dims, table, p.kind, region=region_over(p.region, dims), parameters=p.parameters)
+        """Trade the dimensions *columns* drops for the ones it adds, through its table."""
+        mapped = mapping(self.scope.attached.tables, columns)
+        table, dims = table_join(p.table, mapped, columns, p.dims, p.carried)
+        return Term(dims, table, p.kind, parameters=p.parameters)
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept where the region applies; the regions are disjoint.
@@ -660,10 +746,15 @@ class _ExpressionQuery:
         if truth is not None and not truth.height and self.builder.builds:
             return ExpressionTerms()
         claimed = truth.lazy() if truth is not None else None
+        if claimed is not None:
+            claim = Presence(claimed, on, of=('condition', when))
+        else:
+            holds = narrowed(self.scope, (), when).with_columns(pl.lit(value=True).alias(InternalColumn.PRESENT))
+            claim = Presence(holds.select(InternalColumn.PRESENT), ())
 
         def relaxed(x: Presence) -> Presence:
             if claimed is not None and on and x.keys:
-                return replace(x, unclaimed=(*x.unclaimed, Presence(claimed, on, of=('condition', when))))
+                return replace(x, unclaimed=(*x.unclaimed, claim))
             x = x.written_out(self.scope)
             join_columns = tuple(dict.fromkeys((*x.keys, *on)))
             complement = narrowed(self.scope, on, ~when)
@@ -679,14 +770,19 @@ class _ExpressionQuery:
 
         def kept(p: Term) -> Term:
             presences = tuple(relaxed(x) for x in p.presences)
-            region = both_regions(p.region, when)
+            regions = (*p.regions, claim) if p.kind == 'constant' else ()
             if claimed is None:
                 joined, condition = query_condition(self.scope, p.table, when, p.dims)
                 table = joined.filter(condition.fill_null(value=False)).select(*p.dims, *p.carried)
-                return replace(p, table=table, presences=presences, region=region)
+                return replace(p, table=table, presences=presences, regions=regions)
             shared = tuple(d for d in p.dims if d in on)
             out_dims = p.dims + tuple(d for d in on if d not in p.dims)
             table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.carried)
-            return replace(p, dims=out_dims, table=table, presences=presences, region=region)
+            return replace(p, dims=out_dims, table=table, presences=presences, regions=regions)
 
         return map_terms(self.terms(r.value), kept)
+
+
+def _bound_key(e: program.Join) -> tuple[object, ...]:
+    """What tells one bound lookup from another, so a variable whose two sides read the same lookup reads it once."""
+    return (e.columns.name, e.columns.joined, e.columns.grouped, e.columns.spreads, e.operand, e.fill)

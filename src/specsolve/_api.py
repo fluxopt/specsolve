@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import math
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal, TypedDict, cast
 import numpy as np
 import polars as pl
 from mathspec import advice
+from mathspec.program import MissingBy
 
 from specsolve import _parquet as parquet
 from specsolve import _sinks as sinks
@@ -34,23 +35,23 @@ from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured, numbers_only
 from specsolve._engine.attaching import attach
-from specsolve._inputs import as_program, as_spec, expression_node
+from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import refuse_unknown_sources, tidy_sources
+from specsolve._sources import as_sources, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
 
-    from mathspec.program import Program
+    from mathspec.program import Parameter, Program
 
     from specsolve._answer import Output, SolveStatus
     from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem, Result
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
-    from specsolve._inputs import Label, Source, SpecLike
+    from specsolve._inputs import Label, ReadSource, Source, SpecLike
 
 
 def check(spec: SpecLike) -> Program:
@@ -107,20 +108,23 @@ def tidy(spec: SpecLike, sources: Mapping[str, Source]) -> dict[str, pl.DataFram
         Each dimension as ``(dim)``: its labels once each, in the order
         ``shift`` counts, so a label's row is its position. The labels
         of a ``str`` dimension are ``String``, whatever encoding they arrived
-        in. Each parameter as ``(dims…, value)`` and each relation as the
-        columns it declares. Every other column is in the type it arrived in,
+        in. A dimension with members as one column per member, each tuple
+        once. Each parameter as ``(dims…, value)``, a column over a dimension
+        with members holding a struct of the members, and each mapping, under
+        ``subject.mapping``, as its subject's key and its own column. Every other column is in the type it arrived in,
         a datetime in microseconds.
 
     Raises:
         LanguageError: A construct outside the language.
         DataError: As [`build`][] refuses the sources.
     """
-    return attach_sources(as_program(spec), sources)[0]
+    program = as_program(spec)
+    return attach_sources(program, as_sources(program, sources))[0]
 
 
 def attach_sources(
     program: Program,
-    sources: Mapping[str, Source],
+    sources: Mapping[str, ReadSource],
     lap: Lap = untimed,
     last: tuple[Mapping[str, pl.DataFrame], AttachedSources] | None = None,
     changed: Collection[str] = (),
@@ -129,7 +133,7 @@ def attach_sources(
 
     A parameter that the sources named *changed* leave alone, with its
     dimensions' labels, is taken from *last* unread and unchecked. Dimensions,
-    relations and assumptions are read every time, and a dimension whose labels
+    mappings and assumptions are read every time, and a dimension whose labels
     differ from *last*'s, as a file rewritten in place, counts as changed.
     """
     read, previous = last if last is not None else (None, None)
@@ -144,9 +148,26 @@ def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
     """The parameters of *program* that a replacement of the sources named *changed* leaves as they were checked.
 
     A parameter's checks read its own source and the labels of each of its
-    dimensions, so it is unchanged only where none of them is in *changed*.
+    dimensions, an alias's being those of the dimension it aliases, and a
+    ``missing: {by: ...}`` the table it reads a label from, so it is
+    unchanged only where none of them is in *changed*.
     """
-    return frozenset(name for name, p in program.parameters.items() if not {name, *p.dims} & set(changed))
+    read = {
+        name: {name, *(program.dimensions[d].alias or d for d in p.dims), *_read_by(program, p)}
+        for name, p in program.parameters.items()
+    }
+    return frozenset(name for name, names in read.items() if not names & set(changed))
+
+
+def _read_by(program: Program, p: Parameter) -> set[str]:
+    """The sources a ``missing: {by: ...}`` reads a label from: the dimension table's own, and its mapping's.
+
+    An alias has no source, so its table is read from those of the dimension it aliases.
+    """
+    if not isinstance(p.missing, MissingBy):
+        return set()
+    subject = program.dimensions[p.missing.by].alias or p.missing.by
+    return {subject, mapping_source(subject, p.missing.column)}
 
 
 def _relabelled(
@@ -157,13 +178,13 @@ def _relabelled(
     A dimension is read again on every update, so a file rewritten in place
     at its path brings new labels though its name is not in *changed*.
     """
-    return {d for d in program.dimensions if d not in changed and not tables[d].equals(read[d])}
+    return {d for d in tables.keys() & program.dimensions.keys() if d not in changed and not tables[d].equals(read[d])}
 
 
 def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Mapping[str, object]) -> pl.DataFrame:
     """The value of *expression* over a spec with no variables — arithmetic, no solver.
 
-    A spec with only dimensions, parameters, relations and ``expressions:``
+    A spec with only dimensions, parameters, mappings and ``expressions:``
     is a calculation: each expression reads only the attached data. This
     attaches *sources* and values one expression, the way
     [`evaluate`][specsolve._answer.result.Result.evaluate] does at a
@@ -198,12 +219,12 @@ def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Ma
     ]
     if declared:
         raise SpecsolveError(
-            f'evaluate takes a spec with no variables — dimensions, parameters, relations and expressions, '
+            f'evaluate takes a spec with no variables — dimensions, parameters, mappings and expressions, '
             f'evaluated as arithmetic. This one declares {", ".join(declared)}, which makes it a problem to solve: a '
             f'variable has no value until a solver picks one. Solve it with sps.solve(spec, sources), or '
             f'drop the decision to evaluate the arithmetic that remains.'
         )
-    _, attached = attach_sources(program, sources)
+    _, attached = attach_sources(program, as_sources(program, sources))
     return readback.expressions_of(attached, partial(expression_node, spec)).value(expression)
 
 
@@ -224,7 +245,7 @@ class Model:
         self._spec = as_spec(spec)
         self._program = as_program(self._spec)
         self._clock.lap('load')
-        self._sources = dict(sources)
+        self._sources = as_sources(self._program, sources)
         self._tidied: dict[str, pl.DataFrame] = {}
         #: ``None`` once closed, or released by an update that raised.
         self._built: BuiltModel | None = None
@@ -249,9 +270,8 @@ class Model:
     def _build(self, changed: Collection[str] = ()) -> None:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
-        What the build read is kept for an archive, and stands in for a spent
-        iterator among the sources, since a path may be rewritten and an
-        iterator is spent by then. A change of numbers alone is spliced into the
+        What the build read is kept for an archive, since a path may be
+        rewritten by then. A change of numbers alone is spliced into the
         standing build ([`Assembly.splice`][specsolve._engine.assembly.Assembly.splice]).
         The loaded solver reads its [`structure`][specsolve._sinks.solver.Solver.structure]
         before the previous build is released, since that read lets go of its tables.
@@ -261,9 +281,6 @@ class Model:
         last = None if standing is None else (self._tidied, standing.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
-            self._sources |= {
-                name: self._tidied[name] for name, given in self._sources.items() if isinstance(given, Iterator)
-            }
             if self._solver is not None:
                 self._solver.structure()
                 lap('handoff', 'digest')
@@ -315,8 +332,7 @@ class Model:
                 a build that raises does.
         """
         self._clock.start()
-        refuse_unknown_sources(self._program, sources)
-        self._sources.update(sources)
+        self._sources |= as_sources(self._program, sources)
         self._build(sources.keys())
         return self
 
@@ -723,13 +739,13 @@ class Model:
         what a solver is handed. An entry's seconds are its own: they hold when the
         entries build in another order. An update that gives only new numbers
         logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
-        path read at once, and ``shape``, one row per dimension, relation and
+        path read at once, and ``shape``, one row per dimension, mapping and
         parameter, each shaped to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
         with no entry for the refusal that needs every source read. The
-        attach's steps are ``encode``, one row per relation and parameter,
+        attach's steps are ``encode``, one row per table and parameter,
         its labels turned into its dimensions' own type; ``content``, one row
-        per relation and parameter, checked to hold only its dimensions'
+        per table and parameter, checked to hold only its dimensions'
         labels, no coordinate twice, and a row wherever it refuses to lack
         one; ``fill``, the missing rows a divisor reads written in;
         ``specialize``, each condition the data decides read once and the

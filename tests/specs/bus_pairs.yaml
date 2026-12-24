@@ -1,0 +1,5 @@
+# A cap over a pair of buses.
+dimensions: {from_bus: {dtype: str}, to_bus: {dtype: str}}
+parameters: {cap: {dims: [from_bus, to_bus]}}
+variables: {f: {dims: [from_bus, to_bus], bounds: {lower: 0, upper: cap}}}
+objective: {sense: maximize, expression: sum(f)}
