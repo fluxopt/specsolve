@@ -17,6 +17,7 @@ import pytest
 import specsolve as sps
 from specsolve import _sinks as sinks
 from specsolve._engine.readback import _counted
+from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, Basis, seated
@@ -539,6 +540,35 @@ class TestContract:
                 assert warm.primal.to_list() == pytest.approx(cold.primal.to_list()), 'and a different vertex'
             finally:
                 fresh.close()
+
+        def test_highs_is_not_asked_to_check_a_basis_it_factorizes_again(self, monkeypatch):
+            """A basis is alien by default, which HiGHS factorizes when it is set and once more when it runs (#2504)."""
+            import highspy
+
+            tables, given = _tables(*BUSY_DISPATCH.inputs), []
+            basis = _carried('highs', *BUSY_DISPATCH.inputs)
+            taken = highspy.Highs.setBasis
+            monkeypatch.setattr(highspy.Highs, 'setBasis', lambda h, hint: given.append(hint.alien) or taken(h, hint))
+            with SOLVERS['highs'](tables) as fresh:
+                fresh.start(basis)
+            assert given == [False], 'one basis is set, and not as an alien one'
+
+        def test_a_singular_basis_reaches_the_optimum(self, solver_name):
+            """Two columns of one row are basic and none of another, so the basis has no inverse, and the solver repairs it."""
+            tables = _tables(*BUSY_DISPATCH.inputs)
+            of_row = np.split(tables.matrix[InternalColumn.COL].to_numpy(), tables.row_starts[1:-1])
+            columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
+            columns[[of_row[0][1], *(own[0] for own in of_row[:-1])]] = BASIC
+            assert (columns == BASIC).sum() == tables.row_count, (
+                'as many are basic as there are rows, so only the inverse is missing'
+            )
+            with SOLVERS[solver_name](tables) as cold:
+                want = cold.run(tables).objective
+            with SOLVERS[solver_name](tables) as started:
+                started.start(Basis(columns, np.full(tables.row_count, AT_LOWER, dtype=np.int8)))
+                assert started.run(tables).objective == pytest.approx(want), (
+                    'a start moves the route, never the optimum'
+                )
 
     class TestWhatAReSolveBeginsFrom:
         """Nothing, or the answer before it."""
