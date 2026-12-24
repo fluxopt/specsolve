@@ -140,8 +140,8 @@ specsolve's own clocks:
 
 --8<-- "examples/generalized_benders/timings.md"
 
-The loop does not overtake the whole model at any size measured: at 2 lines
-the whole model takes 0.038 s and the loop 0.594 s. Building takes 0.482 s of
+The loop does not overtake the whole model at any size measured: at 8 lines
+the whole model takes 0.087 s and the loop 10.578 s. Building takes 5.759 s of
 the loop's time, because each step loads the subproblem into a new Gurobi
 model.
 
