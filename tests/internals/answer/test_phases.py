@@ -311,29 +311,6 @@ class TestContract:
             assert timed.recorded['archive'] < DELAY, f'and not in the row, written before it: {timed.recorded}'
             timed.check()
 
-        def test_the_digest_a_held_solver_reads_at_an_update_is_in_the_handoff(self, tmp_path, monkeypatch, clock):
-            """An update makes the loaded solver read its model's digest before the build lets the tables go."""
-            load = dispatch_table_inputs()['load']
-            halved = {'load': load.with_columns(value=load['value'] * 0.5)}
-            out = tmp_path / 'case.zip'
-            monkeypatch.setattr(Solver, 'structure', _slowed(Solver.structure, clock))
-
-            sources = dispatch_table_inputs()
-
-            def call() -> sps.types.Model:
-                model = sps.build(DISPATCH_YAML, sources)
-                model.solve()
-                model.update(halved)
-                model.solve(archive=out)
-                return model
-
-            timed = _timed(call, out, clock)
-
-            assert timed.recorded['handoff'] >= DELAY, f'the slowed digest is clocked in the handoff: {timed.recorded}'
-            others = {other: spent for other, spent in timed.kept.items() if other != 'handoff'}
-            assert all(spent < DELAY for spent in others.values()), f'and in no other phase: {others}'
-            timed.check()
-
 
 class TestEdgeCases:
     class TestThePhasesAddUpToTheCall:

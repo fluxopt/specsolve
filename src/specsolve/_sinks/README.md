@@ -26,19 +26,19 @@ below, and sharing through it is what stops one member importing another.
 
 The split is by who can answer. `loaded(current, name, …)` is the whole of
 **reuse or load again**: it keeps a loaded solver exactly when it is the named
-class whose recorded digest and options match the new tables — and then pushes
-the new numbers onto it — closing and replacing it otherwise. The base records
-that evidence at the load; a member owns **the handoff**:
+class, with the same options, and the tables it holds have the structure of the new ones — and then pushes
+the new numbers onto it — closing and replacing it otherwise. The base holds
+the tables of the last load or push; a member owns **the handoff**:
 
 | | |
 |---|---|
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
-| `Solver.push(tables)` | only after `keeps` matched the digest: the coefficients that changed, then `_push` |
+| `Solver.push(tables)` | only after `keeps` said yes: compares each vector with the one the solver holds, then `_push` with what moved |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
-| `_push(tables, rows, cols, values)` | new bounds, costs and constants, and existing coefficients set to new values |
+| `_push(tables, moved)` | the bounds, costs, constants and coefficients at the positions `MovedNumbers` lists |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=, basis=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
@@ -70,15 +70,17 @@ coordinate (`readback.matched_start`), so a cutting-plane master that gained a
 way: an incumbent to a mixed-integer solve, and a primal to an LP where the
 member's `lp_values` says it takes one.
 
-The guard is `SinkTables.structure` — a digest of everything a re-solve may
-not change, recorded by the solver at its load and cached on the tables. **Values are re-pushed, not diffed**: linopy's persistent layer
-(`persistent/diff.py`) computes a delta against a snapshot of the previous
-model, where here the previous model is released before the new one exists, that
-release being what keeps an updated build at one model's peak. What a diff would
-need is exactly what is not kept. The one exception is the matrix's
-coefficients, which the solver keeps a copy of at its load: a linear row takes
-the ones that changed in place, and a quadratic constraint, loaded whole, is
-loaded again.
+The guard is `SinkTables.same_structure`: everything a re-solve may not change
+is the same in the tables the solver holds and in the new ones. A table that an
+update left alone is one object in both and is not compared. `MovedNumbers` is
+then worked out once, in the base, and a member sends only that. A linear row
+takes its new coefficients in place, and a quadratic constraint, loaded whole,
+is loaded again. Where many coefficients moved, HiGHS and Gurobi take all of them
+at once and get their basis back.
+
+The solver holds the tables of the model it was last given until it is given
+the next, so between an `update` and its solve both are in memory. They share
+every table the update left alone.
 
 Neither family imports the other and no member imports a sibling —
 `tests/test_architecture.py` reads all of that off the path, which is what

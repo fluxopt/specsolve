@@ -1286,3 +1286,17 @@ MULTI_STORE = named_spec('multi_store')
 SCALAR_ROW = named_spec('scalar_row')
 DIVISOR = named_spec('divisor')
 CAPPED_COST = named_spec('capped_cost')
+
+#: `cap` a bound, `need` a constant, `price` a cost and `eff` a coefficient, each over integer labels.
+ONE_OF_EACH_ROLE = named_spec(
+    'over_t',
+    {
+        'parameters': {name: {'dims': ['t']} for name in ('cap', 'need', 'price', 'eff')},
+        'variables': {'x': {'bounds': {'upper': 'cap'}}},
+        'constraints': {
+            'each': {'dims': ['t'], 'expression': 'eff * x >= need'},
+            'together': {'dims': [], 'expression': 'sum(x, over=t) >= 12'},
+        },
+        'objective': {'expression': 'sum(x * price)'},
+    },
+)

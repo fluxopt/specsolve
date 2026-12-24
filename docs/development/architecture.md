@@ -176,7 +176,7 @@ flowchart TB
         ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
-        SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept"]
+        KEPT["<b>kept</b> · in an update, one lap per entry it leaves alone<br/>its share of the build before, its rows and columns renumbered"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -184,7 +184,6 @@ flowchart TB
 
     subgraph HANDOFF["handoff · Model._handoff"]
         direction TB
-        DIGEST["<b>digest</b> · in an update, before the build, where a solver is loaded<br/>the loaded model kept as a digest, and its build let go"]
         MATCH["<b>match</b><br/>a start= matched to this build<br/><i>readback.py, _encoding.py</i>"]
         CAPABILITY["<b>capability</b><br/>the sink can take this model<br/><i>_sinks/capabilities.py</i>"]
         LOADS["<b>solver_instance</b> or <b>push</b><br/>a solver loaded, or the new numbers pushed onto the loaded one"]
@@ -269,40 +268,64 @@ flowchart TB
 
     subgraph BUILDS["build"]
         direction TB
-        NUMBERS{{"do the changed sources change numbers alone,<br/>at the coordinates they had?"}}
-        SPLICED["spliced into the standing build<br/>its indices kept, and only the bounds, constants, costs<br/>and linear coefficients those numbers feed read again<br/><b>splice</b>, those entries and <b>sink_tables</b>, with no <b>matrix</b>"]
-        WHOLE["built whole<br/>every step, as a first build takes them"]
-        NUMBERS -->|yes| SPLICED
-        NUMBERS -->|no| WHOLE
+        PLACED{{"for each entry, in build order:<br/>may its coordinates change,<br/>or which coefficients it has?"}}
+        NUMBERS{{"does a number it reads change?"}}
+        BUILT["built<br/>its own lap, as in a first build"]
+        READ["its bounds read again, or its numbers written where they land;<br/>built where they land nowhere<br/>its own lap"]
+        SHARE["taken from the build before,<br/>its rows and columns renumbered<br/>a <b>kept</b> lap"]
+        STACKED["<b>matrix</b> and <b>sink_tables</b><br/>every share stacked"]
+        PLACED -->|yes| BUILT
+        PLACED -->|no| NUMBERS
+        NUMBERS -->|yes| READ
+        NUMBERS -->|no| SHARE
+        BUILT --> STACKED
+        READ --> STACKED
+        SHARE --> STACKED
     end
-    EVERY --> NUMBERS
-    SPLICED --> SAME
+    EVERY --> PLACED
+    STACKED --> SAME
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
         SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
-        PUSHED["<b>push</b><br/>the new bounds, costs, constants<br/>and linear coefficients onto the loaded solver"]
+        PUSHED["<b>push</b><br/>the bounds, costs, constants and linear<br/>coefficients that moved, onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
     end
-    WHOLE --> SAME
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,NUMBERS,SAME fork
+    class TOUCHED,PLACED,NUMBERS,SAME fork
 ```
 
 **What an update is passed decides the first fork** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed.
-**What the changed parameters feed decides the second**
-(`assembly.numbers_only`): each must be read for a bound, a constant, a
-cost or a linear constraint's coefficient only, by no condition the data
-settled, and attached at exactly the coordinates it had.
-`Assembly.splice` then builds from the standing build, a coefficient
-spliced into the matrix within its constraint's row. A changed coefficient
-takes the `instance` branch at the handoff.
-**The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`).
+**A dimension with as many labels as before takes the new ones first**
+(`relabelled_build`, `_engine/relabelling.py`). The build reads a label by its
+place, so the build before is put at the new labels, place by place, and what
+follows sees no change of labels. The next time window of a rolling horizon is
+then an update of numbers. A dimension whose labels a condition compares is left out
+(`compared_dimensions`), and what reads it is built again.
+**What an entry reads decides the next two** (`Assembly`, `assembly.py`). There is
+one build, and an update gives it the build before. `Reads.of` collects every name
+found anywhere in an entry, in two sets: the parameters it only does arithmetic
+with, and every other name. An entry is built where a name of the second set
+changed, or where a parameter of the first has a row at other coordinates than
+before. A variable built at the coordinates it had counts as unchanged for the
+entries that read it. So a changed mask builds its variable and the entries that
+read that variable, and the rest are kept, whatever their new indices.
+A changed mapping counts under its own name, so an entry that is over its subject and does not read it is kept.
+**An entry whose numbers alone change notes where they land** (`Landing`,
+`landings.py`). The update reads it with each changed parameter as a variable,
+one column a value. Its coefficients are then the map from the values to the
+entry's numbers. The map gives the new numbers, and the next change of the
+same parameters follows it and runs no query. An entry that is not linear in
+them together, as one that multiplies two of them, is built again each time.
+**The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
+holds the tables it was last given, compares the new ones with them, and takes
+only the numbers that moved. An update that adds or drops a row, a column or a
+coefficient loads the solver again.
 
 ## The public API
 
@@ -407,10 +430,9 @@ attached to it row for row. Every other read is a join.
 So `COL` is the solver column, `ROW` is the solver row, and a build is
 the same from run to run. `update` puts new bounds, costs and constants
 onto a loaded solver by position. A loaded solver takes a linear row's changed
-coefficients in place. Where an update changes only bounds, costs, right-hand
-sides or a linear constraint's coefficients, at the coordinates they had, the
-engine keeps the indices and reads again only the entries they feed
-(`Assembly.splice`).
+coefficients in place. An update takes the
+entries it does not change from the build before, their indices moved by how far
+their first one moved (`Assembly`).
 
 **The program is affine.** No node adds variables or constraints. Binary and
 integer are a column type, `sos:` is a table of its own, and `Spec.expand` writes
@@ -449,7 +471,9 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/tables.py` | a dimension table as a join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
-| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
+| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and what an update keeps of the build before |
+| `_engine/relabelling.py` | the build before at other labels, each in the place of its own |
+| `_engine/landings.py` | where each value of a parameter lands in an entry's numbers, as an update follows it |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
 | `_sinks/capabilities.py` | what a sink can ingest |
@@ -578,13 +602,17 @@ The names the code uses for its own parts. The names a caller meets are in
   `assembly.py`). A share is collapsed once its repeats are summed and its
   zeros dropped (`_CollapsedShare`).
 
-**Splice**, **push** and **structure digest**
-: An update that changes only bounds, costs, constants and linear
-  coefficients splices them into the standing build's sink tables, in place
-  of a build (`Assembly.splice`). A loaded solver takes the same numbers
-  pushed, in place of a reload, while the structure digest holds: a digest of
-  everything a re-solve may not change, with each quadratic constraint's
-  linear part within 1e-12 relative of the one it holds (`Solver.keeps`).
+**Kept entry** and **push**
+: An update takes an entry that reads nothing it changed from the standing
+  build, and only renumbers it: a kept entry (`Assembly`, the step `kept`). A
+  loaded solver takes the numbers that moved pushed, in place of a reload,
+  where the two models have one structure: everything a re-solve may not
+  change (`SinkTables.same_structure`), and each quadratic constraint's linear
+  part within 1e-12 relative of the one it holds (`Solver.keeps`).
+
+**Landing**
+: Where the values of the parameters an update changed stand in an entry's numbers, each beside its
+  scale and what else adds to it (`Landing`, `LinearMap`, `landings.py`).
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

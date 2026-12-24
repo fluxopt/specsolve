@@ -1,0 +1,6 @@
+# A variable at least a parameter at each label, for the least total.
+dimensions: {g: {dtype: int}}
+parameters: {least: {dims: [g]}}
+variables: {x: {dims: [g], bounds: {lower: 0}}}
+constraints: {atleast: {dims: [g], expression: x >= least}}
+objective: {sense: minimize, expression: sum(x)}
