@@ -30,7 +30,7 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import MovedNumbers, SinkTables
+    from specsolve._sinks.tables import Appended, MovedNumbers, SinkTables
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
@@ -144,7 +144,7 @@ class Gurobi(Solver):
         import scipy.sparse
 
         m, columns = self.handle, moved.columns
-        if moved.coefficients.size:
+        if moved.coefficients.values.size:
             self._push_coefficients(tables, moved)
         for attribute, vector, at in (
             ('LB', columns.lb, moved.bounds),
@@ -179,11 +179,10 @@ class Gurobi(Solver):
         import gurobipy
 
         m = self.handle
-        if moved.coefficients.size * 8 <= tables.matrix.height:
+        at = moved.coefficients
+        if at.values.size * 8 <= tables.matrix.height:
             constraints, variables = m.getConstrs(), m.getVars()
-            values = tables.matrix[InternalColumn.COEFFICIENT].gather(moved.coefficients)
-            rows, cols = tables.coordinates(moved.coefficients)
-            for row, col, value in zip(rows.tolist(), cols.tolist(), values.to_list(), strict=True):
+            for row, col, value in zip(at.rows.tolist(), at.columns.tolist(), at.values.tolist(), strict=True):
                 m.chgCoeff(constraints[row], variables[col], value)
             return
         basis: dict[str, list[int]] = {}
@@ -195,6 +194,27 @@ class Gurobi(Solver):
         m.update()
         for attribute, statuses in basis.items():
             m.setAttr(attribute, statuses)
+
+    def _append(self, added: Appended) -> None:
+        """``addVar`` per column with its coefficients, which no bulk call takes, and ``addMConstr``, each applied by an ``update``."""
+        import gurobipy
+        import scipy.sparse
+
+        m, columns, part = self.handle, added.columns, added.in_columns
+        if columns.cost.size:
+            constraints = m.getConstrs()
+            vectors = (columns.lb, columns.ub, columns.cost, np.where(columns.integral, 'I', 'C'))
+            for i, (lb, ub, cost, kind) in enumerate(zip(*(v.tolist() for v in vectors), strict=True)):
+                own = slice(part.starts[i], part.starts[i + 1])
+                of = gurobipy.Column(part.values[own].tolist(), [constraints[row] for row in part.index[own].tolist()])
+                m.addVar(lb, ub, cost, kind, column=of)
+            m.update()
+        if added.rows.constant.size:
+            part = added.in_rows
+            shape = (added.rows.constant.size, m.NumVars)
+            matrix = scipy.sparse.csr_matrix((part.values, part.index, part.starts), shape=shape)
+            m.addMConstr(matrix, None, _senses()[added.rows.sense], added.rows.constant)
+            m.update()
 
     @classmethod
     def _infinity(cls) -> float:
@@ -304,7 +324,7 @@ class Gurobi(Solver):
         except (AttributeError, gurobipy.GurobiError):
             return None
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``computeIIS``, kept only where Gurobi reports it minimal, which a search a limit stops is not."""
         import gurobipy
 

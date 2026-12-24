@@ -96,34 +96,32 @@ def compared_dimensions(compiled: program.Program) -> frozenset[str]:
     give the same model.
     """
 
-    def compared(node: object) -> Iterator[str]:
-        if isinstance(node, program.DimensionComparison):
-            yield node.name
-        elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
-            yield dict(compiled.dimension_tables[node.name].columns)[node.column]
-        if isinstance(node, Mapping):
-            for part in node.values():
-                yield from compared(part)
-        elif isinstance(node, tuple):
-            for part in node:
-                yield from compared(part)
-        elif is_dataclass(node):
-            for part in vars(node).values():
-                yield from compared(part)
+    def compared() -> Iterator[str]:
+        for node in nodes_in(compiled):
+            if isinstance(node, program.DimensionComparison):
+                yield node.name
+            elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
+                yield dict(compiled.dimension_tables[node.name].columns)[node.column]
 
-    return frozenset(compiled.dimensions[d].alias or d for d in compared(compiled))
+    return frozenset(compiled.dimensions[d].alias or d for d in compared())
+
+
+def nodes_in(part: object) -> Iterator[object]:
+    """Everything in *part*, a part of a program, that is no container: its nodes, and the values they hold."""
+    if isinstance(part, Mapping):
+        part = tuple(part.values())
+    if isinstance(part, tuple):
+        for each in part:
+            yield from nodes_in(each)
+        return
+    yield part
+    if is_dataclass(part):
+        yield from nodes_in(vars(part))
 
 
 def names_in(node: object) -> Iterator[str]:
     """Every string anywhere in *node*, a part of a program, so no name it reads is missed."""
-    if isinstance(node, str):
-        yield node
-    elif isinstance(node, tuple):
-        for part in node:
-            yield from names_in(part)
-    elif is_dataclass(node):
-        for part in vars(node).values():
-            yield from names_in(part)
+    return (each for each in nodes_in(node) if isinstance(each, str))
 
 
 def changed_names(before: AttachedSources, now: AttachedSources) -> set[str]:

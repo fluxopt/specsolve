@@ -161,7 +161,9 @@ investment choice, can be split into a small master and a large subproblem.
 The answer has a gap that you choose, so stop at 1% and the answer is within
 1%. specsolve gives no driver for it, so you write the loop.
 [The Benders example](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md)
-is one, checked against the whole model.
+is one, checked against the whole model. Append each cut's rows to the tables
+the master has: `update` then builds the new cut alone and adds it to the
+loaded solver.
 
 ## Make the model smaller
 

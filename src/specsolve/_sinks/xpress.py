@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import MovedNumbers, SinkTables
+    from specsolve._sinks.tables import Appended, MovedNumbers, RowVectors, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -102,7 +102,7 @@ class Xpress(Solver):
         linear = tables.linear_row_count
         coefficients, starts = tables.row_chunk(0, linear)
         p.addRows(
-            rowtype=np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense[:linear]].tolist(),
+            rowtype=_row_types(rows)[:linear],
             rhs=rows.constant[:linear],
             start=starts,
             colind=coefficients[InternalColumn.COL].to_numpy(),
@@ -123,9 +123,8 @@ class Xpress(Solver):
     def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
         """One call per vector, by index; column ``-1`` of the objective is minus its constant."""
         p, columns = self.handle, moved.columns
-        if moved.coefficients.size:
-            values = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[moved.coefficients]
-            p.chgMCoef(*tables.coordinates(moved.coefficients), values)
+        if (new := moved.coefficients).values.size:
+            p.chgMCoef(new.rows, new.columns, new.values)
         if (at := moved.bounds).size:
             p.chgBounds(
                 np.concatenate([at, at]),
@@ -135,6 +134,18 @@ class Xpress(Solver):
         p.chgObj(np.append(moved.costs, -1), np.append(columns.cost[moved.costs], -tables.objective_constant))
         if (at := moved.constants).size:
             p.chgRHS(at, moved.rows.constant[at])
+
+    def _append(self, added: Appended) -> None:
+        """``addCols``, ``chgColType`` for the integral ones, and ``addRows``."""
+        p, columns = self.handle, added.columns
+        if columns.cost.size:
+            had, of = int(p.attributes.cols), added.in_columns
+            p.addCols(columns.cost, of.starts, of.index, of.values, columns.lb, columns.ub)
+            if (at := np.flatnonzero(columns.integral)).size:
+                p.chgColType(had + at, ['I'] * at.size)
+        if added.rows.constant.size:
+            of = added.in_rows
+            p.addRows(_row_types(added.rows), added.rows.constant, start=of.starts, colind=of.index, rowcoef=of.values)
 
     @classmethod
     def _infinity(cls) -> float:
@@ -218,7 +229,7 @@ class Xpress(Solver):
         """``getDualRay``, which is ``None`` where presolve found the infeasibility."""
         return self.handle.getDualRay()
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``firstIIS``, emphasising a small subsystem over a quick one; a fixed column is both of its bounds."""
         if self.handle.firstIIS(1) != 0:
             return None
@@ -230,3 +241,8 @@ class Xpress(Solver):
             lower=columns[np.isin(sides, ['L', 'F'])],
             upper=columns[np.isin(sides, ['U', 'F'])],
         )
+
+
+def _row_types(rows: RowVectors) -> list[str]:
+    """The letter Xpress spells each row's comparison with."""
+    return np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense].tolist()

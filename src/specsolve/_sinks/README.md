@@ -26,8 +26,8 @@ below, and sharing through it is what stops one member importing another.
 
 The split is by who can answer. `loaded(current, name, …)` is the whole of
 **reuse or load again**: it keeps a loaded solver exactly when it is the named
-class, with the same options, and the tables it holds have the structure of the new ones — and then pushes
-the new numbers onto it — closing and replacing it otherwise. The base holds
+class, with the same options, and the tables it holds have the structure of the new ones or the one those grew from — and then pushes
+what is new onto it — closing and replacing it otherwise. The base holds
 the tables of the last load or push; a member owns **the handoff**:
 
 | | |
@@ -35,20 +35,25 @@ the tables of the last load or push; a member owns **the handoff**:
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
-| `Solver.push(tables)` | only after `keeps` said yes: compares each vector with the one the solver holds, then `_push` with what moved |
+| `Solver.push(tables)` | only after `keeps` said yes: `_append` with what the tables added, then compares each vector with the one the solver holds, and `_push` with what moved |
+| `Solver.infeasible_subsystem()` | `_infeasible_subsystem`, in the model's indices |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
 | `_push(tables, moved)` | the bounds, costs, constants and coefficients at the positions `MovedNumbers` lists |
+| `_append(added)` | the columns of `Appended`, then its rows, after the ones the loaded model has |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=, basis=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
 | `_dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
 | `_dual_ray()` | after an infeasible solve: the certificate, or `None` |
-| `infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
+| `_infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
 
-The first five are the family's and identical for everyone; the rest are a
+The first six are the family's and identical for everyone; the rest are a
 member's, and are its own library's shape. A member hands back the library's
 own arrays; the base checks their spans and makes them the answer's series.
+A loaded model that grew holds its rows and columns in another order than the
+tables, and only the base knows: every index and every vector it gives a
+member is in the solver's order, and every one a member returns is.
 Nothing above the family decides which solver to keep or checks what one
 returned — an engine hands over a `SinkTables` and is given an answer.
 

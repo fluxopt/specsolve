@@ -10,13 +10,14 @@ Example::
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
@@ -35,12 +36,21 @@ from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
+from specsolve._engine.growing import growing, grown
 from specsolve._engine.relabelling import relabelled_build
 from specsolve._engine.renewing import renewed
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, labels_of, mapping_columns, mapping_sources, tidy_sources
+from specsolve._sources import (
+    added_rows,
+    as_sources,
+    in_own_memory,
+    labels_of,
+    mapping_columns,
+    mapping_sources,
+    tidy_sources,
+)
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -253,6 +263,8 @@ class Model:
         self._built: BuiltModel | None = None
         #: Outlives ``_built``.
         self._measured = Measured()
+        #: By dimension, a model of the labels it gained last alone and what that was given.
+        self._gained: dict[str, tuple[Model, Mapping[str, pl.DataFrame]]] = {}
         #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
@@ -276,10 +288,13 @@ class Model:
         rewritten by then. An update gives the build before its new numbers
         ([`renewed`][specsolve._engine.renewing.renewed]), and an
         [`Assembly`][specsolve._engine.assembly.Assembly] builds what is left.
+        The labels a dimension gained are taken in first ([`_grow`][]).
         """
         lap = self._clock.lap
-        last = None if self._built is None else (self._tidied, self._built)
         try:
+            if self._built is not None and not (changed := self._grow(changed)):
+                return
+            last = None if self._built is None else (self._tidied, self._built)
             self._tidied, attached, build = attach_sources(self._program, self._sources, lap, last, changed)
             standing = None if build is None else renewed(build, self._measured, attached, lap)
             self._built = self._solved = None
@@ -291,6 +306,47 @@ class Model:
         except BaseException:
             self.close()
             raise
+
+    @cached_property
+    def _growing(self) -> tuple[str, ...]:
+        """The dimensions [`_grow`][] looks at."""
+        return growing(self._program)
+
+    def _grow(self, changed: Collection[str]) -> Collection[str]:
+        """Take in the labels each dimension in *changed* gained after the ones it had, and give the sources left to read.
+
+        The added labels are a model of the same spec, built over them alone
+        and updated to the next ones as a time window is to the next
+        ([`grown`][specsolve._engine.growing.grown]). Data that model refuses is left
+        to read, so it is refused in a fresh build's words.
+        """
+        for dimension in [d for d in self._growing if d in changed]:
+            added = added_rows(self._program, dimension, self._tidied, {n: self._sources[n] for n in changed})
+            if added is None:
+                continue
+            with contextlib.suppress(SpecsolveError):
+                gained = self._labels_alone(dimension, {**self._tidied, **added})
+                was, alone = self._standing('to grow'), gained._standing('to add')
+                taken = self._solver is None or self._solver.holds(was.tables)
+                waiting = None if taken else was.tables.added
+                build = grown(was, self._measured, alone, gained._measured, dimension, waiting)
+                if build is None:
+                    continue
+                self._built, self._solved = build, None
+                self._tidied |= {n: in_own_memory(pl.concat([self._tidied[n], rows])) for n, rows in added.items()}
+                self._clock.lap('build', 'grown', dimension)
+                changed = set(changed).difference(added)
+        return changed
+
+    def _labels_alone(self, dimension: str, sources: Mapping[str, pl.DataFrame]) -> Model:
+        """The model of *sources*, which hold the labels *dimension* gained and no other: the one of the labels before, updated."""
+        if (last := self._gained.pop(dimension, None)) is None:
+            model = build(self._spec, sources)
+        else:
+            model, given = last
+            model.update({name: table for name, table in sources.items() if table is not given[name]})
+        self._gained[dimension] = model, sources
+        return model
 
     def update(self, sources: Mapping[str, Source]) -> Model:
         """Put new numbers on the same model, in place.
@@ -304,6 +360,13 @@ class Model:
         renumbers solver indices, so the model is loaded into a new solver
         and solved cold rather than pushed onto a loaded one;
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
+
+        A dimension may gain labels, as the cuts of a decomposition or the
+        priced columns of a column generation do. Where its tables list the
+        rows they had first and each entry reads one label or sums variables
+        over them all, the added labels alone are built, and the loaded solver
+        takes their rows and columns. An ordered dimension, one with members
+        or one with an alias is built again.
 
         Results taken before the update keep reading their own tables, and
         keep their build's index tables alive until dropped or until
@@ -779,6 +842,7 @@ class Model:
             self._solver = None
         self._built = None
         self._solved = None
+        self._gained.clear()
 
     def __enter__(self) -> Model:
         return self

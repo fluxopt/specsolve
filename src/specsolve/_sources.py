@@ -445,6 +445,35 @@ def _relabel(
     last |= {name: at_labels(last[name], changes) for name, p in program.parameters.items() if {*p.dims} & {*changes}}
 
 
+def added_rows(
+    program: Program, dimension: str, had: Mapping[str, pl.DataFrame], changed: Mapping[str, ReadSource]
+) -> dict[str, pl.DataFrame] | None:
+    """The rows of each source over *dimension* in *changed* after the ones it *had*, or ``None`` where that is not all that is new.
+
+    Only a table in memory is looked at, and *dimension*, which has neither
+    members nor an alias, has to have a label more. One it had already is
+    refused by a build of them all, and not by one of the added labels alone.
+    """
+    mappings = [source for subject, source, _ in mapping_sources(program) if subject == dimension]
+    parameters = [name for name, p in program.parameters.items() if dimension in p.dims]
+    added: dict[str, pl.DataFrame] = {}
+    for name in (dimension, *mappings, *parameters):
+        was, now = had[name], changed.get(name)
+        if now is None:
+            added[name] = was.clear()
+            continue
+        if isinstance(now, pl.Series):
+            now = now.rename(dimension).to_frame()
+        if not isinstance(now, pl.DataFrame) or not set(was.columns) <= set(now.columns):
+            return None
+        now = now[was.columns]
+        if now.schema != was.schema or not now.head(was.height).equals(was):
+            return None
+        added[name] = now.slice(was.height)
+    labels = had[dimension].get_column(dimension).clone().append(added[dimension].get_column(dimension))
+    return None if added[dimension].is_empty() or labels.n_unique() != labels.len() else added
+
+
 def _read_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
     """*data* with every parquet path and lazy table read in one concurrent pass, since a file costs a fixed time however small.
 

@@ -124,7 +124,9 @@ order.
 An update logs an entry that takes new numbers at the coordinates it had as
 `renewed`, the objective under the name `objective`. If that is all the update
 does, no other entry has a row. If not, an entry it leaves alone is logged as
-`kept`, and an entry with a row of its own step was built again.
+`kept`, and an entry with a row of its own step was built again. A `grown` row
+names a dimension that gained labels, and holds the whole build of those labels
+and of what they add to the model.
 
 ## The steps of a handoff
 

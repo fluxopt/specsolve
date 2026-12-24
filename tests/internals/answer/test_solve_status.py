@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
     from mathspec import Spec
 
-    from specsolve._sinks.tables import MovedNumbers, SinkTables
+    from specsolve._sinks.tables import Appended, MovedNumbers, SinkTables
     from tests.models import Model
 
 LIBRARY = {'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}
@@ -86,6 +86,9 @@ class _Answering(Solver):
     def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
         pass
 
+    def _append(self, added: Appended) -> None:
+        pass
+
     @classmethod
     def _infinity(cls) -> float:
         return float('inf')
@@ -100,17 +103,17 @@ class _Answering(Solver):
         self.asked.append('solution')
         read = SolutionVectors(
             0.0,
-            self._zeros('primal', self._column_count),
-            self._zeros('activity', self._row_count),
-            self._zeros('dual', self._row_count) if dual else None,
+            self._zeros('primal', tables.column_count),
+            self._zeros('activity', tables.row_count),
+            self._zeros('dual', tables.row_count) if dual else None,
         )
         if not basis:
             return read
         self.asked.append('basis')
         return replace(
             read,
-            column_basis=np.zeros(self._column_count, dtype=np.int8),
-            row_basis=np.zeros(self._row_count, dtype=np.int8),
+            column_basis=np.zeros(tables.column_count, dtype=np.int8),
+            row_basis=np.zeros(tables.row_count, dtype=np.int8),
         )
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
@@ -118,9 +121,9 @@ class _Answering(Solver):
         return self._bound
 
     def _dual_ray(self) -> pl.Series:
-        return self._zeros('dual_ray', self._row_count)
+        return self._zeros('dual_ray', self._rows.constant.size)
 
-    def infeasible_subsystem(self) -> None:
+    def _infeasible_subsystem(self) -> None:
         return None
 
 

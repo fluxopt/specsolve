@@ -1,0 +1,7 @@
+# `x` over `g`, then `y` over `k`; the objective prices `y` alone, so a label more of `g` moves the columns it reads.
+dimensions: {g: {dtype: str}, k: {dtype: str}}
+parameters: {d: {dims: [k]}}
+variables:
+  x: {dims: [g], bounds: {lower: 0, upper: 10}}
+  y: {dims: [k], bounds: {lower: 0, upper: 10}}
+objective: {sense: minimize, expression: 'sum(d * y, over=k)'}

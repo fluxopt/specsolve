@@ -50,6 +50,20 @@ class ColumnVectors:
     cost: Floats
     integral: np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
 
+    def at(self, index: Ints | slice) -> ColumnVectors:
+        """The columns at *index* alone, in its order."""
+        return ColumnVectors(self.lb[index], self.ub[index], self.cost[index], self.integral[index])
+
+    def continuing(self, was: ColumnVectors) -> ColumnVectors:
+        """These, with the first ones as *was* holds them."""
+        new = self.at(slice(was.cost.size, None))
+        return ColumnVectors(
+            np.concatenate([was.lb, new.lb]),
+            np.concatenate([was.ub, new.ub]),
+            np.concatenate([was.cost, new.cost]),
+            np.concatenate([was.integral, new.integral]),
+        )
+
 
 @dataclass(frozen=True)
 class RowVectors:
@@ -58,10 +72,54 @@ class RowVectors:
     sense: np.ndarray[tuple[int, ...], np.dtype[np.uint8]]
     constant: Floats
 
+    def at(self, index: Ints | slice) -> RowVectors:
+        """The rows at *index* alone, in its order."""
+        return RowVectors(self.sense[index], self.constant[index])
+
+    def continuing(self, was: RowVectors) -> RowVectors:
+        """These, with the first ones as *was* holds them."""
+        return RowVectors(self.sense, np.concatenate([was.constant, self.constant[was.constant.size :]]))
+
+
+@dataclass(frozen=True)
+class Coefficients:
+    """Coefficients of a matrix, each with the solver's index of its row and of its column."""
+
+    rows: Ints
+    columns: Ints
+    values: Floats
+
+
+@dataclass(frozen=True)
+class Compressed:
+    """Coefficients by row or by column: number ``i`` owns ``starts[i] : starts[i + 1]`` of *index*, the other side's, and of *values*."""
+
+    starts: Ints
+    index: Ints
+    values: Floats
+
+    @classmethod
+    def by(cls, owner: Ints, index: Ints, values: Floats, first: int, count: int) -> Compressed:
+        """Each coefficient at the *owner* it has, one of *count* from *first*, in the order there within one."""
+        order = np.argsort(owner, kind='stable')
+        return cls(np.searchsorted(owner[order], np.arange(first, first + count + 1)), index[order], values[order])
+
+
+@dataclass(frozen=True)
+class Appended:
+    """The columns, then the rows, a solver is to take after the ones it holds, in its own indices."""
+
+    columns: ColumnVectors
+    #: The coefficients of the columns in the rows it holds.
+    in_columns: Compressed
+    rows: RowVectors
+    #: The coefficients of the rows, in the added columns too.
+    in_rows: Compressed
+
 
 @dataclass(frozen=True)
 class MovedNumbers:
-    """Where a model's numbers differ from the ones a solver holds, each an index vector in index order, and the vectors to read the new ones from."""
+    """Where a model's numbers differ from the ones a solver holds, each an index vector in the solver's order, and the vectors to read the new ones from."""
 
     columns: ColumnVectors
     rows: RowVectors
@@ -71,10 +129,23 @@ class MovedNumbers:
     bounds: Ints
     #: The rows with a new constant.
     constants: Ints
-    #: The positions in ``matrix`` with a new coefficient.
-    coefficients: Ints
+    #: The coefficients that are new.
+    coefficients: Coefficients
     #: Whether a coefficient of the quadratic objective is new.
     quadratic: bool
+
+
+@dataclass(frozen=True)
+class Added:
+    """What tables hold beside the ones they grew from, which hold the rest in the same order."""
+
+    #: The [`structure`][specsolve._sinks.tables.SinkTables.structure] of those.
+    since: object
+    #: The columns and the rows they lack, each an index vector in index order.
+    columns: Ints
+    rows: Ints
+    #: The positions in ``matrix`` of the coefficients they lack: those of an added column or row.
+    coefficients: Ints
 
 
 @dataclass(frozen=True)
@@ -125,6 +196,8 @@ class SinkTables:
     #: picks one at its own edge: over an empty objective every direction agrees.
     objective_sense: program.ObjectiveSense | None
     objective_constant: float
+    #: ``None`` for the tables of a build that started from nothing.
+    added: Added | None = None
     #: One object for the tables of a build and for those [`with_numbers`][] made of them.
     structure: object = field(default_factory=object, init=False, repr=False, compare=False)
 
