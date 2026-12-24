@@ -362,9 +362,7 @@ def tidy_sources(
             sources[name] = (last or {})[name]
             continue
         same = None if last is None else _new_values(p, data[name], last[name])
-        if same is None:
-            same = in_own_memory(checked_parameter(name, p, shaped[name], labels_by_dimension))
-        sources[name] = same
+        sources[name] = checked_parameter(name, p, shaped[name], labels_by_dimension) if same is None else same
         lap('tidy', 'shape', name)
 
     _refuse_a_dimension_without_labels(program, sources)

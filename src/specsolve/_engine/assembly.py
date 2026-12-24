@@ -1229,13 +1229,17 @@ def _numbers(table: pl.DataFrame, column: str) -> Floats:
 
 
 def _patched(table: pl.DataFrame, kind: str, shares: Sequence[tuple[_Kept, int]]) -> pl.DataFrame:
-    """Sink table *kind* with each share's new numbers written in from where it starts; *table* itself where none has any."""
+    """Sink table *kind* with each share's new numbers written in from where it starts; *table* itself where none has any.
+
+    A bound may be the caller's own array, written into since, so only a
+    computed number is taken to be the one it was.
+    """
     new: dict[InternalColumn, Floats] = {}
     for share, start in shares:
         for (of, column), numbers in share.numbers.items():
             if of != kind:
                 continue
-            if np.array_equal(_numbers(table, column)[start : start + numbers.size], numbers):
+            if kind != 'cols' and np.array_equal(_numbers(table, column)[start : start + numbers.size], numbers):
                 continue
             if column not in new:
                 new[column] = _numbers(table, column).copy()
