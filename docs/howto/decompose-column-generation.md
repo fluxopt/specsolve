@@ -21,7 +21,7 @@ pattern, so that every item's demand is covered:
     --8<-- "examples/column_generation/master.yaml"
     ```
 
-`pattern` takes its labels from data, and `count` says how many pieces of each
+`pattern` takes its labels from data, and `pieces` says how many pieces of each
 item a pattern yields. The whole model is this spec over every pattern that
 fits on a roll. `instance(0)` draws five items, and `every_pattern` lists the
 patterns:
@@ -105,7 +105,7 @@ master's objective.
 
 The loop solves the restricted master, prices its duals and adds the pattern
 found, until no pattern has a negative reduced cost. A new pattern is a new
-label of `pattern` and new rows of `count`, passed to
+label of `pattern` and new rows of `pieces`, passed to
 [`update`](../reference/api.md#specsolve.types.Model.update):
 
 <!-- fmt: off -->

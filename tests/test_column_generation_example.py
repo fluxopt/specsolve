@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import functools
 import importlib.util
-import subprocess
 import sys
 from typing import TYPE_CHECKING, Any
 
@@ -114,16 +113,8 @@ class TestTheWholeModelIsTheOracle:
 
 class TestTheColumnGenerationExample:
     def test_a_whole_model_too_large_to_build_is_counted_not_built(self) -> None:
-        """Above the cap the ladder's whole-model row names its pattern count, and only the loop runs.
-
-        The ladder runs in a process of its own, as a measurement does: HiGHS
-        keeps the thread count of its first solve in a process, so a
-        single-threaded solve after the suite's others ends ``unknown``.
-        """
-        ladder = 'import run; print(run.ladder((5,), 1, "highs", buildable=58))'
-        table = subprocess.run(
-            [sys.executable, '-c', ladder], cwd=EXAMPLE.parent, capture_output=True, text=True, check=True
-        ).stdout
+        """Above the cap the ladder's whole-model row names its pattern count, and only the loop runs."""
+        table = example.ladder((5,), 1, 'highs', buildable=58)
         rows = [line.split(' | ')[1:3] for line in table.splitlines() if line.startswith('| 5 |')]
         assert rows == [
             ['whole model', 'not built: 59 patterns'],

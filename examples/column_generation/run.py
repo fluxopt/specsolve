@@ -8,7 +8,7 @@ into the pieces customers ordered, using as few rolls as possible. Two files:
 - ``master.yaml``   how many rolls to cut to each known pattern, with every demand covered
 - ``pricing.yaml``  the most valuable pattern at the master's duals, an integer knapsack
 
-A pattern is a label of ``pattern`` and its counts are rows of ``count``, so
+A pattern is a label of ``pattern`` and its counts are rows of ``pieces``, so
 a new column is data: ``update`` gives the master the longer label list and
 the longer table. New labels renumber the columns, so every master solve is a
 rebuild and a new solver; the pricing problem changes its objective alone and
@@ -78,11 +78,11 @@ def label(pattern: Pattern) -> str:
 
 
 def columns(patterns: list[Pattern]) -> dict[str, object]:
-    """The master's sources for *patterns*: the labels of ``pattern`` and the rows of ``count``."""
+    """The master's sources for *patterns*: the labels of ``pattern`` and the rows of ``pieces``."""
     rows = [(label(pattern), item, float(n)) for pattern in patterns for item, n in pattern.items()]
     return {
         'pattern': [label(pattern) for pattern in patterns],
-        'count': pl.DataFrame(
+        'pieces': pl.DataFrame(
             rows, schema={'pattern': pl.String, 'item': pl.String, 'value': pl.Float64}, orient='row'
         ),
     }
@@ -231,7 +231,7 @@ def pinned(case: Instance, rolls: pl.DataFrame, solver_name: str = 'highs') -> s
 def reduced_costs(case: Instance, duals: pl.DataFrame) -> pl.DataFrame:
     """``(pattern, value)``: every pattern's reduced cost at *duals*, one roll less what its pieces are worth."""
     return (
-        columns(every_pattern(case))['count']
+        columns(every_pattern(case))['pieces']
         .join(duals, on='item', suffix='_dual')
         .group_by('pattern')
         .agg((1 - (pl.col('value') * pl.col('value_dual')).sum()).alias('value'))
