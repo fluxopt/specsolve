@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from tests.conftest import EXAMPLES_DIR, assert_golden, run_example
+from tests.helpers import EXAMPLES_DIR, assert_golden, run_example
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -50,27 +50,28 @@ def hedging() -> Iterator[ModuleType]:
     del sys.modules[spec.name]
 
 
-class TestTheProgressiveHedgingExample:
-    @pytest.mark.parametrize('seed', CASES)
-    def test_the_whole_model_accepts_the_hedged_answer(self, hedging: ModuleType, seed: int) -> None:
-        """Every check of docs/about/decomposition.md that progressive hedging admits; it adds no cut, so cut validity is not one."""
-        sources = hedging.instance(seed)
-        found = hedging.oracle(sources, hedging.hedge(sources))
-        broken = [why for name, (limit, why) in LIMITS.items() if found[name] > limit]
-        broken += ['the pinned whole model costs less than its optimum'] * (found['decision'] < -1e-9)
-        assert not broken, f'{"; ".join(broken)}: {found}'
+class TestContract:
+    class TestTheProgressiveHedgingExample:
+        @pytest.mark.parametrize('seed', CASES)
+        def test_the_whole_model_accepts_the_hedged_answer(self, hedging: ModuleType, seed: int) -> None:
+            """Every check of docs/about/decomposition.md that progressive hedging admits; it adds no cut, so cut validity is not one."""
+            sources = hedging.instance(seed)
+            found = hedging.oracle(sources, hedging.hedge(sources))
+            broken = [why for name, (limit, why) in LIMITS.items() if found[name] > limit]
+            broken += ['the pinned whole model costs less than its optimum'] * (found['decision'] < -1e-9)
+            assert not broken, f'{"; ".join(broken)}: {found}'
 
-    @NO_GUROBI
-    def test_a_loop_cut_short_answers_with_the_dispatch_of_its_best_upper_bound(self, hedging: ModuleType) -> None:
-        """Seed 0 stopped after three iterations has a last rounding dearer than its best, and answers with the best."""
-        sources = hedging.instance(0)
-        hedged = hedging.hedge(sources, limit=3)
-        upper = hedged.history['upper']
-        assert upper[-1] > upper.min(), 'the probe needs a loop whose last rounding is not its best'
-        found = hedging.oracle(sources, hedged)
-        assert found['upper'] <= 1e-7, f'the assembled answer does not cost what the best upper bound says: {found}'
-        assert found['rows'] <= 1e-6, f'the assembled answer breaks a row of the whole model: {found}'
+        @NO_GUROBI
+        def test_a_loop_cut_short_answers_with_the_dispatch_of_its_best_upper_bound(self, hedging: ModuleType) -> None:
+            """Seed 0 stopped after three iterations has a last rounding dearer than its best, and answers with the best."""
+            sources = hedging.instance(0)
+            hedged = hedging.hedge(sources, limit=3)
+            upper = hedged.history['upper']
+            assert upper[-1] > upper.min(), 'the probe needs a loop whose last rounding is not its best'
+            found = hedging.oracle(sources, hedged)
+            assert found['upper'] <= 1e-7, f'the assembled answer does not cost what the best upper bound says: {found}'
+            assert found['rows'] <= 1e-6, f'the assembled answer breaks a row of the whole model: {found}'
 
-    def test_the_example_matches_its_committed_output(self, pytestconfig: pytest.Config) -> None:
-        output = run_example(EXAMPLE, 'progressive_hedging_example_main')
-        assert_golden(output, GOLDEN, pytestconfig, drifted='the example no longer prints what the docs show:')
+        def test_the_example_matches_its_committed_output(self, pytestconfig: pytest.Config) -> None:
+            output = run_example(EXAMPLE, 'progressive_hedging_example_main')
+            assert_golden(output, GOLDEN, pytestconfig, drifted='the example no longer prints what the docs show:')
