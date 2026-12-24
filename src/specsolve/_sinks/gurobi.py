@@ -137,9 +137,9 @@ class Gurobi(Solver):
     def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
         """Only what moved, applied by one ``update``.
 
-        A row here is linear, so its index is its ``Constr``'s. A quadratic
-        objective goes through ``setMObjective``, which sets the whole
-        objective, so the costs go again.
+        A row here is linear, so its index is its ``Constr``'s. New
+        coefficients on pairs go through ``setMObjective``, which sets the whole
+        objective, so the costs go again; new costs alone leave the pairs.
         """
         import scipy.sparse
 
@@ -158,7 +158,8 @@ class Gurobi(Solver):
                 listed = m.getConstrs() if attribute == 'RHS' else m.getVars()
                 m.setAttr(attribute, [listed[i] for i in at.tolist()], vector[at].tolist())
         m.ObjCon = tables.objective_constant
-        if (quad := tables.quad).height and (moved.quadratic or moved.costs.size):
+        if moved.quadratic:
+            quad = tables.quad
             pairs = scipy.sparse.csr_matrix(
                 (
                     quad[InternalColumn.COEFFICIENT].to_numpy(),
