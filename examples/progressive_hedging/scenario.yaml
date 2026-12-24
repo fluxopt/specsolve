@@ -1,0 +1,51 @@
+description: >-
+  One future of the extensive form, with its own copy of the modules and the
+  two terms progressive hedging adds: a price w on that copy, and a proximal
+  term pulling it towards the average xbar of every future's copy. Two bound
+  parameters fix the copy where a caller writes the same number into both.
+dimensions:
+  snapshot: {dtype: int, description: "dispatch periods", ordered: true}
+  generator: {dtype: str, description: "generating units"}
+parameters:
+  load: {dims: [snapshot], description: "demand in this future"}
+  module: {dims: [generator], description: "the capacity of one module"}
+  capex: {dims: [generator], description: "cost of one module"}
+  opex: {dims: [generator], description: "cost of a unit of output"}
+  voll: {dims: [], description: "cost of a unit of load left unserved"}
+  w: {dims: [generator], description: "the price this future pays for departing from the others"}
+  xbar: {dims: [generator], description: "the probability-weighted average of every future's modules"}
+  rho: {dims: [generator], description: "how hard the proximal term pulls the modules towards xbar"}
+  modules_lo: {dims: [generator], description: "the fewest modules this future may build"}
+  modules_hi: {dims: [generator], description: "the most modules this future may build"}
+variables:
+  modules:
+    description: this future's own copy of the modules built, which hedging drives to agree
+    dims: [generator]
+    domain: integer
+    bounds: {lower: modules_lo, upper: modules_hi}
+  p:
+    description: output of a generator in a snapshot
+    dims: [snapshot, generator]
+    bounds: {lower: 0}
+  shed:
+    description: load left unserved in a snapshot
+    dims: [snapshot]
+    bounds: {lower: 0}
+constraints:
+  within_capacity:
+    description: a generator produces no more than this future's modules
+    dims: [snapshot, generator]
+    expression: p <= modules * module
+  power_balance:
+    description: output and unserved load meet the load
+    dims: [snapshot]
+    expression: sum(p, over=generator) + shed == load
+expressions:
+  cost:
+    description: what this future costs, modules included, without the hedging terms
+    dims: []
+    expression: sum(modules * capex) + sum(p * opex) + sum(shed * voll)
+objective:
+  sense: minimize
+  description: the future's cost, plus the price on its modules, plus the proximal term
+  expression: cost + sum(w * modules) + sum(rho / 2 * (modules - xbar) * (modules - xbar))
