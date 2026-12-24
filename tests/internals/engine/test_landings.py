@@ -240,7 +240,7 @@ class TestEdgeCases:
                         same_tables(model._built.tables, fresh._built.tables)
 
         def test_an_array_written_into_between_updates_gives_the_new_numbers(self):
-            """The caller's memory has the new numbers at every update, and the model's own has the ones before."""
+            """`need` keeps the caller's memory, so the offsets are never told from the values before."""
             values = pl.Series('value', [1.0, 2.0, 4.0]).to_numpy().copy()
             with sps.build(ONE_OF_EACH_ROLE, DATA) as model:
                 for _ in range(4):
