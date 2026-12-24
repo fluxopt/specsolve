@@ -321,6 +321,7 @@ class Assembly:
         self.n_cols += placement.height
         if placement.height and reads.arithmetic & self.changed:
             self.renewed.add('cols')
+            self._land_bounds(name, v, placement, tuple(sorted(reads.arithmetic & self.changed)))
             return self._timed('variables', name, self._bounds, name, v, placement)
         self._keep('variable', name, 'bounds')
         self.lap('build', 'kept', name)
@@ -598,6 +599,26 @@ class Assembly:
             InternalColumn.UB,
             pl.lit(v.domain, dtype=_DTYPES[InternalColumn.DOMAIN]).alias(InternalColumn.DOMAIN),
         )
+
+    def _land_bounds(self, name: str, v: program.Variable, placement: Placement, names: tuple[str, ...]) -> None:
+        """Where each value of *names* lands in the bounds of *name*: read with each value standing for its own row."""
+        if v.domain != 'continuous' or not placement.height:
+            return
+        first, base, stood = 0, 2.0**40, dict(self.attached.parameters)
+        for p in names:
+            rows = self.attached.parameter_rows[p]
+            stood[p] = collected(stood[p]).with_columns(
+                pl.Series('value', np.arange(first, first + rows) + base)
+            ).lazy()
+            first += rows
+        scope = replace(self.scope, attached=replace(self.attached, parameters=stood))
+        read = collected(QueryBuilder(scope, builds=True).bounds(placement.table, name, v).select(*_BOUNDS))
+        maps = []
+        for side in _BOUNDS:
+            stand = read.get_column(side).to_numpy()
+            at = np.flatnonzero(np.isfinite(stand) & (stand >= base))
+            maps.append(LinearMap(at, (stand[at] - base).astype(np.int64), np.ones(at.size), np.arange(at.size), 0.0) if at.size else None)
+        self.landings['variable', name] = Landing(names, None, None, None, tuple(maps))
 
     def _build_sos(self, s: program.Sos, v: program.Variable) -> pl.DataFrame:
         """One entry's sets as ``(set, type, col, weight)``, grouped by set and ascending in weight.

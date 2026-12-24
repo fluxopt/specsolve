@@ -5,7 +5,7 @@ from __future__ import annotations
 import importlib.util
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import numpy as np
@@ -168,8 +168,11 @@ class Solver(ABC):
         linear = int(tables.row_starts[tables.linear_row_count])
         return bool((self._moved_coefficients(tables, loaded) < linear).all())
 
-    def push(self, tables: SinkTables) -> None:
-        """The numbers of *tables* that moved onto the loaded model, once [`keeps`][] said yes."""
+    def push(self, tables: SinkTables, reached: Sequence[Mapping[str, Ints]] | None = None) -> None:
+        """The numbers of *tables* that moved onto the loaded model, once [`keeps`][] said yes, looked for only where *reached* says one may have."""
+        if reached is not None:
+            self._push_reached(tables, reached)
+            return
         was, loaded = self._columns, self._tables
         assert loaded is not None, 'a closed solver keeps no load, so nothing is pushed onto it'
         same = tables.cols is loaded.cols and tables.obj is loaded.obj
@@ -188,6 +191,35 @@ class Solver(ABC):
         if (at := moved.coefficients).size:
             self._coefficients = self._coefficients.copy()
             self._coefficients[at] = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[at]
+        self._tables, self._columns, self._rows = tables, columns, rows
+
+    def _push_reached(self, tables: SinkTables, reached: Sequence[Mapping[str, Ints]]) -> None:
+        was, had, inf = self._columns, self._rows, self._infinity()
+        none = np.empty(0, dtype=np.int64)
+        at = {k: v for each in reached for k, v in each.items()}
+        if len(reached) > 1:
+            at = {k: np.unique(np.concatenate([each[k] for each in reached if k in each])) for k in at}
+        columns, rows, bounds, costs, constants, coefficients = was, had, none, none, none, none
+        if 'lb' in at or 'ub' in at:
+            lb, ub = (np.clip(tables.cols[c].to_numpy(), -inf, inf) for c in (InternalColumn.LB, InternalColumn.UB))
+            columns = replace(columns, lb=lb, ub=ub)
+            bounds = np.flatnonzero((lb != was.lb) | (ub != was.ub))
+        if 'cost' in at:
+            cols, cost = tables.obj[InternalColumn.COL].to_numpy()[at['cost']], was.cost.copy()
+            cost[cols] = tables.obj[InternalColumn.COEFFICIENT].to_numpy()[at['cost']]
+            columns = replace(columns, cost=cost)
+            costs = np.sort(cols[cost[cols] != was.cost[cols]])
+        if 'constant' in at:
+            constant, p = tables.rows[InternalColumn.CONSTANT].to_numpy(), at['constant']
+            rows = replace(had, constant=constant)
+            constants = p[constant[p] != had.constant[p]]
+        if 'coefficient' in at:
+            new, p = tables.matrix[InternalColumn.COEFFICIENT].to_numpy(), at['coefficient']
+            coefficients = p[np.abs(new[p] - self._coefficients[p]) > 1e-12 * np.abs(self._coefficients[p])]
+        self._push(tables, MovedNumbers(columns, rows, costs, bounds, constants, coefficients, quadratic=False))
+        if coefficients.size:
+            self._coefficients = self._coefficients.copy()
+            self._coefficients[coefficients] = new[coefficients]
         self._tables, self._columns, self._rows = tables, columns, rows
 
     def _moved_coefficients(self, tables: SinkTables, loaded: SinkTables) -> Ints:

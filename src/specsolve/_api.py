@@ -29,11 +29,14 @@ from specsolve import _parquet as parquet
 from specsolve import _sinks as sinks
 from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
+from specsolve._attached import Dimension, at_labels
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
 from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
-from specsolve._engine.assembly import Assembly, Measured
+from specsolve._engine.following import followed, readers
+from specsolve._engine.assembly import Assembly, Measured, _magnitude_range
+from specsolve._names import InternalColumn
 from specsolve._engine.attaching import attach
 from specsolve._engine.relabelling import relabelled_build
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
@@ -228,6 +231,28 @@ def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Ma
     return readback.expressions_of(attached, partial(expression_node, spec)).value(expression)
 
 
+def values_alone(source: ReadSource, last: pl.DataFrame, changes: Mapping[str, tuple] = {}) -> pl.DataFrame | None:
+    """*source* as the tidy table it replaces *last* by, where it differs in its finite values alone, or has *changes*' labels in the places of theirs, else ``None``."""
+    if changes:
+        last = at_labels(last, changes)
+    if isinstance(source, pl.LazyFrame):
+        source = source.collect(engine='in-memory')
+    if not isinstance(source, pl.DataFrame):
+        return None
+    if source.columns != last.columns:
+        if not set(last.columns) <= set(source.columns):
+            return None
+        source = source.select(last.columns)
+    if source.schema != last.schema or source.height != last.height:
+        return None
+    *keys, value = source.get_columns()
+    if value.null_count() or not (value.dtype != pl.Float64 or np.isfinite(value.to_numpy()).all()):
+        return None
+    if not all(key.equals(was) for key, was in zip(keys, last.get_columns(), strict=False)):
+        return None
+    return source
+
+
 class Model:
     """A spec with your data attached to it — what [`build`][] returns.
 
@@ -257,6 +282,11 @@ class Model:
         self._loaded: BuiltModel | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
         self._solved: SolveStatus | None = None
+        self._readers: dict = {}
+        self._base = None
+        self._stale: set = set()
+        #: What each update since the solver was last given the model reached, or ``None`` once one built.
+        self._reached: list | None = None
         self._build()
 
     def _standing(self, doing: str) -> BuiltModel:
@@ -277,6 +307,8 @@ class Model:
         taken from the build before ([`Assembly`][specsolve._engine.assembly.Assembly]).
         """
         lap = self._clock.lap
+        self._measure_again()
+        self._readers, self._reached, self._base = {}, None, None
         last = None if self._built is None else (self._tidied, self._built)
         try:
             self._tidied, attached, build = attach_sources(self._program, self._sources, lap, last, changed)
@@ -327,9 +359,120 @@ class Model:
                 a build that raises does.
         """
         self._clock.start()
-        self._sources |= as_sources(self._program, sources)
-        self._build(sources.keys())
+        read = as_sources(self._program, sources)
+        self._sources |= read
+        self._labels = {n: sources[n] for n in sources if n in self._program.dimensions}
+        if not self._follow({n: sources[n] if isinstance(sources[n], pl.DataFrame) else r for n, r in read.items()}):
+            self._build(sources.keys())
         return self
+
+    def _moved_labels(self, dims: Collection[str], given: Collection[str]) -> dict[str, tuple[pl.Series, pl.Series]] | None:
+        """The labels each of *dims* had and has now, where only a position is read of them and every table over them is *given*, else ``None``."""
+        program, attached, changes = self._program, self._built.attached, {}
+        for d in dims:
+            declared = program.dimensions[d]
+            last = self._tidied[d]
+            if (
+                declared.alias is not None or declared.over
+                or any(o.alias == d or d in o.over for o in program.dimensions.values())
+                or d in attached.checks.compared
+                or any(d in p.dims and name not in given for name, p in program.parameters.items())
+            ):
+                return None
+            labels = self._labels[d]
+            if isinstance(labels, pl.LazyFrame):
+                labels = labels.collect()
+            if isinstance(labels, pl.DataFrame):
+                labels = labels.to_series() if labels.width == 1 else None
+            if labels is None or isinstance(labels, str | Path) or not isinstance(labels, pl.Series | list | tuple | np.ndarray | range):
+                return None
+            try:
+                now, was = pl.Series(d, labels), last[d]
+            except (TypeError, pl.exceptions.PolarsError):
+                return None
+            if now.len() != was.len() or now.dtype != was.dtype or now.null_count() or now.n_unique() != now.len():
+                return None
+            changes[d] = was, now
+        return changes
+
+    def _mapped(self, dims: Collection[str]) -> list[str]:
+        return [n for n in self._tidied if '.' in n and n.split('.')[0] in dims]
+
+    def _follow(self, read: Mapping[str, ReadSource]) -> bool:
+        """Whether *read* gives new values alone, now in the model; the build is left to do anything else."""
+        model = self._built
+        if model is None:
+            return False
+        names = frozenset(n for n in read if n in self._program.parameters)
+        maps = {n for n in read if '.' in n}
+        read, mapped = {n: r for n, r in read.items() if n not in maps}, {n: read[n] for n in maps}
+        changes = self._moved_labels(read.keys() - names, names) if len(names) < len(read) and read.keys() <= names | self._program.dimensions.keys() else {}
+        if changes is None or len(names) + len(changes) < len(read):
+            return False
+        if names not in self._readers:
+            self._readers[names] = readers(model, names)
+        if (entries := self._readers[names]) is None:
+            return False
+        tables, values = {}, {}
+        for name in names:
+            table = values_alone(read[name], self._tidied[name], {d: c for d, c in changes.items() if d in self._program.parameters[name].dims})
+            if table is None:
+                return False
+            tables[name], values[name] = table, table.get_column('value')
+        self._clock.lap('tidy')
+        if (found := followed(model, entries, values)) is None:
+            return False
+        self._built, reached = found
+        self._stale |= {key for key, _ in entries}
+        if set(self._mapped(changes)) != maps:
+            return False
+        for name, source in mapped.items():
+            over = {d: c for d, c in changes.items() if d in self._tidied[name].columns}
+            if not source.select(self._tidied[name].columns).equals(moved := at_labels(self._tidied[name], over)):
+                return False
+            tables[name] = moved
+        if changes:
+            self._built = self._at_the_labels(changes)
+        self._tidied |= tables | {d: now.to_frame() for d, (_, now) in changes.items()}
+        self._solved = None
+        self._reached = None if self._reached is None else [*self._reached, reached]
+        self._clock.lap('build')
+        return True
+
+    def _at_the_labels(self, changes: Mapping[str, tuple[pl.Series, pl.Series]]) -> BuiltModel:
+        """The build at new labels, each table an index is read by moved only once it is read."""
+        model = self._built
+        if self._base is None:
+            self._base = model
+        base = self._base
+        now = dict(model.attached.dimensions) | {d: Dimension.of(d, series) for d, (_, series) in changes.items()}
+        moved = {d: (base.attached.dimensions[d].labels, now[d].labels) for d in changes}
+
+        def later(table: pl.LazyFrame, dims: Iterable[str]) -> pl.LazyFrame:
+            over = {d: moved[d] for d in dims if d in moved}
+            if not over:
+                return table
+            schema = dict(table.collect_schema()) | {d: labels.dtype for d, (_, labels) in over.items()}
+            return table.map_batches(lambda t: at_labels(t, over), schema=schema)
+
+        def placed(p):
+            present = p.present
+            if present is not None:
+                present = replace(present, table=later(present.table, present.keys))
+            return replace(p, table=later(p.table, p.dims), present=present)
+
+        attached = model.attached
+        parameters = {
+            name: at_labels(t.collect(engine='in-memory'), {d: (attached.dimensions[d].labels, now[d].labels) for d in changes}).lazy()
+            if any(d in changes for d in attached.program.parameters[name].dims) else t
+            for name, t in attached.parameters.items()
+        }
+        return replace(
+            model,
+            attached=replace(attached, dimensions=now, parameters=parameters),
+            variables={n: placed(p) for n, p in base.variables.items()},
+            constraints={n: placed(p) for n, p in base.constraints.items()},
+        )
 
     def solve(
         self,
@@ -500,6 +643,14 @@ class Model:
         """
         lap = self._clock.lap
         model = self._standing('to hand over')
+        if self._reached is not None and start == 'previous' and self._solver is not None:
+            current, reached = self._solver, self._reached
+            if current.name == solver_name and current.has_options(solver_options):
+                current.push(model.tables, reached)
+                self._loaded, self._reached, self._solved = model, [], None
+                lap('handoff', 'push')
+                return current, False
+        self._reached = []
         matched = None if start is None or isinstance(start, str) else readback.matched_start(model, start, solver_name)
         lap('handoff', 'match')
         self.check_sink(solver_name)
@@ -768,7 +919,27 @@ class Model:
         leaves the sizes at zero, since they are taken once a model is whole,
         and everything measured before it stands.
         """
+        self._measure_again()
         return self._measured.diagnostics()
+
+    def _measure_again(self) -> None:
+        """The ranges of each entry an update followed, read off its numbers."""
+        model, measured = self._built, self._measured
+        if model is None:
+            return
+        for kind, name in self._stale:
+            t = model.tables
+            if kind == 'variable':
+                p = model.variables[name]
+                measured.bounds[name] = _magnitude_range(*(t.cols[c].slice(p.start, p.height).to_numpy() for c in (InternalColumn.LB, InternalColumn.UB)))
+            elif kind == 'constraint':
+                p = model.constraints[name]
+                lo, hi = t.row_starts[p.start], t.row_starts[p.start + p.height]
+                measured.constant[name] = _magnitude_range(t.rows[InternalColumn.CONSTANT].slice(p.start, p.height).to_numpy())
+                measured.coefficients[name] = _magnitude_range(t.matrix[InternalColumn.COEFFICIENT].slice(lo, hi - lo).to_numpy())
+            else:
+                measured.objective_range = _magnitude_range(t.obj[InternalColumn.COEFFICIENT].to_numpy())
+        self._stale = set()
 
     def close(self) -> None:
         """Release the built model, and any solver still holding it. A [`Result`][] keeps its own tables."""

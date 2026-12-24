@@ -73,6 +73,8 @@ class Landing:
     coefficients: LinearMap | None
     #: Which numbers of ``coefficients`` the entry has a coefficient for, as it has none for a zero.
     built: Ints | None = None
+    #: A variable's lower and upper bounds.
+    bounds: tuple[LinearMap | None, LinearMap | None] = (None, None)
 
     @classmethod
     def among(

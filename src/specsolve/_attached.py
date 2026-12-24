@@ -193,6 +193,10 @@ def _at_labels(column: pl.Series, was: pl.Series, now: pl.Series) -> pl.Series:
     """
     if was.dtype == pl.Enum:
         return now.gather(column.to_physical()).alias(column.name)
+    if was.dtype == now.dtype == column.dtype == pl.Int64:
+        a, b = was.to_numpy(), now.to_numpy()
+        if a.size and (b - a == b[0] - a[0]).all():
+            return pl.Series(column.name, column.to_numpy() + (b[0] - a[0]))
     if pl.UInt64 not in (was.dtype, now.dtype) and (was.dtype.is_integer() or was.dtype.is_temporal()):
         distance = now.to_physical().cast(pl.Int64) - was.to_physical().cast(pl.Int64)
         if distance.min() == distance.max():
