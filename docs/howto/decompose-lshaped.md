@@ -157,9 +157,11 @@ cut arithmetic and the joins in `run.py`.
 
 --8<-- "examples/lshaped/timings.md"
 
-The loop does not overtake the whole model at any size measured. At 12
-scenarios the whole model takes 0.059 s and multi-cut 0.806 s. Building the
-13 models takes 0.505 s of multi-cut's 0.806 s, and the solver 0.205 s.
+The loop does not overtake the whole model at any size measured. At 192
+scenarios the whole model takes 2.884 s, multi-cut 17.258 s and single-cut
+25.511 s. Building and updating the 193 models takes 8.840 s of multi-cut's
+time, and the solver 3.902 s. At 48 scenarios single-cut is the faster
+variant, because multi-cut spends 11.136 s in the solver there.
 
 ## What the loop leaves to you
 
