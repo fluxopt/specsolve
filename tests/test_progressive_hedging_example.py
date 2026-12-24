@@ -72,6 +72,7 @@ class TestContract:
             assert found['upper'] <= 1e-7, f'the assembled answer does not cost what the best upper bound says: {found}'
             assert found['rows'] <= 1e-6, f'the assembled answer breaks a row of the whole model: {found}'
 
+        @NO_GUROBI
         def test_the_example_matches_its_committed_output(self, pytestconfig: pytest.Config) -> None:
             output = run_example(EXAMPLE, 'progressive_hedging_example_main')
             assert_golden(output, GOLDEN, pytestconfig, drifted='the example no longer prints what the docs show:')

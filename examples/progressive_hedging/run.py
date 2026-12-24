@@ -338,7 +338,7 @@ def timings(sizes: list[int], repeats: int) -> str:
 
 
 def main() -> None:
-    """Seed 0: the extensive form, the loop one row per iteration, and the extensive form's checks."""
+    """Seed 0: the extensive form, the loop one row per iteration, and the extensive form's checks, to nine decimals."""
     sources = instance(0)
     with sps.solve(EXTENSIVE, sources, solver_options={'mip_rel_gap': 0}) as whole:
         print(f'the extensive form: {whole.objective:.2f} at {shown(values(whole.primal("modules")))}\n')
@@ -347,7 +347,7 @@ def main() -> None:
         print(hedged.history)
     print(f'\nhedged in {hedged.history.height} iterations: {shown(hedged.modules)}\n')
     for check, distance in oracle(sources, hedged).items():
-        print(f'{check:9} {distance:.1e}')
+        print(f'{check:9} {round(distance, 9) + 0.0:.1e}')
 
 
 def shown(modules: dict[str, float]) -> str:
