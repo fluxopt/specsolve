@@ -223,10 +223,11 @@ ended, as a share of its upper bound.
 
 --8<-- "examples/lagrangian/timings.md"
 
-The whole model is faster at every size measured: at 6 regions it takes
-0.087 s and the loop 13.663 s. The gap falls from 3.3% at 3 regions to 0.3%
-at 6, because each region's integer choices weigh less in the total as regions
-are added.
+The whole model is faster at every size measured: at 48 regions it takes
+0.849 s and the loop 82.228 s. From 6 regions on, the loop stops at its limit
+of 60 steps. The gap does not fall steadily as regions are added. At 24
+regions the lower bound ends 0.5% below the optimum, but the best plan
+recovered costs 49% more than the optimum, so the gap is 33.2%.
 
 ## What the loop leaves to you
 
