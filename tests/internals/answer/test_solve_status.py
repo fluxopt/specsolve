@@ -19,8 +19,7 @@ from specsolve._answer.records import _column_types
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS
-from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
-from specsolve._sinks.highs import Highs
+from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS, Highs
 from specsolve._sinks.solver import Loaded, SolutionVectors, SolveAnswer, Solver
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
