@@ -704,8 +704,8 @@ class TestRefusals:
             """A short or a long vector is another model's answer, refused by the base's `run` for whichever sink."""
 
             class Crooked(Highs):
-                def _solution(self, tables, *, dual):
-                    read = super()._solution(tables, dual=dual)
+                def _solution(self, tables, *, dual, activity):
+                    read = super()._solution(tables, dual=dual, activity=activity)
                     return replace(read, primal=[*read.primal, *([0.0] * length)][:length])
 
             monkeypatch.setitem(SOLVERS, 'highs', Crooked)
