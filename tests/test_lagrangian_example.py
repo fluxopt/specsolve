@@ -19,7 +19,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.conftest import EXAMPLES_DIR, assert_golden, run_example
+from tests.helpers import EXAMPLES_DIR, assert_golden, run_example
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -59,66 +59,75 @@ def outcome(request: pytest.FixtureRequest, example: ModuleType) -> Outcome:
     return Outcome(solver_name, sources, truth, example.decompose(sources, solver_name))
 
 
-class TestTheLagrangianExample:
-    def test_the_linking_rows_are_the_row_the_regions_price(self, example: ModuleType) -> None:
-        linking = sps.check(example.MONOLITH).separability['region'].linking_rows
-        assert linking == (example.RELAXED,), 'separability must name exactly the row each region prices, and no other'
+class TestContract:
+    class TestTheLagrangianExample:
+        def test_the_linking_rows_are_the_row_the_regions_price(self, example: ModuleType) -> None:
+            linking = sps.check(example.MONOLITH).separability['region'].linking_rows
+            assert linking == (example.RELAXED,), (
+                'separability must name exactly the row each region prices, and no other'
+            )
 
-    def test_the_loop_solves_the_lagrangian_dual(self, example: ModuleType, outcome: Outcome) -> None:
-        last = outcome.run.steps[-1]
-        limit = inspect.signature(example.decompose).parameters['steps'].default
-        assert len(outcome.run.steps) < limit, 'the loop stops when no price can raise its bound, not at its step limit'
-        assert last.lower == pytest.approx(last.ceiling, rel=1e-6), 'the best bound reaches the highest the cuts allow'
-        assert math.isfinite(last.upper), 'some pricing commits a plan the whole model can dispatch'
+        def test_the_loop_solves_the_lagrangian_dual(self, example: ModuleType, outcome: Outcome) -> None:
+            last = outcome.run.steps[-1]
+            limit = inspect.signature(example.decompose).parameters['steps'].default
+            assert len(outcome.run.steps) < limit, (
+                'the loop stops when no price can raise its bound, not at its step limit'
+            )
+            assert last.lower == pytest.approx(last.ceiling, rel=1e-6), (
+                'the best bound reaches the highest the cuts allow'
+            )
+            assert math.isfinite(last.upper), 'some pricing commits a plan the whole model can dispatch'
 
-    def test_the_bounds_bracket_the_monolith_at_every_step(self, example: ModuleType, outcome: Outcome) -> None:
-        assert len(outcome.run.steps) > 1, 'a loop that stops at its first step has nothing to bracket'
-        assert example.crossing(outcome.run, outcome.truth) <= TOLERANCE * outcome.truth, (
-            'a Lagrangian bound rose above the integer optimum, or a recovered plan cost less than it'
-        )
+        def test_the_bounds_bracket_the_monolith_at_every_step(self, example: ModuleType, outcome: Outcome) -> None:
+            assert len(outcome.run.steps) > 1, 'a loop that stops at its first step has nothing to bracket'
+            assert example.crossing(outcome.run, outcome.truth) <= TOLERANCE * outcome.truth, (
+                'a Lagrangian bound rose above the integer optimum, or a recovered plan cost less than it'
+            )
 
-    def test_each_bound_is_the_best_so_far(self, outcome: Outcome) -> None:
-        steps = outcome.run.steps
-        assert all(after.lower >= before.lower for before, after in itertools.pairwise(steps)), (
-            'a lower bound fell below one the loop had already reached'
-        )
-        assert all(after.upper <= before.upper for before, after in itertools.pairwise(steps)), (
-            'an upper bound rose above a plan the loop had already recovered'
-        )
+        def test_each_bound_is_the_best_so_far(self, outcome: Outcome) -> None:
+            steps = outcome.run.steps
+            assert all(after.lower >= before.lower for before, after in itertools.pairwise(steps)), (
+                'a lower bound fell below one the loop had already reached'
+            )
+            assert all(after.upper <= before.upper for before, after in itertools.pairwise(steps)), (
+                'an upper bound rose above a plan the loop had already recovered'
+            )
 
-    def test_every_cut_holds_above_the_bound_at_a_fresh_price(self, example: ModuleType, outcome: Outcome) -> None:
-        """Regions built afresh and priced at the last price bound the optimum; every cut lies at or above that bound."""
-        price = outcome.run.steps[-1].price
-        bound = example.bound_at(outcome.sources, price, outcome.solver_name)
-        assert bound <= outcome.truth * (1 + TOLERANCE), 'the fresh bound rose above the integer optimum'
-        assert example.worst_cut(outcome.run, bound, price) <= TOLERANCE * outcome.truth, (
-            'a cut fell below the Lagrangian bound at the last price, beyond solver tolerance'
-        )
+        def test_every_cut_holds_above_the_bound_at_a_fresh_price(self, example: ModuleType, outcome: Outcome) -> None:
+            """Regions built afresh and priced at the last price bound the optimum; every cut lies at or above that bound."""
+            price = outcome.run.steps[-1].price
+            bound = example.bound_at(outcome.sources, price, outcome.solver_name)
+            assert bound <= outcome.truth * (1 + TOLERANCE), 'the fresh bound rose above the integer optimum'
+            assert example.worst_cut(outcome.run, bound, price) <= TOLERANCE * outcome.truth, (
+                'a cut fell below the Lagrangian bound at the last price, beyond solver tolerance'
+            )
 
-    def test_the_recovered_commitment_costs_the_reported_upper_bound(
-        self, example: ModuleType, outcome: Outcome
-    ) -> None:
-        """The commitment the loop kept, fixed in the whole model with the dispatch free, costs what the loop reports."""
-        cost = example.fixed(outcome.sources, {'on': outcome.run.plan['on']}, outcome.solver_name)
-        assert cost == pytest.approx(outcome.run.steps[-1].upper, rel=TOLERANCE), (
-            'the loop reports an upper bound its commitment does not reach'
-        )
+        def test_the_recovered_commitment_costs_the_reported_upper_bound(
+            self, example: ModuleType, outcome: Outcome
+        ) -> None:
+            """The commitment the loop kept, fixed in the whole model with the dispatch free, costs what the loop reports."""
+            cost = example.fixed(outcome.sources, {'on': outcome.run.plan['on']}, outcome.solver_name)
+            assert cost == pytest.approx(outcome.run.steps[-1].upper, rel=TOLERANCE), (
+                'the loop reports an upper bound its commitment does not reach'
+            )
 
-    def test_a_fixed_commitment_binds_the_whole_model(self, example: ModuleType, outcome: Outcome) -> None:
-        """Every plant fixed off leaves no output to meet any load, so the whole model has no plan."""
-        grid = outcome.sources['cap'].join(outcome.sources['snapshot'], how='cross')
-        off = grid.select('region', 'tech', 'snapshot', value=pl.lit(0.0))
-        assert example.fixed(outcome.sources, {'on': off}, outcome.solver_name) is None, (
-            'a commitment fixed in the whole model is ignored, so the recovery dispatches the whole integer model'
-        )
+        def test_a_fixed_commitment_binds_the_whole_model(self, example: ModuleType, outcome: Outcome) -> None:
+            """Every plant fixed off leaves no output to meet any load, so the whole model has no plan."""
+            grid = outcome.sources['cap'].join(outcome.sources['snapshot'], how='cross')
+            off = grid.select('region', 'tech', 'snapshot', value=pl.lit(0.0))
+            assert example.fixed(outcome.sources, {'on': off}, outcome.solver_name) is None, (
+                'a commitment fixed in the whole model is ignored, so the recovery dispatches the whole integer model'
+            )
 
-    def test_the_recovered_plan_is_feasible_in_the_monolith(self, example: ModuleType, outcome: Outcome) -> None:
-        cost = example.fixed(outcome.sources, outcome.run.plan, outcome.solver_name)
-        assert cost is not None, 'the recovered commitment and dispatch, fixed together, break a row of the whole model'
-        assert cost == pytest.approx(outcome.run.steps[-1].upper, rel=TOLERANCE), (
-            'the recovered plan costs what the loop reports'
-        )
+        def test_the_recovered_plan_is_feasible_in_the_monolith(self, example: ModuleType, outcome: Outcome) -> None:
+            cost = example.fixed(outcome.sources, outcome.run.plan, outcome.solver_name)
+            assert cost is not None, (
+                'the recovered commitment and dispatch, fixed together, break a row of the whole model'
+            )
+            assert cost == pytest.approx(outcome.run.steps[-1].upper, rel=TOLERANCE), (
+                'the recovered plan costs what the loop reports'
+            )
 
-    def test_the_example_matches_its_committed_output(self, pytestconfig: pytest.Config) -> None:
-        output = run_example(EXAMPLE, 'lagrangian_example_output')
-        assert_golden(output, GOLDEN, pytestconfig, drifted='the example no longer prints what its page shows:')
+        def test_the_example_matches_its_committed_output(self, pytestconfig: pytest.Config) -> None:
+            output = run_example(EXAMPLE, 'lagrangian_example_output')
+            assert_golden(output, GOLDEN, pytestconfig, drifted='the example no longer prints what its page shows:')
