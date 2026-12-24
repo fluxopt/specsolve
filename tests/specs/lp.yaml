@@ -1,0 +1,6 @@
+# `p` over ordered steps meets a load at a price per step.
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {load: {dims: [t]}, price: {dims: [t]}}
+variables: {p: {dims: [t], bounds: {lower: 0, upper: 100}}}
+constraints: {meet: {dims: [t], expression: p >= load}}
+objective: {sense: minimize, expression: 'sum(p * price, over=t)'}

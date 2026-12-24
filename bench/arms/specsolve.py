@@ -32,11 +32,12 @@ def checked_sources(case: Case, size: str, paths: dict[str, str]) -> dict[str, s
 
     spec = case.spec_path(case.shape(size))
     schema = pyyaml.safe_load(spec.read_text())
-    declared = set().union(*(schema.get(block, {}) for block in ('parameters', 'dimensions', 'relations')))
+    mappings = {f'{subject}.{name}' for subject, entries in schema.get('mappings', {}).items() for name in entries}
+    declared = set().union(schema.get('parameters', {}), schema.get('dimensions', {}), mappings)
     undeclared = sorted(set(paths) - declared)
     if undeclared:
         raise ValueError(
-            f'{case.name}: {undeclared} declared as neither parameter, dimension nor relation in '
+            f'{case.name}: {undeclared} declared as neither parameter, dimension nor mapping in '
             f'{spec} — the build would not see it. Stale files under bench/.cache/?'
         )
     return dict(paths)

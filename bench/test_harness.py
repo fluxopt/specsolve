@@ -16,6 +16,7 @@ import pickle
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from functools import partial
 from pathlib import Path
@@ -46,6 +47,7 @@ from bench.ab.compare import (
     verdict,
 )
 from bench.ab.grid import PYPSA, SHAPES, SIZES, cell, ids, spec, tables
+from bench.ab.updates import update_cell, update_ids
 from bench.arms import ARMS, solved, unmeasurable
 from bench.arms.specsolve import TIMED_THROUGH, _laps, _tables, checked_sources, unsupported
 from bench.cases import CASES, Shape, _declaration_sweep, _declarations_spec, between_decades, rescaled, shortened
@@ -991,7 +993,7 @@ def test_the_model_table_has_a_column_per_published_model() -> None:
         ),
     ],
 )
-def test_a_model_names_the_sums_it_groups_through_a_relation(case: str, printed: str) -> None:
+def test_a_model_names_the_sums_it_groups_through_a_mapping(case: str, printed: str) -> None:
     assert report.grouped_sums(CASES[case].spec) == printed, f'{case} groups {printed!r}, once each, in spec order'
 
 
@@ -2355,6 +2357,9 @@ def test_the_in_memory_arm_runs_on_the_in_memory_engine_and_leaves_the_default(
 
 AB_ROOT = Path(__file__).resolve().parent.parent
 
+#: The update changes that move numbers only, which a loaded solver takes by value.
+PUSHED = ('rhs', 'cost', 'bound', 'coefficient')
+
 
 @pytest.mark.parametrize(
     ('ratios', 'expected'),
@@ -2423,8 +2428,8 @@ def test_a_pypsa_model_is_a_cell_only_where_a_run_asks_for_it() -> None:
 @pytest.mark.parametrize(
     ('name', 'tables'),
     [
-        pytest.param('carbon_management', 369, id='as PyPSA hands it over'),
-        pytest.param('carbon_management_unified', 35, id='every component under one dimension'),
+        pytest.param('carbon_management', 373, id='as PyPSA hands it over'),
+        pytest.param('carbon_management_unified', 36, id='every component under one dimension'),
     ],
 )
 def test_the_captured_carbon_management_reads_as_its_spec_declares(name: str, tables: int) -> None:
@@ -2620,6 +2625,41 @@ def test_the_phase_table_says_how_many_of_its_verdicts_chance_may_have_made() ->
         '1 slower, 1 no change. The verdicts hold the false discovery rate at 5% over these 2 phases: '
         'of the 1 that moved, about 0.1 may be chance.'
     ), 'the verdicts counted, and the share chance may have made'
+
+
+@pytest.mark.parametrize('cell_id', [c for c in update_ids(['tiny']) if '-grid-' not in c or '-grid-baseline-' in c])
+def test_every_update_cell_steps_on_from_where_its_last_measurement_stopped(cell_id: str) -> None:
+    """A step that solved nothing, or a second measurement that started its change over, would time the wrong loop."""
+    from bench.ab import worker
+
+    target = update_cell(cell_id)
+    change = target.change
+    worker._STANDING.pop(target.id, None)
+    first = worker._update(target)
+    start = time.perf_counter()
+    second = worker._update(target)
+    elapsed = time.perf_counter() - start
+    assert sum(second.phases.values()) * target.steps <= elapsed, 'the phases split the steps, they do not repeat them'
+    assert worker._STANDING[target.id].step == 2 * target.steps, 'the second measurement continues the first'
+    assert second.numbers()['status'][0] == 'ok', f'{change}: the last step solved'
+    assert second.phases.get('solve', 0) > 0, 'a step solves'
+    if change in PUSHED:
+        assert first.loads == second.loads == 0, f'{change} changes numbers only, so it pushes onto the loaded solver'
+
+
+def test_an_update_cell_names_a_change_and_a_size_the_module_has() -> None:
+    with pytest.raises(KeyError, match='no such update cell'):
+        update_cell('update-rename-plain-tiny')
+    with pytest.raises(KeyError, match='no such update cell'):
+        update_cell('update-add-row-grid-baseline-tiny')
+
+
+def test_an_update_ab_reports_each_step_and_the_solver_it_took() -> None:
+    [row] = compare(['update-add-row-linked-tiny'], AB_ROOT, AB_ROOT, rounds=1, op='update')
+    assert row.error is None, row.error
+    assert row.base[0]['fingerprint'] == row.head[0]['fingerprint'], 'one checkout solved two different models'
+    assert row.base[0]['loads'] is not None, 'an update cell says how many of its steps loaded a new solver'
+    assert 'new solver per step' in table([row], []), 'and the table shows it'
 
 
 def test_a_solve_cell_reports_the_size_of_the_model_it_solved() -> None:

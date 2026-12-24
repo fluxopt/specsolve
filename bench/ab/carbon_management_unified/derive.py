@@ -83,6 +83,9 @@ def unified(sources: dict[str, pl.DataFrame]) -> dict[str, pl.DataFrame]:
     def at_port(frame: pl.DataFrame, port: int) -> pl.DataFrame:
         return frame.with_columns(port=pl.lit(port, pl.Int64)).select('name', 'port', pl.exclude('name', 'port'))
 
+    def bus(source: str) -> pl.DataFrame:
+        return sources[source].rename({source.split('.')[1]: 'bus'})
+
     out = {name: sources[source] for name, source in KEPT.items()}
     out['port'] = pl.concat([pl.DataFrame({'port': [0]}), sources['port']])
     out['name'] = pl.concat(named(c, sources[c]) for c in COMPONENTS)
@@ -90,15 +93,16 @@ def unified(sources: dict[str, pl.DataFrame]) -> dict[str, pl.DataFrame]:
     for attribute, held in ATTRIBUTES.items():
         out[attribute] = pl.concat(named(c, sources[f'{c}_{a}']) for c, a in held.items())
     on_one_bus = ('Generator', 'Load', 'StorageUnit', 'Store')
-    out['port_bus'] = pl.concat(
+    out['connection.bus'] = pl.concat(
         [
-            *(at_port(named(c, sources[f'{c}_bus']), 0) for c in on_one_bus),
-            at_port(named('Line', sources['Line_bus0']), 0),
-            at_port(named('Line', sources['Line_bus1']), 1),
-            at_port(named('Link', sources['Link_bus0']), 0),
-            named('Link', sources['Link_port_bus']),
+            *(at_port(named(c, bus(f'{c}.bus')), 0) for c in on_one_bus),
+            at_port(named('Line', bus('Line.bus0')), 0),
+            at_port(named('Line', bus('Line.bus1')), 1),
+            at_port(named('Link', bus('Link.bus0')), 0),
+            named('Link', sources['Link_port.bus']),
         ]
     )
+    out['connection'] = out['connection.bus'].select('name', 'port')
     lines, links = named('Line', sources['Line']), named('Link', sources['Link'])
     out['sign'] = pl.concat(
         [
@@ -115,7 +119,8 @@ def main() -> None:
     sources = {p.stem: pl.read_parquet(p).drop(ONE_LABEL, strict=False) for p in sorted(CAPTURED.glob('*.parquet'))}
     tables = unified(sources)
     spec = yaml.safe_load((HERE / 'spec.yaml').read_text())
-    names = [*spec['dimensions'], *spec['relations'], *spec['parameters']]
+    mappings = [f'{subject}.{name}' for subject, held in spec['mappings'].items() for name in held]
+    names = [*spec['dimensions'], *mappings, *spec['parameters']]
     folder = HERE / 'sources'
     folder.mkdir(exist_ok=True)
     for stale in folder.glob('*.parquet'):

@@ -1,0 +1,15 @@
+# A cap over the members of ``connection``, whose missing row reads the kind its connection is given.
+dimensions:
+  generator: {dtype: str}
+  bus: {dtype: str}
+  kind: {dtype: str, one_of: [main, spare]}
+  connection: {over: [bus, generator], missing: absent}
+mappings:
+  connection: {kind: {dim: kind}}
+parameters:
+  cap: {dims: [bus, generator], missing: {by: 'connection[kind]', fill: {spare: 0}, otherwise: 5}}
+variables:
+  x: {dims: [bus, generator], bounds: {lower: 0, upper: 10}}
+constraints:
+  c: {dims: [bus, generator], expression: x <= cap}
+objective: {sense: maximize, expression: sum(x)}
