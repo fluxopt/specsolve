@@ -159,10 +159,11 @@ rebuild at every step:
 
 --8<-- "examples/column_generation/timings.md"
 
-Up to 10 items the whole model is faster: 0.013 s against 0.650 s at 10
-items. At 160 items the whole model would have 24,729,018 patterns, and the
-loop never lists them. Building the master again at every step is the larger
-part of the loop, 0.430 of its 0.650 s.
+The whole model is faster at every size measured: 0.739 s against 16.963 s at
+40 items. The solver takes 14.167 s of the loop there, and building 2.446 s.
+The whole model grows faster than the loop's master: from 20 to 40 items it
+goes from 1,662 patterns to 39,943, and the master from 61 to 148. At 160
+items it would have 24,729,018 patterns, and the loop never lists them.
 
 ## What the loop leaves to you
 
