@@ -77,8 +77,9 @@ def solved(example: ModuleType) -> Callable[[int, str], Solved]:
     def run(seed: int, solver_name: str) -> Solved:
         case = example.instance(seed, stages=4 if seed == 0 else 3)
         printed = io.StringIO()
-        with contextlib.redirect_stdout(printed):
+        with contextlib.redirect_stdout(io.StringIO()):
             decomposed = example.sddp(case, solver_name)
+        with contextlib.redirect_stdout(printed):
             example.report(case, decomposed)
         walked, upper = example.priced(case, decomposed, solver_name)
         with sps.solve(example.TREE, example.tree(case, 0, case.level_initial), solver_name=solver_name) as whole:

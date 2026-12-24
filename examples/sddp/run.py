@@ -394,13 +394,20 @@ def checks(case: Instance, run: Run, truth: float) -> None:
 # --8<-- [end:checks]
 
 
-def report(case: Instance, run: Run) -> None:
-    """What *run* reached, against the same problem solved whole on its scenario tree."""
+def report(case: Instance, run: Run, steps: bool = False) -> None:
+    """What *run* reached, against the same problem solved whole on its scenario tree.
+
+    Without *steps* it prints only what holds whichever HiGHS solves it: two
+    versions may leave another of several equal levels, and then the cuts differ.
+    """
     with sps.solve(TREE, tree(case, 0, case.level_initial)) as whole:
         truth = whole.objective
-    print(f'\ndecomposed: lower bound {run.lower[-1]:.4f} in {len(run.lower)} steps')
+    print(f'decomposed: lower bound {run.lower[-1]:.4f}')
     print(f'extensive:  {truth:.4f} over {len(case.outcomes) ** (len(case.load) - 1)} inflow paths')
     print(f'difference: {abs(run.lower[-1] - truth):.4f}')
+    if not steps:
+        return
+    print(f'\n{len(run.lower)} steps')
     print(f'cuts per stage: {", ".join(str(len(cuts["cut"])) for cuts in run.cuts)}')
     for stage, seen in enumerate(run.metrics):
         print(f'stage {stage} took {seen.solver_instances} solver instance(s) in {seen.solves} solves')
@@ -500,8 +507,9 @@ def ladder(sizes: list[int], repeats: int) -> None:
 
 
 def main() -> None:
-    """``run.py`` prints the example; ``run.py --timings`` times the ladder and writes ``timings.md``."""
+    """``run.py`` prints the example, ``--steps`` its steps too; ``--timings`` writes the ladder to ``timings.md``."""
     parser = argparse.ArgumentParser()
+    parser.add_argument('--steps', action='store_true')
     parser.add_argument('--timings', action='store_true')
     parser.add_argument('--sizes', type=int, nargs='+', default=[5, 7, 9, 11, 13])
     parser.add_argument('--repeats', type=int, default=5)
@@ -510,7 +518,9 @@ def main() -> None:
         ladder(arguments.sizes, arguments.repeats)
         return
     case = instance(0)
-    report(case, sddp(case))
+    with contextlib.nullcontext() if arguments.steps else contextlib.redirect_stdout(io.StringIO()):
+        run = sddp(case)
+    report(case, run, arguments.steps)
 
 
 if __name__ == '__main__':
