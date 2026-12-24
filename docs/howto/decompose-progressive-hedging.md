@@ -174,9 +174,10 @@ inside every `update`.
 
 The loop does not overtake the whole model at any size in the table. The only
 integers are the first-stage modules, two of them whatever the number of
-futures, so HiGHS solves the whole model in 0.064 s at 8 futures. The loop
-there stops at its 100-iteration limit after 31.7 s, of which 27.5 s is
-build work inside `update` and 2.3 s is Gurobi's solves, with a 2.4% gap.
+futures, so HiGHS solves the whole model in 0.058 s at 32 futures. The loop
+takes 111 s there, of which 95.5 s is build work inside `update` and 9.37 s is
+Gurobi's solves, with a 0.45% gap. At 8 futures it takes 28.2 s and ends with
+a 2.42% gap.
 
 ## What the loop leaves to you
 
