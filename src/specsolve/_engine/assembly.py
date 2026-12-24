@@ -30,7 +30,7 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
-from specsolve._collect import collected, collected_all, collected_groups, in_memory
+from specsolve._collect import IN_MEMORY_REACH, collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty, relabelled
 from specsolve._engine.landings import (
@@ -91,9 +91,6 @@ class _CollapsedShare:
     #: ``None`` where it has no coefficient.
     magnitude_range: tuple[float, float] | None
 
-
-#: The most columns or rows a model may reach for its build to collect in memory.
-IN_MEMORY_REACH = 250_000
 
 #: The bounds a variable has.
 _BOUNDS = (InternalColumn.LB, InternalColumn.UB)
@@ -383,11 +380,11 @@ class Assembly:
         if constants is not None:
             self.renewed.add('rows')
             rows = rows.with_columns(pl.Series(InternalColumn.CONSTANT, 0.0 - constants))
-            self.measured.constant[name] = _magnitude_range(rows, InternalColumn.CONSTANT)
+            self.measured.constant[name] = _magnitude_range(constants)
         if coefficients is not None:
             self.renewed.add('matrix')
             matrix = matrix.with_columns(pl.Series(InternalColumn.COEFFICIENT, coefficients))
-            self.measured.coefficients[name] = _magnitude_range(matrix, InternalColumn.COEFFICIENT)
+            self.measured.coefficients[name] = _magnitude_range(coefficients)
         return replace(kept, rows=rows, matrix=matrix)
 
     def _landed(
@@ -496,7 +493,7 @@ class Assembly:
         constant, costs = landed
         if costs is not None:
             linear = kept.linear.with_columns(pl.Series(InternalColumn.COEFFICIENT, costs))
-            self.measured.objective_range = _magnitude_range(linear, InternalColumn.COEFFICIENT)
+            self.measured.objective_range = _magnitude_range(costs)
             kept = replace(kept, linear=linear)
         return kept if constant is None else replace(kept, constant=float(constant[0]))
 
@@ -595,7 +592,7 @@ class Assembly:
                 InternalColumn.COL, lb.alias(InternalColumn.LB), ub.alias(InternalColumn.UB)
             )
             bounded = conditions.in_position_order(bounds.pipe(collected), InternalColumn.COL)
-        self.measured.bounds[name] = _magnitude_range(bounded, InternalColumn.LB, InternalColumn.UB)
+        self.measured.bounds[name] = _magnitude_range(*(_numbers(bounded, c) for c in _BOUNDS))
         return bounded.select(
             InternalColumn.LB,
             InternalColumn.UB,
@@ -944,6 +941,7 @@ def _shared_expressions(compiled: program.Program) -> frozenset[str]:
     return frozenset(name for name, count in reads.items() if count > 1)
 
 
+@in_memory()
 def _changes(before: AttachedSources, now: AttachedSources) -> tuple[set[str], set[str]]:
     """The dimensions and parameters *now* holds otherwise than *before*, and those of them that differ in more than a parameter's values.
 
@@ -1150,21 +1148,20 @@ def _numbers(table: pl.DataFrame, column: str) -> Floats:
     return table.get_column(column).to_numpy()
 
 
-def _magnitude_range(table: pl.DataFrame, *columns: str) -> tuple[float, float] | None:
-    """The smallest and largest finite nonzero magnitude in *columns*, as a solver prints them, or ``None``."""
-    return _read_range(table.select(_magnitude_extremes(*columns)))
+def _magnitude_range(*numbers: Floats) -> tuple[float, float] | None:
+    """The smallest and largest finite nonzero magnitude in *numbers*, as a solver prints them, or ``None``."""
+    kept = [m[np.isfinite(m) & (m != 0)] for m in map(np.abs, numbers)]
+    extremes = [(float(m.min()), float(m.max())) for m in kept if m.size]
+    return (min(low for low, _ in extremes), max(high for _, high in extremes)) if extremes else None
 
 
-def _magnitude_extremes(*columns: str) -> list[pl.Expr]:
-    """[`InternalColumn.LOW`][] and [`InternalColumn.HIGH`][], the extremes [`_magnitude_range`][] reads.
+def _magnitude_extremes(column: str) -> list[pl.Expr]:
+    """[`InternalColumn.LOW`][] and [`InternalColumn.HIGH`][], what [`_magnitude_range`][] gives of *column*.
 
     Expressions rather than a query, so they ride on whichever collect reads the table.
     """
-    values = [pl.col(c).filter(pl.col(c).is_finite() & (pl.col(c) != 0)).abs() for c in columns]
-    return [
-        pl.min_horizontal([v.min() for v in values]).alias(InternalColumn.LOW),
-        pl.max_horizontal([v.max() for v in values]).alias(InternalColumn.HIGH),
-    ]
+    magnitudes = pl.col(column).filter(pl.col(column).is_finite() & (pl.col(column) != 0)).abs()
+    return [magnitudes.min().alias(InternalColumn.LOW), magnitudes.max().alias(InternalColumn.HIGH)]
 
 
 def _read_range(extremes: pl.DataFrame) -> tuple[float, float] | None:
@@ -1236,7 +1233,7 @@ def _collapsed(
     if repeated or facts.item(0, InternalColumn.HAS_ZERO):
         share = share.filter(coeff != 0)
     # a sum makes new magnitudes; dropping a zero alone changes none, since the extremes skip zeros
-    magnitude_range = _magnitude_range(share, InternalColumn.COEFFICIENT) if repeated else _read_range(facts)
+    magnitude_range = _magnitude_range(_numbers(share, InternalColumn.COEFFICIENT)) if repeated else _read_range(facts)
     return _CollapsedShare(share, magnitude_range)
 
 
