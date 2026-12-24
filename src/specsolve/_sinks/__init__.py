@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from specsolve._sinks.capabilities import Capability
+    from specsolve._sinks.solver import Basis
     from specsolve._sinks.writers import Names
 
 __all__ = ['SOLVERS', 'WRITERS', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
@@ -73,23 +74,31 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
+    carried: Callable[[Basis], Basis] | None = None,
 ) -> Solver:
     """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
     Otherwise *current* is closed, after *name* is resolved, and it is closed
-    too when the push raises.
+    too when the push raises. A new one of the same class and options starts
+    from what *carried* makes of the [`basis`][specsolve._sinks.solver.Solver.basis]
+    *current* had.
     """
-    wanted = solver(name)
+    wanted, basis = solver(name), None
     if current is not None:
-        if type(current) is wanted and current.keeps(tables, solver_options):
-            try:
-                current.push(tables)
-            except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
-                current.close()
-                raise
-            return current
+        try:
+            if type(current) is wanted and current.has_options(solver_options):
+                if current.keeps(tables):
+                    current.push(tables)
+                    return current
+                basis = current.basis() if carried is not None else None
+        except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
+            current.close()
+            raise
         current.close()
-    return wanted(tables, solver_options)
+    new = wanted(tables, solver_options)
+    if basis is not None and carried is not None:
+        new.start(carried(basis))
+    return new
 
 
 def writer(suffix: str) -> Writer:

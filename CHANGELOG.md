@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(solver): an update that adds or drops rows and columns starts the next solve of an LP from the basis the last one ended on ([#MMMM](https://github.com/fluxopt/specsolve/pull/MMMM))
 - perf(engine): an update builds again only the parts of a model its data changes, and a sweep, a rolling horizon or a decomposition step that brings new numbers alone sends the solver only the numbers that moved ([#NNNN](https://github.com/fluxopt/specsolve/pull/NNNN))
 - fix(data): a refusal over a dimension with members names every shape its labels can be written in ([#2482](https://github.com/fluxopt/specsolve/pull/2482))
 - fix(data): a pandas table with a column whose name is not a string is read, and that column is ignored ([#2468](https://github.com/fluxopt/specsolve/pull/2468))

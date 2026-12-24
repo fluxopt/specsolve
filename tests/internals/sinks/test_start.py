@@ -571,15 +571,15 @@ class TestContract:
                 model.solve(start=given)
             assert matched == ['matched_basis'], 'the answer starts the solve from its basis'
 
-        def test_the_default_begins_from_nothing_once_an_update_loads_the_solver_again(self, monkeypatch):
-            """A snapshot fewer changes the structure, so the solver to carry on in is gone, and nothing is matched."""
+        def test_the_default_reads_no_answer_when_an_update_loads_the_solver_again(self, monkeypatch):
+            """A snapshot fewer changes the structure; the new solver starts from the old one's basis, and no answer is matched."""
             with sps.build(*BUSY_DISPATCH.inputs) as model:
                 model.solve()
                 model.update(busy_sources(BUSY_SNAPSHOTS[:-1]))
                 matched = _matched(monkeypatch)
                 again = model.solve()
                 assert model.metrics().solver_instances == 2, 'the update loaded the solver again'
-            assert not matched, 'the default reads and matches nothing'
+            assert matched == ['matched_basis'], 'the basis the old solver ended on is laid on, and no answer'
             assert again.has_primal
 
     class TestTheMixedIntegerArm:
