@@ -190,7 +190,7 @@ def cut_tables(optimality: list[Cut], feasibility: list[Cut]) -> dict[str, objec
             [{family: i, 'generator': g, 'value': v} for i, c in enumerate(cuts) for g, v in c.slope.items()],
             schema={family: pl.Int64, 'generator': pl.String, 'value': pl.Float64},
         )
-    tables['cut_scenario'] = pl.DataFrame(
+    tables['cut.scenario'] = pl.DataFrame(
         {'cut': range(len(optimality)), 'scenario': [c.scenario for c in optimality]},
         schema={'cut': pl.Int64, 'scenario': pl.String},
     )
@@ -379,9 +379,7 @@ def timings(sizes: list[int], repeats: int) -> None:
     """Time the whole model and both variants at each size, and write ``timings.md``.
 
     Each cell is the median over *repeats* runs after one warm-up run. Every
-    solve is single-threaded. HiGHS fixes its thread count at the first solve
-    of a process and answers ``unknown`` to a later solve that asks for
-    another, so only this entry point sets it, before anything solves.
+    solve is single-threaded.
     """
     OPTIONS['highs'] = {'threads': 1}
     load = os.getloadavg()[0]

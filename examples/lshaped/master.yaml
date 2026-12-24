@@ -8,8 +8,9 @@ dimensions:
   generator: {dtype: str, description: "generating units to size"}
   cut: {dtype: int, description: "optimality cuts gathered so far, each from one future"}
   fcut: {dtype: int, description: "feasibility cuts gathered so far"}
-relations:
-  cut_scenario: {key: cut, values: scenario, description: "the future an optimality cut was read from"}
+mappings:
+  cut:
+    scenario: {dim: scenario, description: "the future an optimality cut was read from"}
 parameters:
   probability: {dims: [scenario], description: "how likely a future is"}
   capex: {dims: [generator], description: "cost of holding one unit of capacity"}
@@ -40,7 +41,7 @@ constraints:
   optimality_cut:
     description: what operating a capacity costs in one future, as its subproblem has reported it so far
     dims: [cut]
-    expression: at(theta, by=cut_scenario[scenario]) >= cut_const + sum(cut_slope * p_nom, over=generator)
+    expression: at(theta, by=cut[scenario]) >= cut_const + sum(cut_slope * p_nom, over=generator)
   feasibility_cut:
     description: a capacity that cannot serve some future at all is ruled out
     dims: [fcut]

@@ -71,7 +71,7 @@ print(f'first capacity to try {start}')
 - **The master is the integer capacity, and one estimate `theta` per
   scenario.** It keeps `modules` and `whole_modules`, and has no dispatch. It
   is the only integer program in the loop. Each optimality cut belongs to one
-  scenario through the relation `cut_scenario`, and `at()` picks that
+  scenario through the mapping `cut[scenario]`, and `at()` picks that
   scenario's `theta`. The cuts are rows of parameter tables, so the master
   is built once.
 
