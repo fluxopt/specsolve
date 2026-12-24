@@ -19,7 +19,7 @@ from specsolve._answer.records import _column_types
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.gurobi import _CONDITION_OF_GUROBI_STATUS
-from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS, Highs
+from specsolve._sinks.highs import _CONDITION_OF_HIGHS_STATUS
 from specsolve._sinks.solver import Loaded, SolutionVectors, SolveAnswer, Solver
 from specsolve._sinks.xpress import _CONDITION_OF_SOL_STATUS
 from specsolve.errors import NoSolutionError
@@ -95,12 +95,12 @@ class _Answering(Solver):
     def _solve(self, tables: SinkTables) -> SolveStatus:
         return self._status
 
-    def _solution(self, tables: SinkTables, *, dual: bool, activity: bool) -> SolutionVectors:
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
         self.asked.append('solution')
         return SolutionVectors(
             0.0,
             self._zeros('primal', self._column_count),
-            self._zeros('activity', self._row_count) if activity else None,
+            self._zeros('activity', self._row_count),
             self._zeros('dual', self._row_count) if dual else None,
         )
 
@@ -127,7 +127,7 @@ def _answered(case: Model, status: SolveStatus, bound: float = 90.0) -> SolveAns
 
 
 #: What every solve that left a primal is read for.
-_SOLUTION = {'solution', 'primal'}
+_SOLUTION = {'solution', 'primal', 'activity'}
 
 
 _NO_PRIMAL = {'has_primal': False}
@@ -475,89 +475,38 @@ class TestEdgeCases:
             assert carried == kept, 'the answer carries what the solve defines, whatever the library answered'
 
         @pytest.mark.parametrize(
-            ('case', 'status', 'given', 'asked'),
+            ('case', 'status', 'basis', 'asked'),
             [
+                pytest.param(LP, SolveStatus('optimal'), True, _SOLUTION | {'dual', 'basis', 'dual_bound'}, id='an-lp'),
                 pytest.param(
-                    LP, SolveStatus('optimal'), {'basis': True}, _SOLUTION | {'dual', 'basis', 'dual_bound'}, id='an-lp'
+                    LP, SolveStatus('optimal'), False, _SOLUTION | {'dual', 'dual_bound'}, id='no-basis-asked-for'
+                ),
+                pytest.param(MIP, SolveStatus('optimal'), True, _SOLUTION | {'dual_bound'}, id='a-discrete-model'),
+                pytest.param(
+                    MIP, SolveStatus('time_limit'), True, _SOLUTION | {'dual_bound'}, id='a-limit-on-a-solution'
                 ),
                 pytest.param(
-                    LP, SolveStatus('optimal'), {}, _SOLUTION | {'dual', 'dual_bound'}, id='no-basis-asked-for'
+                    MIP, SolveStatus('time_limit', **_NO_PRIMAL), True, {'dual_bound'}, id='a-limit-before-a-solution'
                 ),
+                pytest.param(LP, SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-lp'),
                 pytest.param(
-                    LP,
-                    SolveStatus('optimal'),
-                    {'activity': True},
-                    _SOLUTION | {'activity', 'dual', 'dual_bound'},
-                    id='the-activity-asked-for',
+                    MIP, SolveStatus('infeasible', **_NO_PRIMAL), True, {'dual_ray'}, id='an-infeasible-discrete-model'
                 ),
+                pytest.param(MIP, SolveStatus('unbounded', **_NO_PRIMAL), True, set(), id='an-unbounded-stop'),
                 pytest.param(
-                    MIP, SolveStatus('optimal'), {'basis': True}, _SOLUTION | {'dual_bound'}, id='a-discrete-model'
-                ),
-                pytest.param(
-                    MIP,
-                    SolveStatus('time_limit'),
-                    {'basis': True},
-                    _SOLUTION | {'dual_bound'},
-                    id='a-limit-on-a-solution',
-                ),
-                pytest.param(
-                    MIP,
-                    SolveStatus('time_limit', **_NO_PRIMAL),
-                    {'basis': True},
-                    {'dual_bound'},
-                    id='a-limit-before-a-solution',
-                ),
-                pytest.param(
-                    LP, SolveStatus('infeasible', **_NO_PRIMAL), {'basis': True}, {'dual_ray'}, id='an-infeasible-lp'
-                ),
-                pytest.param(
-                    MIP,
-                    SolveStatus('infeasible', **_NO_PRIMAL),
-                    {'basis': True},
-                    {'dual_ray'},
-                    id='an-infeasible-discrete-model',
-                ),
-                pytest.param(
-                    MIP, SolveStatus('unbounded', **_NO_PRIMAL), {'basis': True}, set(), id='an-unbounded-stop'
-                ),
-                pytest.param(
-                    MIP,
-                    SolveStatus('internal_solver_error', **_NO_PRIMAL),
-                    {'basis': True},
-                    set(),
-                    id='a-solve-that-errored',
+                    MIP, SolveStatus('internal_solver_error', **_NO_PRIMAL), True, set(), id='a-solve-that-errored'
                 ),
             ],
         )
         def test_a_solver_is_asked_only_for_what_the_answer_may_carry(
-            self, case: Model, status: SolveStatus, given: dict[str, bool], asked: set[str]
+            self, case: Model, status: SolveStatus, basis: bool, asked: set[str]
         ) -> None:
             """A reader that is never called has nothing to get wrong."""
             with sps.build(*case.inputs) as model:
                 tables = model._built.tables
                 solver = _Answering(tables, status, 90.0)
-                solver.run(tables, **given)
+                solver.run(tables, basis=basis)
             assert set(solver.asked) == asked, 'a reader the status and the model rule out is never called'
-
-        @pytest.mark.parametrize(
-            ('outputs', 'read'),
-            [
-                pytest.param(set(), False, id='nothing-asked-for'),
-                pytest.param({'reduced_cost', 'basis'}, False, id='outputs-without-the-activity'),
-                pytest.param({'activity'}, True, id='the-activity'),
-                pytest.param({'slack'}, True, id='the-slack-computed-from-it'),
-            ],
-        )
-        def test_a_solve_reads_the_activity_only_for_an_output_that_needs_it(
-            self, monkeypatch: pytest.MonkeyPatch, outputs: set[Any], read: bool
-        ) -> None:
-            """Reading it off HiGHS took a third of the time to read an answer back (#NNN)."""
-            asked, original = [], Highs._solution
-            monkeypatch.setattr(
-                Highs, '_solution', lambda self, *a, **k: asked.append(k['activity']) or original(self, *a, **k)
-            )
-            sps.solve(*LP.inputs, outputs=outputs)
-            assert asked == [read], 'one solution is read, and the activity with it only where an output needs it'
 
         @pytest.mark.parametrize(
             ('status', 'reported', 'kept'),

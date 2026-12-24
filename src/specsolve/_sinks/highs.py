@@ -243,20 +243,13 @@ class Highs(Solver):
             has_primal=h.getInfo().primal_solution_status == int(highspy.SolutionStatus.kSolutionStatusFeasible),
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, activity: bool) -> SolutionVectors:
-        """``getSolution``, the duals where HiGHS says they are valid, and its objective plus the constant HiGHS never stores.
-
-        highspy makes a list of Python floats of each vector asked for.
-        """
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+        """``getSolution``, the duals where HiGHS says they are valid, and its objective plus the constant HiGHS never stores."""
         h = self.handle
         solution = h.getSolution()
         objective = h.getInfo().objective_function_value + tables.objective_constant
-        return SolutionVectors(
-            objective,
-            solution.col_value,
-            solution.row_value if activity else None,
-            solution.row_dual if dual and solution.dual_valid else None,
-        )
+        prices = solution.row_dual if dual and solution.dual_valid else None
+        return SolutionVectors(objective, solution.col_value, solution.row_value, prices)
 
     def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
         """``getBasicVariables``, a row as ``-1 - index``, and each other column at the bound its value is nearer.

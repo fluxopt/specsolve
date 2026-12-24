@@ -34,7 +34,7 @@ the tables of the last load or push; a member owns **the handoff**:
 | | |
 |---|---|
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
-| `Solver.run(tables, basis=, activity=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
+| `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
 | `Solver.basis()` | `_basis`, plus the refusal of one that does not span the model; `None` for a discrete model |
 | `Solver.push(tables)` | only after `keeps` said yes: compares each vector with the one the solver holds, then `_push` with what moved |
@@ -42,7 +42,7 @@ the tables of the last load or push; a member owns **the handoff**:
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
 | `_push(tables, moved)` | the bounds, costs, constants and coefficients at the positions `MovedNumbers` lists |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
-| `_solution(tables, dual=, activity=)` | a `SolutionVectors`: the objective and the primal off the last solve, and the duals and the activity where asked, or `None` |
+| `_solution(tables, dual=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals where asked, or `None` |
 | `_basis()` | the codes in `BASIS_STATUSES` of the columns and of the rows the last solve left, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
 | `_dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
