@@ -1237,6 +1237,38 @@ class TestRefusals:
                 with pytest.raises(sps.errors.DataError, match="parameter 'cost' has value"):
                     model.update({'generator': path} | _load(41.0, 81.0, 56.0, 96.0))
 
+        @pytest.mark.parametrize(
+            'patch',
+            [
+                pytest.param({'constraints': {'atleast': {'expression': 'x >= least + p / q'}}}, id='constraint'),
+                pytest.param({'objective': {'expression': 'sum(x) + p / q'}}, id='objective'),
+            ],
+        )
+        def test_an_update_whose_constant_overflows_is_refused_as_a_fresh_build_refuses_it(self, patch):
+            """1 / 1e-200 is finite and 1e200 / 1e-200 is not (#2507)."""
+            quotient = {'parameters': {'p': {'dims': []}, 'q': {'dims': []}}}
+            sources = {'g': [0, 1], 'least': pl.DataFrame({'g': [0, 1], 'value': [1.0, 2.0]}), 'p': 1.0, 'q': 1e-200}
+            with (
+                sps.build(named_spec('update_at_least', quotient, patch), sources) as model,
+                pytest.raises(sps.errors.DataError, match="not finite where the model divides by 'q'"),
+            ):
+                model.update({'p': 1e200})
+
+        def test_an_update_of_a_dimension_checks_the_members_under_its_alias_again(self):
+            """cover is over start, an alias of snapshot, so its tuples hold labels that snapshot no longer has (#2507)."""
+            sources = {
+                'snapshot': [0, 1],
+                'plant': ['a', 'b'],
+                'cover': pl.DataFrame({'start': [0, 1], 'plant': ['a', 'b']}),
+            }
+            with (
+                sps.build(named_spec('update_members_over_an_alias'), sources) as model,
+                pytest.raises(
+                    sps.errors.DataError, match=r"'cover' has value.* in 'start' that are not 'start' labels"
+                ),
+            ):
+                model.update({'snapshot': [2, 3]})
+
         def test_an_update_after_a_refused_one_reads_the_refused_source_again(self, update_model):
             """The refused `load` is still the model's source, so an update of `cost` alone is refused for it, as a fresh build is."""
             with pytest.raises(sps.errors.DataError):
@@ -1349,6 +1381,18 @@ class TestEdgeCases:
                     expected = fresh.solve().objective
                 assert model.update({'generator': path, 'load': load}).solve().objective == pytest.approx(expected), (
                     'as a fresh build answers'
+                )
+
+        def test_an_update_moves_labels_too_large_for_a_signed_integer(self):
+            """Labels past 2**63 are valid in a UInt64 column, and an update to others of them answers (#2507)."""
+
+            def sources(first: int) -> dict[str, object]:
+                labels = pl.Series('g', [first, first + 4096], dtype=pl.UInt64)
+                return {'g': labels, 'least': pl.DataFrame({'g': labels, 'value': [1.0, 2.0]})}
+
+            with sps.build(named_spec('update_at_least'), sources(2**63)) as model:
+                assert model.update(sources(2**63 + 8192)).solve().objective == pytest.approx(3.0), (
+                    'the least at each label, 1 and 2'
                 )
 
         def test_an_update_keeps_a_filled_parameter_with_the_coordinates_its_data_gave(self):

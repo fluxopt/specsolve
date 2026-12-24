@@ -188,11 +188,12 @@ def _at_labels(column: pl.Series, was: pl.Series, now: pl.Series) -> pl.Series:
     """*column* with each label of *was* as the one of *now* in its place.
 
     Labels all moved by one distance, as a time window's are, are added to:
-    a join costs ten times that.
+    a join costs ten times that. A ``UInt64`` may not fit the ``Int64`` they
+    are added in, so its labels are joined.
     """
     if was.dtype == pl.Enum:
         return now.gather(column.to_physical()).alias(column.name)
-    if was.dtype.is_integer() or was.dtype.is_temporal():
+    if pl.UInt64 not in (was.dtype, now.dtype) and (was.dtype.is_integer() or was.dtype.is_temporal()):
         distance = now.to_physical().cast(pl.Int64) - was.to_physical().cast(pl.Int64)
         if distance.min() == distance.max():
             return (column.to_physical().cast(pl.Int64) + distance[0]).cast(now.dtype).alias(column.name)

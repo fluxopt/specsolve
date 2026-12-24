@@ -87,7 +87,7 @@ class Landing:
     def over(
         self, values: Floats, constants: Floats, coefficients: Floats
     ) -> tuple[Floats | None, Floats | None] | None:
-        """*constants* and *coefficients* with the numbers *values* give, each ``None`` where none lands; ``None`` for both where another coefficient is zero, or one overflows, so that the entry is read again and refuses it."""
+        """*constants* and *coefficients* with the numbers *values* give, each ``None`` where none lands; ``None`` for both where another coefficient is zero, or a number overflows, so that the entry is read again and refuses it."""
         new = None
         if self.coefficients is not None:
             landed = self.coefficients.of(values)
@@ -95,9 +95,10 @@ class Landing:
             if not built.all() or np.count_nonzero(landed) != built.size or not np.isfinite(built).all():
                 return None
             new = _written(coefficients, self.coefficients.at, built)
-        return None if self.constants is None else _written(
-            constants, self.constants.at, self.constants.of(values)
-        ), new
+        if self.constants is None:
+            return None, new
+        moved = self.constants.of(values)
+        return (_written(constants, self.constants.at, moved), new) if np.isfinite(moved).all() else None
 
 
 class LandingBuilder(QueryBuilder):
