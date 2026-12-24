@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import math
 import os
 import random
 import statistics
@@ -432,8 +433,12 @@ def write_timings(sizes: list[int], repeats: int) -> None:
     (HERE / 'timings.md').write_text('\n'.join(lines) + '\n')
 
 
-def main(seed: int = 0) -> None:
-    """The loop on the seeded instance, against the whole model on the same sources."""
+def main(seed: int = 0, steps: bool = False) -> None:
+    """The loop on the seeded instance, against the whole model on the same sources.
+
+    Without *steps* it prints only what holds whichever HiGHS solves it: two
+    versions may pick another of several equal prices, and then the steps differ.
+    """
     sources = instance(seed)
     linking = sps.check(MONOLITH).separability['region'].linking_rows
     print(f'rows no region holds alone: {", ".join(linking)}')
@@ -442,9 +447,17 @@ def main(seed: int = 0) -> None:
     print(f'the whole model: {truth:.4f}\n')
 
     run = decompose(sources)
+    last = run.steps[-1]
+    cost = fixed(sources, run.plan)
+    print(f'the bounds hold the optimum between them at every step: {crossing(run, truth) <= 1e-7 * truth}')
+    print(f'no price can raise the lower bound further: {last.ceiling - last.lower <= 1e-6 * last.ceiling}')
+    print(f'the plan, fixed in the whole model, costs the upper bound: {math.isclose(cost, last.upper, rel_tol=1e-7)}')
+    if not steps:
+        return
+
+    print()
     for index, step in enumerate(run.steps):
         print(f'  step {index:2}  lower {step.lower:10.4f}   ceiling {step.ceiling:10.4f}   upper {step.upper:10.4f}')
-    last = run.steps[-1]
     print(f'\ngap the loop reached: {(last.upper - last.lower) / last.upper:.2%}')
     print(f'to the whole model: {(truth - last.lower) / truth:.2%} below, {(last.upper - truth) / truth:.2%} above')
     for name, seen in run.metrics.items():
@@ -454,11 +467,12 @@ def main(seed: int = 0) -> None:
     print(f'\nclosest a bound came to the optimum: {-crossing(run, truth):.4f}')
     print(f'worst cut below the bound at the last price: {worst_cut(run, bound, last.price):.1e}')
     print(f'commitment fixed in the whole model: {fixed(sources, {"on": run.plan["on"]}):.4f}')
-    print(f'whole plan fixed in the whole model: {fixed(sources, run.plan):.4f}')
+    print(f'whole plan fixed in the whole model: {cost:.4f}')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='The Lagrangian example, or with --timings its timings ladder.')
+    parser.add_argument('--steps', action='store_true', help="print every step's bounds and what the loop reached")
     parser.add_argument('--timings', action='store_true', help='time the ladder and write timings.md')
     parser.add_argument('--sizes', type=int, nargs='+', default=[3, 6, 12, 24, 48, 96, 192], help='numbers of regions')
     parser.add_argument('--repeats', type=int, default=5, help='timed runs per cell, after one warm-up')
@@ -466,4 +480,4 @@ if __name__ == '__main__':
     if arguments.timings:
         write_timings(arguments.sizes, arguments.repeats)
     else:
-        main()
+        main(steps=arguments.steps)
