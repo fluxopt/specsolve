@@ -1,0 +1,8 @@
+# Two variables fixed at 1 over dimensions they do not share, and a third dimension only a parameter spans.
+dimensions: {i: {dtype: int}, j: {dtype: int}, k: {dtype: int}}
+parameters: {a: {dims: [i]}, b: {dims: [j]}, c: {dims: [k]}}
+variables:
+  x: {dims: [i], bounds: {lower: 1, upper: 1}}
+  y: {dims: [j], bounds: {lower: 1, upper: 1}}
+constraints: {floor: {dims: [i], expression: x >= 0}}
+objective: {sense: minimize, expression: sum(x * a) + sum(y * b)}

@@ -18,19 +18,12 @@ dimensions:
     description: transmission lines, each joining two buses
     dtype: str
 
-relations:
-  gen_bus:
-    description: the bus a generator sits on
-    key: generator
-    values: bus
-  line_from:
-    description: the bus a line leaves
-    key: line
-    values: bus
-  line_to:
-    description: the bus a line arrives at
-    key: line
-    values: bus
+mappings:
+  generator:
+    bus: {dim: bus, description: the bus a generator sits on}
+  line:
+    line_from: {dim: bus, description: the bus a line leaves}
+    line_to: {dim: bus, description: the bus a line arrives at}
 
 parameters:
   p_max:
@@ -65,10 +58,10 @@ variables:
 
 expressions:
   gen_at_bus:
-    expression: sum(p, over=generator, by=gen_bus[bus])
+    expression: sum(p, over=generator, by=generator[bus])
     description: what the generators sitting on a bus produce there
   net_inflow:
-    expression: sum(f, over=line, by=line_to[bus]) - sum(f, over=line, by=line_from[bus])
+    expression: sum(f, over=line, by=line[line_to]) - sum(f, over=line, by=line[line_from])
     description: flow arriving at a bus minus flow leaving it, so a negative value is a net export
 
 constraints:

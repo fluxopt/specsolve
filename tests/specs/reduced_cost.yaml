@@ -1,0 +1,6 @@
+# Three generators against one balance, `a` and `c` on a bound and `b` the marginal one between its bounds.
+dimensions: {g: {dtype: str}}
+parameters: {price: {dims: [g]}, floor: {dims: [g]}, cap: {dims: [g]}, total: {dims: []}}
+variables: {p: {dims: [g], bounds: {lower: floor, upper: cap}, domain: continuous}}
+constraints: {balance: {dims: [], expression: 'sum(p, over=g) >= total'}}
+objective: {sense: minimize, expression: 'sum(price * p, over=g)'}

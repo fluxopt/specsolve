@@ -35,7 +35,7 @@ from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty, specialized_on
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
-from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of
+from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
 from specsolve._names import InternalColumn
 from specsolve._sinks.tables import SENSE
@@ -841,7 +841,7 @@ def constant_query(
     """One constraint's rows as ``(row, sense, constant)``, and each gap column with the parameters it is owed.
 
     The constant is the constant *terms* of ``lhs - rhs`` summed and negated.
-    A term is owed its rows, inside its region, where it carries a parameter
+    A term is owed its rows, inside its regions, where it carries a parameter
     with no ``missing:`` value; a gap a reduction summed away is one term fewer.
     """
     accumulated = pl.lit(0.0, dtype=pl.Float64)
@@ -853,9 +853,9 @@ def constant_query(
         if not p.parameters or any(missing_value(scope.program, name) is not None for name in p.parameters):
             continue
         gap = pl.col(column).is_null()
-        if p.region is not None:
+        if p.regions:
             inside = InternalColumn.IN_REGION.of(i)
-            claimed = conditions.narrowed(scope, c.dims, p.region).select(*c.dims)
+            claimed = where_present(scope.product(c.dims), p.regions).select(*c.dims)
             rows = join_on(rows, claimed.with_columns(pl.lit(True).alias(inside)), c.dims, 'left')
             gap = gap & pl.col(inside).fill_null(False)
         rows = rows.with_columns(gap.alias(InternalColumn.UNCOVERED.of(i)))
