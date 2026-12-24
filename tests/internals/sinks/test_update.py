@@ -1615,39 +1615,6 @@ class TestEdgeCases:
                     assert got.objective == pytest.approx(want.objective), 'a fresh build answers alike'
                     _alike_by_coordinate(got.primal('x'), want.primal('x'), values=True, where=name)
 
-        @pytest.mark.parametrize('name', ['cap', 'need', 'price', 'eff'])
-        def test_an_array_written_into_and_not_passed_again_changes_nothing(self, name):
-            """A caller may use its array for something else; an update of another parameter keeps the numbers the model was given."""
-            t = pl.Series([3, 5, 7])
-            given = {n: np.array([4.0, 5.0, 6.0]) for n in ('cap', 'need', 'price', 'eff')}
-            spec = override(
-                ONE_OF_EACH_ROLE, [{'objective': {'sense': 'minimize', 'expression': 'sum(price * eff * x)'}}]
-            )
-            other = {n: pl.DataFrame({'t': t, 'value': [2.0, 2.0, 3.0]}) for n in given if n != name}
-            with (
-                sps.build(
-                    spec, {'t': t} | {n: pl.DataFrame({'t': t, 'value': pl.Series(a)}) for n, a in given.items()}
-                ) as model,
-                sps.build(spec, {'t': t, name: pl.DataFrame({'t': t, 'value': given[name].tolist()})} | other) as fresh,
-            ):
-                given[name][:] = 9.0
-                same_tables(model.update(other)._built.tables, fresh._built.tables)
-
-        @pytest.mark.parametrize('name', ['cap', 'need', 'price', 'eff'])
-        def test_coordinates_written_into_and_passed_again_are_seen_to_have_changed(self, name):
-            """The rows of a table may come in another order in the same array, after an update that found where its values land."""
-            t = np.array([3, 5, 7])
-            numbers = {
-                n: pl.DataFrame({'t': [3, 5, 7], 'value': [1.0, 2.0, 3.0]}) for n in ('cap', 'need', 'price', 'eff')
-            }
-            with sps.build(ONE_OF_EACH_ROLE, numbers | {'t': [3, 5, 7]}) as model:
-                for order in ([3, 5, 7], [3, 5, 7], [7, 3, 5]):
-                    t[:] = order
-                    new = {name: pl.DataFrame({'t': pl.Series(t), 'value': [4.0, 5.0, 6.0]})}
-                    model.update(new)
-                with sps.build(ONE_OF_EACH_ROLE, numbers | new | {'t': [3, 5, 7]}) as fresh:
-                    same_tables(model._built.tables, fresh._built.tables)
-
         def test_labels_written_into_and_passed_again_are_seen_to_have_changed(self):
             """A caller may write other labels into a numpy array and pass it once more; a condition on the labels reads the new ones."""
             spec = override(

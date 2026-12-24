@@ -356,9 +356,7 @@ def tidy_sources(
             sources[name] = (last or {})[name]
             continue
         same = None if last is None else _new_values(p, data[name], last[name])
-        if same is None:
-            same = in_own_memory(checked_parameter(name, p, shaped[name], labels_by_dimension))
-        sources[name] = same
+        sources[name] = checked_parameter(name, p, shaped[name], labels_by_dimension) if same is None else same
         lap('tidy', 'shape', name)
 
     _refuse_a_dimension_without_labels(program, sources)
@@ -470,11 +468,6 @@ _DECLARED: dict[str, pl.DataType] = {
 def _dtype_holding(column: pl.DataType) -> str | None:
     """The declared dimension dtype whose labels are of type *column*, if one is ([`_HOLDS`][])."""
     return next((name for name, holds in _HOLDS.items() if holds(column)), None)
-
-
-def in_own_memory(table: pl.DataFrame) -> pl.DataFrame:
-    """*table* in memory of its own, so a caller who writes into an array and passes it again is seen to have changed it."""
-    return table.select(pl.all().gather(pl.int_range(pl.len())))
 
 
 def _labels_table(source: ReadSource, dim: str, dtype: str) -> pl.DataFrame:
