@@ -542,7 +542,7 @@ class TestContract:
                 fresh.close()
 
         def test_highs_is_not_asked_to_check_a_basis_it_factorizes_again(self, monkeypatch):
-            """A basis is alien by default, which HiGHS factorizes when it is set and once more when it runs (#NNN)."""
+            """A basis is alien by default, which HiGHS factorizes when it is set and once more when it runs (#2504)."""
             import highspy
 
             tables, given = _tables(*BUSY_DISPATCH.inputs), []
