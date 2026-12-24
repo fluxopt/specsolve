@@ -24,7 +24,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.conftest import EXAMPLES_DIR, assert_golden
+from tests.helpers import EXAMPLES_DIR, assert_golden
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -92,77 +92,84 @@ def close(a: float, b: float) -> bool:
     return abs(a - b) <= TOLERANCE * max(1.0, abs(b))
 
 
-@pytest.mark.parametrize('solver_name', SOLVERS)
-@pytest.mark.parametrize('seed', SEEDS)
-class TestTheSddpExample:
-    def test_the_lower_bound_meets_the_extensive_form(self, solved, seed: int, solver_name: str) -> None:
-        """The final objective: the lower bound reaches the oracle, and the stall rule ends the loop."""
-        got = solved(seed, solver_name)
-        assert close(got.run.lower[-1], got.truth), (
-            f'the lower bound {got.run.lower[-1]} does not meet the extensive form {got.truth}'
-        )
-        assert len(got.run.lower) < 200, 'the loop ran to its step cap rather than stopping when the bound stalled'
-        falls = [b - a for a, b in itertools.pairwise(got.run.lower) if b < a - TOLERANCE * got.truth]
-        assert not falls, 'cuts only accumulate, so the lower bound never falls'
-
-    def test_the_lower_bound_stays_below_the_oracle_at_every_step(self, solved, seed: int, solver_name: str) -> None:
-        """A lower bound above the oracle at any step is a wrong cut."""
-        got = solved(seed, solver_name)
-        for step, lower in enumerate(got.run.lower):
-            assert lower <= got.truth + TOLERANCE * got.truth, (
-                f'step {step}: lower bound {lower} above the optimum {got.truth}'
+class TestContract:
+    @pytest.mark.parametrize('solver_name', SOLVERS)
+    @pytest.mark.parametrize('seed', SEEDS)
+    class TestTheSddpExample:
+        def test_the_lower_bound_meets_the_extensive_form(self, solved, seed: int, solver_name: str) -> None:
+            """The final objective: the lower bound reaches the oracle, and the stall rule ends the loop."""
+            got = solved(seed, solver_name)
+            assert close(got.run.lower[-1], got.truth), (
+                f'the lower bound {got.run.lower[-1]} does not meet the extensive form {got.truth}'
             )
+            assert len(got.run.lower) < 200, 'the loop ran to its step cap rather than stopping when the bound stalled'
+            falls = [b - a for a, b in itertools.pairwise(got.run.lower) if b < a - TOLERANCE * got.truth]
+            assert not falls, 'cuts only accumulate, so the lower bound never falls'
 
-    def test_the_policy_over_every_path_costs_the_optimum(self, solved, seed: int, solver_name: str) -> None:
-        """The cuts' policy, priced exactly over every path, is an upper bound, and here it meets the oracle."""
-        got = solved(seed, solver_name)
-        assert close(got.upper, got.truth), f'the policy costs {got.upper}, not the extensive form {got.truth}'
-
-    def test_the_first_stage_decision_is_optimal(
-        self, example: ModuleType, solved, seed: int, solver_name: str
-    ) -> None:
-        """The first stage's level, handed to the extensive form of the stages after it, reaches the optimum.
-
-        The first stage reaches the rest only through the level it leaves, so
-        this holds where the optimal dispatch is not unique.
-        """
-        got = solved(seed, solver_name)
-        first = (example.FIRST,)
-        level, spent = got.walked.levels[first], got.walked.spent[first]
-        reached = spent + example.true_cost(got.case, 0, [level], solver_name)[0]
-        assert close(reached, got.truth), f'leaving the first stage at {level} costs {reached}, not {got.truth}'
-
-    def test_every_cut_is_below_the_true_cost_to_go(
-        self, example: ModuleType, solved, seed: int, solver_name: str
-    ) -> None:
-        """Each cut, at the oracle's own levels and at every level a cut was taken, under-estimates the stages after it.
-
-        The true cost of the stages after stage ``t`` from a level is the
-        extensive form of those stages, started there.
-        """
-        got = solved(seed, solver_name)
-        for stage in range(len(got.case.load) - 1):
-            cuts = example.cut_table(got.run, stage)
-            at_stage = pl.col('node').str.count_matches('/') == stage
-            levels = sorted({*got.optimal.filter(at_stage)['value'].to_list(), *cuts['level'].to_list()})
-            for level, true in zip(levels, example.true_cost(got.case, stage, levels, solver_name), strict=True):
-                estimate = cuts.select((pl.col('const') + pl.col('slope') * level).max()).item()
-                assert estimate <= true + TOLERANCE * got.truth, (
-                    f'a cut on stage {stage} says {estimate} at level {level}, above the true {true}'
+        def test_the_lower_bound_stays_below_the_oracle_at_every_step(
+            self, solved, seed: int, solver_name: str
+        ) -> None:
+            """A lower bound above the oracle at any step is a wrong cut."""
+            got = solved(seed, solver_name)
+            for step, lower in enumerate(got.run.lower):
+                assert lower <= got.truth + TOLERANCE * got.truth, (
+                    f'step {step}: lower bound {lower} above the optimum {got.truth}'
                 )
 
-    def test_the_assembled_schedule_meets_every_row_of_the_extensive_form(
-        self, example: ModuleType, solved, seed: int, solver_name: str
-    ) -> None:
-        """Every node's dispatch under the policy, pinned in the extensive form, is feasible and costs the upper bound."""
-        got = solved(seed, solver_name)
-        with example.pinned(got.case, got.walked, solver_name) as fixed:
-            assert fixed.has_primal, 'the schedule the policy assembled breaks a row of the extensive form'
-            assert close(fixed.objective, got.upper), f'the pinned schedule costs {fixed.objective}, not {got.upper}'
+        def test_the_policy_over_every_path_costs_the_optimum(self, solved, seed: int, solver_name: str) -> None:
+            """The cuts' policy, priced exactly over every path, is an upper bound, and here it meets the oracle."""
+            got = solved(seed, solver_name)
+            assert close(got.upper, got.truth), f'the policy costs {got.upper}, not the extensive form {got.truth}'
 
+        def test_the_first_stage_decision_is_optimal(
+            self, example: ModuleType, solved, seed: int, solver_name: str
+        ) -> None:
+            """The first stage's level, handed to the extensive form of the stages after it, reaches the optimum.
 
-class TestTheCommittedOutput:
-    def test_the_example_matches_its_committed_output(self, solved, pytestconfig: pytest.Config) -> None:
-        assert_golden(
-            solved(0, 'highs').printed, GOLDEN, pytestconfig, drifted='the example no longer prints what the docs show:'
-        )
+            The first stage reaches the rest only through the level it leaves, so
+            this holds where the optimal dispatch is not unique.
+            """
+            got = solved(seed, solver_name)
+            first = (example.FIRST,)
+            level, spent = got.walked.levels[first], got.walked.spent[first]
+            reached = spent + example.true_cost(got.case, 0, [level], solver_name)[0]
+            assert close(reached, got.truth), f'leaving the first stage at {level} costs {reached}, not {got.truth}'
+
+        def test_every_cut_is_below_the_true_cost_to_go(
+            self, example: ModuleType, solved, seed: int, solver_name: str
+        ) -> None:
+            """Each cut, at the oracle's own levels and at every level a cut was taken, under-estimates the stages after it.
+
+            The true cost of the stages after stage ``t`` from a level is the
+            extensive form of those stages, started there.
+            """
+            got = solved(seed, solver_name)
+            for stage in range(len(got.case.load) - 1):
+                cuts = example.cut_table(got.run, stage)
+                at_stage = pl.col('node').str.count_matches('/') == stage
+                levels = sorted({*got.optimal.filter(at_stage)['value'].to_list(), *cuts['level'].to_list()})
+                for level, true in zip(levels, example.true_cost(got.case, stage, levels, solver_name), strict=True):
+                    estimate = cuts.select((pl.col('const') + pl.col('slope') * level).max()).item()
+                    assert estimate <= true + TOLERANCE * got.truth, (
+                        f'a cut on stage {stage} says {estimate} at level {level}, above the true {true}'
+                    )
+
+        def test_the_assembled_schedule_meets_every_row_of_the_extensive_form(
+            self, example: ModuleType, solved, seed: int, solver_name: str
+        ) -> None:
+            """Every node's dispatch under the policy, pinned in the extensive form, is feasible and costs the upper bound."""
+            got = solved(seed, solver_name)
+            with example.pinned(got.case, got.walked, solver_name) as fixed:
+                assert fixed.has_primal, 'the schedule the policy assembled breaks a row of the extensive form'
+                assert close(fixed.objective, got.upper), (
+                    f'the pinned schedule costs {fixed.objective}, not {got.upper}'
+                )
+
+    class TestTheCommittedOutput:
+        def test_the_example_matches_its_committed_output(self, solved, pytestconfig: pytest.Config) -> None:
+            assert_golden(
+                solved(0, 'highs').printed,
+                GOLDEN,
+                pytestconfig,
+                drifted='the example no longer prints what the docs show:',
+            )
