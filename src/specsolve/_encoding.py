@@ -14,7 +14,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import polars as pl
-from mathspec.program import Parameter, Program
+from mathspec.program import MissingBy, Parameter, Program
 
 from specsolve._answer import ENTRIES
 from specsolve._attached import AttachedSources, Dimension, Positions, label_product
@@ -88,12 +88,15 @@ def encoded(
             if name in last.given:
                 given[name] = last.given[name]
             continue
-        if last is not None and _lists_the_same(p, tidy[name], was[name], dimensions, last):
+        filled_by = p.missing.by if isinstance(p.missing, MissingBy) else None
+        if (
+            last is not None
+            and (filled_by is None or tables[filled_by] is last.tables[filled_by])
+            and _lists_the_same(p, tidy[name], was[name], dimensions, last)
+        ):
             in_place.add(name)
         if last is not None and name in in_place and name not in last.given:
-            values = tidy[name].get_column(PublicColumn.VALUE)
-            before = last.parameters[name].pipe(collected)
-            table = before.with_columns(values.cast(before.schema[PublicColumn.VALUE]))
+            table = _at_values(last, name, tidy[name])
             lap('attach', 'encode', name)
         else:
             table = _encoded_parameter(name, p, tidy[name], dimensions, lap)
@@ -107,6 +110,13 @@ def encoded(
         given=given,
         in_place=frozenset(in_place),
     )
+
+
+def _at_values(last: AttachedSources, name: str, tidy: pl.DataFrame) -> pl.DataFrame:
+    """Parameter *name* as *last* has it, at the values in *tidy*, which lists the same coordinates in the same order."""
+    table = last.parameters[name].pipe(collected)
+    values = tidy.get_column(PublicColumn.VALUE).cast(table.schema[PublicColumn.VALUE])
+    return table.clone().replace_column(table.width - 1, values)
 
 
 def _same_labels(program: Program, tidy: Mapping[str, pl.DataFrame], was: Mapping[str, pl.DataFrame], dim: str) -> bool:

@@ -28,8 +28,8 @@ def relabelled_build(build: BuiltModel, labels: Mapping[str, pl.Series]) -> Buil
     attached = build.attached
     was = attached.dimensions
     dimensions = {d: Dimension.of(d, series) for d, series in labels.items()}
-    dimensions = {d: was[d] if now.holds_the_labels_of(was[d]) else now for d, now in dimensions.items()}
-    changes = {d: (was[d].labels, now.labels) for d, now in dimensions.items() if now is not was[d]}
+    dimensions = {d: now for d, now in dimensions.items() if not now.holds_the_labels_of(was[d])}
+    changes = {d: (was[d].labels, now.labels) for d, now in dimensions.items()}
     if not changes:
         return build
 
@@ -49,7 +49,7 @@ def relabelled_build(build: BuiltModel, labels: Mapping[str, pl.Series]) -> Buil
         build,
         attached=replace(
             attached,
-            dimensions=dimensions,
+            dimensions={**was, **dimensions},
             parameters={
                 name: moved(table, {d: d for d in attached.program.parameters[name].dims})
                 for name, table in attached.parameters.items()

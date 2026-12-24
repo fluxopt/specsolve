@@ -68,37 +68,10 @@ class Landing:
     """How an entry's numbers follow *parameters*, one's values after the other's, true for as long as nothing else the entry reads changes."""
 
     parameters: tuple[str, ...]
-    #: The entry's constants or constant, and its coefficients or costs; ``None`` where the parameter is in none of them.
-    constants: LinearMap | None
-    coefficients: LinearMap | None
-    #: Which numbers of ``coefficients`` the entry has a coefficient for, as it has none for a zero.
+    #: The numbers they land in, by the column of the sink tables that holds them, each at a place in the entry's share.
+    maps: Mapping[InternalColumn, LinearMap]
+    #: Which coefficients of the map a constraint has, as it has none for a zero; ``None`` where every place is there.
     built: Ints | None = None
-
-    @classmethod
-    def among(
-        cls, parameters: tuple[str, ...], constants: LinearMap | None, coefficients: LinearMap | None, places: Ints
-    ) -> Landing:
-        """The landing of *parameters* whose *coefficients* are at places of their own, by where those stand among the entry's ascending *places*."""
-        if coefficients is None:
-            return cls(parameters, constants, None)
-        place, there = found_among(places, coefficients.at)
-        return cls(parameters, constants, replace(coefficients, at=place[there]), np.flatnonzero(there))
-
-    def over(
-        self, values: Floats, constants: Floats, coefficients: Floats
-    ) -> tuple[Floats | None, Floats | None] | None:
-        """*constants* and *coefficients* with the numbers *values* give, each ``None`` where none lands; ``None`` for both where another coefficient is zero, or a number overflows, so that the entry is read again and refuses it."""
-        new = None
-        if self.coefficients is not None:
-            landed = self.coefficients.of(values)
-            built = landed[self.built]
-            if not built.all() or np.count_nonzero(landed) != built.size or not np.isfinite(built).all():
-                return None
-            new = _written(coefficients, self.coefficients.at, built)
-        if self.constants is None:
-            return None, new
-        moved = self.constants.of(values)
-        return (_written(constants, self.constants.at, moved), new) if np.isfinite(moved).all() else None
 
 
 class LandingBuilder(QueryBuilder):
@@ -164,10 +137,3 @@ def found_among(places: Ints, at: Ints) -> tuple[Ints, np.ndarray[tuple[int], np
         return np.zeros(at.size, dtype=np.int64), np.zeros(at.size, dtype=np.bool_)
     place = np.minimum(np.searchsorted(places, at), places.size - 1)
     return place, places[place] == at
-
-
-def _written(numbers: Floats, at: Ints, new: Floats) -> Floats:
-    """*numbers* with *new* at the places *at*."""
-    written = numbers.copy()
-    written[at] = new
-    return written

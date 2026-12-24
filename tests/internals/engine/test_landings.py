@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import polars as pl
@@ -9,11 +10,13 @@ import pytest
 from mathspec import override
 
 import specsolve as sps
+from specsolve._engine.assembly import Assembly
 from specsolve._names import InternalColumn
 from tests.helpers import same_tables
 from tests.models import ONE_OF_EACH_ROLE
 
 T = [3, 5, 7]
+CONSTANT, COEFFICIENT = InternalColumn.CONSTANT, InternalColumn.COEFFICIENT
 
 
 def _over_t(*values: float) -> pl.DataFrame:
@@ -41,39 +44,42 @@ def _each(expression: str) -> dict[str, Any]:
 class TestContract:
     class TestWhatLands:
         @pytest.mark.parametrize(
-            ('patch', 'name', 'entry', 'constants', 'coefficients'),
+            ('patch', 'name', 'entry', 'columns'),
             [
-                pytest.param({}, 'need', ('constraint', 'each'), True, False, id='a constant'),
-                pytest.param({}, 'eff', ('constraint', 'each'), False, True, id='a coefficient'),
-                pytest.param({}, 'price', ('objective', ''), False, True, id='a cost'),
+                pytest.param({}, 'need', ('constraint', 'each'), {CONSTANT}, id='a constant'),
+                pytest.param({}, 'eff', ('constraint', 'each'), {COEFFICIENT}, id='a coefficient'),
+                pytest.param({}, 'price', ('objective', ''), {COEFFICIENT}, id='a cost'),
+                pytest.param({}, 'cap', ('variable', 'x'), {InternalColumn.UB}, id='a bound'),
                 pytest.param(
-                    _each('x >= sum(need, over=t) + eff'), 'need', ('constraint', 'each'), True, False, id='a sum'
+                    {'variables': {'x': {'bounds': {'lower': 'need', 'upper': 'cap'}, 'domain': 'integer'}}},
+                    'need',
+                    ('variable', 'x'),
+                    {InternalColumn.LB},
+                    id='a bound of whole numbers',
+                ),
+                pytest.param(
+                    _each('x >= sum(need, over=t) + eff'), 'need', ('constraint', 'each'), {CONSTANT}, id='a sum'
                 ),
                 pytest.param(
                     _each('eff * x + price * x + 2 * x >= need * eff + price'),
                     'eff',
                     ('constraint', 'each'),
-                    True,
-                    True,
+                    {CONSTANT, COEFFICIENT},
                     id='beside other terms and in both',
                 ),
                 pytest.param(
                     _each('eff * x / price >= shift(need, along=t, offset=1, edge=0)'),
                     'need',
                     ('constraint', 'each'),
-                    True,
-                    False,
+                    {CONSTANT},
                     id='shifted',
                 ),
             ],
         )
-        def test_a_parameter_an_entry_is_linear_in_lands(self, patch, name, entry, constants, coefficients):
+        def test_a_parameter_an_entry_is_linear_in_lands(self, patch, name, entry, columns):
             """Each of four updates in a row holds what a fresh build does, and the entry knows where the values land."""
-            landings = _updated(patch, name, *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
-            landing = landings[entry]
-            assert (landing.constants is not None, landing.coefficients is not None) == (constants, coefficients), (
-                'the numbers the parameter is in'
-            )
+            landings = _updated(patch, name, *(_over_t(1.0 * i, 3.3, 0.5) for i in range(1, 5)))
+            assert landings[entry].maps.keys() == columns, 'the numbers the parameter is in'
 
 
 class TestEdgeCases:
@@ -116,13 +122,13 @@ class TestEdgeCases:
             """The pairs of columns read nothing of `eff`, so they stand as they were."""
             patch = _each('eff * x + x * x <= need')
             landings = _updated(patch, 'eff', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
-            assert landings['constraint', 'each'].coefficients is not None, 'a linear coefficient lands as any other'
+            assert COEFFICIENT in landings['constraint', 'each'].maps, 'a linear coefficient lands as any other'
 
         def test_a_parameter_with_gaps_a_value_fills_is_filled_at_every_change(self):
             """What the update passes has a row less than what the build filled, so its values do not stand beside those rows."""
             sparse = [_over_t(1.0 * i, 3.0, 0.5).head(2) for i in range(1, 5)]
             landings = _updated({'parameters': {'need': {'missing': 6}}}, 'need', *sparse)
-            assert landings['constraint', 'each'].constants is not None, 'a filled value lands as any other'
+            assert CONSTANT in landings['constraint', 'each'].maps, 'a filled value lands as any other'
 
         def test_a_coefficient_another_term_cancels_comes_back(self):
             """It is gone while the two add up to zero, and what the other adds is there again when they do not."""
@@ -207,7 +213,7 @@ class TestEdgeCases:
         def test_parameters_that_change_together_land_together_unless_they_are_multiplied(
             self, patch, names, entry, lands
         ):
-            """Each of them stands in as a variable, so a product of two is no map, and one that stops changing asks for a new one."""
+            """Each of them stands in as a variable, so a product of two is no map, and one that stops changing keeps its place in it."""
             spec = override(ONE_OF_EACH_ROLE, [patch])
             with sps.build(spec, DATA) as model:
                 given = dict(DATA)
@@ -224,21 +230,89 @@ class TestEdgeCases:
                     known = model._built.landings.get(entry)
                     if lands:
                         assert known is not None, 'the entry was read for where they land'
-                        assert known.parameters == tuple(sorted(change)), 'those that changed, and no other'
+                        assert known.parameters == tuple(sorted(names)), 'all that ever changed, in one landing'
                     elif len(change) > 1:
                         assert known is None, 'a product of two that change is read again'
 
-        def test_another_parameter_changing_makes_the_entry_learn_again(self):
-            """What else adds to a number is part of the map, so a change of `need` drops what is known of `eff`."""
-            spec = override(ONE_OF_EACH_ROLE, [_each('eff * x + price * x >= need')])
-            changes = [('eff', 2.0), ('eff', 3.0), ('price', 5.0), ('eff', 4.0), ('eff', 6.0), ('eff', 7.0)]
-            data = dict(DATA)
+        @pytest.mark.parametrize(
+            ('expression', 'reads'),
+            [
+                pytest.param('eff * x + price * x >= need', 2, id='linear in both'),
+                pytest.param('eff * price * x >= need', 4, id='multiplied'),
+            ],
+        )
+        def test_parameters_that_take_turns_share_a_landing_where_the_entry_is_linear_in_both(
+            self, monkeypatch, expression, reads
+        ):
+            """What else adds to a number is part of the map, so a change outside it reads the entry again, for both at once where it can."""
+            asked: list[tuple[str, ...]] = []
+            real = Assembly.landing
+
+            def spied(self, kind, name, names, build):
+                landing = real(self, kind, name, names, build)
+                asked.extend([names] if kind == 'constraint' and landing is not None else [])
+                return landing
+
+            monkeypatch.setattr(Assembly, 'landing', spied)
+            spec, data = override(ONE_OF_EACH_ROLE, [_each(expression)]), dict(DATA)
             with sps.build(spec, data) as model:
-                for name, by in changes:
+                for name, by in [
+                    ('eff', 2.0),
+                    ('eff', 3.0),
+                    ('price', 5.0),
+                    ('eff', 4.0),
+                    ('eff', 6.0),
+                    ('price', 7.0),
+                ]:
                     data[name] = _over_t(by, 1.0, 2.0)
                     model.update({name: data[name]})
                     with sps.build(spec, data) as fresh:
                         same_tables(model._built.tables, fresh._built.tables)
+            assert len(asked) == reads, f'the entry was read for a landing of each of {asked}'
+
+        def test_a_landing_that_does_not_give_the_numbers_that_stand_is_not_followed(self, monkeypatch):
+            """It is asked for the numbers there are before it gives any, so one read wrongly costs a build and changes no answer."""
+            real = Assembly.landing
+
+            def doubled(self, *args):
+                landing = real(self, *args)
+                maps = {column: replace(m, scale=2 * m.scale) for column, m in landing.maps.items()}
+                return replace(landing, maps=maps)
+
+            monkeypatch.setattr(Assembly, 'landing', doubled)
+            assert not _updated({}, 'need', _over_t(5.0, 6.0, 7.0)), 'the landing is thrown away, and the entry built'
+
+        def test_a_cost_that_reaches_and_leaves_zero_follows_its_landing(self):
+            """A solver takes every cost, so the objective needs no place for one that is zero."""
+            tables = [_over_t(0.0, 2.0, 4.0), _over_t(0.0, 0.0, 0.0), _over_t(3.0, 0.0, 1.0)]
+            assert ('objective', '') in _updated({}, 'price', *tables), 'the objective was never built again'
+
+        def test_a_cost_lands_in_its_own_column_after_more_columns_come_before_it(self):
+            """`z` follows `x`, so a label more of `t` moves the column of every cost that was found before."""
+            fee = {
+                'parameters': {'fee': {'dims': []}},
+                'variables': {'z': {'dims': []}},
+                'constraints': {'peak': {'dims': ['t'], 'expression': 'z >= need'}},
+                'objective': {'expression': 'z * fee'},
+            }
+            spec = override(ONE_OF_EACH_ROLE, [fee])
+            longer = {n: pl.concat([DATA[n], pl.DataFrame({'t': [9], 'value': [1.0]})]) for n in DATA if n != 't'}
+            data = DATA | {'fee': 1.0}
+            with sps.build(spec, data) as model:
+                for change in ({'fee': 2.0}, {'t': [*T, 9]} | longer, {'fee': 3.0}):
+                    data |= change
+                    with sps.build(spec, data) as fresh:
+                        same_tables(model.update(change)._built.tables, fresh._built.tables)
+
+        def test_an_array_written_into_after_an_update_is_not_read_again(self):
+            """`eff` in another row order builds `each` again, which read `need` out of the caller's array."""
+            values, eff = pl.Series('value', [1.0, 2.0, 4.0]).to_numpy().copy(), _over_t(3.0, 5.0, 6.0)
+            with sps.build(ONE_OF_EACH_ROLE, DATA) as model:
+                model.update({'need': pl.DataFrame({'t': T, 'value': values})})
+                values *= 2
+                model.update({'eff': eff.reverse()})
+                with sps.build(ONE_OF_EACH_ROLE, DATA | {'eff': eff}) as fresh:
+                    same_tables(model._built.tables, fresh._built.tables)
 
         def test_an_array_written_into_between_updates_gives_the_new_numbers(self):
             """`need` keeps the caller's memory, so the offsets are never told from the values before."""

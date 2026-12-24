@@ -210,8 +210,8 @@ def _series_as_table(
 
 
 def _with_members_packed(
-    table: pl.LazyFrame | str | Path, members: Mapping[str, Sequence[str]]
-) -> pl.LazyFrame | str | Path:
+    table: pl.LazyFrame | pl.DataFrame | str | Path, members: Mapping[str, Sequence[str]]
+) -> pl.LazyFrame | pl.DataFrame | str | Path:
     """*table* with one struct column per dimension of *members* it carries as a column per member.
 
     The dimension's own column is read where the table has one, so its members
@@ -264,8 +264,8 @@ def _as_table_source(owner: str, obj: Source, columns: Sequence[str]) -> ReadSou
 
 def _as_table_or_path(
     owner: str, obj: Source, columns: Sequence[str], members: Mapping[str, Sequence[str]] = MappingProxyType({})
-) -> pl.LazyFrame | str | Path | None:
-    """*obj* as a lazy table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`read_table`][specsolve._inputs.read_table] takes them.
+) -> pl.LazyFrame | pl.DataFrame | str | Path | None:
+    """*obj* as a table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`read_table`][specsolve._inputs.read_table] takes them.
 
     An xarray array is refused here, and so is a pandas Series over two levels
     where [`as_parameter_source`][] has not read it.
@@ -322,8 +322,9 @@ def tidy_sources(
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap.
     """
-    _refuse_unsupplied_or_misplaced_mappings(program, data)
-    data = _read_paths_at_once(program, {name: source for name, source in data.items() if name not in kept})
+    data = {name: source for name, source in data.items() if name not in kept} if kept else data
+    _refuse_unsupplied_or_misplaced_mappings(program, data, kept)
+    data = _read_paths_at_once(program, data)
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
@@ -354,19 +355,69 @@ def tidy_sources(
         key = subject_key(program, subject)
         sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
         lap('tidy', 'shape', source)
+    taken: dict[str, pl.DataFrame] = {}
     if last is not None:
         _relabel(program, last, sources, labels_by_dimension, compared)
-    shaped = _shaped_parameters(program, data, labels_by_dimension, kept)
+        taken = _taken_from(program, last, data, labels_by_dimension, kept)
+    shaped = _shaped_parameters(program, data, labels_by_dimension, taken)
     for name, p in program.parameters.items():
-        if name in kept:
-            sources[name] = (last or {})[name]
-            continue
-        sources[name] = checked_parameter(name, p, shaped[name], labels_by_dimension)
-        lap('tidy', 'shape', name)
+        sources[name] = taken[name] if name in taken else checked_parameter(name, p, shaped[name], labels_by_dimension)
+        if name not in kept:
+            lap('tidy', 'shape', name)
 
     _refuse_a_dimension_without_labels(program, sources)
     lap('tidy', 'shape', None)
     return sources
+
+
+def _taken_from(
+    program: Program,
+    last: Mapping[str, pl.DataFrame],
+    data: Mapping[str, ReadSource],
+    labels: Mapping[str, pl.Series],
+    kept: Collection[str],
+) -> dict[str, pl.DataFrame]:
+    """The parameters whose tables in *last* passed every check the ones in *data* would: those in *kept*, and those with new finite values alone, at them."""
+    taken = {name: last[name] for name in program.parameters if name in kept}
+    stands = {
+        d
+        for d, now in labels.items()
+        if (program.dimensions[d].alias or d) in kept or labels_of(program, last, d).equals(now, check_dtypes=True)
+    }
+    for name, source in data.items():
+        if name in program.parameters and stands.issuperset(program.parameters[name].dims):
+            table = _at_new_values(source, last[name])
+            if table is not None:
+                taken[name] = table
+    return taken
+
+
+def _at_new_values(source: ReadSource, was: pl.DataFrame) -> pl.DataFrame | None:
+    """*was* at the values in *source*, or ``None`` where that may differ from it in more than finite numbers.
+
+    A table in memory differs in them alone where it lists the coordinates of
+    *was* in the same order and types. Any other shape is not looked at, but
+    for the number of a parameter over no dimension.
+    """
+    values = None
+    if isinstance(source, pl.DataFrame):
+        values = _values_at(source, was)
+    elif isinstance(source, int | float) and was.width == 1:
+        values = pl.Series(PublicColumn.VALUE, [source])
+    if values is None or values.dtype != was.schema[PublicColumn.VALUE]:
+        return None
+    numbers = values.to_numpy().copy()
+    if numbers.dtype.kind not in 'iuf' or not np.isfinite(numbers).all():
+        return None
+    return was.clone().replace_column(was.width - 1, pl.Series(PublicColumn.VALUE, numbers))
+
+
+def _values_at(table: pl.DataFrame, was: pl.DataFrame) -> pl.Series | None:
+    """The values of *table* where it lists the coordinates *was* does, in the same order and types, else ``None``."""
+    if table.height != was.height or not set(was.columns) <= set(table.columns):
+        return None
+    listed = all(table.get_column(d).equals(was.get_column(d), check_dtypes=True) for d in was.columns[:-1])
+    return table.get_column(PublicColumn.VALUE) if listed else None
 
 
 def _relabel(
@@ -395,6 +446,8 @@ def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dic
     A file short of a column its entry reads stays a path, so the reader that
     names the missing column refuses it.
     """
+    if not any(isinstance(source, (str, Path)) for source in data.values()):
+        return dict(data)
     wanted = (
         {name: list(subject_key(program, name)) for name in program.dimensions}
         | {
@@ -414,10 +467,12 @@ def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dic
     return {**data, **dict(zip(scans, collected_all(scans.values()), strict=True))}
 
 
-def _refuse_unsupplied_or_misplaced_mappings(program: Program, data: Mapping[str, ReadSource]) -> None:
+def _refuse_unsupplied_or_misplaced_mappings(
+    program: Program, data: Mapping[str, ReadSource], kept: Collection[str]
+) -> None:
     """Refuse a mapping nothing supplies, a source for an alias, and a mapping carried beside its subject's labels."""
     for subject, source, mapping in mapping_sources(program):
-        if source not in data:
+        if source not in data and source not in kept:
             columns = [c for c, _ in mapping_columns(program, subject, mapping)]
             raise DataError(
                 f"no data provided for mapping '{source}'. Pass it under key '{source}' as a table with columns "

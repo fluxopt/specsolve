@@ -177,6 +177,7 @@ flowchart TB
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         KEPT["<b>kept</b> · in an update, one lap per entry it leaves alone<br/>its share of the build before, its rows and columns renumbered"]
+        RENEWED["<b>renewed</b> · in an update, one lap per entry with new numbers<br/>each written where it lands in the build before<br/><i>renewing.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -250,40 +251,39 @@ branch laps, as in [the diagram of a build](#the-phases).
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 flowchart TB
     accTitle: An update, fork by fork
-    accDescr: An update passes through tidy and attach, build, and handoff. At each it asks one question, and one branch keeps what the standing build or the loaded solver already holds.
+    accDescr: An update passes through tidy and attach, build, and handoff. At each it asks what changed, and one branch keeps what the standing build or the loaded solver already holds.
     UPDATE["Model.update<br/>the names it is passed are the sources that changed"]
 
     subgraph READS["tidy and attach"]
         direction TB
         TOUCHED{{"for each parameter:<br/>was its own source replaced,<br/>or the labels of one of its dimensions?"}}
+        LISTS{{"does its table list<br/>the coordinates it had?"}}
+        SWAPPED["its values put in place of the old<br/>a <b>shape</b> and an <b>encode</b> lap for it"]
         AGAIN["read and checked again<br/>a <b>shape</b>, an <b>encode</b> and a <b>content</b> lap for it"]
         KEPT["taken as the standing build read it<br/>no lap"]
         EVERY["every time: each dimension and mapping,<br/>then <b>fill</b>, <b>specialize</b> and <b>assumptions</b>"]
-        TOUCHED -->|yes| AGAIN
+        TOUCHED -->|yes| LISTS
         TOUCHED -->|no| KEPT
-        AGAIN --> EVERY
+        LISTS -->|yes| SWAPPED --> EVERY
+        LISTS -->|no| AGAIN --> EVERY
         KEPT --> EVERY
     end
     UPDATE --> TOUCHED
 
     subgraph BUILDS["build"]
         direction TB
-        PLACED{{"for each entry, in build order:<br/>may its coordinates change,<br/>or which coefficients it has?"}}
-        NUMBERS{{"does a number it reads change?"}}
-        BUILT["built<br/>its own lap, as in a first build"]
-        READ["its bounds read again, or its numbers written where they land;<br/>built where they land nowhere<br/>its own lap"]
-        SHARE["taken from the build before,<br/>its rows and columns renumbered<br/>a <b>kept</b> lap"]
+        LANDS{{"for each entry that reads a new number<br/>at the coordinates it had:<br/>does it land?"}}
+        WRITTEN["written into the build before<br/>a <b>renewed</b> lap"]
+        LEFT{{"is an entry left<br/>that may be other than it was?"}}
+        BUILT["each such entry built, its own lap,<br/>and the rest taken from the build before,<br/>renumbered, a <b>kept</b> lap"]
         STACKED["<b>matrix</b> and <b>sink_tables</b><br/>every share stacked"]
-        PLACED -->|yes| BUILT
-        PLACED -->|no| NUMBERS
-        NUMBERS -->|yes| READ
-        NUMBERS -->|no| SHARE
-        BUILT --> STACKED
-        READ --> STACKED
-        SHARE --> STACKED
+        LANDS -->|yes| WRITTEN --> LEFT
+        LANDS -->|no| LEFT
+        LEFT -->|yes| BUILT --> STACKED
     end
-    EVERY --> PLACED
+    EVERY --> LANDS
     STACKED --> SAME
+    LEFT -->|no| SAME
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
@@ -295,36 +295,46 @@ flowchart TB
     end
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,PLACED,NUMBERS,SAME fork
+    class TOUCHED,LISTS,LANDS,LEFT,SAME fork
 ```
 
-**What an update is passed decides the first fork** (`_api.attach_sources`): a
+**What an update is passed decides the first forks** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its
-dimensions, so a parameter is kept only where none of them was passed.
+dimensions, so a parameter is kept only where none of them was passed. One
+whose new table lists the coordinates of the table before, in the same order,
+passes every check that table passed, so its values alone are read
+(`_taken_from`, `_sources.py`).
 **A dimension with as many labels as before takes the new ones first**
 (`relabelled_build`, `_engine/relabelling.py`). The build reads a label by its
 place, so the build before is put at the new labels, place by place, and what
 follows sees no change of labels. The next time window of a rolling horizon is
 then an update of numbers. A dimension whose labels a condition compares is left out
 (`compared_dimensions`), and what reads it is built again.
-**What an entry reads decides the next two** (`Assembly`, `assembly.py`). There is
-one build, and an update gives it the build before. `Reads.of` collects every name
-found anywhere in an entry, in two sets: the parameters it only does arithmetic
-with, and every other name. An entry is built where a name of the second set
-changed, or where a parameter of the first has a row at other coordinates than
-before. A variable built at the coordinates it had counts as unchanged for the
-entries that read it. So a changed mask builds its variable and the entries that
-read that variable, and the rest are kept, whatever their new indices.
-A changed mapping counts under its own name, so an entry that is over its subject and does not read it is kept.
-**An entry whose numbers alone change notes where they land** (`Landing`,
-`landings.py`). The update reads it with each changed parameter as a variable,
-one column a value. Its coefficients are then the map from the values to the
-entry's numbers. The map gives the new numbers, and the next change of the
-same parameters follows it and runs no query. An entry that is not linear in
-them together, as one that multiplies two of them, is built again each time.
+**What an entry reads decides the next two.** `Reads.of` (`assembly.py`) collects
+every name found anywhere in an entry, in two sets: the parameters it only does
+arithmetic with, and every other name. An entry stands where no name of the
+second set changed and no parameter of the first has a row at other coordinates.
+**A standing entry takes its new numbers where they land** (`renewed`,
+`renewing.py`). The first change of a parameter reads the entry with that
+parameter as a variable, one column a value. Its coefficients are then the map
+from the values to the entry's numbers (`Landing`, `landings.py`). The map
+gives the numbers, and the next change follows it and runs no query. Parameters
+that take turns share one map where the entry is linear in all of them. Before
+a map is followed, it has to give the numbers that stand from the values behind
+them.
+**Everything else is built** (`Assembly`, `assembly.py`). An `Assembly` is given
+what stands and builds the rest: an entry that does not stand, one that is not
+linear in what changed, such as a product of two changed parameters, and one
+that gains or loses a coefficient. A variable built at the coordinates it had
+counts as unchanged for the entries that read it. So a changed mask builds its
+variable and the entries that read that variable, and the rest are kept,
+whatever their new indices. A changed mapping counts under its own name, so an
+entry that is over its subject and does not read it is kept. Where nothing is
+left, no `Assembly` runs.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
 holds the tables it was last given, compares the new ones with them, and takes
-only the numbers that moved. An update that adds or drops a row, a column or a
+only the numbers that moved. Tables with numbers written into them share the
+`structure` of those before, which is then not compared. An update that adds or drops a row, a column or a
 coefficient loads the solver again.
 
 ## The public API
@@ -472,6 +482,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and what an update keeps of the build before |
+| `_engine/renewing.py` | an update's new numbers, written where they land in the build before |
 | `_engine/relabelling.py` | the build before at other labels, each in the place of its own |
 | `_engine/landings.py` | where each value of a parameter lands in an entry's numbers, as an update follows it |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
@@ -602,9 +613,11 @@ The names the code uses for its own parts. The names a caller meets are in
   `assembly.py`). A share is collapsed once its repeats are summed and its
   zeros dropped (`_CollapsedShare`).
 
-**Kept entry** and **push**
+**Kept entry**, **renewed entry** and **push**
 : An update takes an entry that reads nothing it changed from the standing
-  build, and only renumbers it: a kept entry (`Assembly`, the step `kept`). A
+  build, and only renumbers it: a kept entry (`Assembly`, the step `kept`). One
+  that stands where it did, with new numbers written into it, is a renewed
+  entry (`renewed`, `renewing.py`, the step `renewed`). A
   loaded solver takes the numbers that moved pushed, in place of a reload,
   where the two models have one structure: everything a re-solve may not
   change (`SinkTables.same_structure`), and each quadratic constraint's linear
@@ -612,7 +625,8 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Landing**
 : Where the values of the parameters an update changed stand in an entry's numbers, each beside its
-  scale and what else adds to it (`Landing`, `LinearMap`, `landings.py`).
+  scale and what else adds to it (`Landing`, `LinearMap`, `landings.py`). A
+  bound, a constant, a coefficient and a cost each have their own map.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the
