@@ -126,7 +126,7 @@ def tree(case: Instance, start: int, level: float) -> dict[str, object]:
     return {
         'node': list(label.values()),
         'snapshot': SNAPSHOTS,
-        'parent': pl.DataFrame({'node': [label[p] for p in children], 'parent': [label[p[:-1]] for p in children]}),
+        'node.parent': pl.DataFrame({'node': [label[p] for p in children], 'parent': [label[p[:-1]] for p in children]}),
         'probability': pl.DataFrame({'node': list(label.values()), 'value': [p for _, p, _ in nodes]}),
         'load': pl.DataFrame(every, schema=['node', 'snapshot'], orient='row').with_columns(
             value=pl.Series([v for _, _, stage in nodes for v in case.load[stage]])

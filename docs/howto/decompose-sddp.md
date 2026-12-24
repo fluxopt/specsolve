@@ -15,9 +15,9 @@ normal or wet inflow, with probabilities that do not depend on the stages
 before it. Load left unserved costs far more than the thermal unit.
 
 The whole model is one spec over a scenario tree. A `node` is one stage under
-one history of inflows, and the relation `parent` names the node it follows.
-A root starts from `level_initial`, and every other node from the level its
-parent left.
+one history of inflows, and the mapping `node[parent]` names the node it
+follows. A root starts from `level_initial`, and every other node from the
+level its parent left.
 
 ??? note "sddp/tree.yaml"
 

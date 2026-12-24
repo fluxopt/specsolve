@@ -5,12 +5,12 @@ description: >-
 dimensions:
   node: {dtype: str, description: "a stage under one history of inflows"}
   snapshot: {dtype: int, description: "dispatch periods inside a stage", ordered: true}
-relations:
-  parent:
-    description: the node a node follows; a root follows none and starts from level_initial
-    key: node
-    values: {parent: node}
-    missing: absent
+mappings:
+  node:
+    parent:
+      description: the node a node follows; a root follows none and starts from level_initial
+      dim: node
+      missing: absent
 parameters:
   probability: {dims: [node], description: "how likely the node's history of inflows is"}
   load: {dims: [node, snapshot], description: "demand to be met"}
@@ -56,7 +56,7 @@ constraints:
     description: any other node's first snapshot starts from the level its parent left
     dims: [node, snapshot]
     where: 'position(snapshot) == 0'
-    expression: level == at(level_end, by=parent[parent]) + inflow - hydro - spill
+    expression: level == at(level_end, by=node[parent]) + inflow - hydro - spill
   level_step:
     description: every later snapshot starts from the one before
     dims: [node, snapshot]
