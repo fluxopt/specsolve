@@ -662,7 +662,7 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Collect engine** and **parquet backend**
 : Which polars engine materialises a table: a build within
-  `assembly.IN_MEMORY_REACH`
+  `_collect.IN_MEMORY_REACH`
   columns and rows uses the in-memory engine (`_collect.py`). Which library
   reads and writes a parquet file: polars, or pyarrow where polars has none, as
   in the browser (`_parquet.py`).

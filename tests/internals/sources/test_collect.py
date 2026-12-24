@@ -7,6 +7,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _collect as collect
+from specsolve._answer import result
 from specsolve._collect import collected, collected_groups
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope
@@ -115,6 +116,29 @@ class TestContract:
                 assert set(engines) == {'in-memory'}, (
                     f'{engines.count("auto")} of {len(engines)} collects left the engine to polars at the limit'
                 )
+
+        @pytest.mark.parametrize(
+            ('limit', 'engine'),
+            [pytest.param(4, 'auto', id='over-the-limit'), pytest.param(10**6, 'in-memory', id='within-it')],
+        )
+        def test_a_small_model_s_answer_is_read_on_the_in_memory_engine(self, engines, monkeypatch, limit, engine):
+            """A read left to polars costs its fixed time per query, which is most of reading a small table (#NNN)."""
+            solved = sps.solve(DISPATCH_YAML, dispatch_table_inputs())
+            monkeypatch.setattr(result, 'IN_MEMORY_REACH', limit)
+            engines.clear()
+            solved.primal('p')
+            assert engines == [engine], 'one table read is one collect, on the engine the size of the model picks'
+
+        def test_an_update_of_a_small_model_leaves_no_collect_to_polars(self, engines):
+            """Encoding and comparing the changed parameters are queries of their own, beside the build's (#NNN)."""
+            inputs = dispatch_table_inputs()
+            with sps.build(DISPATCH_YAML, inputs) as model:
+                engines.clear()
+                model.update({'load': pl.DataFrame(inputs['load']).with_columns(pl.col('value') * 0.5)})
+            assert engines, 'the update collected something'
+            assert set(engines) == {'in-memory'}, (
+                f'{engines.count("auto")} of {len(engines)} collects left the engine to polars'
+            )
 
 
 class TestEdgeCases:
