@@ -5,13 +5,17 @@ answer to the question they asked rather than to a smaller one.
 
 ## What decomposition gives you
 
-**Decomposition answers the question you asked, with a bound on the error.**
+**Decomposition answers the question you asked, and most methods bound the error.**
 A model too large to solve is usually made smaller instead: representative
 days in place of a year, forty nodes in place of three hundred. Each smaller
 model answers a different question, and nothing bounds how far its answer is
-from the one you wanted. A decomposition splits the model into pieces, solves
-them again and again in a loop, and stops at a gap you choose. Stop at 1% and
-the answer is within 1% of the optimum.
+from the one you wanted. A decomposition splits the model into pieces and
+solves them again and again in a loop. Where the method bounds the optimum from
+both sides, the loop can stop at a gap you choose: stop at 1% and the answer is
+within 1% of the optimum. Two methods below stop on something else. SDDP stops
+once its lower bound stalls, and only estimates what its policy costs.
+Progressive hedging stops once the scenarios agree, which bounds nothing until
+you compute a lower and an upper bound beside it.
 
 **The pieces are ordinary specs.** A piece that waits for a decision made
 elsewhere takes that decision as a parameter. A cut, one row that teaches one
