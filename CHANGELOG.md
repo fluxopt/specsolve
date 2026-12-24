@@ -7,10 +7,15 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- perf(engine): an update that adds rows rebuilds only the constraints that read what it changed ([#2464](https://github.com/fluxopt/specsolve/pull/2464))
+- docs(examples): an example expands a network under several weather years by multi-cut Benders and checks it against the whole model ([#2465](https://github.com/fluxopt/specsolve/pull/2465))
+- fix(data): a refusal over a dimension with members names every shape its labels can be written in ([#2482](https://github.com/fluxopt/specsolve/pull/2482))
+- fix(data): a pandas table with a column whose name is not a string is read, and that column is ignored ([#2468](https://github.com/fluxopt/specsolve/pull/2468))
+- fix(engine): a shift or a lookup of a named expression whose cases are all zero keeps the value given for what it cannot read ([#2462](https://github.com/fluxopt/specsolve/pull/2462))
+- fix(engine): a named expression with cases reads the right case when it is shifted, looked up or summed over a window ([#2457](https://github.com/fluxopt/specsolve/pull/2457))
+- fix(engine): a nonzero edge= of a shift over a sum of parameters is read once, rather than once per parameter ([#2457](https://github.com/fluxopt/specsolve/pull/2457))
+- fix(sweep): a sweep windowed on a member of a dimension starts from an earlier answer over that dimension ([#2451](https://github.com/fluxopt/specsolve/pull/2451))
 - feat(data): a parameter over a dimension with members takes one column per member, a pandas MultiIndex with named levels, or pandas labels that are tuples ([#2446](https://github.com/fluxopt/specsolve/pull/2446))
 - feat(data): a pandas Series with a MultiIndex is read for any parameter, by the names of its levels ([#2452](https://github.com/fluxopt/specsolve/pull/2452))
-- perf(engine): an update that adds labels rebuilds only the parts of the model that read them ([#2463](https://github.com/fluxopt/specsolve/pull/2463))
 - fix(api): an update reads a missing row again when the mapping an alias takes its label from is replaced ([#2442](https://github.com/fluxopt/specsolve/pull/2442))
 - feat(data)!: numpy, pandas and plain Python sources are read once, where a verb receives them, by one rule that refuses a value it would have to guess at ([#2434](https://github.com/fluxopt/specsolve/pull/2434))
 - feat(engine): a parameter read through a mapping may bound a variable and takes a value where the mapping finds no row, as at(capacity, by=unit[technology]), at(limit, by=unit[kind], missing=0) and missing: {by: unit[kind], fill: {spare: 0}} ([#2399](https://github.com/fluxopt/specsolve/pull/2399))

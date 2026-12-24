@@ -1,0 +1,52 @@
+description: >-
+  One weather year dispatched at a build the master proposed. The proposal
+  arrives as data and is held by two fixing rows, whose duals are the slopes
+  of the optimality cut. Shedding at the value of lost load keeps every
+  proposal feasible.
+dimensions:
+  bus: {dtype: str}
+  to_bus: {alias: bus}
+  carrier: {dtype: str}
+  snapshot: {dtype: int, ordered: true}
+  unit: {over: [bus, carrier], missing: absent}
+  line: {over: [bus, to_bus], missing: absent}
+parameters:
+  module: {dims: [unit]}
+  opex: {dims: [unit]}
+  avail: {dims: [snapshot, unit]}
+  load: {dims: [bus, snapshot]}
+  line_existing: {dims: [line]}
+  voll: {dims: []}
+  hours: {dims: []}
+  modules_hat: {dims: [unit], description: "the modules the master proposed"}
+  upgrade_hat: {dims: [line], description: "the upgrade the master proposed"}
+variables:
+  built: {dims: [unit], description: "the modules, held at the proposal"}
+  upgraded: {dims: [line], description: "the upgrade, held at the proposal"}
+  p: {dims: [snapshot, unit], bounds: {lower: 0}}
+  flow: {dims: [line, snapshot]}
+  shed: {dims: [bus, snapshot], bounds: {lower: 0}}
+constraints:
+  hold_modules:
+    dims: [unit]
+    expression: built == modules_hat
+  hold_upgrade:
+    dims: [line]
+    expression: upgraded == upgrade_hat
+  output:
+    dims: [snapshot, unit]
+    expression: p <= built * module * avail
+  forward:
+    dims: [line, snapshot]
+    expression: flow <= line_existing + upgraded
+  backward:
+    dims: [line, snapshot]
+    expression: -flow <= line_existing + upgraded
+  balance:
+    dims: [bus, snapshot]
+    expression: >-
+      sum(p, over=unit, by=unit[bus]) + at(sum(flow, over=line, by=line[to_bus]), by=bus[to_bus])
+      - sum(flow, over=line, by=line[bus]) + shed == load
+objective:
+  sense: minimize
+  expression: hours * (sum(p * opex) + voll * sum(shed))

@@ -1,7 +1,0 @@
-# A charge that is the price where a generator is on and three times it elsewhere.
-dimensions: {g: {dtype: str}}
-parameters: {on: {dims: [g]}, price: {dims: [g]}}
-variables: {p: {dims: [g], bounds: {lower: 1, upper: 5}}}
-expressions:
-  charge: {dims: [g], cases: {cheap: {when: on > 0, expression: price}}, otherwise: 3 * price}
-objective: {sense: minimize, expression: sum(p * charge)}

@@ -32,7 +32,6 @@ Step = Literal[
     'objective',
     'matrix',
     'sink_tables',
-    'kept',
     'digest',
     'match',
     'capability',

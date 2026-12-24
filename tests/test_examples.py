@@ -22,6 +22,7 @@ SCRIPTS = {
     'benders': EXAMPLES_DIR / 'benders' / 'run.py',
     'rolling': EXAMPLES_DIR / 'rolling' / 'run.py',
     'myopic': EXAMPLES_DIR / 'myopic' / 'run.py',
+    'stochastic_expansion': EXAMPLES_DIR / 'stochastic_expansion' / 'run.py',
 }
 
 BENCH_SPECS = sorted((Path(__file__).resolve().parent.parent / 'bench' / 'models').glob('*/spec.yaml'))

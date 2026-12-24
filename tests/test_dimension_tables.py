@@ -136,6 +136,12 @@ TUPLE_CAP = {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}
 MEMBERS_CAP = pl.DataFrame({'plant': ['a', 'b', 'a'], 'period': [1, 1, 2], 'value': [1.0, 2.0, 4.0]})
 
 
+def _start_from_pandas(result: sps.types.Result) -> dict[str, Any]:
+    """A start holding *result*'s pandas table of ``x``, skipped where pandas is not installed."""
+    pytest.importorskip('pandas')
+    return {'primal': {'x': result.to_pandas('x')}}
+
+
 class TestContract:
     class TestSeveralValueColumns:
         """One join onto a product of dimensions."""
@@ -332,7 +338,7 @@ class TestContract:
             [
                 pytest.param(
                     MEMBERS_CAP.drop('plant'),
-                    ["missing columns ['unit']", "a column for each of its members ['period', 'plant']"],
+                    ["missing columns ['unit']", "'unit' is a dimension with members ['period', 'plant']"],
                     id='a-column-for-one-member-of-two',
                 ),
                 pytest.param(
@@ -347,7 +353,7 @@ class TestContract:
                 ),
                 pytest.param(
                     pl.DataFrame({'unit': [{'plant': 'a'}, {'plant': 'b'}, {'plant': 'a'}], 'value': [1.0, 2.0, 4.0]}),
-                    ["a label of 'unit' is a struct of its members ['period', 'plant']"],
+                    ["a label of 'unit' is one label of each of its members ['period', 'plant']"],
                     id='a-struct-short-of-a-member',
                 ),
                 pytest.param(
@@ -465,9 +471,22 @@ class TestContract:
             with pytest.raises(sps.errors.DataError, match=r"member 'period' .* \(int, str\)"):
                 sps.build(UNITS_SPEC, {**UNITS, 'cap': {(1, 'a'): 1.0, ('x', 'b'): 2.0}}).close()
 
+        @pytest.mark.parametrize(
+            'sources',
+            [
+                pytest.param({'plant': [(1, 'a'), (1, 'b')], 'cap': 3.0}, id='tuples-in-a-column'),
+                pytest.param({'cap': pl.DataFrame({'unit': ['a'], 'value': [1.0]})}, id='a-column-that-is-no-struct'),
+                pytest.param({'cap': pl.DataFrame({'plant': ['a'], 'value': [1.0]})}, id='no-column-for-the-dimension'),
+            ],
+        )
+        def test_a_refusal_over_a_label_of_a_dimension_with_members_names_every_shape_it_is_read_in(self, sources):
+            """Two refusals advised pl.struct alone, and one a column per member alone."""
+            with pytest.raises(sps.errors.DataError, match=r'one column per member.*struct column.*tuple'):
+                sps.build(UNITS_SPEC, {**UNITS, **sources}).close()
+
         def test_tuples_over_a_dimension_without_members_are_refused_as_tuples(self):
             """The refusal called one type more than one, and advised `.astype(str)` (#2443)."""
-            with pytest.raises(sps.errors.DataError, match=r'holds tuples.*pl\.struct'):
+            with pytest.raises(sps.errors.DataError, match='holds tuples'):
                 sps.build(UNITS_SPEC, {**UNITS, 'plant': [(1, 'a'), (1, 'b')], 'cap': 3.0}).close()
 
         def test_a_result_gives_a_tuple_per_label_in_pandas(self):
@@ -489,13 +508,32 @@ class TestContract:
             runs = sps.solve_over(UNITS_SPEC, {**UNITS, 'cap': cap}, sps.EachLabel('case'))
             assert runs.records['objective'].to_list() == pytest.approx([14.0, 7.0], rel=RTOL), 'high, then low'
 
-        def test_a_windowed_sweep_starts_from_a_table_with_a_column_per_member(self):
+        @pytest.mark.parametrize(
+            'start_of',
+            [
+                pytest.param(lambda result: result, id='the-result'),
+                pytest.param(lambda result: {'primal': {'x': result.primal('x')}}, id='its-polars-table'),
+                pytest.param(_start_from_pandas, id='its-pandas-table'),
+                pytest.param(lambda result: {'primal': {'x': TUPLE_CAP}}, id='a-dict-keyed-by-tuples'),
+                pytest.param(lambda result: {'primal': {'x': MEMBERS_CAP}}, id='a-column-per-member'),
+            ],
+        )
+        def test_a_window_on_a_member_cuts_a_start(self, start_of):
+            """Every window took the start whole, and refused the units of the other windows."""
+            sources = {**UNITS, 'cap': TUPLE_CAP}
             window = sps.EachWindow('period', horizon=1, lookahead=0)
-            start = {'primal': {'x': MEMBERS_CAP}}
-            runs = sps.solve_over(UNITS_SPEC, {**UNITS, 'cap': TUPLE_CAP}, window, start=start)
+            with sps.solve(UNITS_SPEC, sources, outputs=['basis']) as result:
+                runs = sps.solve_over(UNITS_SPEC, sources, window, start=start_of(result))
             assert runs.records['objective'].to_list() == pytest.approx([3.0, 4.0], rel=RTOL), (
                 'a start changes how each window begins, not where it ends'
             )
+
+        def test_a_window_on_a_member_leaves_a_column_that_is_no_struct_to_the_check_of_one_solve(self):
+            """The cut read a field off a column of strings, and polars raised."""
+            cap = pl.DataFrame({'unit': ['a'], 'value': [1.0]})
+            window = sps.EachWindow('period', horizon=1, lookahead=0)
+            with pytest.raises(sps.errors.DataError, match="holds 'unit' as String"):
+                sps.solve_over(UNITS_SPEC, {**UNITS, 'cap': cap}, window)
 
         def test_tidy_gives_a_struct_per_label(self):
             tables = sps.tidy(UNITS_SPEC, {**UNITS, 'cap': 3.0})
