@@ -236,6 +236,13 @@ def update_model():
         yield model
 
 
+#: Three hours, and a variable over them that a parameter caps.
+HOURS = pl.Series('t', [datetime(2030, 1, 1, hour) for hour in range(3)])
+CAPPED_HOURS = named_spec(
+    'over_t_datetime', {'parameters': {'cap': {'dims': ['t']}}, 'variables': {'x': {'bounds': {'upper': 'cap'}}}}
+)
+
+
 class Rung(NamedTuple):
     """One row of the update table: which model, what changes, what may be kept."""
 
@@ -1299,51 +1306,53 @@ class TestRefusals:
             ):
                 model.update({'g': [2, 3], 'least': pl.DataFrame({'g': [2, 3], 'value': [1.0, 2.0]})})
 
-        def test_an_update_checks_the_type_of_new_values_at_the_coordinates_there_were(self):
-            """`least` counts in whole numbers, which a table that differs in its values alone may not have (#PR1)."""
-            whole = {'parameters': {'least': {'dtype': 'int'}}}
-            least = pl.DataFrame({'g': [0, 1], 'value': [1, 2]})
-            with (
-                sps.build(named_spec('update_at_least', whole), {'g': [0, 1], 'least': least}) as model,
-                pytest.raises(sps.errors.DataError, match="parameter 'least'"),
-            ):
-                model.update({'least': least.with_columns(value=pl.Series([1.5, 2.5]))})
-
-        def test_a_second_row_for_a_number_is_refused_as_a_fresh_build_refuses_it(self):
-            """`share` is over no dimension, so no coordinate says that the table lists more than it did (#PR1)."""
-            spec = named_spec(
-                'update_at_least',
-                {
-                    'parameters': {'share': {'dims': []}},
-                    'constraints': {'atleast': {'expression': 'share * x >= least'}},
-                },
-            )
-            data = {
-                'g': [0, 1],
-                'least': pl.DataFrame({'g': [0, 1], 'value': [1.0, 2.0]}),
-                'share': pl.DataFrame({'value': [1.0]}),
-            }
-            change = {'share': pl.DataFrame({'value': [1.0, 2.0]})}
+        @pytest.mark.parametrize(
+            ('spec', 'data', 'change'),
+            [
+                pytest.param(
+                    named_spec('update_at_least', {'parameters': {'least': {'dtype': 'int'}}}),
+                    {'g': [0, 1], 'least': pl.DataFrame({'g': [0, 1], 'value': [1, 2]})},
+                    {'least': pl.DataFrame({'g': [0, 1], 'value': [1.5, 2.5]})},
+                    id='fractions-for-whole-numbers',
+                ),
+                pytest.param(
+                    named_spec('update_at_least'),
+                    {'g': [0, 1], 'least': pl.DataFrame({'g': [0, 1], 'value': [1.0, 2.0]})},
+                    {'least': pl.DataFrame({'g': [0, 1], 'least': [1.0, 2.0]})},
+                    id='no-value-column',
+                ),
+                pytest.param(
+                    named_spec(
+                        'over_t',
+                        {'variables': {'x': {'bounds': {'upper': 'cap'}}}, 'parameters': {'cap': {'dims': []}}},
+                    ),
+                    {'t': [0, 1], 'cap': pl.DataFrame({'value': [1.0]})},
+                    {'cap': pl.DataFrame({'value': [1.0, 2.0]})},
+                    id='a-second-row-over-no-dimension',
+                ),
+                pytest.param(
+                    CAPPED_HOURS,
+                    {'t': HOURS, 'cap': pl.DataFrame({'t': HOURS, 'value': [1.0, 2.0, 3.0]})},
+                    {'cap': pl.DataFrame({'t': HOURS.cast(pl.Int64), 'value': [4.0, 5.0, 6.0]})},
+                    id='hours-as-numbers',
+                ),
+                pytest.param(
+                    CAPPED_HOURS,
+                    {'t': HOURS, 'cap': pl.DataFrame({'t': HOURS, 'value': [1.0, 2.0, 3.0]})},
+                    {
+                        't': HOURS[:2].dt.replace_time_zone('UTC'),
+                        'cap': pl.DataFrame({'t': HOURS, 'value': [4.0, 5.0, 6.0]}),
+                    },
+                    id='hours-on-the-clock-there-was',
+                ),
+            ],
+        )
+        def test_a_table_that_brings_more_than_new_numbers_is_refused_as_a_fresh_build_refuses_it(
+            self, spec, data, change
+        ):
+            """Each lists the coordinates there were, or as many, and is no table of new numbers alone (#2511)."""
             with pytest.raises(sps.errors.DataError) as fresh:
                 sps.build(spec, data | change)
-            with sps.build(spec, data) as model, pytest.raises(sps.errors.DataError) as updated:
-                model.update(change)
-            assert str(updated.value) == str(fresh.value), 'the update refuses what a fresh build refuses, in its words'
-
-        def test_labels_on_another_clock_are_refused_as_a_fresh_build_refuses_them(self):
-            """`cap` lists the hours it did, in the time zone that `t` was in before it had an hour fewer (#PR1)."""
-            spec = named_spec(
-                'over_t_datetime',
-                {'parameters': {'cap': {'dims': ['t']}}, 'variables': {'x': {'bounds': {'upper': 'cap'}}}},
-            )
-            hours = pl.Series('t', [datetime(2030, 1, 1, h) for h in range(3)])
-            data = {'t': hours, 'cap': pl.DataFrame({'t': hours, 'value': [1.0, 2.0, 3.0]})}
-            change = {
-                't': hours[:2].dt.replace_time_zone('UTC'),
-                'cap': data['cap'].with_columns(value=pl.Series([4.0, 5.0, 6.0])),
-            }
-            with pytest.raises(sps.errors.DataError) as fresh:
-                sps.build(spec, change)
             with sps.build(spec, data) as model, pytest.raises(sps.errors.DataError) as updated:
                 model.update(change)
             assert str(updated.value) == str(fresh.value), 'the update refuses what a fresh build refuses, in its words'
@@ -1475,7 +1484,7 @@ class TestEdgeCases:
                 )
 
         def test_a_parameter_of_words_is_answered_as_a_fresh_build_answers_it(self):
-            """`kind` holds no number, which the check of new numbers read as one (#PR1)."""
+            """`kind` holds no number, which the check of new numbers read as one (#2511)."""
             words = {
                 'parameters': {'kind': {'dims': ['g'], 'dtype': 'str'}},
                 'constraints': {'atleast': {'where': "kind == 'firm'"}},
