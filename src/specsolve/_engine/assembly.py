@@ -360,7 +360,10 @@ class Assembly:
         def read(builder: LandingBuilder) -> tuple[ExpressionTerms, pl.LazyFrame | None, Ints]:
             terms = self._lhs_minus_rhs(name, c, builder)
             columns = matrix.get_column(InternalColumn.COL).to_numpy()
-            places = np.repeat(np.arange(placement.height, dtype=np.int64), kept.row_sizes) * self.n_cols + columns
+            places = (
+                np.repeat(np.arange(placement.height, dtype=np.int64), kept.row_sizes.astype(np.intp)) * self.n_cols
+                + columns
+            )
             if not terms.constant:
                 return terms, None, places
             query, _ = constant_query(self.scope, placement.table, terms.constant, c)
