@@ -551,7 +551,7 @@ class TestEdgeCases:
         def test_a_solve_reads_the_activity_only_for_an_output_that_needs_it(
             self, monkeypatch: pytest.MonkeyPatch, outputs: set[Any], read: bool
         ) -> None:
-            """Reading it off HiGHS took a quarter of the time to read a large answer back (#2505)."""
+            """Reading it off HiGHS took a third of the time to read an answer back (#NNN)."""
             asked, original = [], Highs._solution
             monkeypatch.setattr(
                 Highs, '_solution', lambda self, *a, **k: asked.append(k['activity']) or original(self, *a, **k)
