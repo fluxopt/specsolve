@@ -994,6 +994,22 @@ class TestContract:
                 held = np.sort(np.asarray(model._solver.handle.getLp().a_matrix_.value_))
                 assert np.abs(held / asked - 1).max() <= 1.1e-12, 'the solver holds what was asked, up to the tolerance'
 
+        def test_a_change_too_small_to_push_still_adds_up_where_another_coefficient_is_pushed(self):
+            """The first coefficient moves too little to push and the second enough, and only the second is new to the solver (#2507)."""
+            labels = list(range(40))
+
+            def least(step: int) -> dict[str, object]:
+                numbers = [1 + step * 1e-13, 1.0 + step, *[1.0] * 38]
+                return {'least': pl.DataFrame({'g': labels, 'value': numbers})}
+
+            spec = named_spec('update_at_least', {'constraints': {'atleast': {'expression': 'least * x >= 1'}}})
+            with sps.build(spec, {'g': labels} | least(0)) as model:
+                model.solve()
+                for step in range(1, 51):
+                    model.update(least(step)).solve()
+                held = model._solver.handle.getLp().a_matrix_.value_[0]
+                assert held == pytest.approx(1 + 50e-13, rel=1.1e-12, abs=0), 'within the tolerance of what was asked'
+
         def test_a_change_of_numbers_alone_hands_over_what_a_fresh_build_does(self, port):
             """Each real-valued parameter of a port, its numbers changed alone, gives a fresh build's tables and diagnostics, whichever way the update went."""
             if port['name'] in TOO_SLOW_TO_RESCALE:
@@ -1268,6 +1284,20 @@ class TestRefusals:
                 ),
             ):
                 model.update({'snapshot': [2, 3]})
+
+        def test_an_update_of_a_dimension_checks_a_parameter_over_its_alias_again(self):
+            """cap is over h, an alias of g, so its rows are at labels that g no longer has (#2507)."""
+            over_the_alias = {'dimensions': {'h': {'alias': 'g'}}, 'parameters': {'cap': {'dims': ['h']}}}
+            sources = {
+                'g': [0, 1],
+                'least': pl.DataFrame({'g': [0, 1], 'value': [1.0, 2.0]}),
+                'cap': pl.DataFrame({'h': [0, 1], 'value': [3.0, 4.0]}),
+            }
+            with (
+                sps.build(named_spec('update_at_least', over_the_alias), sources) as model,
+                pytest.raises(sps.errors.DataError, match="parameter 'cap' has value"),
+            ):
+                model.update({'g': [2, 3], 'least': pl.DataFrame({'g': [2, 3], 'value': [1.0, 2.0]})})
 
         def test_an_update_after_a_refused_one_reads_the_refused_source_again(self, update_model):
             """The refused `load` is still the model's source, so an update of `cost` alone is refused for it, as a fresh build is."""
