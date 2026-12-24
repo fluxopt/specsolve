@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): an update of a small model, or of many small parameters, takes less time ([#2506](https://github.com/fluxopt/specsolve/pull/2506))
 - perf(solver): a solve that asks for neither activity nor slack reads its answer back faster ([#2505](https://github.com/fluxopt/specsolve/pull/2505))
 - perf(solver): a HiGHS solve after an update that adds a cut or a column starts faster from the last basis ([#2504](https://github.com/fluxopt/specsolve/pull/2504))
 - perf(solver): new prices in a model with a quadratic objective reach Gurobi without the whole objective being sent again ([#2503](https://github.com/fluxopt/specsolve/pull/2503))

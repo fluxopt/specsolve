@@ -123,7 +123,7 @@ class TestContract:
             [pytest.param(4, 'auto', id='over-the-limit'), pytest.param(10**6, 'in-memory', id='within-it')],
         )
         def test_a_small_model_s_answer_is_read_on_the_in_memory_engine(self, engines, monkeypatch, limit, engine):
-            """A read left to polars costs its fixed time per query, which is most of reading a small table (#NNN)."""
+            """A read left to polars costs its fixed time per query, which is most of reading a small table (#2506)."""
             solved = sps.solve(DISPATCH_YAML, dispatch_table_inputs())
             monkeypatch.setattr(result, 'IN_MEMORY_REACH', limit)
             engines.clear()
@@ -146,7 +146,7 @@ class TestContract:
             ],
         )
         def test_an_update_of_a_small_model_leaves_no_collect_to_polars(self, engines, change):
-            """Encoding, comparing and relabelling the new data are queries of their own, beside the build's (#NNN)."""
+            """Encoding, comparing and relabelling the new data are queries of their own, beside the build's (#2506)."""
             inputs = dispatch_table_inputs()
             spec = override(DISPATCH_YAML, [{'parameters': {'load': {'missing': 0}}}])
             with sps.build(spec, inputs) as model:
