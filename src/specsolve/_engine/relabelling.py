@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from specsolve._attached import Dimension, at_labels
-from specsolve._collect import collected
+from specsolve._collect import collected, in_memory
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from specsolve._engine.conditions import Placement
 
 
+@in_memory()
 def relabelled_build(build: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltModel:
     """*build* at *labels*, as many of each dimension as it has, each in the place of its own; *build* itself where they are the same.
 

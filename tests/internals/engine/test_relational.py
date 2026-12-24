@@ -1689,7 +1689,7 @@ class TestEdgeCases:
             assert collapsed.table.equals(expected), (
                 'each cell once, in key order, at the sum of its coefficients, and no zero'
             )
-            assert collapsed.magnitude_range == _magnitude_range(expected, InternalColumn.COEFFICIENT), (
+            assert collapsed.magnitude_range == _magnitude_range(expected[InternalColumn.COEFFICIENT].to_numpy()), (
                 'the range the facts or the sum give is the range of the collapsed share'
             )
 

@@ -29,6 +29,9 @@ try:
 except TypeError:  # a polars 1.x, the browser's 1.33 among them, takes no `join_order` and never reorders
     _AS_WRITTEN = pl.QueryOptFlags()
 
+#: The most columns or rows a model may have for its build, or a read of its answer, to collect in memory.
+IN_MEMORY_REACH = 250_000
+
 _in_memory: ContextVar[bool] = ContextVar('in_memory', default=False)
 
 
@@ -68,7 +71,8 @@ def collected(table: pl.LazyFrame) -> pl.DataFrame:
 
 def collected_all(tables: Iterable[pl.LazyFrame]) -> list[pl.DataFrame]:
     """Every one of *tables*, as [`collected`][] would, in one collect that shares their common work."""
-    return pl.collect_all(tables, engine=_engine(), optimizations=_AS_WRITTEN)
+    asked = list(tables)
+    return pl.collect_all(asked, engine=_engine(), optimizations=_AS_WRITTEN) if asked else []
 
 
 def collected_groups(*groups: Iterable[pl.LazyFrame]) -> list[list[pl.DataFrame]]:

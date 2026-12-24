@@ -19,7 +19,7 @@ from mathspec.program import Parameter, Program
 from specsolve._answer import ENTRIES
 from specsolve._attached import AttachedSources, Dimension, Positions, label_product
 from specsolve._clock import untimed
-from specsolve._collect import collected
+from specsolve._collect import collected, in_memory
 from specsolve._inputs import mapping_source
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
 from specsolve._names import InternalColumn, PublicColumn
@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from specsolve._inputs import Source
 
 
+@in_memory()
 def encoded(
     program: Program,
     tidy: Mapping[str, pl.DataFrame],
@@ -57,7 +58,8 @@ def encoded(
     neither encoded nor checked again; its dimensions must hold the labels
     they had in *last*. A dimension with the labels it had in *was*, the tidy
     tables behind *last*, is taken from *last*, and a parameter that lists the
-    coordinates it had there takes them from there, checked.
+    coordinates it had there takes them from there, checked. Every table it
+    collects is whole in memory already, so it runs on polars' in-memory engine.
     """
     dimensions = {
         d: last.dimensions[d]
