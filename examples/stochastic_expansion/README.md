@@ -65,21 +65,25 @@ objective:
 [`run.py`](run.py) builds one subproblem per year and one master, and keeps
 them all for the whole run. A step updates each subproblem with the master's
 proposal, solves it from its last basis, and reads one cut per year from the
-duals. The master takes the new cuts as rows after its last, so it keeps its
-solver too. Each subproblem's update moves numbers only:
+duals. The master gains rows, so each of its updates loads the solver again.
+Each subproblem's update moves numbers only:
 
 ```python
 for scenario, sub in subs.items():
     answer = sub.update({'modules_hat': modules, 'upgrade_hat': upgrade}).solve()
 ```
 
-The loop has the three parts a real model needs:
+The loop has the four parts a real model needs:
 
 - **The master starts as a linear program.** It relaxes `modules` to
   continuous and runs until its gap is 1%, then builds the integer master over
   the cuts gathered so far.
 - **A proposal of the linear phase is stabilised.** The subproblems see a point
   halfway between the master's proposal and the best proposal so far.
+- **The master starts every solve from nothing**, with `start=None`. Many builds
+  cost the relaxed master the same, and a start from its last basis picks others
+  among them. At `small`, that gathered fewer cuts, and the integer master over
+  them took at least three times as long (#2465).
 - **The lower bound of the integer phase is the MIP's dual bound**, so a master
   solved to a relative gap still gives a valid bound.
 

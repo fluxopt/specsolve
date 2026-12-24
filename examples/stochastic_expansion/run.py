@@ -280,7 +280,7 @@ def benders(src: dict, tolerance: float = TOLERANCE, max_steps: int = 200, verbo
         master.update(tables)
         clock['master_update'] += time.perf_counter() - t
         t = time.perf_counter()
-        answer = master.solve(solver_options=MIP if whole_modules else LP)
+        answer = master.solve(solver_options=MIP if whole_modules else LP, start=None)
         clock['master_solve'] += time.perf_counter() - t
         lower = max(lower, answer.record.dual_bound) if whole_modules else answer.objective
         modules = answer.primal('modules')
