@@ -189,7 +189,7 @@ class Highs(Solver):
         highspy takes a basis only as a list of ``HighsBasisStatus`` members. A
         basis marked ``alien``, as one is by default, is factorized to check it
         and again by ``run``. Unmarked, only ``run`` factorizes it, and repairs a
-        singular one (#NNN).
+        singular one (#2504).
         """
         import highspy
 
