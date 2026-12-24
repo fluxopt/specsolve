@@ -181,7 +181,7 @@ class Xpress(Solver):
             has_primal=solution in (xpress.SolStatus.OPTIMAL, xpress.SolStatus.FEASIBLE),
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+    def _solution(self, tables: SinkTables, *, dual: bool, activity: bool) -> SolutionVectors:
         """``objval``, the solution, ``constant - slack`` per row, and ``getDuals``.
 
         ``getSlacks`` and ``getDuals`` raise on a problem with no rows rather
@@ -192,8 +192,9 @@ class Xpress(Solver):
 
         p = self.handle
         some = int(p.attributes.rows) > 0
-        activity = np.subtract(p.getRHS(), p.getSlacks()) if some else np.empty(0)
-        read = SolutionVectors(float(p.attributes.objval), p.getSolution(), activity)
+        read = SolutionVectors(float(p.attributes.objval), p.getSolution())
+        if activity:
+            read = replace(read, activity=np.subtract(p.getRHS(), p.getSlacks()) if some else np.empty(0))
         if dual:
             with contextlib.suppress(xpress.SolverError, xpress.ModelError):
                 read = replace(read, dual=p.getDuals() if some else np.empty(0))

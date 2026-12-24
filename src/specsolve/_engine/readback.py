@@ -449,6 +449,10 @@ def _counted(columns: np.ndarray, rows: np.ndarray) -> Basis:
     return Basis(columns, rows)
 
 
+#: The outputs computed from each row's activity, which a solve reads only for them.
+OF_THE_ACTIVITY: frozenset[Output] = frozenset({'activity', 'slack'})
+
+
 def result(
     model: BuiltModel,
     answer: SolveAnswer,
@@ -465,8 +469,8 @@ def result(
     assert answer.primal is not None or not answer.status.is_readable, (
         'a readable status must come with a primal vector'
     )
-    assert (answer.activity is None) == (answer.primal is None), (
-        'activity travels with the primal: every sink reads it whenever a solution exists, mixed-integer included'
+    assert answer.primal is None or answer.activity is not None or outputs.isdisjoint(OF_THE_ACTIVITY), (
+        'a solution whose activity or slack is asked for comes with the activity, mixed-integer included'
     )
     primals = _per_entry(model, 'variables', answer.primal)
     duals, rays = (_per_entry(model, 'constraints', vector) for vector in (answer.dual, answer.dual_ray))

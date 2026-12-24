@@ -446,7 +446,11 @@ class Model:
         solver, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
         self._clock.count_a_solve(reloaded=reloaded)
         model = self._standing('to hand over')
-        vectors = solver.run(model.tables, basis='basis' in options.outputs)
+        vectors = solver.run(
+            model.tables,
+            basis='basis' in options.outputs,
+            activity=not options.outputs.isdisjoint(readback.OF_THE_ACTIVITY),
+        )
         self._clock.lap('solve')
         self._solved = vectors.status
         solved = readback.result(

@@ -251,7 +251,7 @@ class Gurobi(Solver):
             has_primal=m.SolCount > 0,
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+    def _solution(self, tables: SinkTables, *, dual: bool, activity: bool) -> SolutionVectors:
         r"""``ObjVal``, holding the constant through ``ObjCon``, ``X``, ``constant - Slack`` per row, ``Pi`` and ``QCPi``, ``VBasis`` and ``CBasis``.
 
         ``QCSlack`` covers all of a quadratic row's terms,
@@ -261,9 +261,11 @@ class Gurobi(Solver):
         import gurobipy
 
         m, refused = self.handle, (AttributeError, gurobipy.GurobiError)
-        linear = np.subtract(m.getAttr('RHS'), m.getAttr('Slack'))
-        quadratic = np.subtract(m.getAttr('QCRHS'), m.getAttr('QCSlack'))
-        read = SolutionVectors(m.ObjVal, m.getAttr('X'), np.concatenate([linear, quadratic]))
+        read = SolutionVectors(m.ObjVal, m.getAttr('X'))
+        if activity:
+            linear = np.subtract(m.getAttr('RHS'), m.getAttr('Slack'))
+            quadratic = np.subtract(m.getAttr('QCRHS'), m.getAttr('QCSlack'))
+            read = replace(read, activity=np.concatenate([linear, quadratic]))
         if dual:
             with contextlib.suppress(*refused):
                 read = replace(read, dual=m.getAttr('Pi') + m.getAttr('QCPi'))

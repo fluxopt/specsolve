@@ -52,14 +52,15 @@ class Loaded:
 class SolutionVectors:
     """What [`Solver._solution`][] reads off the model, each vector as the solver hands it back, in index order.
 
-    ``dual`` is ``None`` where not asked for or where the solve left none.
+    ``activity`` and ``dual`` are ``None`` where not asked for, ``dual`` also
+    where the solve left none.
     """
 
     #: With the model's constant in it.
     objective: float
     primal: Any
     #: Each row's terms' value.
-    activity: Any
+    activity: Any = None
     dual: Any = None
 
 
@@ -71,6 +72,7 @@ class SolveAnswer:
     - A discrete model has no dual and no basis: Gurobi hands back an empty
       dual vector for one with no rows, and Xpress a trivial basis after
       branching on a set.
+    - An ``activity`` only where asked for, as few outputs need it.
     - A ``dual_ray`` only after an infeasible solve.
     - A ``dual_bound`` only from a search that proved one, after an ``ok``
       solve, and only finite: after an infeasible or unbounded stop HiGHS
@@ -211,8 +213,8 @@ class Solver(ABC):
             self._spans('start', given, self._column_count)
         self._start(given)
 
-    def run(self, tables: SinkTables, *, basis: bool = False) -> SolveAnswer:
-        """Solve what is loaded and read it back, with the [`Basis`][] it ended on where *basis* asks.
+    def run(self, tables: SinkTables, *, basis: bool = False, activity: bool = False) -> SolveAnswer:
+        """Solve what is loaded and read it back, with the [`Basis`][] it ended on and each row's activity where asked.
 
         Asks the member only for what [`SolveAnswer`][]'s rules let the answer carry.
 
@@ -220,7 +222,7 @@ class Solver(ABC):
             SpecsolveError: A solver vector that does not span the model.
         """
         status = self._solve(tables)
-        read = self._solution_if_readable(tables, status)
+        read = self._solution_if_readable(tables, status, activity=activity)
         ray = self._dual_ray() if status.termination_condition == 'infeasible' else None
         bound = self._dual_bound(tables) if status.is_ok else None
         ended_on = self.basis() if basis and status.is_readable else None
@@ -260,15 +262,15 @@ class Solver(ABC):
         self._spans('row basis', rows, self._row_count)
         return Basis(columns.astype(np.int8), rows.astype(np.int8))
 
-    def _solution_if_readable(self, tables: SinkTables, status: SolveStatus) -> SolutionVectors:
+    def _solution_if_readable(self, tables: SinkTables, status: SolveStatus, *, activity: bool) -> SolutionVectors:
         """What [`_solution`][] reads, asked only where the solve left a primal: a ``nan`` objective and nothing else where not.
 
         A discrete model is not asked for a dual, which [`SolveAnswer`][] does
         not carry for one.
         """
         if not status.is_readable:
-            return SolutionVectors(float('nan'), None, None)
-        return self._solution(tables, dual=not self._is_discrete)
+            return SolutionVectors(float('nan'), None)
+        return self._solution(tables, dual=not self._is_discrete, activity=activity)
 
     def _spans(self, what: str, values: Sized | None, expected: int) -> None:
         if values is not None and len(values) != expected:
@@ -322,8 +324,8 @@ class Solver(ABC):
         """Solve what is loaded and say how it ended, reading nothing back."""
 
     @abstractmethod
-    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
-        """What the solve left, read only after one that left a primal; the dual only where asked."""
+    def _solution(self, tables: SinkTables, *, dual: bool, activity: bool) -> SolutionVectors:
+        """What the solve left, read only after one that left a primal; the dual and the activity only where asked."""
 
     @abstractmethod
     def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
