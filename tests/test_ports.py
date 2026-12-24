@@ -16,11 +16,12 @@ from typing import TYPE_CHECKING, Any
 import polars as pl
 import pytest
 import yaml
+from mathspec import to_spec
 
 import specsolve as sps
 from specsolve._sinks import SOLVERS
-from tests.conftest import expanded, port_spec
-from tests.conftest import port_sources as sources
+from tests.helpers import port_sources as sources
+from tests.helpers import port_spec
 
 if TYPE_CHECKING:
     from mathspec import Spec
@@ -36,7 +37,7 @@ OVER_THE_LICENCE = {'gurobi': {'osemosys_utopia'}, 'xpress': {'osemosys_utopia'}
 def _as_handed_to(solver_name: str, port: dict[str, Any]) -> Spec:
     """*port* with its curves written out, and its sets too for a solver with no set concept."""
     takes_sets = 'sos' in SOLVERS[solver_name].capabilities.supports
-    return expanded(port['spec'], 'piecewise') if takes_sets else expanded(port['spec'])
+    return to_spec(port['spec']).expand('piecewise') if takes_sets else to_spec(port['spec']).expand()
 
 
 #: A rule a port claims, and the wrong row it is claimed against: model file,
@@ -59,59 +60,60 @@ MISREADINGS = [
 ]
 
 
-class TestThePortsAgainstTheirReferences:
-    def test_port_reaches_the_reference_optimum(self, port: dict[str, Any], solver_name: str) -> None:
-        """The objective, never the primal — ``transport_dantzig`` reaches 153.675 at a different vertex than the source
-        prints, so a corpus pinned to a solution would fail on a solver upgrade that broke nothing.
-        """
-        if port['name'] in OVER_THE_LICENCE.get(solver_name, ()):
-            pytest.skip(f'{port["name"]} exceeds the bundled {solver_name} licence — see OVER_THE_LICENCE')
-        with sps.solve(_as_handed_to(solver_name, port), sources(port['name']), solver_name=solver_name) as result:
-            assert result.is_ok, f'{port["name"]} did not solve: {result.status}'
-            assert result.objective == pytest.approx(port['objective'], rel=port['rtol']), (
-                f'{port["name"]} disagrees with {port["provenance"]}'
-            )
-
-    def test_port_is_inside_the_language(self, port: dict[str, Any]) -> None:
-        """Compiles with no data attached, so a language regression fails separately
-        from a semantics one: this breaks when compiling stops accepting the model,
-        the test above when it compiles and misses the number."""
-        sps.check(expanded(port['spec']))
-
-    def test_port_reaches_the_reference_duals(self, port: dict[str, Any]) -> None:
-        """The shadow prices, against the same outside implementation."""
-        expected = port.get('duals')
-        if not expected:
-            pytest.skip(f'{port["name"]} records no duals (a MILP has none)')
-
-        with sps.solve(expanded(port['spec']), sources(port['name'])) as result:
-            for constraint, table in expected.items():
-                dims = [c for c in table if c != 'value']
-                got = result.dual(constraint).sort(dims)
-                want = pl.DataFrame(table).with_columns(pl.col(d).cast(got.schema[d]) for d in dims).sort(dims)
-
-                assert got[dims].equals(want[dims]), f'{port["name"]}.{constraint}: dual is keyed differently'
-                assert got['value'].to_list() == pytest.approx(want['value'].to_list(), rel=port['rtol']), (
-                    f'{port["name"]}.{constraint} disagrees with {port["provenance"]}'
+class TestContract:
+    class TestThePortsAgainstTheirReferences:
+        def test_port_reaches_the_reference_optimum(self, port: dict[str, Any], solver_name: str) -> None:
+            """The objective, never the primal — ``transport_dantzig`` reaches 153.675 at a different vertex than the source
+            prints, so a corpus pinned to a solution would fail on a solver upgrade that broke nothing.
+            """
+            if port['name'] in OVER_THE_LICENCE.get(solver_name, ()):
+                pytest.skip(f'{port["name"]} exceeds the bundled {solver_name} licence — see OVER_THE_LICENCE')
+            with sps.solve(_as_handed_to(solver_name, port), sources(port['name']), solver_name=solver_name) as result:
+                assert result.is_ok, f'{port["name"]} did not solve: {result.status}'
+                assert result.objective == pytest.approx(port['objective'], rel=port['rtol']), (
+                    f'{port["name"]} disagrees with {port["provenance"]}'
                 )
 
-    @pytest.mark.parametrize(('name', 'constraint', 'shipped', 'misread'), MISREADINGS)
-    def test_the_instance_can_tell_the_rule_from_its_misreading(
-        self, name: str, constraint: str, shipped: str, misread: str
-    ) -> None:
-        """The recorded optimum only guards a rule the *instance* is sensitive to."""
-        spec = yaml.safe_load(port_spec(name).read_text())
-        assert spec['constraints'][constraint]['expression'] == shipped, (
-            f'{name}.{constraint} no longer reads `{shipped}` — this probe is pinned to a row that moved'
-        )
-        spec['constraints'][constraint]['expression'] = misread
+        def test_port_is_inside_the_language(self, port: dict[str, Any]) -> None:
+            """Compiles with no data attached, so a language regression fails separately
+            from a semantics one: this breaks when compiling stops accepting the model,
+            the test above when it compiles and misses the number."""
+            sps.check(to_spec(port['spec']).expand())
 
-        with sps.solve(expanded(port_spec(name)), sources(name)) as result:
-            as_shipped = result.objective
-        with sps.solve(expanded(spec), sources(name)) as result:
-            misreading = result.objective
+        def test_port_reaches_the_reference_duals(self, port: dict[str, Any]) -> None:
+            """The shadow prices, against the same outside implementation."""
+            expected = port.get('duals')
+            if not expected:
+                pytest.skip(f'{port["name"]} records no duals (a MILP has none)')
 
-        assert misreading != pytest.approx(as_shipped, rel=1e-09), (
-            f'{name} reaches {as_shipped!r} whether {constraint} reads `{shipped}` or `{misread}` — '
-            f'the instance cannot tell them apart, so its recorded optimum is not evidence for the rule'
-        )
+            with sps.solve(to_spec(port['spec']).expand(), sources(port['name'])) as result:
+                for constraint, table in expected.items():
+                    dims = [c for c in table if c != 'value']
+                    got = result.dual(constraint).sort(dims)
+                    want = pl.DataFrame(table).with_columns(pl.col(d).cast(got.schema[d]) for d in dims).sort(dims)
+
+                    assert got[dims].equals(want[dims]), f'{port["name"]}.{constraint}: dual is keyed differently'
+                    assert got['value'].to_list() == pytest.approx(want['value'].to_list(), rel=port['rtol']), (
+                        f'{port["name"]}.{constraint} disagrees with {port["provenance"]}'
+                    )
+
+        @pytest.mark.parametrize(('name', 'constraint', 'shipped', 'misread'), MISREADINGS)
+        def test_the_instance_can_tell_the_rule_from_its_misreading(
+            self, name: str, constraint: str, shipped: str, misread: str
+        ) -> None:
+            """The recorded optimum only guards a rule the *instance* is sensitive to."""
+            spec = yaml.safe_load(port_spec(name).read_text())
+            assert spec['constraints'][constraint]['expression'] == shipped, (
+                f'{name}.{constraint} no longer reads `{shipped}` — this probe is pinned to a row that moved'
+            )
+            spec['constraints'][constraint]['expression'] = misread
+
+            with sps.solve(to_spec(port_spec(name)).expand(), sources(name)) as result:
+                as_shipped = result.objective
+            with sps.solve(to_spec(spec).expand(), sources(name)) as result:
+                misreading = result.objective
+
+            assert misreading != pytest.approx(as_shipped, rel=1e-09), (
+                f'{name} reaches {as_shipped!r} whether {constraint} reads `{shipped}` or `{misread}` — '
+                f'the instance cannot tell them apart, so its recorded optimum is not evidence for the rule'
+            )

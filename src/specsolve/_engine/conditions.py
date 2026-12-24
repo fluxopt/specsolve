@@ -16,8 +16,8 @@ import polars as pl
 from mathspec import program
 
 from specsolve._collect import collected, collected_all, in_memory
-from specsolve._engine.relations import Grouping, mapping, relation_join
 from specsolve._engine.scope import join_on, missing_value
+from specsolve._engine.tables import Grouping, mapping, table_join
 from specsolve._engine.terms import Presence, where_present
 from specsolve._messages import position_out_of_range_message, short_groups_message
 from specsolve._names import InternalColumn, PublicColumn
@@ -66,7 +66,7 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
     out: dict[program.Condition, bool] = {}
     queried: dict[program.ParameterDefined | program.ParameterComparison, pl.LazyFrame] = {}
     for atom in {atom for condition in conditions for atom in condition.atoms}:
-        if isinstance(atom, program.CountComparison) and not attached.dimensions[atom.over].size:
+        if isinstance(atom, program.CountComparison) and counts_nothing(scope, atom):
             out[atom] = _COMPARED[atom.op](0, atom.value)
         elif isinstance(atom, program.ParameterDefined | program.ParameterComparison):
             if attached.parameter_rows[atom.name]:
@@ -86,6 +86,11 @@ def _passing(scope: Scope, atom: program.ParameterDefined | program.ParameterCom
     own = scope.attached.parameters[atom.name]
     joined, holds = query_condition(scope, own, program.Mask(atom), tuple(atom.dims), atom.name)
     return joined.filter(holds.fill_null(value=False)).select(pl.len())
+
+
+def counts_nothing(scope: Scope, atom: program.CountComparison) -> bool:
+    """Whether a dimension *atom* counts along has no label, so it counts no combination."""
+    return any(not scope.attached.dimensions[d].size for d in atom.over)
 
 
 def _settled(scope: Scope, atom: program.ParameterDefined | program.ParameterComparison, passed: int) -> bool | None:
@@ -164,18 +169,21 @@ class _ConditionQuery:
             lambda f, alias: self.scope.parameter_join(f, parameter, self.dims, alias, subject, how),
         )
 
-    def _join_relation(self, relation: str, dims: tuple[str, ...], column: str | None) -> str:
-        """*relation* read at *dims*: its *column*, or under ``None`` whether it has a row."""
-        assert set(dims) <= set(self.dims), f"relation '{relation}' is read outside the dimensions {list(self.dims)}"
-        shape = self.scope.program.relations[relation]
-        roles = shape.key or shape.roles
-        assert tuple(shape.dim(role) for role in roles) == dims, f"relation '{relation}' is read at its key"
+    def _join_table(self, table: str, dims: tuple[str, ...], column: str | None) -> str:
+        """*table* read at *dims*, the key of the view a read there uses: its *column*, or under ``None`` whether it has a row.
+
+        A column is null where its mapping gives the row no label.
+        """
+        assert set(dims) <= set(self.dims), f"table '{table}' is read outside the dimensions {list(self.dims)}"
+        shape = self.scope.program.dimension_table(table, dims)
+        roles = shape.key
+        assert tuple(shape.dim(role) for role in roles) == dims, f"table '{table}' is read at its key"
         value = pl.col(column) if column is not None else pl.lit(value=True)
         return self.once(
-            InternalColumn.WHERE_RELATION,
-            (relation, column),
+            InternalColumn.WHERE_TABLE,
+            (table, dims, column),
             lambda f, alias: f.join(
-                self.scope.attached.relations[relation].select(
+                self.scope.attached.tables[table].select(
                     *(pl.col(role).alias(dim) for role, dim in zip(roles, dims, strict=True)), value.alias(alias)
                 ),
                 on=list(dims),
@@ -214,14 +222,14 @@ class _ConditionQuery:
             return _COMPARED[p.op](_as_compared(pl.col(p.name), p.value), pl.lit(p.value))
         if isinstance(p, program.DimensionPosition):
             return self._compare_position(p)
-        if isinstance(p, program.RelationComparison):
-            column = pl.col(self._join_relation(p.name, p.dims, p.column))
+        if isinstance(p, program.DimensionTableComparison):
+            column = pl.col(self._join_table(p.name, p.dims, p.column))
             return _COMPARED[p.op](_as_compared(column, p.value), pl.lit(p.value))
-        if isinstance(p, program.RelationPairComparison):
-            left = pl.col(self._join_relation(p.name, p.dims, p.column))
-            return _COMPARED[p.op](left, pl.col(self._join_relation(p.other, p.dims, p.other_column)))
-        if isinstance(p, program.RelationDefined):
-            return pl.col(self._join_relation(p.name, p.dims, None)).is_not_null()
+        if isinstance(p, program.DimensionTablePairComparison):
+            left = pl.col(self._join_table(p.name, p.dims, p.column))
+            return _COMPARED[p.op](left, pl.col(self._join_table(p.other, p.dims, p.other_column)))
+        if isinstance(p, program.DimensionTableDefined):
+            return pl.col(self._join_table(p.name, p.dims, p.column)).is_not_null()
         if isinstance(p, program.ParameterDefined):
             return self._parameter_defined(p)
         if isinstance(p, program.VariableDefined):
@@ -254,7 +262,7 @@ class _ConditionQuery:
 
     def _compare_count(self, p: program.CountComparison) -> pl.Expr:
         """A count compared; a coordinate no row survives at counts zero, and so does a dimension with no label."""
-        if not self.scope.attached.dimensions[p.over].size:
+        if counts_nothing(self.scope, p):
             return _COMPARED[p.op](pl.lit(0), pl.lit(p.value))
         on = self.scope.in_dimension_order(p.dims)
         alias = self._join_reduction('count', lambda a: _counted(self.scope, p, a), on)
@@ -338,9 +346,9 @@ def _values(scope: Scope, side: program.Expression) -> tuple[pl.LazyFrame, tuple
 
 
 def _counted(scope: Scope, p: program.CountComparison, alias: str) -> pl.LazyFrame:
-    """How many coordinates along ``over`` the condition admits, per coordinate of the rest."""
+    """How many combinations of labels along ``over`` the condition admits, per coordinate of the rest."""
     dims = scope.in_dimension_order(p.condition.dims)
-    keys = [d for d in dims if d != p.over]
+    keys = [d for d in dims if d not in p.over]
     surviving = narrowed(scope, dims, p.condition)
     return surviving.group_by(keys).agg(pl.len().alias(alias)) if keys else surviving.select(pl.len().alias(alias))
 
@@ -354,10 +362,10 @@ def _translated(scope: Scope, p: program.TranslatedCondition, on: tuple[str, ...
 
 
 def _joined(scope: Scope, p: program.JoinedCondition, alias: str) -> pl.LazyFrame:
-    """Where the operand holds at the coordinate the relation maps each one to, true-only: an unmapped one has no row."""
+    """Where the operand holds at the coordinate the table maps each one to, true-only: an unmapped one has no row."""
     dims = scope.in_dimension_order(p.operand.dims)
-    relation, passed = mapping(scope.attached.relations, p.columns), narrowed(scope, dims, p.operand).select(*dims)
-    return relation_join(passed.with_columns(pl.lit(value=True).alias(alias)), relation, p.columns, dims, [alias])[0]
+    table, passed = mapping(scope.attached.tables, p.columns), narrowed(scope, dims, p.operand).select(*dims)
+    return table_join(passed.with_columns(pl.lit(value=True).alias(alias)), table, p.columns, dims, [alias])[0]
 
 
 def _defined(column: pl.Expr, dtype: program.ParameterDtype) -> pl.Expr:

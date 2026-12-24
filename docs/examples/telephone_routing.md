@@ -4,11 +4,11 @@ How many of 425 requested circuits a five-city network can carry at once — and
 
 > **✔ Verified against the published optimum** — **380 circuits**, from Guéret, Prins, Sevaux & Heipcke, *Applications of Optimization with Xpress-MP* §12.3.3.
 
-**Both kinds of relation in one model.** A path serves
-exactly one city pair, so `call_of` is a coordinate and the demand limit groups
+**A mapping and an incidence table in one model.** A path serves
+exactly one city pair, so `path[call]` is a mapping and the demand limit groups
 through it. A path traverses several arcs, so `uses` is a `(path, arc)` table
 and the capacity limit contracts against it. Neither could stand in for the
-other: a coordinate is single-valued, and an incidence table cannot be grouped
+other: a mapping is single-valued, and an incidence table cannot be grouped
 by.
 
 Five cities, six undirected links, five city pairs asking for circuits, and 17
@@ -28,8 +28,8 @@ Routing telephone calls over a five-city network: how many of the 425 requested 
 | Symbol | Meaning |
 |---|---|
 | $`\mathcal{A}`$ | index $`a`$ — `arc` — an undirected link between two cities, with capacity in circuits |
-| $`\mathcal{C}`$ | index $`c`$ — `call` with $`\mathrm{call\_of}: \mathcal{P} \to \mathcal{C}`$ — a city pair with circuits to place |
-| $`\mathcal{P}`$ | index $`p`$ — `path` with $`\mathrm{call\_of}: \mathcal{P} \to \mathcal{C}`$ — a route end to end, serving one city pair |
+| $`\mathcal{C}`$ | index $`c`$ — `call` with $`\mathrm{call}: \mathcal{P} \to \mathcal{C}`$ — a city pair with circuits to place |
+| $`\mathcal{P}`$ | index $`p`$ — `path` with $`\mathrm{call}: \mathcal{P} \to \mathcal{C}`$ — a route end to end, serving one city pair |
 
 #### Parameters
 
@@ -70,7 +70,7 @@ Routing telephone calls over a five-city network: how many of the 425 requested 
 **`within_demand`**
 
 ```math
-\sum_{p \in \mathcal{P} \,:\, \mathrm{call\_of}(p) = c} \mathit{flow}_{p} \le \mathrm{demand}_{c} \qquad \forall\, c \in \mathcal{C}
+\sum_{p \in \mathcal{P} \,:\, \mathrm{call}(p) = c} \mathit{flow}_{p} \le \mathrm{demand}_{c} \qquad \forall\, c \in \mathcal{C}
 ```
 
 </details>
@@ -100,11 +100,9 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: a route end to end, serving one city pair
         dtype: str
 
-    relations:
-      call_of:
-        description: the city pair a path serves, end to end
-        key: path
-        values: call
+    mappings:
+      path:
+        call: {dim: call, description: "the city pair a path serves, end to end"}
 
     parameters:
       capacity:
@@ -135,7 +133,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
       within_demand:
         description: a pair cannot be carried more than it asked for, however many paths serve it
         dims: [call]
-        expression: sum(flow, over=path, by=call_of[call]) <= demand
+        expression: sum(flow, over=path, by=path[call]) <= demand
 
       within_capacity:
         description: >-
@@ -163,7 +161,7 @@ before a solver runs.
 
 ## What it exercises
 
-A coordinate and an incidence parameter side by side, each carrying the relation
+A mapping and an incidence parameter side by side, each carrying the fact
 it fits, in a model from outside the project. `reserves` proves both idioms on a
 model built to prove them. This is the outside witness.
 

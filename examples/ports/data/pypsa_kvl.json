@@ -28,7 +28,7 @@
       0.3
     ]
   },
-  "gen_bus": {
+  "generator.bus": {
     "generator": [
       "wind",
       "gas",
@@ -54,25 +54,25 @@
       "south_north"
     ]
   },
-  "line_from": {
+  "line.line_from": {
     "line": [
       "north_mid",
       "mid_south",
       "south_north"
     ],
-    "bus": [
+    "line_from": [
       "north",
       "mid",
       "south"
     ]
   },
-  "line_to": {
+  "line.line_to": {
     "line": [
       "north_mid",
       "mid_south",
       "south_north"
     ],
-    "bus": [
+    "line_to": [
       "mid",
       "south",
       "north"

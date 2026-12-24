@@ -1,7 +1,7 @@
 """Is the new code faster than the old? An A/B of two git refs over every cell of the grid.
 
     pixi run -e bench python -m bench.ab.compare <base-ref> <head-ref> [--sizes tiny s below above pypsa]
-        [--rounds 6] [--op build|solve] [--focus module:Class.method] [--memory] [-k <substring>] [--out ab.md]
+        [--rounds 6] [--op build|solve|update] [--focus module:Class.method] [--memory] [-k <substring>] [--out ab.md]
         [--raw ab.parquet]
 
 Each ref is checked out with ``git worktree add --detach``; nothing is
@@ -11,7 +11,10 @@ alternate ABBA so a drift in the machine falls on both. With ``--memory`` each
 measurement is a fresh process that runs the operation once, and the verdict is
 on its peak resident memory. The first round also saves what each side
 produced: the built model's numbers, or a solve's status and objective. Where the two differ beyond
-the last bits, the cell *differs* and fails however fast it is. Where floats
+the last bits, the cell *differs* and fails however fast it is. ``--op update``
+measures `bench.ab.updates` instead of the grid: one kind of change per cell,
+each a few steps of ``update``, ``solve`` and readback on a model that stands
+between them, timed per step. Where floats
 differ only within ``LAST_BITS`` of themselves or of the largest number of their
 array, the sums ran in another order: the cell keeps its verdict, marked *last bits*.
 
@@ -49,6 +52,7 @@ import polars as pl
 import pytest
 
 from bench.ab.grid import SIZES, cell, ids
+from bench.ab.updates import UPDATE_SIZES, update_cell, update_ids
 from bench.conftest import BENCH_LOCK, refuse_unless_idle, take_lock
 
 if TYPE_CHECKING:
@@ -67,7 +71,7 @@ MIN_ROUNDS = 3
 LAST_BITS = 1e-12
 
 #: The numbers about a whole cell that [`raw`][] keeps from each measurement, beside each phase's seconds.
-RAW_METRICS = ('seconds', 'total_seconds', 'peak_mb', 'calls', 'columns', 'rows')
+RAW_METRICS = ('seconds', 'total_seconds', 'peak_mb', 'calls', 'columns', 'rows', 'loads')
 
 #: The raw table's columns, so a run that measured nothing still writes a table that pools.
 RAW_SCHEMA = {
@@ -377,8 +381,14 @@ def raw(rows: list[Row], *, base: str, head: str, op: str) -> pl.DataFrame:
 def table(rows: list[Row], header: list[str], *, memory: bool = False) -> str:
     """The rows as markdown, with *header* lines above, and below them a count of verdicts and how many chance may have made."""
     unit, scale = ('MB', 1.0) if memory else ('ms', 1e3)
-    lines = [*header, '', f'| cell | columns | rows | base {unit} | head {unit} | change | head lower in | verdict |']
-    lines.append('|---|--:|--:|--:|--:|--:|--:|---|')
+    loads = any(r.base and r.base[0].get('loads') is not None for r in rows)
+    solver = ' new solver per step, base · head |' if loads else ''
+    lines = [
+        *header,
+        '',
+        f'| cell | columns | rows | base {unit} | head {unit} | change | head lower in | verdict |{solver}',
+        '|---|--:|--:|--:|--:|--:|--:|---|' + ('--:|' if loads else ''),
+    ]
     for r in rows:
         if r.error:
             lines.append(f'| `{r.cell}` | | | | | | | error: {r.error} |')
@@ -391,6 +401,7 @@ def table(rows: list[Row], header: list[str], *, memory: bool = False) -> str:
             f'| {statistics.median(x[r.metric] for x in r.head) * scale:.3g} '
             f'| {change:+.1%} | {sum(x < 1 for x in r.ratios)}/{len(r.ratios)} | {r.verdict}'
             + (' · last bits |' if r.model == 'last bits' else ' |')
+            + (f' {b["loads"]:.2g} · {r.head[0]["loads"]:.2g} |' if loads else '')
         )
     lines += ['', *_discoveries([r.verdict for r in rows], 'cells')]
     lines[-1] += (
@@ -463,9 +474,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('base')
     parser.add_argument('head')
-    parser.add_argument('--sizes', nargs='+', default=['tiny', 's', 'below', 'above'], choices=[*SIZES, 'pypsa'])
+    parser.add_argument(
+        '--sizes',
+        nargs='+',
+        choices=[*SIZES, 'pypsa'],
+        help='tiny s below above by default; tiny s below with --op update',
+    )
     parser.add_argument('--rounds', type=int, default=6)
-    parser.add_argument('--op', choices=('build', 'solve'), default='build')
+    parser.add_argument('--op', choices=('build', 'solve', 'update'), default='build')
     parser.add_argument('--focus', help='module:Qual.name of one function, to time it alone')
     parser.add_argument(
         '--memory', action='store_true', help='the verdict on peak memory, a fresh process and one run per measurement'
@@ -491,11 +507,13 @@ def main() -> None:
 
 
 def _run(args: argparse.Namespace) -> None:
-    selected = [c for c in ids(args.sizes) if not args.select or args.select in c]
+    updating = args.op == 'update'
+    sizes = args.sizes or (list(UPDATE_SIZES) if updating else ['tiny', 's', 'below', 'above'])
+    selected = [c for c in (update_ids if updating else ids)(sizes) if not args.select or args.select in c]
     if args.op == 'solve':
         selected = [c for c in selected if cell(c).solvable]
     for c in selected:
-        cell(c)
+        update_cell(c) if updating else cell(c)
     before = os.getloadavg()
     with checkouts(args.base, args.head) as ((base_sha, base), (head_sha, head)):
         rows = compare(selected, base, head, rounds=args.rounds, op=args.op, focus=args.focus, memory=args.memory)
@@ -503,6 +521,11 @@ def _run(args: argparse.Namespace) -> None:
 
     if args.memory:
         counted = f'the peak resident memory of a fresh process that ran `sps.{args.op}` once'
+    elif updating:
+        counted = (
+            'one step of `Model.update`, `solve` on one thread and reading back the objective and one variable, '
+            'averaged over a measurement of several steps, warm, a fresh process per side per round'
+        )
     elif args.focus:
         counted = f'`{args.focus}`, summed over its calls, warm, a fresh process per side per round'
     else:

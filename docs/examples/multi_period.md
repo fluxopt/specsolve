@@ -14,18 +14,18 @@ Two dimensions cannot state this at the resolution a real study wants.
 snapshots. A study that models 2030 hourly and 2050 in four-hour blocks wants
 the opposite.
 
-So `snapshot` is one flat dimension carrying $\mathrm{period}$ as a
-[relation](https://mathspec.readthedocs.io/en/latest/reference/language/relations/), as `generator`
-carries $\mathrm{bus}$ in [transport](transport.md). Ragged periods then cost
-nothing: a relation is a per-row column, and four snapshots in 2030 beside two in
+So `snapshot` is one flat dimension carrying $\mathrm{period}$ as the
+[mapping](https://mathspec.readthedocs.io/en/latest/reference/language/mappings/) `snapshot[period]`, as `generator`
+carries `generator[bus]` in [transport](transport.md). Ragged periods then cost
+nothing: a mapping is a per-row column, and four snapshots in 2030 beside two in
 2050 is a column with four of one value and two of another.
 
 ## Both directions of one mapping
 
-Grouping reads the relation one way:
-`sum(p, over=snapshot, by=period_of[period])` is a per-period CO₂ budget, and
+Grouping reads the mapping one way:
+`sum(p, over=snapshot, by=snapshot[period])` is a per-period CO₂ budget, and
 [monthly_budget](monthly_budget.md) is the same construct on a different
-relation.
+mapping.
 
 `within_cap` reads it the other way. Capacity lives on `period` and binds at
 each `snapshot`, so a coarse quantity is pulled onto a fine one:
@@ -33,10 +33,10 @@ each `snapshot`, so a coarse quantity is pulled onto a fine one:
 ```yaml
 within_cap:
   dims: [snapshot, generator]
-  expression: p <= at(p_nom, by=period_of[period])
+  expression: p <= at(p_nom, by=snapshot[period])
 ```
 
-`at` and `sum(by=)` take the same argument: the relation names one table, and
+`at` and `sum(by=)` take the same argument: the mapping names one table, and
 the operator says which direction it is read.
 
 A per-period **parameter** needs neither: join it onto the snapshot labels
@@ -54,8 +54,8 @@ Least-cost investment and dispatch together: capacity is decided once per period
 | Symbol | Meaning |
 |---|---|
 | $`\mathcal{G}`$ | index $`g`$ — `generator` — generating units |
-| $`\mathcal{E}`$ | index $`e`$ — `period` with $`\mathrm{period\_of}: \mathcal{T} \to \mathcal{E}`$ — investment periods, the grouping capacity is decided over |
-| $`\mathcal{T}`$ | index $`t`$ — `snapshot` with $`\mathrm{period\_of}: \mathcal{T} \to \mathcal{E}`$ — dispatch periods, each falling in one investment period |
+| $`\mathcal{E}`$ | index $`e`$ — `period` with $`\mathrm{period}: \mathcal{T} \to \mathcal{E}`$ — investment periods, the grouping capacity is decided over |
+| $`\mathcal{T}`$ | index $`t`$ — `snapshot` with $`\mathrm{period}: \mathcal{T} \to \mathcal{E}`$ — dispatch periods, each falling in one investment period |
 
 #### Parameters
 
@@ -104,7 +104,7 @@ p_{g,t} \ge 0 \qquad \forall\, g \in \mathcal{G},\ t \in \mathcal{T}
 **`within_cap`**
 
 ```math
-p_{g,t} \le p^{\mathrm{nom}}_{g,\mathrm{period\_of}(t)} \qquad \forall\, g \in \mathcal{G},\ t \in \mathcal{T}
+p_{g,t} \le p^{\mathrm{nom}}_{g,\mathrm{period}(t)} \qquad \forall\, g \in \mathcal{G},\ t \in \mathcal{T}
 ```
 
 </details>
@@ -133,8 +133,9 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: generating units
         dtype: str
 
-    relations:
-      period_of: {key: snapshot, values: period}
+    mappings:
+      snapshot:
+        period: {dim: period}
 
     parameters:
       load:
@@ -170,7 +171,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
       within_cap:
         description: output in a snapshot is capped by the capacity of the period it falls in
         dims: [snapshot, generator]
-        expression: p <= at(p_nom, by=period_of[period])
+        expression: p <= at(p_nom, by=snapshot[period])
       balance:
         dims: [snapshot]
         expression: sum(p, over=generator) == load
@@ -202,7 +203,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         weight: pd.Series = tables['weight'].set_index('snapshot')['value']
         opex: pd.Series = tables['opex'].set_index('generator')['value']
         capex = xr.DataArray(tables['capex'].pivot(index='period', columns='generator', values='value'))
-        period = xr.DataArray(tables['period_of'].set_index('snapshot')['period'])
+        period = xr.DataArray(tables['snapshot.period'].set_index('snapshot')['period'])
 
         m = linopy.Model()
         p = m.add_variables(lower=0, coords=[load.index, opex.index], name='p')
