@@ -31,7 +31,7 @@ The structure of the model decides the method.
 | many stages, with a random input in each | stochastic dual dynamic programming (SDDP) | — |
 | blocks tied together by a few rows, such as a shared emissions cap | Lagrangian decomposition | — |
 | many blocks under a shared limit, each with choices that can be listed | column generation | — |
-| a subproblem with a convex quadratic part | generalized Benders decomposition | — |
+| a subproblem with a convex quadratic part | generalized Benders decomposition | [Solving a model with a quadratic subproblem by generalized Benders](../howto/decompose-generalized-benders.md) |
 | an integer decision made once, solved in one branch-and-bound | Benders decomposition with lazy constraints | — |
 | one large linear model with blocks along time, for a parallel solver | a file that marks each block | — |
 
