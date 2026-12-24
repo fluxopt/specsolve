@@ -376,16 +376,21 @@ class Assembly:
         )
         if landed is None:
             return None
-        constants, coefficients = landed
+        constants, coefficients, places = landed
+        row_sizes = kept.row_sizes
         if constants is not None:
             self.renewed.add('rows')
             rows = rows.with_columns(pl.Series(InternalColumn.CONSTANT, 0.0 - constants))
             self.measured.constant[name] = _magnitude_range(constants)
         if coefficients is not None:
             self.renewed.add('matrix')
-            matrix = matrix.with_columns(pl.Series(InternalColumn.COEFFICIENT, coefficients))
+            if places is None:
+                matrix = matrix.with_columns(pl.Series(InternalColumn.COEFFICIENT, coefficients))
+            else:
+                row, column = np.divmod(places, self.n_cols)
+                matrix, row_sizes = _coefficients_at(column, coefficients), np.bincount(row, minlength=placement.height)
             self.measured.coefficients[name] = _magnitude_range(coefficients)
-        return replace(kept, rows=rows, matrix=matrix)
+        return replace(kept, rows=rows, matrix=matrix, row_sizes=row_sizes)
 
     def _landed(
         self,
@@ -395,10 +400,10 @@ class Assembly:
         had: tuple[Floats, Floats],
         read: Callable[[LandingBuilder], tuple[ExpressionTerms, pl.LazyFrame | None, Ints]],
         placement: Placement,
-    ) -> tuple[Floats | None, Floats | None] | None:
-        """Entry *key*'s new constants and coefficients where its changed parameters land in those it *had*, each ``None`` where none does.
+    ) -> tuple[Floats | None, Floats | None, Ints | None] | None:
+        """Entry *key*'s new constants and coefficients where its changed parameters land in those it *had*, each ``None`` where none does, and the places of the coefficients where those are others.
 
-        ``None`` for both together where the entry has to be built. The entry is
+        ``None`` for all together where the entry has to be built. The entry is
         *read* for where the values land once, for as long as no other parameter
         it reads changes: its terms, its constants as ``(ROW, constant)``, and the
         ascending places of its coefficients, each its row in *placement* times
@@ -406,7 +411,7 @@ class Assembly:
         """
         assert self.standing is not None, 'only an entry built before has numbers to land in'
         names = tuple(sorted(reads.arithmetic & self.changed))
-        landing = self.standing.landings.get(key)
+        landing = self._known_landing(key) if key in self.standing.landings else None
         if landing is None or landing.parameters != names or not self.attached.in_place.issuperset(names):
             if not all(is_linear_in(e, names) for e in expressions):
                 return None
@@ -434,9 +439,25 @@ class Assembly:
                 places,
             )
         landed = landing.over(values_of(self.attached.parameters[name] for name in names), *had)
-        if landed is not None:
-            self.landings[key] = landing
-        return landed
+        if landed is None:
+            return None
+        self.landings[key], constants, coefficients = landed
+        places = self.landings[key].places
+        return constants, coefficients, None if places is landing.places else places
+
+    def _known_landing(self, key: tuple[str, str]) -> Landing:
+        """What the standing build knew of where values land in entry *key*, each place counted in the columns this build has."""
+        assert self.standing is not None, 'only an entry built before has a landing'
+        landing, had = self.standing.landings[key], self.standing.tables.column_count
+        if landing.coefficients is None or (self.column_moves is None and had == self.n_cols):
+            return landing
+
+        def renumbered(places: Ints) -> Ints:
+            row, column = np.divmod(places, had)
+            return row * self.n_cols + (column if self.column_moves is None else column + self.column_moves[column])
+
+        coefficients = replace(landing.coefficients, at=renumbered(landing.coefficients.at))
+        return replace(landing, coefficients=coefficients, places=renumbered(landing.places))
 
     def _kept_rows(self, was: Placement, now: Placement) -> _ConstraintShare:
         """The standing share of the constraint built at *was*, its rows and columns numbered as this build has them."""
@@ -490,9 +511,10 @@ class Assembly:
         )
         if landed is None:
             return self._build_objective(o)
-        constant, costs = landed
+        constant, costs, places = landed
         if costs is not None:
-            linear = kept.linear.with_columns(pl.Series(InternalColumn.COEFFICIENT, costs))
+            at = kept.linear.get_column(InternalColumn.COL) if places is None else places
+            linear = _coefficients_at(at, costs)
             self.measured.objective_range = _magnitude_range(costs)
             kept = replace(kept, linear=linear)
         return kept if constant is None else replace(kept, constant=float(constant[0]))
@@ -527,8 +549,9 @@ class Assembly:
         for known in measured:
             if name in (earlier := getattr(self.earlier, known)):
                 getattr(self.measured, known).setdefault(name, earlier[name])
-        if (kind, name) in self.standing.landings:
-            self.landings.setdefault((kind, name), self.standing.landings[kind, name])
+        key = kind, name
+        if key in self.standing.landings and key not in self.landings:
+            self.landings[key] = self._known_landing(key)
 
     def _column_moves(self) -> np.ndarray | None:
         """How far each column of the standing build moves in this one, or ``None`` where none does; read only at a variable that kept its coordinates."""
@@ -1235,6 +1258,12 @@ def _collapsed(
     # a sum makes new magnitudes; dropping a zero alone changes none, since the extremes skip zeros
     magnitude_range = _magnitude_range(_numbers(share, InternalColumn.COEFFICIENT)) if repeated else _read_range(facts)
     return _CollapsedShare(share, magnitude_range)
+
+
+def _coefficients_at(columns: Ints | pl.Series, coefficients: Floats) -> pl.DataFrame:
+    """``(COL, COEFFICIENT)``: each of *coefficients* at its one of *columns*."""
+    column = pl.Series(InternalColumn.COL, columns, dtype=_DTYPES[InternalColumn.COL])
+    return pl.DataFrame([column, pl.Series(InternalColumn.COEFFICIENT, coefficients)])
 
 
 def _row_sizes(coefficients: pl.DataFrame, placement: Placement) -> Ints:

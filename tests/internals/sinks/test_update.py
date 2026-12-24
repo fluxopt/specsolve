@@ -887,9 +887,7 @@ class TestContract:
                 pytest.param({}, {'cap': [8.0, 9.0]}, [], 1, id='a bound'),
                 pytest.param({}, {'demand': [5.0]}, [], 1, id='a constant'),
                 pytest.param({}, {'price': [3.0, 1.0]}, [], 1, id='a cost'),
-                pytest.param(
-                    {}, {'price': [0.0, 2.0]}, ['objective'], 1, id='a cost falling to zero shrinks the objective'
-                ),
+                pytest.param({}, {'price': [0.0, 2.0]}, [], 1, id='a cost falling to zero shrinks the objective'),
                 pytest.param(
                     {'constraints': {'meet': {'expression': COEFFICIENT}}},
                     {'eff': [0.5, 2.0]},
@@ -905,7 +903,7 @@ class TestContract:
                         }
                     },
                     {'eff': [0.0, 2.0]},
-                    ['meet'],
+                    [],
                     2,
                     id='a coefficient to zero before another constraint',
                 ),

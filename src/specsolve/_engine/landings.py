@@ -27,6 +27,9 @@ if TYPE_CHECKING:
     from specsolve._engine.terms import Term
     from specsolve._sinks.tables import Floats, Ints
 
+#: A yes or no per number.
+type Bools = np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
+
 
 @dataclass(frozen=True)
 class LinearMap:
@@ -68,37 +71,53 @@ class Landing:
     """How an entry's numbers follow *parameters*, one's values after the other's, true for as long as nothing else the entry reads changes."""
 
     parameters: tuple[str, ...]
-    #: The entry's constants or constant, and its coefficients or costs; ``None`` where the parameter is in none of them.
+    #: The entry's constants or constant, and its coefficients or costs, a zero one too; ``None`` where the parameter is in none of them.
     constants: LinearMap | None
     coefficients: LinearMap | None
-    #: Which numbers of ``coefficients`` the entry has a coefficient for, as it has none for a zero.
-    built: Ints | None = None
+    #: The ascending places the entry has a coefficient at, as it has none for a zero.
+    places: Ints
+    #: Which numbers of ``coefficients`` the entry has one for, and where among ``places`` each of those stands.
+    built: Bools
+    into: Ints
 
     @classmethod
     def among(
         cls, parameters: tuple[str, ...], constants: LinearMap | None, coefficients: LinearMap | None, places: Ints
     ) -> Landing:
-        """The landing of *parameters* whose *coefficients* are at places of their own, by where those stand among the entry's ascending *places*."""
-        if coefficients is None:
-            return cls(parameters, constants, None)
-        place, there = found_among(places, coefficients.at)
-        return cls(parameters, constants, replace(coefficients, at=place[there]), np.flatnonzero(there))
+        """The landing of *parameters* in an entry that has its coefficients at the ascending *places*."""
+        at = np.empty(0, dtype=np.int64) if coefficients is None else coefficients.at
+        place, built = found_among(places, at)
+        return cls(parameters, constants, coefficients, places, built, place[built])
 
     def over(
         self, values: Floats, constants: Floats, coefficients: Floats
-    ) -> tuple[Floats | None, Floats | None] | None:
-        """*constants* and *coefficients* with the numbers *values* give, each ``None`` where none lands; ``None`` for both where another coefficient is zero, or a number overflows, so that the entry is read again and refuses it."""
-        new = None
-        if self.coefficients is not None:
-            landed = self.coefficients.of(values)
-            built = landed[self.built]
-            if not built.all() or np.count_nonzero(landed) != built.size or not np.isfinite(built).all():
+    ) -> tuple[Landing, Floats | None, Floats | None] | None:
+        """*constants* and *coefficients* with the numbers *values* give, each ``None`` where none lands, after the landing that knows where the coefficients are now; ``None`` for all where a number overflows, so that the entry is built and refuses it."""
+        landing, moved, new = self, None, None
+        if self.constants is not None:
+            numbers = self.constants.of(values)
+            if not np.isfinite(numbers).all():
                 return None
-            new = _written(coefficients, self.coefficients.at, built)
-        if self.constants is None:
-            return None, new
-        moved = self.constants.of(values)
-        return (_written(constants, self.constants.at, moved), new) if np.isfinite(moved).all() else None
+            moved = _written(constants, self.constants.at, numbers)
+        if self.coefficients is not None:
+            numbers = self.coefficients.of(values)
+            if not np.isfinite(numbers).all():
+                return None
+            if np.array_equal(built := numbers != 0, self.built):
+                new = _written(coefficients, self.into, numbers[built])
+            else:
+                landing, new = self._at_other_places(coefficients, numbers, built)
+        return landing, moved, new
+
+    def _at_other_places(self, coefficients: Floats, numbers: Floats, built: Bools) -> tuple[Landing, Floats]:
+        """The landing and the coefficients where *numbers* has its zeros elsewhere, as *built* says: every coefficient no value lands in stays."""
+        assert self.coefficients is not None, 'only a coefficient has a place to gain or lose'
+        stay = np.ones(self.places.size, dtype=np.bool_)
+        stay[self.into] = False
+        places = np.concatenate([self.places[stay], self.coefficients.at[built]])
+        order = np.argsort(places, kind='stable')
+        landing = Landing.among(self.parameters, self.constants, self.coefficients, places[order])
+        return landing, np.concatenate([coefficients[stay], numbers[built]])[order]
 
 
 class LandingBuilder(QueryBuilder):
@@ -158,7 +177,7 @@ def values_of(tables: Iterable[pl.LazyFrame]) -> Floats:
     return values[0] if len(values) == 1 else np.concatenate(values)
 
 
-def found_among(places: Ints, at: Ints) -> tuple[Ints, np.ndarray[tuple[int], np.dtype[np.bool_]]]:
+def found_among(places: Ints, at: Ints) -> tuple[Ints, Bools]:
     """Where each of *at* stands among the ascending *places*, and whether it is one of them."""
     if not places.size:
         return np.zeros(at.size, dtype=np.int64), np.zeros(at.size, dtype=np.bool_)

@@ -183,6 +183,75 @@ class TestEdgeCases:
             _updated({}, 'eff', *(_over_t(*values) for values in zeros))
 
         @pytest.mark.parametrize(
+            ('patch', 'name', 'entry'),
+            [
+                pytest.param({}, 'eff', ('constraint', 'each'), id='a coefficient'),
+                pytest.param(
+                    _each('eff * x + price * shift(x, along=t, offset=1, edge=0) >= need'),
+                    'eff',
+                    ('constraint', 'each'),
+                    id='between coefficients no value lands in',
+                ),
+                pytest.param(_each('eff * x + x * x <= need'), 'eff', ('constraint', 'each'), id='beside a product'),
+                pytest.param({}, 'price', ('objective', ''), id='a cost'),
+            ],
+        )
+        def test_zeros_that_move_follow_the_map_the_entry_has(self, patch, name, entry):
+            """An update read the entry for the map, gave it up at the zeros and built the entry, at both costs (#2507)."""
+            spec = override(ONE_OF_EACH_ROLE, [patch])
+            with sps.build(spec, DATA) as model:
+                maps = []
+                for values in ((1.0, 0.0, 3.0), (0.0, 2.0, 3.0), (0.0, 0.0, 0.0), (4.0, 0.0, 0.0), (1.0, 2.0, 3.0)):
+                    table = _over_t(*values)
+                    model.update({name: table})
+                    with sps.build(spec, DATA | {name: table}) as fresh:
+                        same_tables(model._built.tables, fresh._built.tables)
+                    maps.append(model._built.landings[entry].coefficients)
+            assert all(known is maps[0] for known in maps), 'the first update reads the entry, and no later one'
+
+        @pytest.mark.parametrize(
+            'where',
+            [
+                pytest.param({'a': 'on > 0'}, id='before its own'),
+                pytest.param({'z': 'on > 0'}, id='after its own'),
+                pytest.param({'a': 'on > 0', 'z': 'on <= 0'}, id='on both sides, as many as before'),
+            ],
+        )
+        def test_zeros_that_move_after_columns_did_land_at_the_new_columns(self, where):
+            """A place counts the columns, so one known before a variable lost some is not the place it was (#2507)."""
+            spec = {
+                'dimensions': {'t': {'dtype': 'int', 'ordered': True}},
+                'parameters': {name: {'dims': ['t']} for name in ('on', 'eff', 'need')},
+                'variables': {
+                    name: {'dims': ['t'], 'bounds': {'lower': 0}} | ({'where': where[name]} if name in where else {})
+                    for name in sorted({'x', *where})
+                },
+                'constraints': {
+                    'each': {
+                        'dims': ['t'],
+                        'expression': 'eff * x + need * shift(x, along=t, offset=1, edge=0) >= need',
+                    }
+                },
+                'objective': {'sense': 'minimize', 'expression': 'sum(x)'},
+            }
+            given = {'t': T} | {name: _over_t(1.0, 2.0, 4.0) for name in ('on', 'eff', 'need')}
+            with sps.build(spec, given) as model:
+                maps = []
+                for change in (
+                    {'eff': _over_t(2.0, 0.0, 1.0)},
+                    {'on': _over_t(0.0, 1.0, 1.0)},
+                    {'eff': _over_t(0.0, 3.0, 1.0)},
+                    {'eff': _over_t(5.0, 3.0, 0.0), 'on': _over_t(1.0, 1.0, 1.0)},
+                    {'eff': _over_t(5.0, 0.0, 2.0)},
+                ):
+                    given |= change
+                    model.update(change)
+                    with sps.build(spec, given) as fresh:
+                        same_tables(model._built.tables, fresh._built.tables)
+                    maps.append(model._built.landings['constraint', 'each'].coefficients.scale)
+            assert all(known is maps[0] for known in maps), 'the columns are counted anew, and the entry not read again'
+
+        @pytest.mark.parametrize(
             ('patch', 'names', 'entry', 'lands'),
             [
                 pytest.param(

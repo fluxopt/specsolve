@@ -320,7 +320,8 @@ A changed mapping counts under its own name, so an entry that is over its subjec
 `landings.py`). The update reads it with each changed parameter as a variable,
 one column a value. Its coefficients are then the map from the values to the
 entry's numbers. The map gives the new numbers, and the next change of the
-same parameters follows it and runs no query. An entry that is not linear in
+same parameters follows it and runs no query, also where a coefficient becomes
+zero or stops being zero. An entry that is not linear in
 them together, as one that multiplies two of them, is built again each time.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
 holds the tables it was last given, compares the new ones with them, and takes
