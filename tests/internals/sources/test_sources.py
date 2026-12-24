@@ -256,7 +256,7 @@ class TestRefusals:
 class TestEdgeCases:
     class TestHowATableIsCollected:
         def test_the_files_and_the_lazy_tables_are_read_in_one_pass(self, monkeypatch, tmp_path):
-            """A sweep hands each window its cuts as lazy tables, which were collected one after the other (#PR2)."""
+            """A sweep hands each window its cuts as lazy tables, which were collected one after the other (#2512)."""
             passes = []
             original = pl.collect_all
 
