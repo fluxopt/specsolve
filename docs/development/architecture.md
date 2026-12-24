@@ -289,7 +289,7 @@ flowchart TB
         direction TB
         SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
         PUSHED["<b>push</b><br/>the bounds, costs, constants and linear<br/>coefficients that moved, onto the loaded solver"]
-        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
+        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>started from the basis it ended on"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
     end
@@ -325,7 +325,9 @@ them together, as one that multiplies two of them, is read again each time.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
 holds the tables it was last given, compares the new ones with them, and takes
 only the numbers that moved. An update that adds or drops a row, a column or a
-coefficient loads the solver again.
+coefficient loads the solver again, and the engine lays the basis the last one
+ended on onto the new model by coordinate (`readback.carried_basis`). Adding and
+deleting rows and columns on the loaded model took as long (#2497).
 
 ## The public API
 
@@ -613,6 +615,12 @@ The names the code uses for its own parts. The names a caller meets are in
 **Landing**
 : Where the values of the parameters an update changed stand in an entry's numbers, each beside its
   scale and what else adds to it (`Landing`, `LinearMap`, `landings.py`).
+
+**Carried basis**
+: The basis a solver ended on (`Solver.basis`), laid onto the next model by
+  coordinate where that model has to be loaded again (`carried_basis`,
+  `readback.py`). A column only the new model has starts at a bound, a row
+  basic.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

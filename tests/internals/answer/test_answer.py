@@ -353,11 +353,9 @@ class TestRefusals:
             """A basis is positional, as a primal is, so one a member reads short is a different model's."""
 
             class Crooked(Highs):
-                def _solution(self, tables, *, dual, basis):
-                    read = super()._solution(tables, dual=dual, basis=basis)
-                    if side == 'columns':
-                        return replace(read, column_basis=read.column_basis[:-1])
-                    return replace(read, row_basis=read.row_basis[:-1])
+                def _basis(self):
+                    columns, rows = super()._basis()
+                    return (columns[:-1], rows) if side == 'columns' else (columns, rows[:-1])
 
             monkeypatch.setitem(SOLVERS, 'highs', Crooked)
             which = {'columns': 'column basis values for a model with 5', 'rows': 'row basis values for a model with 4'}

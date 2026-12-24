@@ -13,6 +13,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 - perf(data): an update reads a table over a dimension with members faster ([#2500](https://github.com/fluxopt/specsolve/pull/2500))
 - perf(engine): the next window of a rolling horizon updates the numbers of the model rather than building it again ([#2499](https://github.com/fluxopt/specsolve/pull/2499))
 - perf(engine): an update that replaces the numbers of one parameter writes them where they stood in the model ([#2498](https://github.com/fluxopt/specsolve/pull/2498))
+- perf(solver): an update that adds or drops rows and columns starts the next solve of an LP from the basis the last one ended on ([#2497](https://github.com/fluxopt/specsolve/pull/2497))
 - perf(engine): an update builds again only the parts of a model its data changes, and sends the solver only the numbers that moved ([#2493](https://github.com/fluxopt/specsolve/pull/2493))
 - fix(data): a refusal over a dimension with members names every shape its labels can be written in ([#2482](https://github.com/fluxopt/specsolve/pull/2482))
 - fix(data): a pandas table with a column whose name is not a string is read, and that column is ignored ([#2468](https://github.com/fluxopt/specsolve/pull/2468))

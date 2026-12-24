@@ -654,6 +654,73 @@ def matched_start(
     return values
 
 
+def carried_basis(was: BuiltModel, model: BuiltModel, basis: Basis) -> Basis:
+    """*basis*, which a solver ended on for *was*, laid onto *model* by coordinate, as [`_matched_basis`][] lays a given one."""
+    found_labels = {
+        d: None
+        if labels.holds_the_labels_of(was.attached.dimensions[d])
+        else labels.positions_in(was.attached.dimensions[d])
+        for d, labels in model.attached.dimensions.items()
+    }
+
+    def laid(
+        statuses: np.ndarray,
+        absent: int,
+        placements: Mapping[str, conditions.Placement],
+        before: Mapping[str, conditions.Placement],
+        count: int,
+    ) -> np.ndarray:
+        onto = np.full(count, absent, dtype=np.int8)
+        for name, placement in placements.items():
+            earlier = before[name]
+            had = statuses[earlier.start : earlier.start + earlier.height]
+            here = onto[placement.start : placement.start + placement.height]
+            at = _positions(placement, model.attached)
+            if any(found_labels[d] is not None for d in placement.dims):
+                at = _renumbered(at, placement.dims, found_labels, model.attached, was.attached)
+            elif placement.dense and earlier.dense:
+                here[:] = had
+                continue
+            earlier_at = _positions(earlier, was.attached)
+            if not earlier_at.size:
+                continue
+            near = np.minimum(np.searchsorted(earlier_at, at), earlier_at.size - 1)
+            found = earlier_at[near] == at
+            here[found] = had[near[found]]
+        return onto
+
+    tables = model.tables
+    counted = _counted(
+        laid(basis.columns, AT_LOWER, model.variables, was.variables, tables.column_count),
+        laid(basis.rows, BASIC, model.constraints, was.constraints, tables.row_count),
+    )
+    return seated(tables, counted.columns, counted.rows)
+
+
+def _positions(placement: conditions.Placement, attached: AttachedSources) -> Ints:
+    """The row-major position of each coordinate of *placement*, ascending."""
+    if placement.dense or not placement.dims:
+        return np.arange(placement.height)
+    position = attached.positions(placement.dims).of(lambda d: attached.dimensions[d].position(pl.col(d)))
+    return placement.table.select(position).pipe(collected).to_series().to_numpy()
+
+
+def _renumbered(
+    positions: Ints,
+    dims: tuple[str, ...],
+    found: Mapping[str, np.ndarray | None],
+    attached: AttachedSources,
+    was: AttachedSources,
+) -> Ints:
+    """Each of *positions* in the product of *dims* over *attached* as one over *was*, ``-1`` where *was* lacks one of its labels."""
+    codes = np.unravel_index(positions, attached.positions(dims).sizes)
+    codes = [code if (at := found[d]) is None else at[code] for d, code in zip(dims, codes, strict=True)]
+    known = np.logical_and.reduce([code >= 0 for code in codes])
+    renumbered = np.full(positions.size, -1)
+    renumbered[known] = np.ravel_multi_index([code[known] for code in codes], was.positions(dims).sizes)
+    return renumbered
+
+
 def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]) -> Basis:
     """A basis given by coordinate laid onto *model*: a column only this build holds starts at a bound, a row basic.
 
