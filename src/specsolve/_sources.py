@@ -344,7 +344,8 @@ def tidy_sources(
     for dim, declared in program.dimensions.items():
         if dim in data and declared.over:
             columns = member_columns(program, dim)
-            sources[dim] = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+            rows = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+            sources[dim] = in_own_memory(rows)
             if set(declared.over) <= labels_by_dimension.keys():
                 labels_by_dimension[dim] = labels_of(program, sources, dim)
             lap('tidy', 'shape', dim)
@@ -353,7 +354,8 @@ def tidy_sources(
             continue
         columns = mapping_columns(program, subject, mapping)
         key = subject_key(program, subject)
-        sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
+        rows = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
+        sources[source] = in_own_memory(rows)
         lap('tidy', 'shape', source)
     taken: dict[str, pl.DataFrame] = {}
     if last is not None:
@@ -361,7 +363,10 @@ def tidy_sources(
         taken = _taken_from(program, last, data, labels_by_dimension, kept)
     shaped = _shaped_parameters(program, data, labels_by_dimension, taken)
     for name, p in program.parameters.items():
-        sources[name] = taken[name] if name in taken else checked_parameter(name, p, shaped[name], labels_by_dimension)
+        if name in taken:
+            sources[name] = taken[name]
+        else:
+            sources[name] = in_own_memory(checked_parameter(name, p, shaped[name], labels_by_dimension))
         if name not in kept:
             lap('tidy', 'shape', name)
 
@@ -538,8 +543,12 @@ def _dtype_holding(column: pl.DataType) -> str | None:
 
 
 def in_own_memory(table: pl.DataFrame) -> pl.DataFrame:
-    """*table* in memory of its own, so a caller who writes into an array and passes it again is seen to have changed it."""
-    return table.select(pl.all().gather(pl.int_range(pl.len())))
+    """*table* in memory of its own, so a caller who writes into an array and passes it again is seen to have changed it.
+
+    Rows appended to a table are written into new memory with it. On a small
+    table that takes a sixtieth of the time of gathering every row (#2511).
+    """
+    return table.head(1).extend(table).slice(1)
 
 
 def _labels_table(source: ReadSource, dim: str, dtype: str) -> pl.DataFrame:

@@ -27,7 +27,6 @@ from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve._sources import (
     as_parameter_source,
     checked_parameter,
-    in_own_memory,
     labels_of,
     mapping_columns,
     member_columns,
@@ -75,7 +74,7 @@ def encoded(
         }:
             tables[name] = last.tables[name]
             continue
-        tables[name] = in_own_memory(_table(program, name, tidy, dimensions)).lazy()
+        tables[name] = _table(program, name, tidy, dimensions).lazy()
         lap('attach', 'encode', name)
         lap('attach', 'content', name)
     parameters: dict[str, pl.LazyFrame] = {}

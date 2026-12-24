@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+import numpy as np
 import polars as pl
 import pytest
 from mathspec import override
@@ -314,8 +315,19 @@ class TestEdgeCases:
                 with sps.build(ONE_OF_EACH_ROLE, DATA | {'eff': eff}) as fresh:
                     same_tables(model._built.tables, fresh._built.tables)
 
+        def test_coordinates_written_into_between_updates_are_read_again(self):
+            """The model compared the caller's `t` with itself, so numbers in another order stayed in the order before."""
+            t, values = np.array(T), np.array([1.0, 2.0, 4.0])
+            with sps.build(ONE_OF_EACH_ROLE, DATA | {'need': pl.DataFrame({'t': t, 'value': values})}) as model:
+                for order in ([0, 1, 2], [0, 1, 2], [2, 0, 1], [1, 2, 0]):
+                    t[:] = np.array(T)[order]
+                    values += 1
+                    change = {'need': pl.DataFrame({'t': t, 'value': values})}
+                    with sps.build(ONE_OF_EACH_ROLE, DATA | change) as fresh:
+                        same_tables(model.update(change)._built.tables, fresh._built.tables)
+
         def test_an_array_written_into_between_updates_gives_the_new_numbers(self):
-            """`need` keeps the caller's memory, so the offsets are never told from the values before."""
+            """The caller holds one array throughout, and each update reads what it holds then."""
             values = pl.Series('value', [1.0, 2.0, 4.0]).to_numpy().copy()
             with sps.build(ONE_OF_EACH_ROLE, DATA) as model:
                 for _ in range(4):
