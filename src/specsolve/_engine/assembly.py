@@ -213,60 +213,29 @@ class Assembly:
         )
         self.collects_in_memory = reach <= IN_MEMORY_REACH
 
-    def run(self, standing: BuiltModel | None = None, measured: Measured | None = None) -> BuiltModel:
+    def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced; one that raises returns no model.
 
         Variables build in [`_variable_order`][]. Quadratic constraints build
         last, so their rows are a contiguous tail a sink takes as a slice. The
         matrix and ``rows`` leave in ``(ROW, COL)`` order, as ``SinkTables`` promises.
-
-        Where *standing* is the build before this one and *measured* what it
-        measured, its columns are taken whole when no variable reads anything
-        attached anew ([`_columns_unmoved`][]). Beside them, a linear
-        constraint that reads nothing attached anew ([`_rows_unmoved`][]) takes
-        its rows from it, moved to where it starts now, and the objective too;
-        each lap is ``kept``.
         """
         variables = self.program.variables
-        unmoved = standing is not None and measured is not None and _columns_unmoved(standing, self.attached)
         with in_memory(self.collects_in_memory):
-            if unmoved:
-                assert standing is not None and measured is not None, 'unmoved only beside the build it keeps'
-                self.variables.update(standing.variables)
-                self.n_cols = standing.tables.column_count
-                self.measured.bounds = dict(measured.bounds)
-                cols = [standing.tables.cols]
-                self.lap('build', 'kept', None)
-            else:
-                cols = [
-                    self._timed('variables', name, self._build_variable, name, variables[name])
-                    for name in _variable_order(variables)
-                ]
+            cols = [
+                self._timed('variables', name, self._build_variable, name, variables[name])
+                for name in _variable_order(variables)
+            ]
             sets = [
                 self._timed('sos', name, self._build_sos, s, variables[s.variable])
                 for name, s in self.program.sos.items()
             ]
             ordered = sorted(self.program.constraints.items(), key=lambda item: declares_quadratic(item[1]))
-            built = [
-                self._kept_constraint(standing, measured, name)
-                if unmoved
-                and standing is not None
-                and measured is not None
-                and _rows_unmoved(standing, self.attached, name)
-                else self._timed('constraints', name, self._build_constraint, name, c)
-                for name, c in ordered
-            ]
+            built = [self._timed('constraints', name, self._build_constraint, name, c) for name, c in ordered]
             o = self.program.objective
-            if unmoved and _objective_unmoved(standing, self.attached):
-                assert standing is not None and measured is not None, 'unmoved only beside the build it keeps'
-                tables = standing.tables
-                objective = _ObjectiveShare(tables.obj, tables.quad, tables.objective_constant)
-                self.measured.objective_range = measured.objective_range
-                self.lap('build', 'kept', None)
-            else:
-                objective = (
-                    _ObjectiveShare.empty() if o is None else self._timed('objective', None, self._build_objective, o)
-                )
+            objective = (
+                _ObjectiveShare.empty() if o is None else self._timed('objective', None, self._build_objective, o)
+            )
 
         stacked = _stacked_in_row_order([share.matrix for share in built], 'matrix')
         matrix_starts = _row_starts(stacked, self.n_rows)
@@ -339,27 +308,6 @@ class Assembly:
         model = BuiltModel(self.attached, self.variables, self.constraints, spliced)
         self.lap('build', 'sink_tables', None)
         return model
-
-    def _kept_constraint(self, standing: BuiltModel, measured: Measured, name: str) -> _ConstraintShare:
-        """Constraint *name*'s share of *standing*, moved to start where this build's rows have reached; the lap is ``kept``.
-
-        Only a linear constraint is kept, so the share has no quadratic part.
-        """
-        was = standing.constraints[name]
-        lo, hi, moved = was.start, was.start + was.height, self.n_rows - was.start
-        tables = standing.tables
-        at = tables.rows.get_column(InternalColumn.ROW)
-        first, last = at.search_sorted(lo, 'left'), at.search_sorted(hi, 'left')
-        rows = tables.rows.slice(first, last - first)
-        matrix = tables.matrix_chunk(lo, hi).select(_SCHEMAS['matrix'])
-        row = pl.col(InternalColumn.ROW) + moved
-        self.constraints[name] = replace(was, table=was.table.with_columns(row), start=self.n_rows)
-        self.n_rows += was.height
-        for counts in ('omitted', 'coefficients', 'constant'):
-            if name in (earlier := getattr(measured, counts)):
-                getattr(self.measured, counts)[name] = earlier[name]
-        self.lap('build', 'kept', name)
-        return _ConstraintShare(rows.with_columns(row), matrix.with_columns(row), None)
 
     def _spliced_constraint(
         self, rows: pl.DataFrame, matrix: pl.DataFrame, starts: Ints, name: str, changed: Collection[str]
@@ -726,102 +674,6 @@ class Assembly:
             for keys, tables in parts.items()
             if tables
         }
-
-
-def _columns_unmoved(standing: BuiltModel, attached: AttachedSources) -> bool:
-    """Whether every variable of *attached* builds the columns *standing* holds, so they are taken rather than built.
-
-    Each variable must be specialized as before, and every dimension, table
-    and parameter its columns read must be the object *standing* read: a
-    source read anew is a new object even where its rows are the same, so
-    identity alone says nothing moved. A set reads a variable's placement and
-    is built again either way.
-    """
-    old = standing.attached
-    if attached.program.variables != old.program.variables:
-        return False
-    for v in attached.program.variables.values():
-        read = _names_read(*(side for side in (v.lower, v.upper) if side is not None))
-        read |= v.where.names_read if v.where is not None else frozenset()
-        dims = {*v.dims, *(v.where.dims if v.where is not None else ())}
-        if not _same_reads(old, attached, dims, read & attached.parameters.keys()):
-            return False
-    return True
-
-
-def _objective_unmoved(standing: BuiltModel | None, attached: AttachedSources) -> bool:
-    """Whether the objective of *attached* is *standing*'s, over columns [`_columns_unmoved`][] kept.
-
-    Its definition must be the one *standing* built, and every dimension a
-    node of it is over, every parameter it names and every table must be the
-    object *standing* read.
-    """
-    if standing is None:
-        return False
-    old = standing.attached
-    o, was = attached.program.objective, old.program.objective
-    if o is None or o != was:
-        return o is None and was is None
-    nodes = list(program.walk(o.expression))
-    dims = {d for node in nodes for d in getattr(node, 'dims', ())}
-    return _same_reads(old, attached, dims, _names_read(o.expression) & attached.parameters.keys())
-
-
-def _rows_unmoved(standing: BuiltModel, attached: AttachedSources, name: str) -> bool:
-    """Whether constraint *name* of *attached* builds the rows *standing* holds, over columns [`_columns_unmoved`][] kept.
-
-    It must be linear and defined as *standing* built it, and every dimension
-    a node of it or its condition is over and every parameter it or its
-    condition reads must be the object *standing* read.
-    """
-    old = standing.attached
-    c, was = attached.program.constraints[name], old.program.constraints[name]
-    if c != was or declares_quadratic(c):
-        return False
-    nodes = list(program.walk(c.lhs, c.rhs))
-    dims = {*c.dims, *(d for node in nodes for d in getattr(node, 'dims', ()))}
-    names = _names_read(c.lhs, c.rhs) | (c.where.names_read if c.where else set())
-    return _same_reads(old, attached, dims, names & attached.parameters.keys())
-
-
-def _names_read(*expressions: program.Expression) -> set[str]:
-    """Every parameter and table the data supplies for *expressions*, as a mask's ``names_read`` counts them.
-
-    ``program.parameters_of`` names only the parameters that stand as nodes. A
-    condition, a cased value's regions, a lookup's table, and a shift's or a
-    window's amount and partition stand as fields of a node.
-    """
-    names = set(program.parameters_of(*expressions))
-    for node in program.walk(*expressions):
-        names.update(*(value.names_read for value in vars(node).values() if isinstance(value, program.Mask)))
-        if isinstance(node, program.Cases):
-            names.update(*(region.when.names_read for region in node.regions))
-        elif isinstance(node, program.Join):
-            names.add(node.columns.name)
-        elif isinstance(node, program.Translate | program.WindowSum):
-            if node.partition is not None:
-                names.add(node.partition.name)
-            amount = node.offset if isinstance(node, program.Translate) else node.width
-            if isinstance(amount, str):
-                names.add(amount)
-    return names
-
-
-def _same_reads(old: AttachedSources, new: AttachedSources, dims: Collection[str], parameters: Collection[str]) -> bool:
-    """Whether *new* holds the object *old* had for each of *dims*, their members and the dimensions they alias, their tables, and *parameters*.
-
-    A lookup or a grouping reads the table of a dimension its operand spans,
-    and a condition the table of a dimension it compares, so every table of a
-    dimension in *dims* counts as read.
-    """
-    declared = new.program.dimensions
-    every = {*dims, *(m for d in dims for m in declared[d].over)}
-    every |= {alias for d in dims if (alias := declared[d].alias) is not None}
-    return (
-        all(new.dimensions[d] is old.dimensions.get(d) for d in every)
-        and all(new.tables.get(d) is old.tables.get(d) for d in every)
-        and all(new.parameters[p] is old.parameters.get(p) for p in parameters)
-    )
 
 
 def numbers_only(

@@ -279,11 +279,11 @@ class TestContract:
             assert attach == [*checked, ('encode', 'p_max'), ('content', 'p_max'), *settled], (
                 'attach: once each, in order'
             )
-            assert again == ([('read', None), ('shape', 'load'), ('shape', None)], [*checked[2:], *settled]), (
-                'a kept parameter, p_max, and the dimensions and the mapping passed in memory are not read again'
+            assert again == ([*read, ('shape', None)], [*checked, *settled]), (
+                'a kept parameter, p_max, is not read again'
             )
-            assert refused == [('encode', 'p_max')], (
-                'the rows up to the refused content check, none for it or after it, and none for the kept load or dimensions'
+            assert refused == [('encode', 'generator'), ('content', 'generator'), ('encode', 'p_max')], (
+                'the rows up to the refused content check, none for it or after it, and none for the kept load'
             )
 
         @pytest.mark.parametrize(
