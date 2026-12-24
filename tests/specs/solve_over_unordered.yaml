@@ -1,0 +1,6 @@
+# The dispatch of `dispatch` with `snapshot` not declared ordered, so no window can be cut along it.
+dimensions: {snapshot: {dtype: int}, generator: {dtype: str}}
+parameters: {p_max: {dims: [generator]}, cost: {dims: [generator]}, load: {dims: [snapshot]}}
+variables: {p: {dims: [snapshot, generator], bounds: {lower: 0, upper: p_max}}}
+constraints: {balance: {dims: [snapshot], expression: 'sum(p, over=generator) == load'}}
+objective: {sense: minimize, expression: sum(p * cost)}

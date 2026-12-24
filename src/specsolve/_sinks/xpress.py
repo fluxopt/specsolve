@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
-#: ``Xpress.CONDITION_MAP``; ``tests/test_solve_status.py`` asserts the copy.
+#: ``Xpress.CONDITION_MAP``; ``tests/internals/answer/test_solve_status.py`` asserts the copy.
 _CONDITION_OF_SOL_STATUS = {
     0: 'unknown',
     1: 'optimal',

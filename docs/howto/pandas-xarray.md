@@ -62,6 +62,27 @@ The array is dense. A coordinate that a `where:` removed comes back `NaN`. A
 label that no row holds is not on the axis, so `p` has no `solar` column
 ([`to_dataarray`](../reference/api.md#specsolve.types.Result.to_dataarray)).
 
+## A dimension with members
+
+A label of a
+[dimension with members](../reference/data.md#where-coordinates-come-from) is a
+struct in polars, and one tuple in pandas and xarray. To select by one member, make the tuples a
+`MultiIndex`. For a variable `x` over `unit`, a dimension over `period` and
+`plant`:
+
+```python
+import pandas as pd
+import xarray as xr
+
+x = result.to_dataarray('x')
+units = pd.MultiIndex.from_tuples(x.indexes['unit'], names=['period', 'plant'])
+x = x.assign_coords(xr.Coordinates.from_pandas_multiindex(units, 'unit'))
+x.sel(period=1)
+```
+
+Do this on one array at a time. A dataset with a `MultiIndex` level `period`
+cannot also hold a variable over `period`.
+
 ## Every variable as one xarray dataset
 
 ```python
