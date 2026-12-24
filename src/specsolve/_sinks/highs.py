@@ -186,7 +186,10 @@ class Highs(Solver):
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.
 
-        highspy takes a basis only as a list of ``HighsBasisStatus`` members.
+        highspy takes a basis only as a list of ``HighsBasisStatus`` members. A
+        basis marked ``alien``, as one is by default, is factorized to check it
+        and again by ``run``. Unmarked, only ``run`` factorizes it, and repairs a
+        singular one (#NNN).
         """
         import highspy
 
@@ -203,7 +206,7 @@ class Highs(Solver):
         hint = highspy.HighsBasis()
         hint.col_status = members[given.columns].tolist()
         hint.row_status = members[given.rows].tolist()
-        hint.valid = True
+        hint.valid, hint.alien = True, False
         _accepted(h, h.setBasis(hint), 'the basis')
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
