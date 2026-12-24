@@ -1,0 +1,9 @@
+# A cap per unit, where a unit is a (plant, period) tuple that a dimension with members lists, each unit at most 10.
+dimensions:
+  period: {dtype: int, ordered: true}
+  plant: {dtype: str}
+  unit: {over: [plant, period], missing: absent}
+parameters: {cap: {dims: [unit]}}
+variables: {x: {dims: [unit], bounds: {lower: 0, upper: 10}}}
+constraints: {capped: {dims: [unit], expression: x <= cap}}
+objective: {sense: maximize, expression: sum(x)}

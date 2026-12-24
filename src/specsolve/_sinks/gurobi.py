@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
-#: except where ``tests/test_solve_status.py`` names a divergence and why.
+#: except where ``tests/internals/answer/test_solve_status.py`` names a divergence and why.
 _CONDITION_OF_GUROBI_STATUS = {
     1: 'unknown',
     2: 'optimal',
@@ -85,7 +85,7 @@ class Gurobi(Solver):
         'the certificate at all'
     )
 
-    #: No quadratic exclusion, as ``tests/test_gurobi_capability_probes.py`` measures.
+    #: No quadratic exclusion, as ``tests/test_sink_capability_probes.py`` measures.
     lp_values = MappingProxyType({'complete': 'no_gain', 'partial': 'no_gain'})
     capabilities = Capabilities(supports=frozenset(CAPABILITIES))
 
@@ -198,7 +198,9 @@ class Gurobi(Solver):
     def _solve(self, tables: SinkTables) -> SolveStatus:
         """``optimize``, translating one ``GurobiError``: a caller's ``QCPDual`` on a nonconvex quadratic constraint.
 
-        The wording is read off ``GRB.Status``, so an unlisted status is named too.
+        That error is known by its code, ``Q_NOT_PSD``: Gurobi words it more than
+        one way, and one of them has no ``not PSD`` in it (#2425). The wording is
+        read off ``GRB.Status``, so an unlisted status is named too.
         """
         import gurobipy
 
@@ -206,7 +208,7 @@ class Gurobi(Solver):
         try:
             m.optimize()
         except gurobipy.GurobiError as exc:
-            if 'not PSD' not in str(exc):
+            if exc.errno != gurobipy.GRB.Error.Q_NOT_PSD:
                 raise
             raise SpecsolveError(
                 f'this model has a quadratic constraint that is not convex, and the solve was asked for '
