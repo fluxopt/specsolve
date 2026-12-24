@@ -15,7 +15,6 @@ from __future__ import annotations
 import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol, cast, runtime_checkable
 
 import numpy as np
@@ -24,7 +23,8 @@ from mathspec import to_spec
 from mathspec.program import Program
 
 from specsolve import _parquet as parquet
-from specsolve._names import PublicColumn, refuse_reserved, refuse_value
+from specsolve._messages import member_shapes_message
+from specsolve._names import refuse_reserved, refuse_value
 from specsolve.errors import DataError, LanguageError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -205,22 +205,27 @@ def is_multi_indexed(obj: object) -> bool:
     return is_pandas_series(obj) and cast('pd.Series', obj).index.nlevels > 1
 
 
-def as_table(
-    obj: Source, owner: str = 'a source', members: Mapping[str, Sequence[str]] = MappingProxyType({})
-) -> pl.LazyFrame | None:
-    """One table-shaped source as a lazy table, or ``None`` for any other shape; the one place a string is a parquet path.
+def as_table(source: ReadSource) -> pl.LazyFrame | None:
+    """A source already read, as a lazy table, or ``None`` where it is no table; the one place a string is a parquet path."""
+    if isinstance(source, (str, Path)):
+        parquet.require(f'a source given as the path {str(source)!r}')
+        return parquet.scan(source)
+    if isinstance(source, pl.LazyFrame):
+        return source
+    return source.lazy() if isinstance(source, pl.DataFrame) else None
 
-    A pandas table is read column by column through [`read_column`][], without
-    pyarrow; *owner* names it where a column is refused, and *members* is as
-    [`from_pandas`][] takes it. A polars or pandas Series is no table, whatever
+
+def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) -> pl.LazyFrame | None:
+    """A caller's table of any library as a lazy one, or ``None`` for any other shape.
+
+    Only [`as_sources`][specsolve._sources.as_sources] and
+    [`as_parameter_source`][specsolve._sources.as_parameter_source] read what a
+    caller passed; every later reader takes what they leave, through
+    [`as_table`][]. A pandas table is read by [`from_pandas`][], which *owner*
+    and *members* are for. A polars or pandas Series is no table, whatever
     Arrow interface it exposes: it is a sequence.
     """
-    if isinstance(obj, (str, Path)):
-        parquet.require(f'a source given as the path {str(obj)!r}')
-        return parquet.scan(obj)
-    if isinstance(obj, pl.LazyFrame):
-        return obj
-    if isinstance(obj, pl.DataFrame):
+    if isinstance(obj, (pl.LazyFrame, pl.DataFrame)):
         return obj.lazy()
     if isinstance(obj, pl.Series):
         return None
@@ -237,24 +242,17 @@ def as_table(
     return None
 
 
-def series_to_table(series: pd.Series, dim: str) -> pd.DataFrame:
-    """A pandas Series over *dim* with its one index level promoted to a column, named *dim* where the level has no name.
-
-    Renaming a named level would transpose the data when two dimensions share
-    a label space.
-    """
-    return (series.rename_axis(dim) if series.index.name is None else series).rename(PublicColumn.VALUE).reset_index()
-
-
 def from_pandas(table: pd.DataFrame, owner: str, members: Mapping[str, Sequence[str]]) -> pl.LazyFrame:
     """A pandas table, each column read by [`read_column`][] and named in a refusal as a column of *owner*.
 
     A column named in *members*, the members of each dimension that has some,
-    is read by [`read_tuples`][] where it holds a tuple.
+    is read by [`read_tuples`][] where it holds a tuple. pandas names a column
+    by any object, and one that is no string is read under its text, so it is an
+    undeclared column as in any other table.
     """
     return pl.DataFrame(
         {
-            name: read_tuples(list(table[name]), name, members[name], owner)
+            str(name): read_tuples(list(table[name]), name, members[name], owner)
             if name in members and any(isinstance(label, tuple) for label in table[name])
             else read_column(table[name], f'column {name!r} of {owner}')
             for name in table.columns
@@ -335,8 +333,8 @@ def _objects(values: list[object], owner: str) -> pl.Series:
         kinds = ', '.join(sorted({type(v).__name__ for v in present if v is not None}))
         if any(isinstance(v, tuple) for v in present):
             raise DataError(
-                f'{owner} holds tuples, and a column holds numbers, strings or datetimes. A label of a dimension with '
-                f'members is a struct of them, which pl.struct(...) packs out of one column per member.'
+                f'{owner} holds tuples, and a column holds numbers, strings or datetimes. '
+                + member_shapes_message('A label of a dimension with members')
             ) from mixed
         raise DataError(
             f'{owner} holds values of more than one type ({kinds}), and a column holds one. Convert them to one '

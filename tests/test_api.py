@@ -848,6 +848,19 @@ class TestRefusals:
             with pytest.raises(sps.errors.DataError, match='a sequence runs along one dimension'):
                 sps.build(TWO_DIMS, {'cap': series}).close()
 
+        @pytest.mark.parametrize('name', [pytest.param(0, id='a-number'), pytest.param(('x', 'y'), id='a-tuple')])
+        def test_a_pandas_column_whose_name_is_no_string_is_an_undeclared_column(self, name):
+            """It raised a TypeError; it is ignored beside the declared columns, and named where one is missing."""
+            pd = pytest.importorskip('pandas')
+            table = pd.DataFrame({'g': ['a', 'a'], 't': [1, 2], 'value': [3.0, 4.0], name: [5.0, 6.0]})
+            labels = {'g': ['a'], 't': [1, 2]}
+            assert sps.tidy(TWO_DIMS, {**labels, 'cap': table})['cap'].rows() == [('a', 1, 3.0), ('a', 2, 4.0)], (
+                'the undeclared column is not read'
+            )
+            with pytest.raises(sps.errors.DataError, match=r"missing columns \['value'\]") as refused:
+                sps.tidy(TWO_DIMS, {**labels, 'cap': table[['g', 't', name]]})
+            assert str(name) in str(refused.value), 'the refusal names the column the table has instead'
+
         def test_a_multi_index_is_read_by_the_names_of_its_levels(self):
             """The levels attach by name, so their order is free."""
             pd = pytest.importorskip('pandas')
