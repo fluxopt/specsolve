@@ -129,7 +129,12 @@ class SinkTables:
     @cached_property
     def has_integral(self) -> bool:
         """Whether a column takes whole values ([`IS_INTEGRAL`][])."""
-        return bool(self.cols.select(IS_INTEGRAL.any()).item())
+        return bool(self._integral.any())
+
+    @cached_property
+    def _integral(self) -> np.ndarray[tuple[int, ...], np.dtype[np.bool_]]:
+        """Whether each column takes whole values ([`IS_INTEGRAL`][])."""
+        return self.cols.select(IS_INTEGRAL).to_series().to_numpy()
 
     @cached_property
     def is_discrete(self) -> bool:
@@ -152,7 +157,7 @@ class SinkTables:
                 self.obj[InternalColumn.COEFFICIENT].to_numpy(),
                 0.0,
             ),
-            integral=self.cols.select(IS_INTEGRAL).to_series().to_numpy(),
+            integral=self._integral,
         )
 
     def dense_rows(self, infinity: float) -> RowVectors:
