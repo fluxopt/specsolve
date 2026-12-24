@@ -1,17 +1,6 @@
 44 wide x 268  38 wide x 227  36 wide x 175  28 wide x 264  14 wide x 203 from rolls 100 wide
 every pattern that fits: 59, their master LP: 379.1250
 
-  step  0  restricted LP  452.0000  bound  339.0000  adds 36+36+28        reduced cost -0.3333
-  step  1  restricted LP  422.8333  bound  362.4286  adds 38+28+28        reduced cost -0.1667
-  step  2  restricted LP  408.1250  bound  357.1094  adds 38+38+14        reduced cost -0.1429
-  step  3  restricted LP  398.2143  bound  371.6667  adds 44+28+28        reduced cost -0.0714
-  step  4  restricted LP  391.9107  bound  365.7833  adds 44+38+14        reduced cost -0.0714
-  step  5  restricted LP  379.1250  bound  379.1250  no pattern pays  reduced cost +0.0000
-
-column generation: 379.1250 in 6 steps, 10 patterns
+column generation: 379.1250
 full master:       379.1250
-difference:        0.0e+00 relative
-
-in whole rolls over these patterns: 380, against at least 380 by the LP
-the master took 6 solver instance(s) in 6 solves
-pricing took 1 solver instance(s) in 6 solves
+difference:        0.0000

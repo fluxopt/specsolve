@@ -372,8 +372,13 @@ def ladder(sizes: tuple[int, ...], repeats: int, solver_name: str, buildable: in
 
 
 def main(argv: tuple[str, ...] | list[str] = ()) -> None:
-    """The loop on seed 0, against the master over every pattern solved in one LP; ``--timings`` runs the ladder."""
+    """The loop on seed 0, against the master over every pattern solved in one LP; ``--timings`` runs the ladder.
+
+    Without ``--steps`` it prints only what holds whichever HiGHS solves it:
+    two versions may pick another of several equal duals, and then the steps differ.
+    """
     parser = argparse.ArgumentParser()
+    parser.add_argument('--steps', action='store_true', help='print every step, and the plan in whole rolls')
     parser.add_argument('--timings', action='store_true', help='time the ladder and write timings.md')
     parser.add_argument('--sizes', type=int, nargs='+', default=LADDER)
     parser.add_argument('--repeats', type=int, default=5)
@@ -390,20 +395,24 @@ def main(argv: tuple[str, ...] | list[str] = ()) -> None:
     print(f'every pattern that fits: {len(every_pattern(case))}, their master LP: {truth:.4f}\n')
 
     run = generate(case)
+    final = run.steps[-1].restricted
+    print(f'column generation: {final:.4f}')
+    print(f'full master:       {truth:.4f}')
+    print(f'difference:        {abs(final - truth):.4f}')
+    if not options.steps:
+        return
+
+    print()
     for step, (restricted, bound, pattern, reduced_cost) in enumerate(run.steps):
         found = f'adds {label(pattern):<14}' if reduced_cost < -1e-9 else 'no pattern pays'
         print(
             f'  step {step:2}  restricted LP {restricted:9.4f}  bound {bound:9.4f}  {found}  reduced cost {reduced_cost:+.4f}'
         )
 
-    final = run.steps[-1].restricted
-    print(f'\ncolumn generation: {final:.4f} in {len(run.steps)} steps, {len(run.patterns)} patterns')
-    print(f'full master:       {truth:.4f}')
-    print(f'difference:        {abs(final - truth) / truth:.1e} relative')
-
+    print(f'\n{len(run.steps)} steps, {len(run.patterns)} patterns')
     with in_whole_rolls(case, run.patterns) as plan:
         rolls = plan.objective
-    print(f'\nin whole rolls over these patterns: {rolls:.0f}, against at least {math.ceil(final - 1e-6)} by the LP')
+    print(f'in whole rolls over these patterns: {rolls:.0f}, against at least {math.ceil(final - 1e-6)} by the LP')
     for name, seen in (('the master', run.master), ('pricing', run.pricing)):
         print(f'{name} took {seen.solver_instances} solver instance(s) in {seen.solves} solves')
 
