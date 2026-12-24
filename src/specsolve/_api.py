@@ -159,7 +159,7 @@ def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
 
     def labels(dims: Iterable[str]) -> set[str]:
         own = {program.dimensions[d].alias or d for d in dims}
-        return own | {m for d in own for m in program.dimensions[d].over}
+        return own | {program.dimensions[m].alias or m for d in own for m in program.dimensions[d].over}
 
     read = {name: {name, *labels(p.dims), *_read_by(program, p)} for name, p in program.parameters.items()}
     read |= {d: labels([d]) for d, declared in program.dimensions.items() if declared.alias is None}
