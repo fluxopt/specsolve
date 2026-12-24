@@ -154,6 +154,23 @@ class TestEdgeCases:
             assert got == want if isinstance(want, str) else got.equals(want)
 
         @pytest.mark.parametrize(
+            ('patch', 'subject'),
+            [
+                pytest.param(_each('eff * price * x >= need'), "constraint 'each'", id='a coefficient'),
+                pytest.param(
+                    {'objective': {'sense': 'minimize', 'expression': 'sum(eff * price * x)'}}, 'objective', id='a cost'
+                ),
+            ],
+        )
+        def test_a_product_that_overflows_is_refused(self, patch, subject):
+            """The map gave the infinite number to the solver, where the queries refuse it by name."""
+            huge = _over_t(1e200, 1.0, 1.0)
+            with sps.build(override(ONE_OF_EACH_ROLE, [patch]), DATA | {'price': huge}) as model:
+                model.update({'eff': _over_t(2.0, 3.0, 0.5)})
+                with pytest.raises(sps.errors.DataError, match=rf'{subject}: 1 value\(s\) are not finite'):
+                    model.update({'eff': huge})
+
+        @pytest.mark.parametrize(
             'zeros',
             [
                 pytest.param([(1.0, 2.0, 3.0)] * 3 + [(1.0, 0.0, 3.0), (1.0, 2.0, 3.0)], id='comes and goes'),
@@ -223,7 +240,7 @@ class TestEdgeCases:
                         same_tables(model._built.tables, fresh._built.tables)
 
         def test_an_array_written_into_between_updates_gives_the_new_numbers(self):
-            """`need` keeps the caller's memory, so the offsets are never told from the values before."""
+            """The caller's memory has the new numbers at every update, and the model's own has the ones before."""
             values = pl.Series('value', [1.0, 2.0, 4.0]).to_numpy().copy()
             with sps.build(ONE_OF_EACH_ROLE, DATA) as model:
                 for _ in range(4):
