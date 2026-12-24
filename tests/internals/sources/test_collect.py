@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve import _collect as collect
@@ -129,12 +130,28 @@ class TestContract:
             solved.primal('p')
             assert engines == [engine], 'one table read is one collect, on the engine the size of the model picks'
 
-        def test_an_update_of_a_small_model_leaves_no_collect_to_polars(self, engines):
-            """Encoding and comparing the changed parameters are queries of their own, beside the build's (#NNN)."""
+        @pytest.mark.parametrize(
+            'change',
+            [
+                pytest.param(lambda load, _: {'load': load.with_columns(pl.col('value') * 0.5)}, id='other-numbers'),
+                pytest.param(lambda load, _: {'load': load.filter(pl.col('snapshot') > 0)}, id='a-row-gone'),
+                pytest.param(lambda load, _: {'load': load.reverse()}, id='rows-in-another-order'),
+                pytest.param(
+                    lambda load, snapshot: {
+                        'load': load.with_columns(pl.col('snapshot') + 1),
+                        'snapshot': snapshot.with_columns(pl.col('snapshot') + 1),
+                    },
+                    id='the-next-window',
+                ),
+            ],
+        )
+        def test_an_update_of_a_small_model_leaves_no_collect_to_polars(self, engines, change):
+            """Encoding, comparing and relabelling the new data are queries of their own, beside the build's (#NNN)."""
             inputs = dispatch_table_inputs()
-            with sps.build(DISPATCH_YAML, inputs) as model:
+            spec = override(DISPATCH_YAML, [{'parameters': {'load': {'missing': 0}}}])
+            with sps.build(spec, inputs) as model:
                 engines.clear()
-                model.update({'load': pl.DataFrame(inputs['load']).with_columns(pl.col('value') * 0.5)})
+                model.update(change(inputs['load'], inputs['snapshot']))
             assert engines, 'the update collected something'
             assert set(engines) == {'in-memory'}, (
                 f'{engines.count("auto")} of {len(engines)} collects left the engine to polars'
