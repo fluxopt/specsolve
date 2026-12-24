@@ -147,9 +147,9 @@ and the Python around it. `python sddp/run.py --timings` writes the table.
 
 --8<-- "examples/sddp/timings.md"
 
-At 7 stages the whole model takes 0.114 s and the loop 5.317 s. The loop
-spends 3.763 s of that building, most of it in the `update` before each of its
-268 solves.
+Up to 9 stages the whole model is faster: 1.720 s against 25.952 s. At 11
+stages the loop is, with 28.570 s against 43.701 s. The loop spends 19.848 s of
+that building, most of it in the `update` before each of its 1,057 solves.
 
 ## What the loop leaves to you
 
