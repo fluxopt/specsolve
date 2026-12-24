@@ -56,9 +56,10 @@ class LinearMap:
         return cls(at, _as_run(source), float(scale[0]) if (scale == scale[0]).all() else scale, starts, offset)
 
     def of(self, values: Floats) -> Floats:
-        """The numbers *values* give, one per place in *at*."""
-        landed = values[self.source] * self.scale
-        return (landed if self.starts is None else np.add.reduceat(landed, self.starts)) + self.offset
+        """The numbers *values* give, one per place in *at*, not finite where one overflows."""
+        with np.errstate(over='ignore', invalid='ignore'):
+            landed = values[self.source] * self.scale
+            return (landed if self.starts is None else np.add.reduceat(landed, self.starts)) + self.offset
 
 
 @dataclass(frozen=True)
@@ -88,12 +89,12 @@ class Landing:
     def over(
         self, values: Floats, constants: Floats, coefficients: Floats
     ) -> tuple[Floats | None, Floats | None] | None:
-        """*constants* and *coefficients* with the numbers *values* give, each ``None`` where none lands; ``None`` for both where another coefficient is zero."""
+        """*constants* and *coefficients* with the numbers *values* give, each ``None`` where none lands; ``None`` for both where another coefficient is zero, or one overflows, so that the entry is read again and refuses it."""
         new = None
         if self.coefficients is not None:
             landed = self.coefficients.of(values)
             built = landed[self.built]
-            if not built.all() or np.count_nonzero(landed) != built.size:
+            if not built.all() or np.count_nonzero(landed) != built.size or not np.isfinite(built).all():
                 return None
             new = _written(coefficients, self.coefficients.at, built)
         return None if self.constants is None else _written(
