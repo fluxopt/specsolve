@@ -1,0 +1,8 @@
+# Two variables over the generators, one row tying them together, and a quadratic cost that spreads output evenly.
+dimensions: {g: {dtype: str}}
+parameters: {need: {dims: []}, weight: {dims: [g]}}
+variables:
+  p: {dims: [g], bounds: {lower: 0, upper: 10}}
+  q: {dims: [g], bounds: {lower: 0, upper: 10}}
+constraints: {meet: {dims: [], expression: 'sum(p, over=g) + sum(q, over=g) >= need'}}
+objective: {sense: minimize, expression: 'sum(p * p, over=g)'}

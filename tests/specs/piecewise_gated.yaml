@@ -1,0 +1,42 @@
+# A cost curve switched on and off by a binary commitment `u`.
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  bp: {dtype: int, ordered: true}
+
+parameters:
+  load: {dims: [snapshot]}
+  on_flag: {dims: [snapshot]}
+  bp_x: {dims: [bp]}
+  bp_y: {dims: [bp]}
+
+variables:
+  u:
+    dims: [snapshot]
+    domain: binary
+  p:
+    dims: [snapshot]
+    bounds: {lower: 0, upper: 100}
+  op_cost:
+    dims: [snapshot]
+    bounds: {lower: 0}
+
+piecewise:
+  cost_curve:
+    along: bp
+    dims: [snapshot]
+    links:
+      p: [p, bp_x]
+      op_cost: [op_cost, bp_y]
+    activity: u
+
+constraints:
+  commit:
+    dims: [snapshot]
+    expression: u == on_flag
+  balance:
+    dims: [snapshot]
+    expression: p == load * on_flag
+
+objective:
+  sense: minimize
+  expression: sum(op_cost, over=snapshot)

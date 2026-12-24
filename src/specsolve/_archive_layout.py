@@ -37,6 +37,7 @@ from specsolve._answer.layout import (
 from specsolve._collect import collected
 from specsolve._inputs import as_program
 from specsolve._names import RESERVED_PREFIX, InternalColumn, PublicColumn
+from specsolve._sources import table_sources
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
@@ -54,7 +55,7 @@ if TYPE_CHECKING:
 #: change to what an archive writes, ``catalog.parquet`` included, raises
 #: [`ANSWER_LAYOUT`][specsolve._answer.layout.ANSWER_LAYOUT] instead.
 #: Stamped in the archive's own ``format.json``.
-INPUTS_LAYOUT = 4
+INPUTS_LAYOUT = 6
 
 #: The archive's one layout. ``axis.json`` also marks a sweep archive.
 SPEC_MEMBER = 'spec.yaml'
@@ -350,7 +351,7 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
 
 #: The directories that hold one file per name of each kind: the sources, and each answer kind's own.
 _STORED_UNDER: Mapping[str, tuple[str, ...]] = {
-    **dict.fromkeys(('dimension', 'relation', 'parameter'), (SOURCES_DIR,)),
+    **dict.fromkeys(('dimension', 'mapping', 'parameter'), (SOURCES_DIR,)),
     **{
         entry: tuple(f'{ANSWER_DIR}/{kind}' for kind, per in ENTRIES.items() if per.removeprefix('named ') == entry)
         for entry in ('variable', 'constraint', 'expression')
@@ -375,10 +376,15 @@ def _catalog_files(program: Program, tree: Path) -> list[tuple[str, _Cataloged]]
 
 def _declared_files(program: Program) -> Iterator[_Cataloged]:
     """Every name the spec declares, in the order it declares them."""
+    rows = table_sources(program)
     for name, dimension in program.dimensions.items():
-        yield _Cataloged(name, 'dimension', dimension.description, dimension.dtype, {name: name})
-    for name, relation in program.relations.items():
-        yield _Cataloged(name, 'relation', relation.description, None, dict(relation.columns))
+        if dimension.alias is None:
+            yield _Cataloged(
+                name, 'dimension', dimension.description, dimension.dtype, dict(rows.get(name, [(name, name)]))
+            )
+    for name, columns in rows.items():
+        if name not in program.dimensions:
+            yield _Cataloged(name, 'mapping', None, None, dict(columns))
     for name, parameter in program.parameters.items():
         yield _Cataloged(name, 'parameter', parameter.description, parameter.dtype, {d: d for d in parameter.dims})
     answered = {'variable': program.variables, 'constraint': program.constraints, 'expression': program.expressions}

@@ -1,0 +1,6 @@
+# Equalities over binaries whose weights the data draws: a solution is rare, so a solve stopped at its root has none yet.
+dimensions: {i: {dtype: int}, k: {dtype: int}}
+parameters: {a: {dims: [k, i]}, rhs: {dims: [k]}, c: {dims: [i]}}
+variables: {x: {dims: [i], domain: binary}}
+constraints: {split: {dims: [k], expression: 'sum(a * x, over=i) == rhs'}}
+objective: {sense: maximize, expression: 'sum(c * x, over=i)'}

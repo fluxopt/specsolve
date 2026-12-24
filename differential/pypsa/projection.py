@@ -3,10 +3,10 @@
 The file states every row PyPSA can emit; a rung's network builds some of
 them. Its projection keeps the constraints with rows built and the variables
 with columns built, drops from every kept expression the additive terms over
-variables the rung never builds or parameters and relations it never feeds —
-they contribute nothing — and keeps the parameters, relations and dimensions
-those entries still name. The parity runner writes one per rung, solves it and
-holds it to PyPSA's objective.
+variables the rung never builds, or parameters, mappings and dimensions with
+members it never feeds — they contribute nothing — and keeps the parameters,
+mappings and dimensions those entries still name. The parity runner writes one per rung,
+solves it and holds it to PyPSA's objective.
 """
 
 from __future__ import annotations
@@ -15,47 +15,58 @@ import re
 from typing import Any
 
 import yaml
-from mathspec._expression_parser import (
-    ArithmeticNode,
+from mathspec._grammar import parse
+from mathspec._syntax import (
     BinaryOperatorNode,
+    ColumnsNode,
     ComparisonNode,
     FunctionCallNode,
     NameNode,
     NumberNode,
+    ParsedNode,
     UnaryOperatorNode,
-    parse_expression,
 )
 
 NAME = re.compile(r'\b[A-Za-z_][A-Za-z0-9_]*\b')
-
-
-def _relation_dims(relation: dict[str, Any]) -> set[str]:
-    """The dimensions a raw relation entry names, in every spelling of a side."""
-    sides = (relation['key'], relation.get('values', ()))
-    return {d for side in sides for d in _side_dims(side)}
-
-
-def _side_dims(side: str | list[str] | dict[str, str]) -> set[str]:
-    if isinstance(side, dict):
-        return set(side.values())
-    return {side} if isinstance(side, str) else set(side)
+COLUMNS = re.compile(r'\b([A-Za-z_][A-Za-z0-9_]*)\[([^\]]*)\]')
 
 
 def names(text: str) -> set[str]:
-    return set(NAME.findall(text or ''))
+    """Every name *text* reads, and each mapping it reads as ``subject.mapping``, the key its source is named by."""
+    text = text or ''
+    read = {f'{table}.{column.strip()}' for table, columns in COLUMNS.findall(text) for column in columns.split(',')}
+    return set(NAME.findall(text)) | read
 
 
-def _pruned(node: ArithmeticNode, dead: set[str]) -> ArithmeticNode | None:
+def _mappings(raw: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Each mapping of the raw file by its source's name, ``subject.mapping``, in the file's order."""
+    return {
+        f'{subject}.{mapping}': block
+        for subject, mappings in raw.get('mappings', {}).items()
+        for mapping, block in mappings.items()
+    }
+
+
+def _is_dead(node: ParsedNode, dead: set[str]) -> bool:
+    """A name that is *dead*, or a read of a table that is or of one of its columns whose mapping is."""
+    if isinstance(node, NameNode):
+        return node.name in dead
+    if isinstance(node, ColumnsNode):
+        return node.table in dead or any(f'{node.table}.{column}' in dead for column in node.columns)
+    return False
+
+
+def _pruned(node: ParsedNode, dead: set[str]) -> ParsedNode | None:
     """*node* with every term over a *dead* name cut; ``None`` where nothing is left, which is zero.
 
     A product, a quotient or a power with a dead factor is zero, and so is an
-    operator call whose operand is zero or whose keyword names a dead relation
-    or parameter. A sum keeps its live terms, inside brackets as well as at the
-    top. A factor a cut leaves at one folds away, so ``x * (1 - a * b)`` with
+    operator call whose operand is zero or whose keyword reads a dead mapping,
+    dimension with members or parameter. A sum keeps its live terms, inside
+    brackets as well as at the top. A factor a cut leaves at one folds away, so ``x * (1 - a * b)`` with
     ``a`` dead reads ``x``.
     """
-    if isinstance(node, NameNode):
-        return None if node.name in dead else node
+    if isinstance(node, NameNode | ColumnsNode):
+        return None if _is_dead(node, dead) else node
     if isinstance(node, UnaryOperatorNode):
         inner = _pruned(node.operand, dead)
         return None if inner is None else UnaryOperatorNode(node.op, inner)
@@ -76,7 +87,7 @@ def _pruned(node: ArithmeticNode, dead: set[str]) -> ArithmeticNode | None:
             return right if node.op == '+' else UnaryOperatorNode('-', right)
         return left if right is None else BinaryOperatorNode(node.op, left, right)
     if isinstance(node, FunctionCallNode):
-        if any(isinstance(v, NameNode) and v.name in dead for v in node.kwargs.values()):
+        if any(_is_dead(v, dead) for v in node.kwargs.values()):
             return None
         args = [_pruned(arg, dead) for arg in node.args]
         if any(arg is None for arg in args):
@@ -85,7 +96,7 @@ def _pruned(node: ArithmeticNode, dead: set[str]) -> ArithmeticNode | None:
     return node
 
 
-def _is_one(node: ArithmeticNode) -> bool:
+def _is_one(node: ParsedNode) -> bool:
     return isinstance(node, NumberNode) and node.value == 1
 
 
@@ -96,7 +107,7 @@ def _cut(expression: str, dead: set[str]) -> str | None:
     """
     if not names(expression) & dead:
         return expression
-    parsed = parse_expression(expression)
+    parsed = parse(expression)
     if isinstance(parsed, ComparisonNode):
         left, right = _pruned(parsed.left, dead), _pruned(parsed.right, dead)
         if left is None and right is None:
@@ -154,10 +165,12 @@ def project(raw: dict[str, Any], parity: dict[str, Any]) -> dict[str, Any]:
     """
     variables = {n: v for n, v in raw['variables'].items() if parity['built_columns'].get(n)}
     fed = set(parity['attached_nonempty'])
+    with_members = {n for n, d in raw['dimensions'].items() if (d or {}).get('over')}
     dead = (
         (set(raw['variables']) - set(variables))
         | (set(raw['parameters']) - fed)
-        | (set(raw.get('relations', {})) - fed)
+        | (set(_mappings(raw)) - fed)
+        | (with_members - fed)
     )
     survived = _surviving(raw.get('expressions', {}), dead)
     dead |= set(raw.get('expressions', {})) - set(survived)
@@ -185,19 +198,22 @@ def project(raw: dict[str, Any], parity: dict[str, Any]) -> dict[str, Any]:
     expressions = {n: block for n, block in survived.items() if n in kept['expressions']}
     named_conditions = {n: block for n, block in conditions.items() if n in kept['conditions']}
     parameters = {n: p for n, p in raw['parameters'].items() if n in mentioned}
-    relations = {n: lk for n, lk in raw.get('relations', {}).items() if n in mentioned}
-    dims: set[str] = set()
-    for block in (*variables.values(), *constraints.values()):
+    mappings: dict[str, dict[str, Any]] = {}
+    for source, block in _mappings(raw).items():
+        if source in mentioned:
+            subject, mapping = source.split('.')
+            mappings.setdefault(subject, {})[mapping] = block
+    dims = mentioned & set(raw['dimensions'])
+    for block in (*variables.values(), *constraints.values(), *parameters.values()):
         dims |= set(block.get('dims', []))
-    for p in parameters.values():
-        dims |= set(p.get('dims', []))
-    for lk in relations.values():
-        dims |= _relation_dims(lk)
+    for subject, held in mappings.items():
+        dims |= {subject, *(block['dim'] for block in held.values())}
+    dims = _with_what_they_read(raw['dimensions'], dims)
     dimensions = {n: d for n, d in raw['dimensions'].items() if n in dims}
     out = {k: v for k, v in raw.items() if k in ('version', 'description')}
     out['dimensions'] = dimensions
-    if relations:
-        out['relations'] = relations
+    if mappings:
+        out['mappings'] = mappings
     out['parameters'] = parameters
     out['variables'] = variables
     out['constraints'] = constraints
@@ -207,6 +223,18 @@ def project(raw: dict[str, Any], parity: dict[str, Any]) -> dict[str, Any]:
         out['conditions'] = named_conditions
     out['objective'] = objective
     return out
+
+
+def _with_what_they_read(declared: dict[str, Any], dims: set[str]) -> set[str]:
+    """*dims* and every dimension one of them is over or aliases, and so on down."""
+    pending, reached = list(dims), set()
+    while pending:
+        name = pending.pop()
+        if name not in reached:
+            reached.add(name)
+            block = declared[name] or {}
+            pending += [*block.get('over', ()), *filter(None, [block.get('alias')])]
+    return reached
 
 
 class _Compact(yaml.SafeDumper):

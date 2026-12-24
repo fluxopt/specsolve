@@ -1,0 +1,6 @@
+# `x` capped by ten times `d` through the quotient `x / d`.
+dimensions: {f: {dtype: str}}
+parameters: {d: {dims: [f]}}
+variables: {x: {dims: [f], bounds: {lower: 0, upper: 100}}}
+constraints: {c: {dims: [f], expression: x / d <= 10}}
+objective: {sense: maximize, expression: sum(x)}

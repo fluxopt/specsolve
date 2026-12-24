@@ -95,14 +95,14 @@ print(model.timings().filter(phase='tidy').select('step', 'entry', 'seconds'))
 ```
 
 `read` is every path read at once, so one row for all the files. Then each
-dimension, relation and parameter has a `shape` row, for its columns and their
+dimension, mapping and parameter has a `shape` row, for its columns and their
 types. The last `shape` row has no entry: it is the refusal that needs every
 source read, a dimension that got no labels.
 
 The attach has a row per step as well. `encode` turns a table's labels into
 its dimensions' own type, and `content` checks what that shows: every label
 one of its dimension's, no coordinate given twice, and a row wherever the spec
-refuses to lack one. Each relation and parameter has one row of each. `fill`,
+refuses to lack one. Each table and parameter has one row of each. `fill`,
 `specialize` and `assumptions` follow, once each: the missing rows a divisor
 or a power reads written in, the program rewritten with the conditions the
 data decides, and the spec's assumptions checked.

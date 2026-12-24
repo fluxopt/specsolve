@@ -101,23 +101,23 @@ generators = pl.read_parquet('runs/*/sources/generator.parquet')
 p.join(generators, on=['specsolve_run', 'generator'])
 ```
 
-**A relation joins on the run and the columns it shares:**
+**A mapping joins on the run and its subject's columns:**
 
 ```python
-sited = pl.read_parquet('runs/*/sources/sited.parquet')
+sited = pl.read_parquet('runs/*/sources/generator.bus.parquet')
 p.join(sited, on=['specsolve_run', 'generator']).group_by('specsolve_run', 't', 'bus').agg(pl.col('value').sum())
 ```
 
-| relation | example | join |
+| table | example | join |
 |---|---|---|
-| keyed by one dimension | `sited: {key: generator, values: bus}` | on the key |
-| keyed by a pair | `zone_of: {key: [generator, t], values: zone}` | on both key columns |
-| bare | `connection: {key: [generator, bus], missing: absent}` | on the columns the value table shares |
-| roles | `ends: {key: line, values: {bus0: bus, bus1: bus}}` | once per role, on the role's column |
+| a mapping | `generator: {bus: {dim: bus}}` | on the subject |
+| a mapping of a dimension with members | `gen_t: {zone: {dim: zone}}`, with `gen_t: {over: [generator, t]}` | on every member |
+| a dimension with members | `connection: {over: [generator, bus]}` | on the members the value table shares |
+| two mappings into one dimension | `line: {bus0: {dim: bus}, bus1: {dim: bus}}` | once per mapping, on its own column |
 | a partition | `shift`, `sum_back` or `position` with `within=` | none |
 
-**A sum through a bare relation counts a label once per row it is related
-to.** `wind` is connected to both buses, so it counts twice:
+**A sum through a dimension with members counts a label once per tuple it
+is in.** `wind` is connected to both buses, so it counts twice:
 
 ```python
 reach = pl.read_parquet('runs/base/answer/expression/reach.parquet')
@@ -207,7 +207,7 @@ Join values to their sources on the columns both carry:
 ```sql
 select p.t, p.generator, p.value, s.bus
 from read_parquet('runs/base/answer/primal/p.parquet') p
-join read_parquet('runs/base/sources/sited.parquet') s using (generator, specsolve_run);
+join read_parquet('runs/base/sources/generator.bus.parquet') s using (generator, specsolve_run);
 ```
 
 For Fabric Direct Lake or Unity Catalog, write one Delta Lake table per table:

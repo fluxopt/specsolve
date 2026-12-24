@@ -24,9 +24,9 @@ The source, its license and its citation are those of
   `given_capacity`, and `Load_p_set` is `demand`. `ATTRIBUTES` and `KEPT` in
   `derive.py` list what each table holds.
 - Each bus an asset meets is a `port`: `0` is `bus` or `bus0`, `k` is `bus<k>`.
-  `port_bus` names the bus, and `sign` holds the sign at it: -1 where a line or
-  link draws its `p`, 1 where a line delivers it, and the component's own
-  `sign` elsewhere.
+  `connection` lists the ports, `connection.bus` names the bus of each, and
+  `sign` holds the sign at it: -1 where a line or link draws its `p`, 1 where
+  a line delivers it, and the component's own `sign` elsewhere.
 - The `scenario` and `period` dimensions are dropped from every table, as each
   has one label.
 - Only the 35 tables `spec.yaml` reads are written, of the 366 there.

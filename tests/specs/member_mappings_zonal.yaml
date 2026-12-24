@@ -1,0 +1,13 @@
+# Generators capped per zone, the zone a generator sits in depending on the period.
+dimensions:
+  generator: {dtype: str}
+  period: {dtype: int, ordered: true}
+  zone: {dtype: str}
+  zone_of: {over: [generator, period], missing: absent}
+mappings: {zone_of: {zone: {dim: zone}}}
+parameters: {cost: {dims: [generator]}, zone_cap: {dims: [period, zone]}, demand: {dims: [period]}}
+variables: {p: {dims: [generator, period], bounds: {lower: 0}}}
+constraints:
+  zonal: {dims: [period, zone], expression: 'sum(p, over=generator, by=zone_of[zone]) <= zone_cap'}
+  meet_demand: {dims: [period], expression: 'sum(p, over=generator) >= demand'}
+objective: {sense: minimize, expression: sum(p * cost)}
