@@ -7,14 +7,15 @@ place that takes a shortcut.
 
 from __future__ import annotations
 
-from dataclasses import fields, replace
+from collections.abc import Mapping
+from dataclasses import fields, is_dataclass, replace
 from typing import TYPE_CHECKING
 
 import polars as pl
 from mathspec import program
 from mathspec.program import MissingBy, assumption_message
 
-from specsolve._attached import label_product
+from specsolve._attached import Checks, label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed, settle
@@ -25,13 +26,15 @@ from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Iterator
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
 
 
-def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) -> AttachedSources:
+def attach(
+    program: program.Program, data: AttachedSources, lap: Lap = untimed, last: AttachedSources | None = None
+) -> AttachedSources:
     """*data* as *program* reads it: missing rows filled, the program specialized to the data, the assumptions checked.
 
     A missing value is written in, in label order, so a sum adds its terms in
@@ -40,7 +43,8 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
     ``where`` is read once ([`settle`][specsolve._engine.conditions.settle])
     for the assumptions and the build both, and the result holds the program
     [`specialized`][] to it. The assumptions are checked against *program*
-    as written. *lap* ends a lap after ``fill``, ``specialize`` and
+    as written. A condition or an assumption that reads nothing changed since *last*
+    stands as it did. *lap* ends a lap after ``fill``, ``specialize`` and
     ``assumptions``.
 
     Raises:
@@ -48,9 +52,9 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
             missing row that a ``missing: {by: ...}`` reads as ``refused``.
     """
     parameters, rows, given = dict(data.parameters), dict(data.parameter_rows), dict(data.given)
-    filled = filled_parameters(program)
+    checks = _checks(program) if last is None or last.checks is None else last.checks
     for name, p in program.parameters.items():
-        if name in given or not _written_in(p, name in filled) or rows[name] >= data.product_size(p.dims):
+        if name in given or not _written_in(p, name in checks.filled) or rows[name] >= data.product_size(p.dims):
             continue
         table = parameters[name].pipe(collected)
         given[name] = table.select(*p.dims).lazy()
@@ -58,12 +62,92 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
         parameters[name], rows[name] = whole.lazy(), whole.height
     lap('attach', 'fill', None)
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
-    attached = replace(attached, settled=settle(_conditions(program), Scope(program, attached, {})))
-    attached = replace(attached, program=specialized(program, attached))
+    changed = None if last is None else changed_names(last, attached)
+
+    conditions = [c for c, names in checks.conditions if changed is None or not changed.isdisjoint(names)]
+    settled = settle(conditions, Scope(program, attached, {}))
+    if last is not None:
+        again = {atom for condition in conditions for atom in condition.atoms}
+        settled |= {atom: holds for atom, holds in last.settled.items() if atom not in again}
+    attached = replace(attached, settled=settled, checks=checks)
+    same = last is not None and settled == last.settled
+    attached = replace(attached, program=last.program if same else specialized(program, attached))
     lap('attach', 'specialize', None)
-    check_assumptions(program, attached)
+    check_assumptions(
+        program,
+        attached,
+        [name for name, names in checks.assumptions if changed is None or not changed.isdisjoint(names)],
+    )
     lap('attach', 'assumptions', None)
     return attached
+
+
+def _checks(compiled: program.Program) -> Checks:
+    """The checks of *compiled*, as written."""
+    conditions = [(c, frozenset(names_in(c))) for c in _conditions(compiled)]
+    assumptions = [(name, frozenset(names_in(a))) for name, a in compiled.assumptions.items()]
+    return Checks(conditions, assumptions, filled_parameters(compiled), compared_dimensions(compiled))
+
+
+def compared_dimensions(compiled: program.Program) -> frozenset[str]:
+    """The dimensions whose labels *compiled* compares, each alias as the dimension it stands for.
+
+    Everything else reads a label's position, so other labels in their places
+    give the same model.
+    """
+
+    def compared(node: object) -> Iterator[str]:
+        if isinstance(node, program.DimensionComparison):
+            yield node.name
+        elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
+            yield dict(compiled.dimension_tables[node.name].columns)[node.column]
+        if isinstance(node, Mapping):
+            for part in node.values():
+                yield from compared(part)
+        elif isinstance(node, tuple):
+            for part in node:
+                yield from compared(part)
+        elif is_dataclass(node):
+            for part in vars(node).values():
+                yield from compared(part)
+
+    return frozenset(compiled.dimensions[d].alias or d for d in compared(compiled))
+
+
+def names_in(node: object) -> Iterator[str]:
+    """Every string anywhere in *node*, a part of a program, so no name it reads is missed."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, tuple):
+        for part in node:
+            yield from names_in(part)
+    elif is_dataclass(node):
+        for part in vars(node).values():
+            yield from names_in(part)
+
+
+def changed_names(before: AttachedSources, now: AttachedSources) -> set[str]:
+    """The dimensions and parameters *now* does not hold as *before*: one taken over unread is the same object."""
+    return relabelled(before, now) | {n for n, table in now.parameters.items() if table is not before.parameters[n]}
+
+
+def relabelled(before: AttachedSources, now: AttachedSources) -> set[str]:
+    """The dimensions whose labels, and the mappings whose own, differ between *before* and *now*.
+
+    A mapping counts under its own name, so an entry over the dimension it
+    maps that does not read the mapping is not built again.
+    """
+    differing = {
+        d
+        for d, dimension in now.dimensions.items()
+        if dimension is not before.dimensions[d] and not dimension.holds_the_labels_of(before.dimensions[d])
+    }
+    for d in now.tables:
+        if now.tables[d] is not before.tables[d]:
+            new, was = now.tables[d].pipe(collected), before.tables[d].pipe(collected)
+            mappings = now.program.mappings_of(d)
+            differing |= {m for m in mappings if not new.select(m).equals(was.select(m))}
+    return differing
 
 
 def filled_parameters(compiled: program.Program) -> frozenset[str]:
@@ -78,8 +162,8 @@ def filled_parameters(compiled: program.Program) -> frozenset[str]:
     return program.parameters_of(*under)
 
 
-def check_assumptions(program: program.Program, attached: AttachedSources) -> None:
-    """Refuse *attached* data that does not hold what *program* assumes of it.
+def check_assumptions(program: program.Program, attached: AttachedSources, names: Iterable[str]) -> None:
+    """Refuse *attached* data that does not hold what the assumptions *names* of *program* say of it.
 
     A condition is read as a ``where:`` is, so it agrees with the rows built.
 
@@ -88,7 +172,8 @@ def check_assumptions(program: program.Program, attached: AttachedSources) -> No
             coordinate it fails at in dimension order.
     """
     scope = Scope(program, attached, {})
-    for name, assumption in program.assumptions.items():
+    for name in names:
+        assumption = program.assumptions[name]
         failing = ~assumption.holds
         if assumption.where is not None:
             failing = failing & assumption.where
@@ -101,11 +186,6 @@ def check_assumptions(program: program.Program, attached: AttachedSources) -> No
             row = offending.row(0, named=True)
             at = coordinate_text({d: row[d] for d in dims})
             raise DataError(f'{assumption_message(name, assumption)}' + (f'\n  Not so at {at}' if at else ''))
-
-
-def specialized_on(compiled: program.Program) -> frozenset[str]:
-    """The parameters [`specialized`][] rewrites *compiled* by, so an update of one builds again."""
-    return frozenset(name for condition in _conditions(compiled) for name in condition.names_read)
 
 
 def specialized(compiled: program.Program, attached: AttachedSources) -> program.Program:

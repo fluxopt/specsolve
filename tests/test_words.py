@@ -52,7 +52,7 @@ KEPT = {
     'docs/examples/pypsa_linearized_uc.md': {'declaration'},
     'docs/examples/pypsa_min_up_down.md': {'declaration'},
     'docs/examples/pypsa_spill.md': {'declaration'},
-    'src/specsolve/_engine/assembly.py': {'lhs', 'rhs', 'owned'},
+    'src/specsolve/_engine/assembly.py': {'lhs', 'rhs'},
     'src/specsolve/_engine/queries.py': {'frame'},
     'src/specsolve/_engine/readback.py': {'frame'},
     'src/specsolve/_sinks/gurobi.py': {'owned'},
@@ -84,7 +84,7 @@ CEILING = {
 NAME_CEILING = {
     'frame': 3,
     'lhs': 2,
-    'owned': 3,
+    'owned': 2,
     'rhs': 2,
 }
 

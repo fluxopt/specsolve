@@ -694,8 +694,8 @@ and nonzero counts against specsolve's — on every bare `pytest bench`.
 ## The second window
 
 `test_window` prices what `model.update(x).solve()` costs before the solver
-runs — the rebuild, the digest a loaded solver is checked against, and then
-either a push of bounds, costs and constants or a load from scratch.
+runs — the rebuild, the check against the model a loaded solver holds, and then
+either a push of the numbers that moved or a load from scratch.
 Which of those two an update takes is decided by the data, so the test is
 parametrized by what the window moves:
 

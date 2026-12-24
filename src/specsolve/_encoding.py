@@ -10,6 +10,7 @@ where the spec refuses that. [`read_start`][] reads a start's values the same wa
 from __future__ import annotations
 
 import math
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -26,6 +27,7 @@ from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve._sources import (
     as_parameter_source,
     checked_parameter,
+    in_own_memory,
     labels_of,
     mapping_columns,
     member_columns,
@@ -47,29 +49,52 @@ def encoded(
     lap: Lap = untimed,
     last: AttachedSources | None = None,
     kept: Collection[str] = (),
+    was: Mapping[str, pl.DataFrame] = MappingProxyType({}),
 ) -> AttachedSources:
     """The tidy tables of *program* in its dimensions' own types, refused where they do not fit what it declares.
 
     A parameter in *kept* is taken from *last* as it left it, filled, and is
     neither encoded nor checked again; its dimensions must hold the labels
-    they had in *last*.
+    they had in *last*. A dimension with the labels it had in *was*, the tidy
+    tables behind *last*, is taken from *last*, and a parameter that lists the
+    coordinates it had there takes them from there, checked.
     """
-    dimensions = {d: Dimension.of(d, labels_of(program, tidy, d)) for d in program.dimensions}
+    dimensions = {
+        d: last.dimensions[d]
+        if last is not None and ((declared.alias or d) in kept or _same_labels(program, tidy, was, d))
+        else Dimension.of(d, labels_of(program, tidy, d))
+        for d, declared in program.dimensions.items()
+    }
     tables: dict[str, pl.LazyFrame] = {}
     for name in program.dimension_tables:
-        tables[name] = _table(program, name, tidy, dimensions).lazy()
+        subject = program.dimensions[name].alias or name
+        if last is not None and {subject, *(mapping_source(subject, m) for m in program.mappings_of(subject))} <= {
+            *kept
+        }:
+            tables[name] = last.tables[name]
+            continue
+        tables[name] = in_own_memory(_table(program, name, tidy, dimensions)).lazy()
         lap('attach', 'encode', name)
         lap('attach', 'content', name)
     parameters: dict[str, pl.LazyFrame] = {}
     rows_of: dict[str, int] = {}
     given: dict[str, pl.LazyFrame] = {}
+    in_place = set[str]()
     for name, p in program.parameters.items():
         if last is not None and name in kept:
             parameters[name], rows_of[name] = last.parameters[name], last.parameter_rows[name]
             if name in last.given:
                 given[name] = last.given[name]
             continue
-        table = _encoded_parameter(name, p, tidy[name], dimensions, lap)
+        if last is not None and _lists_the_same(p, tidy[name], was[name], dimensions, last):
+            in_place.add(name)
+        if last is not None and name in in_place and name not in last.given:
+            values = tidy[name].get_column(PublicColumn.VALUE)
+            before = last.parameters[name].pipe(collected)
+            table = before.with_columns(values.cast(before.schema[PublicColumn.VALUE]))
+            lap('attach', 'encode', name)
+        else:
+            table = _encoded_parameter(name, p, tidy[name], dimensions, lap)
         parameters[name], rows_of[name] = table.lazy(), table.height
     return AttachedSources(
         parameters=parameters,
@@ -78,6 +103,25 @@ def encoded(
         parameter_rows=rows_of,
         program=program,
         given=given,
+        in_place=frozenset(in_place),
+    )
+
+
+def _same_labels(program: Program, tidy: Mapping[str, pl.DataFrame], was: Mapping[str, pl.DataFrame], dim: str) -> bool:
+    """Whether *dim* has the labels in *tidy* that it has in *was*, in the same order and type."""
+    now, before = labels_of(program, tidy, dim), labels_of(program, was, dim)
+    return now.dtype == before.dtype and now.equals(before)
+
+
+def _lists_the_same(
+    p: Parameter, tidy: pl.DataFrame, was: pl.DataFrame, dimensions: Mapping[str, Dimension], last: AttachedSources
+) -> bool:
+    """Whether *tidy*, a table for *p*, lists the coordinates *was* does in the same order, over dimensions as they are in *last*."""
+    return (
+        all(dimensions[d] is last.dimensions[d] for d in p.dims)
+        and tidy.schema == was.schema
+        and all(tidy.get_column(d).equals(was.get_column(d)) for d in p.dims)
+        and tidy.height == was.height
     )
 
 

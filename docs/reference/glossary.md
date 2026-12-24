@@ -249,7 +249,7 @@ word to write. A plural is refused with its word.
 | `reject`, `rejected`, `error out` | refuse, refused |
 | `normal form` | the canonical form |
 | `streaming lane` | relational lane |
-| `refill` | splice, for new numbers put into a built model |
+| `refill` | update; push, for new numbers put onto a loaded solver |
 | `sayable` | in the language |
 | `surface` | the public API |
 | `seam`, `tax`, `closure` | the plain thing |

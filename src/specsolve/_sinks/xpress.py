@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.tables import MovedNumbers, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -120,24 +120,28 @@ class Xpress(Solver):
             p.chgObj([-1], [-tables.objective_constant])
         return Loaded(p, p.reset)
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """``chgMCoef`` for every coefficient in one call, then whole vectors by index."""
+    def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
+        """One call per vector, by index; column ``-1`` of the objective is minus its constant."""
+        p, columns = self.handle, moved.columns
+        if moved.coefficients.size:
+            values = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[moved.coefficients]
+            p.chgMCoef(*tables.coordinates(moved.coefficients), values)
+        if (at := moved.bounds).size:
+            p.chgBounds(
+                np.concatenate([at, at]),
+                ['L'] * at.size + ['U'] * at.size,
+                np.concatenate([columns.lb[at], columns.ub[at]]),
+            )
+        p.chgObj(np.append(moved.costs, -1), np.append(columns.cost[moved.costs], -tables.objective_constant))
+        if (at := moved.constants).size:
+            p.chgRHS(at, moved.rows.constant[at])
+
+    @classmethod
+    def _infinity(cls) -> float:
+        """``xpress.infinity``."""
         import xpress
 
-        p = self.handle
-        if len(rows):
-            p.chgMCoef(rows, cols, values)
-        vectors = tables.dense_columns(xpress.infinity)
-        every = np.arange(tables.column_count, dtype=np.int64)
-        p.chgBounds(
-            np.concatenate([every, every]),
-            ['L'] * tables.column_count + ['U'] * tables.column_count,
-            np.concatenate([vectors.lb, vectors.ub]),
-        )
-        p.chgObj(np.append(every, -1), np.append(vectors.cost, -tables.objective_constant))
-        p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).constant)
+        return xpress.infinity
 
     def _start(self, given: Any) -> None:
         """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.

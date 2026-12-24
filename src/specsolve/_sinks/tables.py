@@ -60,6 +60,24 @@ class RowVectors:
 
 
 @dataclass(frozen=True)
+class MovedNumbers:
+    """Where a model's numbers differ from the ones a solver holds, each an index vector in index order, and the vectors to read the new ones from."""
+
+    columns: ColumnVectors
+    rows: RowVectors
+    #: The columns with a new cost.
+    costs: Ints
+    #: The columns with a new lower or upper bound.
+    bounds: Ints
+    #: The rows with a new constant.
+    constants: Ints
+    #: The positions in ``matrix`` with a new coefficient.
+    coefficients: Ints
+    #: Whether a coefficient of the quadratic objective is new.
+    quadratic: bool
+
+
+@dataclass(frozen=True)
 class SinkTables:
     r"""The built model, as a sink sees it.
 
@@ -153,40 +171,43 @@ class SinkTables:
             constant=_scattered(self.row_count, at, constant, -infinity),
         )
 
-    @cached_property
-    def structure(self) -> bytes:
-        """A 16-byte digest of everything a re-solve may **not** change, so a model whose digest moved is loaded again.
+    def same_structure(self, other: SinkTables) -> bool:
+        """Whether *other* differs in nothing but numbers a solver takes in place, so a solver loaded with it may keep its load.
 
-        Bounds, costs, constants, a linear row's coefficients and the quadratic
-        objective's coefficients are pushed
-        ([`push`][specsolve._sinks.solver.Solver.push]); a quadratic
-        constraint's linear part is the solver's question
-        ([`keeps`][specsolve._sinks.solver.Solver.keeps]). The counts, the
-        sparsity pattern, each row's comparison, each column's type, every SOS
-        member and each quadratic constraint whole are digested. Every vector
-        read has an order contract, so two builds of one model agree.
+        Bounds, costs, a linear row's coefficients and constant and the
+        quadratic objective's coefficients may differ. The counts, the sparsity
+        pattern, each row's comparison, each column's type, every SOS member
+        and each quadratic constraint whole may not. Every vector compared has
+        an order contract, so two builds of one model agree.
         """
-        import hashlib
-
-        digest = hashlib.blake2b(
-            f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(), digest_size=16
-        )
-        for vector in (
-            self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
-            self.quad[InternalColumn.SMALLER_COL].to_numpy(),
-            self.quad[InternalColumn.LARGER_COL].to_numpy(),
-            self.qmatrix[InternalColumn.ROW].to_numpy(),
-            self.qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
-            self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
-            self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
-            self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
-            self.rows[InternalColumn.SENSE].to_physical().to_numpy(),
-            self.matrix[InternalColumn.COL].to_numpy(),
-            self.row_starts,
-            *(self.sos[column].to_numpy() for column in self.sos.columns),
+        if (self.column_count, self.row_count, self.objective_sense) != (
+            other.column_count,
+            other.row_count,
+            other.objective_sense,
         ):
-            digest.update(np.ascontiguousarray(vector).data)
-        return digest.digest()
+            return False
+        pairs = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+        return (
+            _same(self.cols, other.cols, InternalColumn.DOMAIN)
+            and _same(self.rows, other.rows, InternalColumn.SENSE)
+            and _same(self.quad, other.quad, *pairs)
+            and _same(self.sos, other.sos, *self.sos.columns)
+            and _same(self.qmatrix, other.qmatrix, *self.qmatrix.columns)
+            and np.array_equal(self.row_starts, other.row_starts)
+            and _same(self.matrix, other.matrix, InternalColumn.COL)
+            and _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT)
+        )
+
+    @property
+    def _quadratic_rows(self) -> pl.DataFrame:
+        """The part of ``rows`` a sink may not load as linear constraints."""
+        return self.rows.slice(self.linear_row_count)
+
+    def coordinates(self, at: Ints) -> tuple[Ints, Ints]:
+        """The row and the column of the coefficients at positions *at* of ``matrix``."""
+        return np.searchsorted(self.row_starts, at, side='right') - 1, self.matrix[InternalColumn.COL].to_numpy()[
+            at
+        ].astype(np.int64)
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.
@@ -205,6 +226,11 @@ class SinkTables:
         coefficients, starts = self.row_chunk(lo, hi)
         rows = np.repeat(np.arange(lo, hi, dtype=np.int64), np.diff(starts))
         return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
+
+
+def _same(table: pl.DataFrame, other: pl.DataFrame, *columns: str) -> bool:
+    """Whether *columns* hold the same in both tables; a table an update left alone is one object."""
+    return table is other or all(table[column].equals(other[column]) for column in columns)
 
 
 def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's

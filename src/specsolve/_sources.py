@@ -18,6 +18,7 @@ import polars as pl
 import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
+from specsolve._attached import at_labels
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import (
@@ -308,13 +309,16 @@ def tidy_sources(
     program: Program,
     data: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: Mapping[str, pl.DataFrame] | None = None,
+    last: dict[str, pl.DataFrame] | None = None,
     kept: Collection[str] = (),
+    compared: Collection[str] = (),
 ) -> dict[str, pl.DataFrame]:
     """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-    A parameter in *kept* is taken from *last* unread, with no lap. The
+    A source in *kept* is taken from *last* unread, with no lap. Where a
+    dimension not in *compared* has other labels than in *last*, and as many,
+    *last* is left with the new ones, position by position. The
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap.
     """
@@ -323,9 +327,14 @@ def tidy_sources(
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
+    if last is not None:
+        sources |= {name: last[name] for name in kept if name not in program.parameters}
+        labels_by_dimension |= {
+            dim: labels_of(program, last, dim) for dim, d in program.dimensions.items() if (d.alias or dim) in kept
+        }
     for dim, declared in program.dimensions.items():
         if dim in data and not declared.over:
-            sources[dim] = _labels_table(data[dim], dim, declared.dtype)
+            sources[dim] = in_own_memory(_labels_table(data[dim], dim, declared.dtype))
             labels_by_dimension[dim] = sources[dim][dim]
             lap('tidy', 'shape', dim)
     for dim, declared in program.dimensions.items():
@@ -339,10 +348,14 @@ def tidy_sources(
                 labels_by_dimension[dim] = labels_of(program, sources, dim)
             lap('tidy', 'shape', dim)
     for subject, source, mapping in mapping_sources(program):
+        if source in kept:
+            continue
         columns = mapping_columns(program, subject, mapping)
         key = subject_key(program, subject)
         sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
         lap('tidy', 'shape', source)
+    if last is not None:
+        _relabel(program, last, sources, labels_by_dimension, compared)
     shaped = _shaped_parameters(program, data, labels_by_dimension, kept)
     for name, p in program.parameters.items():
         if name in kept:
@@ -354,6 +367,26 @@ def tidy_sources(
     _refuse_a_dimension_without_labels(program, sources)
     lap('tidy', 'shape', None)
     return sources
+
+
+def _relabel(
+    program: Program,
+    last: dict[str, pl.DataFrame],
+    sources: Mapping[str, pl.DataFrame],
+    labels: Mapping[str, pl.Series],
+    compared: Collection[str],
+) -> None:
+    """Put *last* at the new *labels* of each dimension not in *compared* that has as many as it had, position by position."""
+    changes = {
+        d: (was, labels[d])
+        for d, declared in program.dimensions.items()
+        if d in labels
+        and (declared.alias or d) not in compared
+        and (was := labels_of(program, last, d)).len() == labels[d].len()
+        and not was.equals(labels[d])
+    }
+    last |= {d: sources[d] for d in changes if d in sources}
+    last |= {name: at_labels(last[name], changes) for name, p in program.parameters.items() if {*p.dims} & {*changes}}
 
 
 def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
@@ -449,6 +482,11 @@ _DECLARED: dict[str, pl.DataType] = {
 def _dtype_holding(column: pl.DataType) -> str | None:
     """The declared dimension dtype whose labels are of type *column*, if one is ([`_HOLDS`][])."""
     return next((name for name, holds in _HOLDS.items() if holds(column)), None)
+
+
+def in_own_memory(table: pl.DataFrame) -> pl.DataFrame:
+    """*table* in memory of its own, so a caller who writes into an array and passes it again is seen to have changed it."""
+    return table.select(pl.all().gather(pl.int_range(pl.len())))
 
 
 def _labels_table(source: ReadSource, dim: str, dtype: str) -> pl.DataFrame:
@@ -775,9 +813,9 @@ def _members_typed(
     """
     for dim in dims:
         listed = labels_by_dimension.get(dim)
-        if listed is None or not isinstance(listed.dtype, pl.Struct):
-            continue
         given = table.schema[dim]
+        if listed is None or not isinstance(listed.dtype, pl.Struct) or given == listed.dtype:
+            continue
         if table.height == 0 or given == pl.Null:
             table = table.with_columns(pl.col(dim).cast(listed.dtype))
             continue
