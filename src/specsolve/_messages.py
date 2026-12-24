@@ -36,11 +36,20 @@ def coordinates_text(dims: Sequence[str], rows: Iterable[Sequence[object]]) -> s
     return '; '.join(coordinate_text(dict(zip(dims, row, strict=True))) for row in rows)
 
 
+def member_shapes_message(label: str) -> str:
+    """Every shape a source writes *label*, a label of a dimension with members, in; one sentence, *label* its subject."""
+    return (
+        f'{label} is written as one column per member, as one struct column of them, as a pandas MultiIndex with '
+        f'one level per member, or as a tuple of them in alphabetical order, in a pandas index or column or as a '
+        f'dict key.'
+    )
+
+
 def missing_row_message(kind: str, name: str, coordinate: str, missing: int) -> str:
-    """The message for a parameter or a relation with no row at a coordinate, where the spec refuses a missing row."""
+    """The message for a parameter, a mapping or a dimension's tuples with no row at a coordinate, where the spec refuses that."""
     more = f', and {missing - 1} more coordinates have no row' if missing > 1 else ''
-    if kind == 'relation':
-        ways = '  Declare `missing: absent` on the relation, if a key with no row is meant.'
+    if kind in ('mapping', 'dimension'):
+        ways = f'  Declare `missing: absent` on the {kind}, if a key with no row is meant.'
     else:
         ways = (
             '  Declare `missing: absent`, if the parameter does not exist there.\n'
@@ -50,6 +59,21 @@ def missing_row_message(kind: str, name: str, coordinate: str, missing: int) -> 
     return (
         f"{kind} '{name}' has no row at {coordinate}{more}. The spec does not declare `missing:` "
         f'for it, so a missing row is refused.\n'
+        f'  Supply the missing rows, if the data lost them.\n{ways}'
+    )
+
+
+def refused_by_message(name: str, by: str, column: str, coordinate: str, label: str | None, count: int) -> str:
+    """The message for a missing row of parameter *name* whose label *label* in column *column* of *by* reads ``refused``."""
+    more = f', and {count - 1} more with the same label' if count > 1 else ''
+    if label is None:
+        where = f"{by} gives no {column} there, so it reads otherwise:, which is 'refused'"
+        ways = '  Give the key a label, or set otherwise: to a value or absent.'
+    else:
+        where = f"its {column} is {label!r}, which missing: reads as 'refused'"
+        ways = f'  Give fill: a value or absent for {label!r}.'
+    return (
+        f"parameter '{name}' has no row at {coordinate}{more}, and {where}.\n"
         f'  Supply the missing rows, if the data lost them.\n{ways}'
     )
 

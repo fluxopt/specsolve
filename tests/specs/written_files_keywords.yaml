@@ -1,0 +1,4 @@
+# A variable named `end` and a constraint named `st`, the two words that close and open an LP section.
+variables: {end: {dims: [], bounds: {lower: 0}}}
+constraints: {st: {dims: [], expression: end >= 3}}
+objective: {sense: minimize, expression: end}

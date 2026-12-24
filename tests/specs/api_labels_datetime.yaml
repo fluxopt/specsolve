@@ -1,0 +1,6 @@
+# `x` over the datetime labels `d`, each at least the parameter `p` over them, its sum minimized: a model whose labels a test gives in some shape.
+dimensions: {d: {dtype: datetime}}
+parameters: {p: {dims: [d]}}
+variables: {x: {dims: [d], bounds: {lower: 0}}}
+constraints: {c: {dims: [d], expression: x >= p}}
+objective: {sense: minimize, expression: sum(x)}

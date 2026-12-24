@@ -98,14 +98,6 @@ Dantzig's transportation problem with economies of scale — GAMS model library 
 \left( \mathit{shipment}_{m,p},\ \mathit{scaled}_{m,p} \right) \in \mathrm{pwl}_{b \in \mathcal{B}}(\mathrm{bp\_x}_{b},\ \mathrm{bp\_y}_{b}) \qquad \forall\, m \in \mathcal{M},\ p \in \mathcal{P}
 ```
 
-#### Assumptions
-
-**`economies_of_scale_complete`**
-
-```math
-\mathrm{bp\_x}_{b} \text{ is defined} \wedge \mathrm{bp\_y}_{b} \text{ is defined} \qquad \forall\, b \in \mathcal{B}
-```
-
 </details>
 <!-- math:end -->
 

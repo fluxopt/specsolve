@@ -1,0 +1,10 @@
+# A balance per node and carrier of what each installed technology produces.
+dimensions: {node: {dtype: str}, tech: {dtype: str}, carrier: {dtype: str}}
+parameters:
+  produces: {dims: [tech, carrier], missing: 0}
+  demand: {dims: [node, carrier]}
+  cost: {dims: [tech]}
+  installed: {dims: [node, tech]}
+variables: {p: {dims: [node, tech], where: installed > 0, bounds: {lower: 0, upper: installed}}}
+constraints: {balance: {dims: [node, carrier], expression: 'sum(p * produces, over=tech) == demand'}}
+objective: {sense: minimize, expression: sum(p * cost)}

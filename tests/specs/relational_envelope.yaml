@@ -1,0 +1,8 @@
+# `x` kept under an envelope of `size`, `x <= relmax * size`, and maximized.
+dimensions: {f: {dtype: str}}
+parameters: {relmax: {dims: [f]}}
+variables:
+  x: {dims: [f], bounds: {lower: 0, upper: 100}}
+  size: {dims: [f], bounds: {lower: 0, upper: 50}}
+constraints: {envelope: {dims: [f], expression: x - relmax * size <= 0}}
+objective: {sense: maximize, expression: 'sum(x, over=f)'}

@@ -1,0 +1,8 @@
+# A budget row read with a scalar `slack` that exists only past a budget of 1000.
+dimensions: {f: {dtype: str}}
+parameters: {cost: {dims: [f]}, budget: {dims: []}}
+variables:
+  x: {dims: [f], bounds: {lower: 0, upper: 100}}
+  slack: {dims: [], where: budget > 1000, bounds: {lower: 0, upper: 10}}
+constraints: {cap: {dims: [], expression: 'sum(x, over=f) - slack <= budget'}}
+objective: {sense: maximize, expression: sum(x * cost)}
