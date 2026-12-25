@@ -860,9 +860,9 @@ def templated(standing: BuiltModel, dimension: str, names: Collection[str]) -> T
     place = np.concatenate(places)
     listed_rows, listed_cols = linear.at_base.rows, linear.at_base.coefficient_cols
     coefficient_rows = linear.at_base.coefficient_rows
-    first_coefficient = len(listed_rows) + 2 * len(linear.at_base.bounded) + len(linear.at_base.priced)
+    after_coefficients = len(linear.base) - 1
     constants = _vector(linear, 0, len(listed_rows))
-    coefficients = _vector(linear, first_coefficient, first_coefficient + len(coefficient_rows))
+    coefficients = _vector(linear, after_coefficients - len(coefficient_rows), after_coefficients)
     row_of = np.repeat(np.arange(tables.row_count, dtype=np.int64), as_index(np.diff(tables.row_starts)))
     col_of = tables.matrix[InternalColumn.COL].to_numpy().astype(np.int64)
     rows: dict[str, RowTemplate] = {}
