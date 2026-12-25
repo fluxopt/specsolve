@@ -14,7 +14,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import polars as pl
-from mathspec.program import Parameter, Program
+from mathspec.program import MissingBy, Parameter, Program
 
 from specsolve._answer import ENTRIES
 from specsolve._attached import AttachedSources, Dimension, Positions, label_product
@@ -27,7 +27,6 @@ from specsolve._sinks.solver import BASIS_STATUSES
 from specsolve._sources import (
     as_parameter_source,
     checked_parameter,
-    in_own_memory,
     labels_of,
     mapping_columns,
     member_columns,
@@ -75,7 +74,7 @@ def encoded(
         }:
             tables[name] = last.tables[name]
             continue
-        tables[name] = in_own_memory(_table(program, name, tidy, dimensions)).lazy()
+        tables[name] = _table(program, name, tidy, dimensions).lazy()
         lap('attach', 'encode', name)
         lap('attach', 'content', name)
     parameters: dict[str, pl.LazyFrame] = {}
@@ -88,7 +87,12 @@ def encoded(
             if name in last.given:
                 given[name] = last.given[name]
             continue
-        if last is not None and _lists_the_same(p, tidy[name], was[name], dimensions, last):
+        filled_by = p.missing.by if isinstance(p.missing, MissingBy) else None
+        if (
+            last is not None
+            and (filled_by is None or tables[filled_by] is last.tables[filled_by])
+            and _lists_the_same(p, tidy[name], was[name], dimensions, last)
+        ):
             in_place.add(name)
         if last is not None and name in in_place and name not in last.given:
             values = tidy[name].get_column(PublicColumn.VALUE)

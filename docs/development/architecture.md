@@ -306,7 +306,8 @@ dimensions, so a parameter is kept only where none of them was passed.
 place, so the build before is put at the new labels, place by place, and what
 follows sees no change of labels. The next time window of a rolling horizon is
 then an update of numbers. A dimension whose labels a condition compares is left out
-(`compared_dimensions`), and what reads it is built again.
+(`compared_dimensions`), and what reads it is built again. So is what reads a
+dimension whose new labels have members in other places.
 **What an entry reads decides the next two** (`Assembly`, `assembly.py`). There is
 one build, and an update gives it the build before. `Reads.of` collects every name
 found anywhere in an entry, in two sets: the parameters it only does arithmetic
