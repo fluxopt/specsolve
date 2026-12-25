@@ -55,6 +55,10 @@ build computes.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 
+A serial [`solve_over`](../sweep.md) keeps one model loaded for you. Each
+slice after the first updates it with the tables the axis cut, so a sweep
+over labels whose slices have the same rows builds once.
+
 ## Start from an earlier answer
 
 Each solve in a loop starts from the one before, by default. That is usually

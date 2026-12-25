@@ -21,6 +21,7 @@ import pytest
 from mathspec import override
 
 import specsolve as sps
+from specsolve._engine import plan
 from specsolve._inputs import as_program
 from specsolve._sources import as_sources
 from specsolve._sweep import axes
@@ -337,6 +338,44 @@ class TestContract:
             assert (seen.solver_instances, seen.solves) == (1, 3), (
                 'one solver load, the slices differing only in numbers'
             )
+
+        @pytest.mark.parametrize(
+            ('spec', 'sources', 'axis', 'given'),
+            [
+                pytest.param(SOLVE_OVER_DISPATCH, scenario_sources, sps.EachLabel('scenario'), {'load'}, id='a label'),
+                pytest.param(WINDOW, span_sources, WINDOW_AXIS, {'snapshot', 'load'}, id='a window'),
+                pytest.param(
+                    WINDOW,
+                    span_sources,
+                    replace(WINDOW_AXIS, carry={'soc_initial': 'soc'}),
+                    {'snapshot', 'load', 'soc_initial'},
+                    id='a window that carries',
+                ),
+            ],
+        )
+        def test_a_slice_updates_the_model_with_what_its_axis_cut_and_what_it_was_handed(
+            self, monkeypatch, spec, sources, axis, given
+        ):
+            """A source every slice shares is read at the build and by no update after it."""
+            real = sps.types.Model.update
+            passed: list[set[str]] = []
+            monkeypatch.setattr(
+                sps.types.Model, 'update', lambda model, sources: passed.append(set(sources)) or real(model, sources)
+            )
+
+            sps.solve_over(spec, sources(), axis)
+
+            assert passed == [given, given], 'three slices, so two updates, each given the sources that differ'
+
+        def test_a_label_sweep_whose_slices_differ_in_numbers_alone_builds_once(self, monkeypatch):
+            """Each later slice gives `load` at the rows the first had, which the model takes without a build."""
+            real = plan.Plan.stamped
+            took: list[bool] = []
+            monkeypatch.setattr(plan.Plan, 'stamped', lambda *args: took.append(True) or real(*args))
+
+            sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'))
+
+            assert took == [True, True], 'a slice after the first ran a build'
 
         def test_a_pooled_fold_builds_per_slice(self, builds):
             """The exception: a built model cannot be pickled, so a pooled slice builds its own."""

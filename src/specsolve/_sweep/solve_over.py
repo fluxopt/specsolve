@@ -545,9 +545,13 @@ def _serially(
 ) -> Generator[tuple[Label, Answer], None, None]:
     """Each slice's answer, off one model updated in place; the caller closes the generator to release the model.
 
-    A slice's metrics are its own solve's, although the model keeps summing across slices.
+    A slice's metrics are its own solve's, although the model keeps summing
+    across slices. The model is updated with the sources that are not the
+    very object it holds: a slice shares every source its axis did not cut
+    with the slice before it, and an update reads each source it is given.
     """
     model: Model | None = None
+    standing: Mapping[str, ReadSource] = {}
     carried = {rule.variable for rule in carry.values()}
     last: tuple[int, Answer, Mapping[str, pl.DataFrame]] | None = None
 
@@ -571,7 +575,8 @@ def _serially(
                 if model is None:
                     model = build(spec, current.sources)
                 else:
-                    model.update(current.sources)
+                    model.update({n: source for n, source in current.sources.items() if source is not standing.get(n)})
+                standing = current.sources
                 answer = model._solve(options, starts[position])._whole().in_memory()
             else:
                 answer = archived
