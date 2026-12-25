@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(api): an update of parameters that are multiplied together in the objective's constant skips the build ([#2516](https://github.com/fluxopt/specsolve/pull/2516))
 - perf(api): an update that gives parameters new numbers at the rows they had skips the build and sends the solver only the numbers that moved ([#2515](https://github.com/fluxopt/specsolve/pull/2515))
 - fix(data): a refusal over a dimension with members names every shape its labels can be written in ([#2482](https://github.com/fluxopt/specsolve/pull/2482))
 - fix(data): a pandas table with a column whose name is not a string is read, and that column is ignored ([#2468](https://github.com/fluxopt/specsolve/pull/2468))
