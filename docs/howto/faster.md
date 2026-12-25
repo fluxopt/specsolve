@@ -42,7 +42,7 @@ same rows in the same order, a column of the same length, or a number. These
 still build again:
 
 - a file path or a `LazyFrame`, which may hold other rows than at the last
-  read, and any update of a model with a dimension or a mapping given as one
+  read
 - rows in another order, or a table of another type than the last
 - a parameter with rows left out or filled by `missing:`
 - a parameter under a divisor or a power, or one an `assumptions:` entry,

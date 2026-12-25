@@ -356,13 +356,11 @@ class Model:
     def _renumbered(self, read: Mapping[str, ReadSource]) -> dict[str, pl.Series] | None:
         """The values of *read*, where it gives parameters of the standing build new numbers at the rows they were attached at, else ``None``.
 
-        ``None`` too where a dimension or a mapping is a path or a query,
-        since a build reads those again on every update.
+        ``None`` too where a dimension or a mapping no longer holds what
+        the standing build read ([`_reread_alike`][]).
         """
         standing = self._built
         if standing is None or not read:
-            return None
-        if any(rereads(source) for name, source in self._sources.items() if name not in self._program.parameters):
             return None
         values: dict[str, pl.Series] = {}
         for name, source in read.items():
@@ -373,7 +371,23 @@ class Model:
                 return None
             values[name] = found
         self._clock.lap('tidy', 'shape')
-        return values
+        return values if self._reread_alike() else None
+
+    def _reread_alike(self) -> bool:
+        """Whether each dimension and mapping holds what the standing build read, reading them all again where one is a file or a query.
+
+        A build reads those on every update, since a file rewritten in place
+        says nothing. A read that raises is the build's to raise, which
+        releases the model as it does.
+        """
+        parameters = self._program.parameters
+        if not any(rereads(source) for name, source in self._sources.items() if name not in parameters):
+            return True
+        try:
+            again = tidy_sources(self._program, self._sources, self._clock.lap, self._tidied, parameters.keys())
+        except Exception:  # the build that follows reads them again, raises this and closes the model
+            return False
+        return all(table.equals(self._tidied[name]) for name, table in again.items() if name not in parameters)
 
     def _restamp(self, values: Mapping[str, pl.Series]) -> bool:
         """Put *values* on the standing build through a plan, and say whether one could.

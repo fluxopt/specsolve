@@ -300,8 +300,9 @@ flowchart TB
 (`Model._renumbered`, `plan.plannable`, `assembly.planned`). Every source
 passed is a parameter's, given as it was last given but for its values: a
 polars table with the same rows in the same order, a column of the same
-length, or a number. No dimension or mapping of the model is a file or a
-query, which a build reads again. Each parameter holds numbers at every
+length, or a number. Where a dimension or a mapping is a file or a query,
+they are read again as a build reads them, and hold what the standing build
+read (`Model._reread_alike`). Each parameter holds numbers at every
 coordinate, is read by no `where`, region, assumption, shift or window
 amount, and stands under no divisor, power, nonzero fill or second parameter
 of the update, and no quadratic constraint reads one. Anything else builds.

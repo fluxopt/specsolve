@@ -1791,23 +1791,42 @@ class TestEdgeCases:
             stored = sps.read_inputs(tmp_path / 'updated.zip').sources['demand']
             assert stored.get_column('value').to_list() == [5.0], 'the demand the update gave, not the one built from'
 
-        @pytest.mark.parametrize('filed', ['cap', 'generator'])
-        def test_a_model_with_a_source_in_a_file_reads_it_again_at_an_update(self, stamped, tmp_path, filed):
-            """A file can change between two updates with nothing to say so, so an update of a parameter it backs, or one over a dimension it backs, builds."""
-            tables = UPDATE_ROLE_DATA | {'generator': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS})}
-            path = tmp_path / f'{filed}.parquet'
-            tables[filed].write_parquet(path)
+        def test_a_parameter_given_as_a_file_is_read_again_at_an_update(self, stamped, tmp_path):
+            """A file can change between two updates with nothing to say so, so the parameter it backs is read and built."""
+            path = tmp_path / 'cap.parquet'
+            UPDATE_ROLE_DATA['cap'].write_parquet(path)
             change = _roles(cap=[9.0, 8.0])
-            if filed == 'cap':
-                change['cap'].write_parquet(path)
-                change = {'cap': path}
             with (
-                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {filed: path}) as model,
-                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | _roles(cap=[9.0, 8.0])) as reference,
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {'cap': path}) as model,
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | change) as reference,
+            ):
+                change['cap'].write_parquet(path)
+                model.update({'cap': path})
+                _same_tables(model._built.tables, reference._built.tables)
+            assert not stamped, 'a file was taken to say what it said at the last read'
+
+        def test_a_dimension_given_as_a_file_that_still_says_the_same_keeps_the_standing_build(self, stamped, tmp_path):
+            """The file is read again at each update, as a build reads it, and its labels are the ones built from."""
+            path = tmp_path / 'generator.parquet'
+            pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS}).write_parquet(path)
+            change = _roles(cap=[9.0, 8.0])
+            with (
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {'generator': path}) as model,
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | change) as reference,
             ):
                 model.update(change)
                 _same_tables(model._built.tables, reference._built.tables)
-            assert not stamped, 'a file was taken to say what it said at the last read'
+            assert stamped, 'the labels are as they were read, so the numbers went on the standing build'
+
+        def test_a_dimension_file_gone_at_an_update_releases_the_model_as_a_refused_build_does(self, tmp_path):
+            """The update reads the file again and cannot, so it raises what a build raises and leaves no stale model."""
+            path = tmp_path / 'generator.parquet'
+            pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS}).write_parquet(path)
+            with sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {'generator': path}) as model:
+                path.unlink()
+                with pytest.raises(Exception, match=r'generator\.parquet'):
+                    model.update(_roles(cap=[9.0, 8.0]))
+                assert model._built is None, 'a model whose dimension can no longer be read still stands'
 
     class TestWhenTheSolverIsLoadedAgain:
         def test_a_solve_on_each_solver_asking_for_other_options_loads_the_model_again(self, update_model, solver_name):
