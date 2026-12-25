@@ -209,23 +209,25 @@ def _series_as_table(
 
 
 def _with_members_packed(
-    table: pl.LazyFrame | str | Path, members: Mapping[str, Sequence[str]]
-) -> pl.LazyFrame | str | Path:
+    table: pl.DataFrame | pl.LazyFrame | str | Path, members: Mapping[str, Sequence[str]]
+) -> pl.DataFrame | pl.LazyFrame | str | Path:
     """*table* with one struct column per dimension of *members* it carries as a column per member.
 
     The dimension's own column is read where the table has one, so its members
     beside it are undeclared columns. No name is ambiguous: mathspec refuses an
     entry over two dimensions that share a member, or over a dimension and its
-    member. A path with nothing to pack stays a path.
+    member. A path with nothing to pack stays a path, and a table in memory
+    stays one.
     """
     scan = cast('pl.LazyFrame', as_table(table))
     carried = set(scan.collect_schema().names())
     packed = {d: over for d, over in members.items() if d not in carried and carried.issuperset(over)}
     if not packed:
         return table
-    return scan.with_columns(pl.struct(over).alias(d) for d, over in packed.items()).drop(
+    with_structs = scan.with_columns(pl.struct(over).alias(d) for d, over in packed.items()).drop(
         m for over in packed.values() for m in over
     )
+    return with_structs.pipe(collected) if isinstance(table, pl.DataFrame) else with_structs
 
 
 def _as_labels_source(dim: str, obj: Source) -> ReadSource:
@@ -263,8 +265,8 @@ def _as_table_source(owner: str, obj: Source, columns: Sequence[str]) -> ReadSou
 
 def _as_table_or_path(
     owner: str, obj: Source, columns: Sequence[str], members: Mapping[str, Sequence[str]] = MappingProxyType({})
-) -> pl.LazyFrame | str | Path | None:
-    """*obj* as a lazy table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`read_table`][specsolve._inputs.read_table] takes them.
+) -> pl.DataFrame | pl.LazyFrame | str | Path | None:
+    """*obj* as a table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`read_table`][specsolve._inputs.read_table] takes them.
 
     An xarray array is refused here, and so is a pandas Series over two levels
     where [`as_parameter_source`][] has not read it.
@@ -794,6 +796,39 @@ def _members_typed(
         packed = pl.struct(pl.col(m).cast(labels_by_dimension[m].dtype) for m in members).alias(dim)
         table = table.with_columns(fields.select(packed).to_series())
     return table
+
+
+def renumbered(p: Parameter, source: ReadSource, last: ReadSource | None, rows: int) -> pl.Series | None:
+    """The values of *source*, where it differs from *last* in its numbers alone, else ``None``.
+
+    *last* is the source the parameter was last read from, which attached
+    *rows* rows, and the values come back in that table's row order. Two
+    polars tables are compared column by column, type included, so a table
+    with its rows in another order is not the same. Two columns agree at
+    one length, and two numbers at one type. Every value is a finite number
+    of a type *p* accepts, so a full read of *source* would refuse none.
+    """
+    if p.dtype not in ('float', 'int'):
+        return None
+    value = PublicColumn.VALUE
+    if isinstance(source, pl.DataFrame) and isinstance(last, pl.DataFrame):
+        if source.columns != last.columns or source.height != last.height or value not in source.columns:
+            return None
+        pairs = [(c, source.get_column(c), last.get_column(c)) for c in source.columns]
+        if not all(new.dtype == old.dtype and (c == value or new.equals(old)) for c, new, old in pairs):
+            return None
+        values = source.get_column(value)
+    elif isinstance(source, pl.Series) and isinstance(last, pl.Series):
+        if source.dtype != last.dtype:
+            return None
+        values = source
+    elif isinstance(source, (int, float)) and type(source) is type(last):
+        values = pl.repeat(source, rows, dtype=pl.Int64 if isinstance(source, int) else pl.Float64, eager=True)
+    else:
+        return None
+    if values.dtype not in ACCEPTED_VALUE_TYPES[p.dtype] or len(values) != rows or values.null_count():
+        return None
+    return values if np.isfinite(values.to_numpy()).all() else None
 
 
 def _refuse_rows_over_no_dimension(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:

@@ -33,12 +33,14 @@ from specsolve._archive_layout import carried_sources, check_the_target, write_a
 from specsolve._clock import Clock, untimed
 from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
-from specsolve._engine.assembly import Assembly, Measured, numbers_only
+from specsolve._engine.assembly import Assembly, Measured, planned
 from specsolve._engine.attaching import attach
-from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
+from specsolve._engine.plan import plannable, with_column
+from specsolve._inputs import as_program, as_spec, expression_node, mapping_source, rereads
 from specsolve._messages import unknown_name_message
+from specsolve._names import PublicColumn
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, tidy_sources
+from specsolve._sources import as_sources, renumbered, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -51,6 +53,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
+    from specsolve._engine.plan import Plan, Stamp
     from specsolve._inputs import Label, ReadSource, Source, SpecLike
 
 
@@ -255,6 +258,13 @@ class Model:
         self._solver: sinks.Solver | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
         self._solved: SolveStatus | None = None
+        #: How the standing build follows the parameters the last update of numbers alone gave; a build drops it.
+        self._plan: Plan | None = None
+        #: The plan's numbers the standing build holds, and those the loaded solver was sent.
+        self._stamped: Stamp | None = None
+        self._sent: Stamp | None = None
+        #: Whether the loaded solver holds the standing build, the plan's numbers aside.
+        self._follows = False
         self._build()
 
     def _standing(self, doing: str) -> BuiltModel:
@@ -271,13 +281,12 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive, since a path may be
-        rewritten by then. A change of numbers alone is spliced into the
-        standing build ([`Assembly.splice`][specsolve._engine.assembly.Assembly.splice]).
-        The loaded solver reads its [`structure`][specsolve._sinks.solver.Solver.structure]
-        before the previous build is released, since that read lets go of its tables.
+        rewritten by then. The loaded solver reads its
+        [`structure`][specsolve._sinks.solver.Solver.structure] before the
+        previous build is released, since that read lets go of its tables.
         """
         lap = self._clock.lap
-        standing, measured = self._built, self._measured
+        standing = self._built
         last = None if standing is None else (self._tidied, standing.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
@@ -286,9 +295,8 @@ class Model:
                 lap('handoff', 'digest')
             self._built = None
             self._solved = None
-            if standing is not None and changed and numbers_only(self._program, standing, measured, attached, changed):
-                self._built = Assembly(attached, measured, lap).splice(standing, changed)
-                return
+            self._plan = self._stamped = self._sent = None
+            self._follows = False
             self._measured = Measured()
             self._built = Assembly(attached, self._measured, lap).run()
         except BaseException:
@@ -318,6 +326,12 @@ class Model:
         leaves alone is not read or checked again: a file rewritten in place at
         a path it was built from is read once its name is passed again.
 
+        Parameters given as they were last given but for their values, each a
+        polars table with the same rows in the same order, a column or a
+        number, are put on the model without a build, where each is only a
+        bound, a constant, a cost or a linear coefficient. A number computed
+        that way agrees with a build's to rounding, not to the last bit.
+
         Args:
             sources: Only what changed; the rest keeps what [`build`][]
                 attached. A dimension's labels count too, which is how a
@@ -332,9 +346,66 @@ class Model:
                 a build that raises does.
         """
         self._clock.start()
-        self._sources |= as_sources(self._program, sources)
-        self._build(sources.keys())
+        read = as_sources(self._program, sources)
+        values = self._renumbered(read)
+        self._sources |= read
+        if values is None or not self._restamp(values):
+            self._build(sources.keys())
         return self
+
+    def _renumbered(self, read: Mapping[str, ReadSource]) -> dict[str, pl.Series] | None:
+        """The values of *read*, where it gives parameters of the standing build new numbers at the rows they were attached at, else ``None``.
+
+        ``None`` too where a dimension or a mapping is a path or a query,
+        since a build reads those again on every update.
+        """
+        standing = self._built
+        if standing is None or not read:
+            return None
+        if any(rereads(source) for name, source in self._sources.items() if name not in self._program.parameters):
+            return None
+        values: dict[str, pl.Series] = {}
+        for name, source in read.items():
+            p = self._program.parameters.get(name)
+            rows = standing.attached.parameter_rows.get(name, 0)
+            found = None if p is None else renumbered(p, source, self._sources.get(name), rows)
+            if found is None:
+                return None
+            values[name] = found
+        self._clock.lap('tidy', 'shape')
+        return values
+
+    def _restamp(self, values: Mapping[str, pl.Series]) -> bool:
+        """Put *values* on the standing build through a plan, and say whether one could.
+
+        A plan that does not follow every parameter of *values* is replaced
+        by one that follows its own and those. The next handoff then sends
+        every number the new plan lists, which holds whatever the old one
+        moved and the solver was not yet sent.
+        """
+        standing, lap = self._standing('to update'), self._clock.lap
+        plan = self._plan
+        if plan is None or not values.keys() <= plan.names:
+            names = values.keys() if plan is None else plan.names | values.keys()
+            if not plannable(self._program, names) or (plan := planned(standing, names)) is None:
+                return False
+            lap('build', 'plan')
+            if self._solver is not None:
+                self._solver.structure()
+                lap('handoff', 'digest')
+            self._plan, self._stamped, self._sent = plan, None, None
+        stamp = plan.stamp(plan.values(values, self._stamped))
+        if stamp is None:
+            return False
+        tables = plan.stamped(standing.tables, stamp, self._measured)
+        self._built = replace(standing, attached=plan.attached(standing.attached, values), tables=tables)
+        self._tidied = self._tidied | {
+            name: with_column(self._tidied[name], PublicColumn.VALUE, series) for name, series in values.items()
+        }
+        self._stamped = stamp
+        self._solved = None
+        lap('build', 'stamp')
+        return True
 
     def solve(
         self,
@@ -498,8 +569,10 @@ class Model:
     ) -> tuple[sinks.Solver, bool]:
         """[`solve`][] up to the run, lapped as ``handoff``: the solver, and whether it was loaded again.
 
-        A load or push that raises leaves no solver loaded, so the next handoff
-        loads one. Counts no solve, so a benchmark that times this alone leaves
+        A solver that follows the standing build is sent only the numbers its
+        plan moved since the last handoff; any other is compared with the
+        build whole. A load or push that raises leaves no solver loaded, so
+        the next handoff loads one. Counts no solve, so a benchmark that times this alone leaves
         the counters true.
         """
         lap = self._clock.lap
@@ -510,7 +583,11 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options)
+        self._follows, follows = False, self._follows
+        plan, stamped = self._plan, self._stamped
+        moved = plan.moved(self._sent, stamped) if follows and plan is not None and stamped is not None else None
+        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, moved)
+        self._follows, self._sent = True, stamped
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
@@ -738,7 +815,9 @@ class Model:
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
         entries build in another order. An update that gives only new numbers
-        logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
+        logs ``plan``, the first time it names those parameters, and
+        ``stamp``, the numbers they move put into the tables, in place of a
+        build. The tidy's steps are ``read``, every
         path read at once, and ``shape``, one row per dimension, mapping and
         parameter, each shaped to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
@@ -781,6 +860,8 @@ class Model:
             self._solver = None
         self._built = None
         self._solved = None
+        self._plan = self._stamped = self._sent = None
+        self._follows = False
 
     def __enter__(self) -> Model:
         return self

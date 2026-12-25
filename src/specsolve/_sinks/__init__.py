@@ -9,7 +9,7 @@ from specsolve._messages import unknown_name_message
 from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Refusal, required
 from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.solver import Solver
+from specsolve._sinks.solver import Moved, Solver
 from specsolve._sinks.tables import SinkTables
 from specsolve._sinks.writers import write_lp_file, write_mps_file
 from specsolve._sinks.xpress import Xpress
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from specsolve._sinks.capabilities import Capability
     from specsolve._sinks.writers import Names
 
-__all__ = ['SOLVERS', 'WRITERS', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
+__all__ = ['SOLVERS', 'WRITERS', 'Moved', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
 
 #: Every solver a caller may name, by its [`name`][specsolve._sinks.solver.Solver.name]. Closed.
 SOLVERS: Mapping[str, type[Solver]] = {member.name: member for member in (Highs, Gurobi, Xpress)}
@@ -73,17 +73,19 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
+    moved: Moved | None = None,
 ) -> Solver:
     """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
-    Otherwise *current* is closed, after *name* is resolved, and it is closed
-    too when the push raises.
+    *moved* is every number that differs from what *current* holds, where
+    the caller knows it. Otherwise *current* is closed, after *name* is
+    resolved, and it is closed too when the push raises.
     """
     wanted = solver(name)
     if current is not None:
-        if type(current) is wanted and current.keeps(tables, solver_options):
+        if type(current) is wanted and current.keeps(tables, solver_options, moved):
             try:
-                current.push(tables)
+                current.push(tables, moved)
             except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
                 current.close()
                 raise

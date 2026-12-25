@@ -176,7 +176,7 @@ flowchart TB
         ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
-        SPLICE["<b>splice</b> · in an update that changes numbers alone, in place of matrix<br/>the standing build taken up, its indices kept"]
+        PLAN["<b>plan</b> · <b>stamp</b> · in an update of numbers alone, in place of every step above<br/>how the build's numbers follow those parameters, worked out once,<br/>then each update's values put through it<br/><i>plan.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -253,6 +253,8 @@ flowchart TB
     accTitle: An update, fork by fork
     accDescr: An update passes through tidy and attach, build, and handoff. At each it asks one question, and one branch keeps what the standing build or the loaded solver already holds.
     UPDATE["Model.update<br/>the names it is passed are the sources that changed"]
+    NUMBERS{{"is each source a parameter's, as it was last given but for its values,<br/>and can a plan follow those parameters?"}}
+    UPDATE --> NUMBERS
 
     subgraph READS["tidy and attach"]
         direction TB
@@ -265,44 +267,55 @@ flowchart TB
         AGAIN --> EVERY
         KEPT --> EVERY
     end
-    UPDATE --> TOUCHED
+    NUMBERS -->|no| TOUCHED
 
     subgraph BUILDS["build"]
         direction TB
-        NUMBERS{{"do the changed sources change numbers alone,<br/>at the coordinates they had?"}}
-        SPLICED["spliced into the standing build<br/>its indices kept, and only the bounds, constants, costs<br/>and linear coefficients those numbers feed read again<br/><b>splice</b>, those entries and <b>sink_tables</b>, with no <b>matrix</b>"]
+        STAMPED["put on the standing build, with nothing read, attached or built again<br/><b>plan</b>, at the first update of those parameters:<br/>how each bound, constant, cost and linear coefficient follows their values<br/><b>stamp</b>, at every one: those numbers from the new values"]
         WHOLE["built whole<br/>every step, as a first build takes them"]
-        NUMBERS -->|yes| SPLICED
-        NUMBERS -->|no| WHOLE
     end
-    EVERY --> NUMBERS
-    SPLICED --> SAME
+    NUMBERS -->|yes| STAMPED
+    EVERY --> WHOLE
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
+        FOLLOWS{{"was the loaded solver handed this build,<br/>with these options?"}}
         SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
+        MOVED["<b>push</b><br/>the numbers the plan moved since the last handoff,<br/>each by its column, its row or its place in the matrix"]
         PUSHED["<b>push</b><br/>the new bounds, costs, constants<br/>and linear coefficients onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
+        FOLLOWS -->|yes| MOVED
+        FOLLOWS -->|no| SAME
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
     end
+    STAMPED --> FOLLOWS
     WHOLE --> SAME
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,NUMBERS,SAME fork
+    class TOUCHED,NUMBERS,FOLLOWS,SAME fork
 ```
 
-**What an update is passed decides the first fork** (`_api.attach_sources`): a
+**Whether a plan can follow the update decides the first fork**
+(`Model._renumbered`, `plan.plannable`, `assembly.planned`). Every source
+passed is a parameter's, given as it was last given but for its values: a
+polars table with the same rows in the same order, a column of the same
+length, or a number. No dimension or mapping of the model is a file or a
+query, which a build reads again. Each parameter holds numbers at every
+coordinate, is read by no `where`, region, assumption, shift or window
+amount, and stands under no divisor, power, nonzero fill or second parameter
+of the update, and no quadratic constraint reads one. Anything else builds.
+The plan is made at the first such update and kept while updates name
+parameters it follows; one that names another is followed by a new plan over
+both. A planned number agrees with a built one to rounding and not to the
+last bit, since a weight folds the factors a build multiplies in turn.
+**What an update is passed decides the second** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed.
-**What the changed parameters feed decides the second**
-(`assembly.numbers_only`): each must be read for a bound, a constant, a
-cost or a linear constraint's coefficient only, by no condition the data
-settled, and attached at exactly the coordinates it had.
-`Assembly.splice` then builds from the standing build, a coefficient
-spliced into the matrix within its constraint's row. A changed coefficient
-takes the `instance` branch at the handoff.
-**The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`).
+**The loaded solver decides the last.** One that was handed the standing
+build is sent the numbers the plan moved since (`Plan.moved`), a coefficient
+that reached or left zero among them. Any other is compared with the build
+whole (`Solver.keeps`, `_sinks/solver.py`).
 
 ## The public API
 
@@ -409,8 +422,8 @@ the same from run to run. `update` puts new bounds, costs and constants
 onto a loaded solver by position. A loaded solver takes a linear row's changed
 coefficients in place. Where an update changes only bounds, costs, right-hand
 sides or a linear constraint's coefficients, at the coordinates they had, the
-engine keeps the indices and reads again only the entries they feed
-(`Assembly.splice`).
+engine keeps the indices and computes those numbers from the new values
+(`plan.Plan`).
 
 **The program is affine.** No node adds variables or constraints. Binary and
 integer are a column type, `sos:` is a table of its own, and `Spec.expand` writes
@@ -449,7 +462,8 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/tables.py` | a dimension table as a join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
-| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
+| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the plan a standing build is given for a set of parameters |
+| `_engine/plan.py` | an update of numbers alone: which parameters a plan can follow, and a plan's weights applied to new values |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
 | `_sinks/capabilities.py` | what a sink can ingest |
@@ -578,13 +592,23 @@ The names the code uses for its own parts. The names a caller meets are in
   `assembly.py`). A share is collapsed once its repeats are summed and its
   zeros dropped (`_CollapsedShare`).
 
-**Splice**, **push** and **structure digest**
-: An update that changes only bounds, costs, constants and linear
-  coefficients splices them into the standing build's sink tables, in place
-  of a build (`Assembly.splice`). A loaded solver takes the same numbers
-  pushed, in place of a reload, while the structure digest holds: a digest of
-  everything a re-solve may not change, with each quadratic constraint's
-  linear part within 1e-12 relative of the one it holds (`Solver.keeps`).
+**Plan**, **lift** and **stamp**
+: A plan holds how a standing build's bounds, constants, costs and linear
+  coefficients follow a set of parameters: each such number is a base plus
+  weights times the parameters' values (`Plan`, `Affine`, `plan.py`). The
+  weights are read off a build of the program with those parameters lifted,
+  which is each one rewritten as a variable, so that a variable's
+  coefficient is a weight (`lifted`, `assembly.planned`). A stamp is the
+  plan's numbers at one set of values (`Stamp`). An update of numbers alone
+  puts a stamp on the standing build's sink tables, in place of a build.
+
+**Push** and **structure digest**
+: A loaded solver takes new numbers pushed, in place of a reload. One that
+  was handed the standing build takes the difference of two stamps
+  (`Plan.moved`, `Moved`). Any other takes the build's numbers while the
+  structure digest holds: a digest of everything a re-solve may not change,
+  with each quadratic constraint's linear part within 1e-12 relative of the
+  one it holds (`Solver.keeps`).
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

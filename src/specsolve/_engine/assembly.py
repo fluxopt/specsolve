@@ -30,27 +30,28 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
+from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
-from specsolve._engine.attaching import is_empty, specialized_on
+from specsolve._engine.attaching import is_empty
+from specsolve._engine.plan import Affine, Plan, lifted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
-from specsolve._names import InternalColumn
+from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.tables import SENSE
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Mapping, Sequence
 
-    from mathspec.program import Program
     from polars._typing import PolarsDataType
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
-    from specsolve._sinks.tables import Ints
+    from specsolve._sinks.tables import Floats, Ints
 
 
 @dataclass(frozen=True)
@@ -173,7 +174,7 @@ class BuiltModel:
 
 
 class Assembly:
-    """One build in progress: the mutable half, discarded once [`run`][] or [`splice`][] has frozen it.
+    """One build in progress: the mutable half, discarded once [`run`][] has frozen it.
 
     The index tables fill as it goes, because an entry built later reads what
     earlier ones produced.
@@ -262,71 +263,6 @@ class Assembly:
         self.lap('build', 'sink_tables', None)
         return model
 
-    def splice(self, standing: BuiltModel, changed: Collection[str]) -> BuiltModel:
-        """*standing* with every bound, constant, linear coefficient and objective that reads *changed* read again.
-
-        Where [`numbers_only`][] holds, the tables a full build of the data
-        gives. The laps are ``splice``, one per entry read again, ``sink_tables``.
-
-        Raises:
-            DataError: A value the new data leaves out, as a full build would.
-        """
-        self.variables.update(standing.variables)
-        self.constraints.update(standing.constraints)
-        tables = standing.tables
-        self.n_cols, self.n_rows = tables.column_count, tables.row_count
-        cols, rows, matrix, starts = tables.cols, tables.rows, tables.matrix, tables.row_starts
-        objective = _ObjectiveShare(tables.obj, tables.quad, tables.objective_constant)
-        with in_memory(self.collects_in_memory):
-            self.lap('build', 'splice', None)
-            for name, v in self.program.variables.items():
-                placement = self.variables[name]
-                bounds = program.parameters_of(*(side for side in (v.lower, v.upper) if side is not None))
-                if placement.height and bounds & set(changed):
-                    share = self._timed('variables', name, self._bounds, name, v, placement)
-                    cols = _spliced(cols, placement.start, placement.start + placement.height, share)
-            for name, c in self.program.constraints.items():
-                if self.constraints[name].height and program.parameters_of(c.lhs, c.rhs) & set(changed):
-                    rows, matrix, starts = self._timed(
-                        'constraints', name, self._spliced_constraint, rows, matrix, starts, name, changed
-                    )
-            o = self.program.objective
-            if o is not None and program.parameters_of(o.expression) & set(changed):
-                objective = self._timed('objective', None, self._build_objective, o)
-
-        self.measured.nonzeros = matrix.height
-        spliced = replace(
-            tables,
-            cols=cols,
-            rows=rows,
-            matrix=matrix,
-            row_starts=starts,
-            obj=objective.linear,
-            quad=objective.quadratic,
-            objective_constant=objective.constant,
-        )
-        model = BuiltModel(self.attached, self.variables, self.constraints, spliced)
-        self.lap('build', 'sink_tables', None)
-        return model
-
-    def _spliced_constraint(
-        self, rows: pl.DataFrame, matrix: pl.DataFrame, starts: Ints, name: str, changed: Collection[str]
-    ) -> tuple[pl.DataFrame, pl.DataFrame, Ints]:
-        """*rows*, *matrix* and its row *starts* with constraint *name*'s share read again, its coefficients where *changed* scales one."""
-        placement, c = self.constraints[name], self.program.constraints[name]
-        terms = self._lhs_minus_rhs(name, c)
-        scaled = _coefficient_parameters(c) & set(changed)
-        affected = ExpressionTerms((terms.linear if scaled else ()) + terms.constant)
-        read = self._constant_and_coefficients(name, c, placement, affected)
-        share, coefficients = read.rows, read.matrix
-        lo, hi = placement.start, placement.start + placement.height
-        at = rows.get_column(InternalColumn.ROW)
-        first_row, last_row = at.search_sorted(lo, 'left'), at.search_sorted(hi, 'left')
-        rows = _spliced(rows, first_row, last_row, share)
-        if coefficients is not None:
-            matrix, starts = _respliced(matrix, starts, lo, hi, coefficients)
-        return rows, matrix, starts
-
     def _timed[**P, R](
         self, step: Step, entry: str | None, build: Callable[P, R], *args: P.args, **kwargs: P.kwargs
     ) -> R:
@@ -338,6 +274,10 @@ class Assembly:
 
     def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
         """One variable's share of ``cols``, in index order: ``cols`` carries no ``InternalColumn.COL``, so a row's position is its column."""
+        return self._bounds(name, v, self._place(name, v))
+
+    def _place(self, name: str, v: program.Variable) -> Placement:
+        """Variable *name* given the next columns, one per coordinate it is built at."""
         if is_empty(v, self.attached):
             index = self._empty_table(v.dims, InternalColumn.COL)
         else:
@@ -345,7 +285,27 @@ class Assembly:
         placement = conditions.placement(self.scope, ('variable', name), v.dims, v.where, index, self.n_cols)
         self.variables[name] = placement
         self.n_cols += placement.height
-        return self._bounds(name, v, placement)
+        return placement
+
+    def _values_by_column(self, keys: Mapping[str, pl.DataFrame], spans: Mapping[str, tuple[int, int]]) -> Ints:
+        """Each lifted parameter of *keys* given the next columns, and the place among a plan's values each column reads, from the first of them.
+
+        A parameter is attached at every coordinate, so its variable's column
+        is its coordinate's row-major position, and a value's place is its
+        row in the attached table.
+        """
+        places = []
+        for name, table in keys.items():
+            placement = self._place(name, self.program.variables[name])
+            assert placement.dense and placement.height == table.height, (
+                f"parameter '{name}' is attached at every coordinate"
+            )
+            position = self.attached.positions(placement.dims).of(self.scope.position_of)
+            at = table.select(position).to_series().to_numpy() if placement.dims else np.zeros(1, dtype=np.int64)
+            place = np.empty(table.height, dtype=np.int64)
+            place[at] = np.arange(*spans[name])
+            places.append(place)
+        return np.concatenate(places)
 
     def _bounds(self, name: str, v: program.Variable, placement: Placement) -> pl.DataFrame:
         """Variable *name*'s share of ``cols``: its bounds read off the data attached now, and its domain.
@@ -471,8 +431,7 @@ class Assembly:
     ) -> _ConstraintShare:
         """Constraint *name*'s ``rows``, matrix share and quadratic share, read off *terms* of ``lhs - rhs``.
 
-        A share is read only for the kinds of term handed over, so an update
-        that leaves the coefficients alone hands over no linear term; both are
+        A share is read only for the kinds of term handed over; both are
         ``None`` without one. The queries are gathered into one collect and
         checked before an aggregate can hide a gap. The rows are sorted here,
         so the stack of every entry's rows needs no sort.
@@ -676,60 +635,205 @@ class Assembly:
         }
 
 
-def numbers_only(
-    compiled: Program,
-    built: BuiltModel,
-    measured: Measured,
-    attached: AttachedSources,
-    changed: Collection[str],
-) -> bool:
-    """Whether *changed* changes only numbers [`Assembly.splice`][] can read again, so *built* keeps its indices.
+@dataclass
+class _Weights:
+    """What a read of the lifted program says of one array of numbers, gathered entry by entry.
 
-    No name may decide which coordinates exist (a ``where``, a region, a
-    shift's or window's amount, what *compiled* is [`specialized_on`][]) or
-    scale a quadratic row, which a sink takes whole; each is asked of
-    *compiled* as written, since *built*'s program no longer names what the
-    old data settled. Each must be attached at the coordinates *built* had,
-    and a constraint it feeds must have built every row it indexed, as its
-    checks ran on those rows.
+    A weight is ``(index, value, weight)``: the number at solver *index*
+    takes *weight* times the value at place *value*. A base is ``(index,
+    number)``: what the number at *index* is before any weight.
     """
-    specialized = built.attached.program
-    if not set(changed) <= set(specialized.parameters) or set(changed) & _structural_parameters(compiled):
-        return False
-    if any(
-        name in measured.omitted and program.parameters_of(c.lhs, c.rhs) & set(changed)
-        for name, c in specialized.constraints.items()
-    ):
-        return False
-    return all(_same_coordinates(built.attached, attached, name, specialized.parameters[name].dims) for name in changed)
+
+    weights: list[tuple[np.ndarray, ...]] = field(default_factory=list)
+    bases: list[tuple[np.ndarray, ...]] = field(default_factory=list)
+
+    def following(self) -> tuple[Ints, Affine]:
+        """Each index a weight names, once and ascending, and the numbers there; a number with no base starts from zero."""
+        index: Ints = _joined(self.weights, 0, np.int64)
+        value: Ints = _joined(self.weights, 1, np.int64)
+        weight: Floats = _joined(self.weights, 2, np.float64)
+        listed, number = np.unique(index, return_inverse=True)
+        base = np.zeros(len(listed))
+        if self.bases:
+            at, numbers = (np.concatenate([part[i] for part in self.bases]) for i in range(2))
+            order = np.argsort(at, kind='stable')
+            at, numbers = at[order], numbers[order]
+            found = np.minimum(np.searchsorted(at, listed), max(len(at) - 1, 0))
+            if len(at):
+                base = np.where(at[found] == listed, numbers[found], 0.0)
+        return listed, Affine(base, number, value, weight)
 
 
-def _structural_parameters(compiled: Program) -> frozenset[str]:
-    """The parameters that decide which coordinates exist or scale a quadratic row, which a splice cannot read again.
+def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
+    """How *standing*'s numbers follow the values of the parameters *names*, or ``None`` where one is not attached as its source lists it.
 
-    Those *compiled* is [`specialized_on`][], the amount of a shift or a
-    window, and a coefficient of a quadratic constraint.
+    Asked where [`plannable`][specsolve._engine.plan.plannable] holds of the
+    program as compiled. A parameter attached short of its product, or with
+    its missing rows written in, has no row per value of its source, so it
+    has no plan. Each constraint and the objective that reads a name is
+    read once off the program [`lifted`][specsolve._engine.plan.lifted], onto
+    the indices *standing* holds. A bound is read with each parameter's
+    values replaced by their own places, so the bound read back says which
+    value it holds, and a lookup that reaches no row reads as no number.
     """
-    names: set[str] = set(specialized_on(compiled))
-    for c in compiled.constraints.values():
-        if declares_quadratic(c):
-            names |= _coefficient_parameters(c)
-        for node in program.walk(c.lhs, c.rhs):
-            if isinstance(node, program.Translate | program.WindowSum):
-                amount = node.offset if isinstance(node, program.Translate) else node.width
-                if isinstance(amount, str):
-                    names.add(amount)
-    return frozenset(names)
+    attached, tables = standing.attached, standing.tables
+    ordered = sorted(names)
+    if any(name in attached.given or not attached.is_dense(name) for name in ordered):
+        return None
+    keys = {name: attached.parameters[name].pipe(collected) for name in ordered}
+    stops = np.cumsum([keys[name].height for name in ordered]).tolist()
+    spans = {name: (stop - keys[name].height, stop) for name, stop in zip(ordered, stops, strict=True)}
+    columns = tables.column_count
+    row_at = tables.rows[InternalColumn.ROW].to_numpy()
+
+    lift = Assembly(replace(attached, program=lifted(attached.program, ordered)), Measured(), untimed)
+    lift.variables.update(standing.variables)
+    lift.constraints.update(standing.constraints)
+    lift.n_rows = tables.row_count
+    lift.n_cols = columns
+    constants, coefficients, costs = _Weights(), _Weights(), _Weights()
+    constant_ranges: list[tuple[str, int, int]] = []
+    coefficient_ranges: list[tuple[str, int, int]] = []
+    objective_constant = Affine.fixed(np.array([tables.objective_constant]))
+    with in_memory(lift.collects_in_memory):
+        value_of = lift._values_by_column(keys, spans)
+        for name, c in lift.program.constraints.items():
+            placement, written = standing.constraints[name], attached.program.constraints[name]
+            if not placement.height or not program.parameters_of(written.lhs, written.rhs) & set(ordered):
+                continue
+            share = lift._constant_and_coefficients(name, c, placement, lift._lhs_minus_rhs(name, c))
+            stop = placement.start + placement.height
+            constants.bases.append(_columns(share.rows, InternalColumn.ROW, InternalColumn.CONSTANT))
+            if share.matrix is not None:
+                row, col, weight = _columns(share.matrix, *_SCHEMAS['matrix'])
+                is_lifted = col >= columns
+                constants.weights.append((row[is_lifted], value_of[col[is_lifted] - columns], -weight[is_lifted]))
+                coefficients.bases.append((row[~is_lifted] * columns + col[~is_lifted], weight[~is_lifted]))
+                if is_lifted.any():
+                    first, last = np.searchsorted(row_at, [placement.start, stop]).tolist()
+                    constant_ranges.append((name, first, last))
+            if share.quadratic is not None and share.quadratic.height:
+                row, real, of_name, weight = _columns(share.quadratic, *_SCHEMAS['qmatrix'])
+                assert (real < columns).all() and (of_name >= columns).all(), (
+                    f"constraint '{name}' multiplies two variables, or two of the parameters a plan follows"
+                )
+                coefficients.weights.append((row * columns + real, value_of[of_name - columns], weight))
+                coefficient_ranges.append((name, placement.start, stop))
+        o, written = lift.program.objective, attached.program.objective
+        if o is not None and written is not None and program.parameters_of(written.expression) & set(ordered):
+            share = lift._build_objective(o)
+            col, weight = _columns(share.linear, *_SCHEMAS['obj'])
+            is_lifted = col >= columns
+            objective_constant = Affine(
+                np.array([share.constant]),
+                np.zeros(int(is_lifted.sum()), dtype=np.int64),
+                value_of[col[is_lifted] - columns],
+                weight[is_lifted],
+            )
+            costs.bases.append((col[~is_lifted], weight[~is_lifted]))
+            real, of_name, weight = _columns(share.quadratic, *_SCHEMAS['quad'])
+            scaled = of_name >= columns
+            assert (real[scaled] < columns).all(), 'the objective multiplies two of the parameters a plan follows'
+            costs.weights.append((real[scaled], value_of[of_name[scaled] - columns], weight[scaled]))
+
+    places = {
+        name: keys[name]
+        .with_columns(pl.int_range(*spans[name], dtype=pl.Int64, eager=True).cast(pl.Float64).alias(PublicColumn.VALUE))
+        .lazy()
+        for name in ordered
+    }
+    probe = Assembly(replace(attached, parameters={**attached.parameters, **places}), Measured(), untimed)
+    probe.variables.update(standing.variables)
+    sides: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {InternalColumn.LB: [], InternalColumn.UB: []}
+    bound_ranges: list[tuple[str, int, int]] = []
+    for name, v in attached.program.variables.items():
+        placement = standing.variables[name]
+        reads = {
+            column: side is not None and bool(program.parameters_of(side) & set(ordered))
+            for column, side in ((InternalColumn.LB, v.lower), (InternalColumn.UB, v.upper))
+        }
+        if not placement.height or not any(reads.values()):
+            continue
+        read = probe._bounds(name, replace(v, lower=_unfilled(v.lower), upper=_unfilled(v.upper)), placement)
+        for column in (column for column, reading in reads.items() if reading):
+            place = read[column].to_numpy()
+            at = np.flatnonzero(np.isfinite(place))
+            sides[column].append((placement.start + at, place[at].astype(np.int64)))
+        bound_ranges.append((name, placement.start, placement.start + placement.height))
+
+    rows, constant = constants.following()
+    rows_at = np.searchsorted(row_at, rows)
+    entries, coefficient = coefficients.following()
+    priced, cost = costs.following()
+    bound = {
+        column: tuple(np.concatenate([part[i] for part in parts]) if parts else np.empty(0, np.int64) for i in range(2))
+        for column, parts in sides.items()
+    }
+    bounded = np.union1d(bound[InternalColumn.LB][0], bound[InternalColumn.UB][0])
+
+    def side(column: str) -> Affine:
+        at, value = bound[column]
+        base = tables.cols[column].to_numpy()[bounded]
+        number = np.searchsorted(bounded, at)
+        base[number] = 0.0
+        return Affine(base, number, value, np.ones(len(number)))
+
+    standing_entries = np.repeat(np.arange(tables.row_count), np.diff(tables.row_starts)) * columns + tables.matrix[
+        InternalColumn.COL
+    ].to_numpy().astype(np.int64)
+    entered = entries[~np.isin(entries, standing_entries)] if len(entries) else entries
+    pattern = np.concatenate([standing_entries, entered]) if len(entries) else entered
+    order = np.argsort(pattern, kind='stable')
+    pattern = pattern[order]
+    pattern_values = (
+        np.concatenate([tables.matrix[InternalColumn.COEFFICIENT].to_numpy(), np.zeros(len(entered))])[order]
+        if len(entries)
+        else np.empty(0)
+    )
+    return Plan(
+        names=frozenset(ordered),
+        spans=spans,
+        keys=keys,
+        rows=rows,
+        rows_at=rows_at,
+        sense=tables.rows[InternalColumn.SENSE].to_physical().cast(pl.UInt8).to_numpy()[rows_at],
+        constant=constant,
+        bounded=bounded,
+        whole=tables.cols.select(sinks.tables.IS_INTEGRAL).to_series().to_numpy()[bounded],
+        lower=side(InternalColumn.LB),
+        upper=side(InternalColumn.UB),
+        priced=priced,
+        cost=cost,
+        coefficient_rows=entries // max(columns, 1),
+        coefficient_cols=entries % max(columns, 1),
+        coefficient_at=np.searchsorted(pattern, entries),
+        coefficient=coefficient,
+        objective_constant=objective_constant,
+        pattern_rows=pattern // max(columns, 1),
+        pattern_cols=(pattern % max(columns, 1)).astype(np.int32),
+        pattern_values=pattern_values,
+        constant_ranges=tuple(constant_ranges),
+        coefficient_ranges=tuple(coefficient_ranges),
+        bound_ranges=tuple(bound_ranges),
+    )
 
 
-def _same_coordinates(before: AttachedSources, now: AttachedSources, name: str, dims: tuple[str, ...]) -> bool:
-    """Whether parameter *name* is attached at the coordinates it was: a repeated coordinate is refused, so equal heights and nothing new is the same set."""
-    if before.parameter_rows[name] != now.parameter_rows[name]:
-        return False
-    if not dims:
-        return True
-    new = now.parameters[name].select(*dims).join(before.parameters[name].select(*dims), on=list(dims), how='anti')
-    return new.select(pl.len()).pipe(collected).item() == 0
+def _joined(parts: list[tuple[np.ndarray, ...]], member: int, dtype: type[np.generic]) -> np.ndarray:
+    """Member *member* of every part, end to end as *dtype*."""
+    return np.concatenate([part[member] for part in parts]).astype(dtype) if parts else np.empty(0, dtype)
+
+
+def _columns(table: pl.DataFrame, *columns: str) -> tuple[np.ndarray, ...]:
+    """*columns* of *table* as arrays, an index as ``int64``."""
+    return tuple(
+        (series.cast(pl.Int64) if series.dtype.is_integer() else series).to_numpy()
+        for series in table.select(columns).get_columns()
+    )
+
+
+def _unfilled(side: program.Expression | None) -> program.Expression | None:
+    """A bound's lookup with no number where it reaches no row, in place of its fill or its open side."""
+    return replace(side, fill=math.nan) if isinstance(side, program.Join) else side
 
 
 def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
@@ -767,25 +871,6 @@ def _sums_in_row_order(placement: Placement, dims: tuple[str, ...]) -> bool:
         and set(condition_dims) <= set(over)
         and placement.dims[first : first + len(condition_dims)] == condition_dims
     )
-
-
-def _spliced(table: pl.DataFrame, lo: int, hi: int, share: pl.DataFrame) -> pl.DataFrame:
-    """*table* with its rows ``[lo, hi)`` replaced by *share*."""
-    return pl.concat([table.slice(0, lo), share, table.slice(hi)])
-
-
-def _respliced(matrix: pl.DataFrame, starts: Ints, lo: int, hi: int, share: pl.DataFrame) -> tuple[pl.DataFrame, Ints]:
-    """The CSR *matrix* and its *starts* with rows ``[lo, hi)`` owning *share*, ``(ROW, COL, COEFFICIENT)`` in that order.
-
-    A coefficient that falls to zero leaves the matrix, so the rows after
-    *hi* move by the difference.
-    """
-    first, last = int(starts[lo]), int(starts[hi])
-    spliced = pl.concat(
-        [matrix.slice(0, first), share.select(InternalColumn.COL, InternalColumn.COEFFICIENT), matrix.slice(last)]
-    ).rechunk()
-    owned = _row_starts(share.with_columns(pl.col(InternalColumn.ROW) - lo), hi - lo) + first
-    return spliced, np.concatenate([starts[:lo], owned, starts[hi + 1 :] + (int(owned[-1]) - last)])
 
 
 def declares_quadratic(c: program.Constraint) -> bool:
@@ -893,19 +978,6 @@ def _without_gap_columns(built: pl.DataFrame, gaps: Mapping[str, frozenset[str]]
         names = ', '.join(sorted(frozenset[str]().union(*owed)))
         raise DataError(uncovered_constant_message(names, uncovered, subject))
     return built.drop(list(gaps))
-
-
-def _coefficient_parameters(c: program.Constraint) -> frozenset[str]:
-    """The parameters that scale a variable in *c*."""
-    names: set[str] = set()
-    for node in program.walk(c.lhs, c.rhs):
-        if isinstance(node, program.Multiply):
-            for side, other in ((node.left, node.right), (node.right, node.left)):
-                if program.carries_variable(other):
-                    names |= program.parameters_of(side)
-        elif isinstance(node, program.Divide) and program.carries_variable(node.numerator):
-            names |= program.parameters_of(node.divisor)
-    return frozenset(names)
 
 
 def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:

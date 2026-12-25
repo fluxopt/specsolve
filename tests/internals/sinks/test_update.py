@@ -17,7 +17,7 @@ from polars.testing import assert_frame_equal
 
 import specsolve as sps
 from specsolve import _api, _encoding, _sources
-from specsolve._engine import assembly
+from specsolve._engine import assembly, plan
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from tests.helpers import named_spec, port_sources
@@ -317,12 +317,30 @@ def _cap_as_a_record_batch_reader() -> dict[str, Any]:
 LIMITS = {'highs': 'time_limit', 'gurobi': 'TimeLimit', 'xpress': 'timelimit'}
 
 
+#: `COEFFICIENT` in `meet`, so each parameter of `UPDATE_ROLES` but `on` moves a number of its own kind.
+UPDATE_EVERY_ROLE = named_spec(
+    'update_roles', {'constraints': {'meet': {'expression': 'sum(eff * p, over=generator) >= demand'}}}
+)
+
+KINDS = named_spec('at_kinds')
+
+
+def _kinds(limit: list[float], **mapped: str) -> dict[str, Any]:
+    """Units a, b and c, each of the kind *mapped* gives it, and a limit for the kinds main and spare."""
+    return {
+        'f': ['a', 'b', 'c'],
+        'kind': ['main', 'spare'],
+        'f.kind': pl.DataFrame({'f': list(mapped), 'kind': list(mapped.values())}),
+        'limit': pl.DataFrame({'kind': ['main', 'spare'], 'value': limit}),
+    }
+
+
 @pytest.fixture
-def spliced(monkeypatch) -> list[bool]:
-    """One entry per update that read new numbers onto the standing build rather than building again."""
-    real = assembly.Assembly.splice
+def stamped(monkeypatch) -> list[bool]:
+    """One entry per update that put new numbers on the standing build through a plan rather than building again."""
+    real = plan.Plan.stamped
     took: list[bool] = []
-    monkeypatch.setattr(assembly.Assembly, 'splice', lambda *args: took.append(True) or real(*args))
+    monkeypatch.setattr(plan.Plan, 'stamped', lambda *args: took.append(True) or real(*args))
     return took
 
 
@@ -464,14 +482,34 @@ def _moved(given: Any) -> Any | None:
 
 
 def _first_difference(got: Any, expected: Any, path: Path) -> str | None:
-    """The first line where the files *got* and *expected* write part, or ``None`` where they write the same file."""
+    """The first line where the files *got* and *expected* write part, or ``None`` where they write the same model.
+
+    A number may differ in its last bits: a plan multiplies a parameter's
+    value by a weight it worked out once, where a build multiplies the
+    factors in the order the expression wrote them.
+    """
     got.write(path / 'got.lp')
     expected.write(path / 'expected.lp')
     lines = [(path / name).read_text().splitlines() for name in ('got.lp', 'expected.lp')]
     for number, (a, b) in enumerate(zip(*lines, strict=False), start=1):
-        if a != b:
+        if a != b and not _alike_to_the_last_bits(a, b):
             return f'line {number}: {a!r}, a fresh build writes {b!r}'
     return None if len(lines[0]) == len(lines[1]) else f'{len(lines[0])} lines, a fresh build writes {len(lines[1])}'
+
+
+def _alike_to_the_last_bits(a: str, b: str) -> bool:
+    """Whether two lines hold the same words, each number within 1e-12 of the other's."""
+    words = a.split(), b.split()
+    if len(words[0]) != len(words[1]):
+        return False
+    for ours, theirs in zip(*words, strict=True):
+        try:
+            if float(ours) != pytest.approx(float(theirs), rel=1e-12, abs=0.0):
+                return False
+        except ValueError:
+            if ours != theirs:
+                return False
+    return True
 
 
 class TestContract:
@@ -789,15 +827,81 @@ class TestContract:
                     },
                     {'eff': [0.0, 2.0]},
                     True,
-                    2,
+                    1,
                     id='a coefficient to zero before another constraint',
                 ),
                 pytest.param(
                     {'constraints': {'meet': {'expression': 'sum(p / eff, over=generator) >= demand'}}},
                     {'eff': [0.5, 2.0]},
-                    True,
+                    False,
                     1,
                     id='a divisor',
+                ),
+                pytest.param(
+                    {'constraints': {'meet': {'expression': 'sum(p * eff ** 2, over=generator) >= demand'}}},
+                    {'eff': [0.5, 2.0]},
+                    False,
+                    1,
+                    id='a power',
+                ),
+                pytest.param(
+                    {'constraints': {'meet': {'expression': 'sum(eff * cap * p, over=generator) >= demand'}}},
+                    {'eff': [0.5, 2.0], 'cap': [8.0, 9.0]},
+                    False,
+                    1,
+                    id='two parameters multiplied together',
+                ),
+                pytest.param(
+                    {'constraints': {'meet': {'expression': 'sum(eff * cap * p, over=generator) >= demand'}}},
+                    {'eff': [0.5, 2.0]},
+                    True,
+                    1,
+                    id='one of two parameters multiplied together',
+                ),
+                pytest.param(
+                    {'constraints': {'meet': {'expression': 'sum(p, over=generator) >= demand * sum(eff)'}}},
+                    {'demand': [5.0], 'eff': [0.5, 2.0]},
+                    False,
+                    1,
+                    id='two parameters multiplied together in a constant',
+                ),
+                pytest.param(
+                    {'objective': {'expression': 'sum(p * price) + sum(eff * cap)'}},
+                    {'eff': [0.5, 2.0]},
+                    True,
+                    1,
+                    id='the objective constant',
+                ),
+                pytest.param(
+                    {'variables': {'p': {'domain': 'integer'}}},
+                    {'cap': [8.4, 9.9999999]},
+                    True,
+                    1,
+                    id='a bound of whole values',
+                ),
+                pytest.param(
+                    {}, {'cap': [9.0, 8.0], 'price': [3.0, 1.0], 'demand': [5.0]}, True, 1, id='three at once'
+                ),
+                pytest.param(
+                    {'variables': {'p': {'bounds': {'upper': 'demand'}}}},
+                    {'demand': [5.0]},
+                    True,
+                    1,
+                    id='one value that bounds every column and is a constant too',
+                ),
+                pytest.param(
+                    {
+                        'variables': {'p': {'where': 'on > 1'}, 'q': {'dims': ['generator'], 'where': 'on > 0'}},
+                        'constraints': {
+                            'meet': {'expression': 'sum(q, over=generator) >= demand'},
+                            'each': {'dims': ['generator'], 'where': 'on > 0', 'expression': 'q <= cap'},
+                        },
+                        'objective': {'expression': 'sum(p * price) + sum(q * price)'},
+                    },
+                    {'cap': [8.0, 9.0], 'price': [3.0, 1.0]},
+                    True,
+                    1,
+                    id='a variable with no column',
                 ),
                 pytest.param(
                     {'variables': {'p': {'where': 'on > 0'}}}, {'on': [0.0, 1.0]}, False, 2, id='a variable where'
@@ -819,8 +923,8 @@ class TestContract:
                 pytest.param({}, {'generator': UPDATE_ROLE_GENERATORS}, False, 1, id='a dimension'),
             ],
         )
-        def test_new_numbers_are_read_again_on_the_old_indices_only_where_nothing_else_can_change(
-            self, spliced, entries, change, skips, loads
+        def test_new_numbers_are_put_on_the_standing_build_only_where_nothing_else_can_change(
+            self, stamped, entries, change, skips, loads
         ):
             """Numbers that feed bounds, constants, linear coefficients and costs at their coordinates skip the build."""
             spec = override(UPDATE_ROLES, [entries])
@@ -834,10 +938,11 @@ class TestContract:
                 model.solve()
                 model.update(new)
                 _same_tables(model._built.tables, reference._built.tables)
+                _same_diagnostics(model, reference, 'the numbers an update gave')
                 assert model.solve().objective == pytest.approx(reference.solve().objective), (
                     'a fresh build answers alike'
                 )
-                assert bool(spliced) is skips, f'the update {"skipped" if spliced else "ran"} the build'
+                assert bool(stamped) is skips, f'the update {"skipped" if stamped else "ran"} the build'
                 assert model.metrics().solver_instances == loads, f'loaded {model.metrics().solver_instances} times'
 
         def test_a_change_of_numbers_alone_hands_over_what_a_fresh_build_does(self, port):
@@ -889,12 +994,12 @@ class TestContract:
                 ),
             ],
         )
-        def test_a_parameter_that_picks_which_coefficients_exist_is_built_again(self, spliced, spec, data, change):
+        def test_a_parameter_that_picks_which_coefficients_exist_is_built_again(self, stamped, spec, data, change):
             """A `cases:` condition over variables, or a shift's named offset, decides which coefficients exist without scaling a variable."""
             with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
                 model.update(change)
                 _same_tables(model._built.tables, reference._built.tables)
-            assert not spliced, 'a parameter that decides which coefficients exist was read again on the old indices'
+            assert not stamped, 'a parameter that decides which coefficients exist was read again on the old indices'
 
     class TestWhenTheSolverIsLoadedAgain:
         @pytest.mark.parametrize('rung', ENTRY_RUNGS)
@@ -935,8 +1040,13 @@ class TestContract:
             [
                 pytest.param(
                     {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})},
+                    set(),
+                    id='new numbers at the rows a parameter had',
+                ),
+                pytest.param(
+                    {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS[::-1], 'value': [41.0, 81.0, 56.0, 96.0]})},
                     {'load'},
-                    id='a parameter alone',
+                    id='a parameter with its rows in another order',
                 ),
                 pytest.param({'snapshot': UPDATE_SNAPSHOTS}, {'load'}, id='a dimension and the parameter over it'),
                 pytest.param(
@@ -954,7 +1064,7 @@ class TestContract:
         def test_an_update_checks_again_only_the_parameters_it_can_change(
             self, update_model, monkeypatch, change, checked, held, check
         ):
-            """A parameter whose own source and whose dimensions' labels an update leaves alone is neither shaped nor checked again."""
+            """A parameter whose own source and whose dimensions' labels an update leaves alone is neither shaped nor checked again, nor is one given new numbers at the rows it had."""
             real = getattr(held, check)
             seen: list[str] = []
 
@@ -970,7 +1080,7 @@ class TestContract:
         def test_each_number_of_a_port_updated_in_turn_writes_what_a_fresh_build_writes(
             self, port: dict[str, Any], tmp_path: Path
         ) -> None:
-            """Each numeric parameter moved in turn on one model, then all put back in one update: a fresh build's LP file."""
+            """Each numeric parameter moved in turn on one model, then all put back in one update: a fresh build's LP file, each number to its last bits."""
             spec = to_spec(port['spec']).expand()
             given = port_sources(port['name'])
             moves = {name: moved for name, table in sorted(given.items()) if (moved := _moved(table)) is not None}
@@ -1006,9 +1116,119 @@ class TestRefusals:
             with pytest.raises(sps.errors.DataError, match='load'):
                 update_model.update({'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [9.0, 2.0, 1.0]})})
 
+        def test_an_update_that_breaks_an_assumption_is_refused(self, stamped):
+            """`cap` moves a bound alone, and the assumption that reads it is still checked on every update."""
+            spec = override(UPDATE_ROLES, [{'assumptions': {'sized': {'holds': 'cap > 0'}}}])
+            with (
+                sps.build(spec, UPDATE_ROLE_DATA) as model,
+                pytest.raises(sps.errors.DataError, match="assumption 'sized' does not hold"),
+            ):
+                model.update(_roles(cap=[-3.0, 4.0]))
+            assert not stamped, 'numbers an assumption reads were put on the standing build unchecked'
+
+        @pytest.mark.parametrize(
+            ('value', 'refusal'),
+            [
+                pytest.param(None, 'with no value', id='no value'),
+                pytest.param(float('nan'), 'with no value', id='not a number'),
+                pytest.param(float('inf'), 'infinite value', id='an infinite value'),
+            ],
+        )
+        def test_a_value_a_build_refuses_is_refused_at_the_rows_a_parameter_had(self, stamped, value, refusal):
+            """A table that differs from the last in its numbers alone still has to give what a parameter's values may be."""
+            with (
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA) as model,
+                pytest.raises(sps.errors.DataError, match=refusal),
+            ):
+                model.update(_roles(cap=[value, 4.0]))
+            assert not stamped, 'a value a build refuses was put on the standing build'
+
 
 class TestEdgeCases:
     class TestAnUpdateAnswersWhatAFreshBuildAnswers:
+        @pytest.mark.parametrize(
+            'steps',
+            [
+                pytest.param([{'cap': [9.0, 8.0]}, {'cap': [4.0, 6.0]}, None], id='one parameter twice before a solve'),
+                pytest.param(
+                    [{'cap': [4.0, 6.0]}, {'price': [3.0, 1.0]}, None], id='another parameter before the first was sent'
+                ),
+                pytest.param(
+                    [{'cap': [4.0, 6.0], 'price': [3.0, 1.0]}, None, {'cap': [9.0, 8.0]}, None],
+                    id='some of the parameters the last update gave',
+                ),
+                pytest.param(
+                    [
+                        {'cap': [4.0, 6.0]},
+                        None,
+                        {'price': [3.0, 1.0]},
+                        None,
+                        {'cap': [9.0, 8.0]},
+                        None,
+                        {'price': [1.0, 2.0]},
+                        None,
+                    ],
+                    id='two parameters in turn',
+                ),
+                pytest.param(
+                    [{'eff': [0.0, 2.0]}, None, {'eff': [0.5, 2.0]}, None, {'eff': [1.0, 0.0]}, None],
+                    id='a coefficient to zero and back',
+                ),
+                pytest.param(
+                    [{'eff': [0.0, 2.0]}, {'demand': [5.0]}, None, {'eff': [0.5, 2.0]}, {'cap': [4.0, 6.0]}, None],
+                    id='a coefficient unsent when another parameter moves',
+                ),
+                pytest.param(
+                    [{'demand': [5.0]}, None, {'generator': UPDATE_ROLE_GENERATORS}, {'demand': [6.0]}, None],
+                    id='a build between two solves',
+                ),
+                pytest.param(
+                    [{'demand': [5.0]}, None, {'demand': [8.0]}, None, {'demand': [5.0]}, None],
+                    id='a number back where the solver last had it',
+                ),
+            ],
+        )
+        def test_a_run_of_updates_reaches_the_loaded_solver_as_a_fresh_build_of_each_would(self, steps, solver_name):
+            """What the solver is sent is the difference from what it was last sent, whatever was updated between two solves."""
+            data = dict(UPDATE_ROLE_DATA)
+            with sps.build(UPDATE_EVERY_ROLE, data) as model:
+                model.solve(solver_name=solver_name)
+                for step in steps:
+                    if step is not None:
+                        change = {name: value for name, value in step.items() if name == 'generator'}
+                        change |= _roles(**{name: value for name, value in step.items() if name not in change})
+                        model.update(change)
+                        data |= change
+                        continue
+                    got = model.solve(solver_name=solver_name)
+                    with sps.solve(UPDATE_EVERY_ROLE, data, solver_name=solver_name) as fresh:
+                        assert got.objective == pytest.approx(fresh.objective, rel=1e-9), f'after {step}'
+                        assert_frame_equal(got.primal('p'), fresh.primal('p'), rel_tol=1e-9, abs_tol=1e-9)
+                assert model.metrics().solver_instances == 1, 'every update went onto the loaded solver'
+
+        def test_an_update_of_numbers_alone_sends_the_solver_only_the_numbers_that_moved(self, monkeypatch):
+            """One generator's bound and the one constant moved, so the solver is sent that column and that row and nothing else."""
+            member = SOLVERS['highs']
+            push, sent = member._push, []
+            monkeypatch.setattr(
+                member, '_push', lambda self, tables, moved: sent.append(moved) or push(self, tables, moved)
+            )
+            with sps.build(UPDATE_EVERY_ROLE, UPDATE_ROLE_DATA) as model:
+                model.solve()
+                model.update(_roles(cap=[10.0, 10.0], demand=[8.0], price=[1.0, 2.0], eff=[1.0, 1.0])).solve()
+                model.update(_roles(cap=[10.0, 7.0], demand=[5.0], price=[1.0, 2.0], eff=[1.0, 1.0])).solve()
+                model.solve()
+            assert len(sent) == 3, 'one push per solve after the load'
+            whole, moved, again = sent
+            listed = [len(whole.bounded), len(whole.priced), len(whole.rows), len(whole.coefficients)]
+            assert listed == [2, 2, 1, 2], 'the first push of a plan sends every number the plan lists'
+            assert (moved.bounded.tolist(), moved.upper.tolist()) == ([1], [7.0]), 'the one bound that moved'
+            assert (moved.rows.tolist(), moved.constant.tolist()) == ([0], [5.0]), 'the one constant that moved'
+            assert (len(moved.priced), len(moved.coefficients)) == (0, 0), 'a cost and a coefficient given as they were'
+            assert not moved.quadratic_objective, 'no quadratic objective was sent again'
+            nothing = [len(again.bounded), len(again.priced), len(again.rows), len(again.coefficients)]
+            assert nothing == [0, 0, 0, 0], 'a solve with no update between sends nothing'
+
         def test_a_solve_asking_for_other_options_loads_the_model_again(self, update_model):
             """Options are recorded at the load, so they are part of what may be kept."""
             update_model.solve(solver_options={'time_limit': 60.0})
@@ -1069,7 +1289,7 @@ class TestEdgeCases:
         def test_an_update_interrupted_while_choosing_what_to_keep_reads_every_source_again(
             self, update_model, monkeypatch
         ):
-            """An update stopped after its `load` joined the sources leaves no build to keep from, so the next reads it."""
+            """An update that builds, stopped after its `load` joined the sources, leaves no build to keep from, so the next reads it."""
             load = _load(10.0, 20.0, 30.0, 40.0)
             cost = {'cost': pl.DataFrame({'generator': UPDATE_GENERATORS, 'value': [1.0, 2.0, 60.0]})}
             choose = _api._unchanged
@@ -1080,7 +1300,7 @@ class TestEdgeCases:
 
             monkeypatch.setattr(_api, '_unchanged', interrupted)
             with pytest.raises(KeyboardInterrupt):
-                update_model.update(load)
+                update_model.update(load | {'snapshot': UPDATE_SNAPSHOTS})
             update_model.update(cost)
             with sps.build(DISPATCH_YAML, update_sources() | UPDATE_COORDINATES | load | cost) as fresh:
                 expected = fresh.solve().objective
@@ -1158,11 +1378,11 @@ class TestEdgeCases:
                 ),
             ],
         )
-        def test_a_splice_reports_what_a_build_does(self, spliced, spec, before, after, constant_range):
-            """A row with no variable is in `constant_range`, and an entry that holds nothing has no share to splice."""
+        def test_a_planned_update_reports_what_a_build_does(self, stamped, spec, before, after, constant_range):
+            """A row with no variable is in `constant_range`, and an entry that holds nothing has no number to move."""
             with sps.build(spec, before) as model, sps.build(spec, before | after) as reference:
                 model.update(after)
-                assert spliced, 'the numbers changed alone, so the update spliced them'
+                assert stamped, 'the numbers changed alone, so the update put them on the standing build'
                 _same_tables(model._built.tables, reference._built.tables)
                 got, want = model.diagnostics(), reference.diagnostics()
                 for table in ('omissions', 'sparse_parameters', 'coefficient_range', 'bound_range', 'constant_range'):
@@ -1199,30 +1419,35 @@ class TestEdgeCases:
                     _roles(on=[0.0, 0.0]),
                     id='a flag the build settled in a constraint where',
                 ),
-                pytest.param(
-                    override(
-                        UPDATE_ROLES,
-                        [
-                            {
-                                'parameters': {'lim': {'dims': ['generator'], 'missing': 'absent'}},
-                                'constraints': {'each': {'dims': ['generator'], 'expression': 'p * lim <= cap'}},
-                            }
-                        ],
-                    ),
-                    UPDATE_ROLE_DATA | {'lim': pl.DataFrame({'generator': ['a'], 'value': [1.0]})},
-                    _roles(cap=[8.0, 9.0]),
-                    id='a number feeding a constraint an absence left a row out of',
-                ),
             ],
         )
-        def test_a_change_that_decides_which_coefficients_exist_builds_in_full(self, spliced, spec, data, change):
+        def test_a_change_that_decides_which_coefficients_exist_builds_in_full(self, stamped, spec, data, change):
             with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
                 model.update(change)
                 _same_tables(model._built.tables, reference._built.tables)
-            assert not spliced, 'a parameter that decides which coefficients exist was read again on the old indices'
+            assert not stamped, 'a parameter that decides which coefficients exist was read again on the old indices'
 
-        def test_a_coefficient_of_a_quadratic_constraint_builds_in_full_and_loads_again(self, spliced):
-            """A quadratic row goes to a sink whole, coefficients and all, so none of them is read again or pushed."""
+        def test_a_number_feeding_a_constraint_an_absence_left_a_row_out_of_moves_the_rows_built(self, stamped):
+            """`lim` has no row at `b`, so `each` builds at `a` alone, and a new `cap` moves that one constant."""
+            spec = override(
+                UPDATE_ROLES,
+                [
+                    {
+                        'parameters': {'lim': {'dims': ['generator'], 'missing': 'absent'}},
+                        'constraints': {'each': {'dims': ['generator'], 'expression': 'p * lim <= cap'}},
+                    }
+                ],
+            )
+            data = UPDATE_ROLE_DATA | {'lim': pl.DataFrame({'generator': ['a'], 'value': [1.0]})}
+            change = _roles(cap=[8.0, 9.0])
+            with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
+                model.update(change)
+                _same_tables(model._built.tables, reference._built.tables)
+                _same_diagnostics(model, reference, 'a row an absence left out')
+            assert stamped, 'the numbers changed alone, so the update put them on the standing build'
+
+        def test_a_coefficient_of_a_quadratic_constraint_builds_in_full_and_loads_again(self, stamped):
+            """A quadratic row goes to a sink whole, coefficients and all, so no plan follows one and none is pushed."""
             pytest.importorskip('gurobipy', reason='only the gurobi sink takes a quadratic constraint')
             spec = override(
                 UPDATE_ROLES, [{'constraints': {'meet': {'expression': 'sum(eff * p * p, over=generator) <= demand'}}}]
@@ -1238,10 +1463,10 @@ class TestEdgeCases:
                     'a fresh build answers alike'
                 )
                 assert model.metrics().solver_instances == 2, 'a quadratic row whose coefficient changed was kept'
-            assert not spliced, 'a quadratic row was read again on the old indices'
+            assert not stamped, 'a plan followed a coefficient of a quadratic row'
 
-        def test_a_splice_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
-            """A variable or constraint that holds nothing has no share to splice, so the splice queries none of it."""
+        def test_a_plan_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
+            """A variable or constraint that holds nothing has no number to move, so the plan queries none of it."""
             read: list[str] = []
             terms, columns = assembly.Assembly._lhs_minus_rhs, assembly.Assembly._bounds
 
@@ -1259,16 +1484,16 @@ class TestEdgeCases:
                 monkeypatch.setattr(assembly.Assembly, '_lhs_minus_rhs', spied_terms)
                 monkeypatch.setattr(assembly.Assembly, '_bounds', spied_columns)
                 model.update(after)
-            assert not {'idle', 'unmet'} & set(read), f'the splice read {sorted(set(read))}, which hold no index'
+            assert not {'idle', 'unmet'} & set(read), f'the plan read {sorted(set(read))}, which hold no index'
 
-        def test_a_row_with_no_variable_reports_its_constant_built_or_spliced(self, spliced):
-            """A build left a row with no variable out of `constant_range`, and a splice of the same row reported it."""
+        def test_a_row_with_no_variable_reports_its_constant_built_or_stamped(self, stamped):
+            """A row with no variable is in `constant_range`, whether a build or a planned update gave its constant."""
             with (
                 sps.build(NO_VARIABLE_LEFT, _no_variable_data(1.0)) as model,
                 sps.build(NO_VARIABLE_LEFT, _no_variable_data(4.0)) as reference,
             ):
                 model.update({'floor': _no_variable_data(4.0)['floor']})
-                assert spliced, 'the constant changed alone, so the update spliced it'
+                assert stamped, 'the constant changed alone, so the update put it on the standing build'
                 _same_diagnostics(model, reference, 'a row with no variable')
                 assert reference.diagnostics().constant_range.to_dicts() == [
                     {'constraint': 'unmet', 'smallest': 4.0, 'largest': 4.0}
@@ -1282,6 +1507,146 @@ class TestEdgeCases:
             with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | off) as reference:
                 model.update(off)
                 _same_tables(model._built.tables, reference._built.tables)
+
+        @pytest.mark.parametrize(
+            ('entries', 'data', 'change'),
+            [
+                pytest.param(
+                    {},
+                    {},
+                    {'cap': pl.DataFrame({'generator': ['b', 'a'], 'value': [8.0, 9.0]})},
+                    id='rows in another order',
+                ),
+                pytest.param({}, {}, {'cap': _roles(cap=[9.0, 8.0])['cap'].lazy()}, id='a query'),
+                pytest.param(
+                    {},
+                    {},
+                    {'cap': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [9, 8]})},
+                    id='whole numbers where the table gave floats',
+                ),
+                pytest.param({}, {'demand': 8}, {'demand': 5.0}, id='a float where the number was whole'),
+                pytest.param({}, {}, {'cap': {'a': 9.0, 'b': 8.0}}, id='a mapping from labels'),
+                pytest.param(
+                    {'parameters': {'price': {'missing': 'absent'}}},
+                    {'price': pl.DataFrame({'generator': ['a'], 'value': [1.0]})},
+                    {'price': pl.DataFrame({'generator': ['a'], 'value': [3.0]})},
+                    id='a parameter with a row left out',
+                ),
+                pytest.param(
+                    {'parameters': {'price': {'missing': 0}}},
+                    {'price': pl.DataFrame({'generator': ['a'], 'value': [1.0]})},
+                    {'price': pl.DataFrame({'generator': ['a'], 'value': [3.0]})},
+                    id='a parameter with a row filled',
+                ),
+                pytest.param(
+                    {'assumptions': {'sized': {'holds': 'cap > 0'}}},
+                    {},
+                    _roles(cap=[9.0, 8.0]),
+                    id='a parameter an assumption reads',
+                ),
+                pytest.param(
+                    {'variables': {'p': {'where': 'on > 0'}}}, {}, _roles(on=[0.0, 1.0]), id='a parameter a where reads'
+                ),
+                pytest.param(
+                    {'parameters': {'on': {'dtype': 'bool'}}},
+                    {'on': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [True, True]})},
+                    {'on': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [False, True]})},
+                    id='a parameter that holds no number',
+                ),
+            ],
+        )
+        def test_an_update_no_plan_can_follow_builds_in_full(self, stamped, entries, data, change):
+            """A plan follows numbers at the rows a dense table had; anything else is read and built as a first build is."""
+            spec, data = override(UPDATE_ROLES, [entries]), UPDATE_ROLE_DATA | data
+            with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
+                model.update(change)
+                _same_tables(model._built.tables, reference._built.tables)
+            assert not stamped, 'an update no plan can follow was put on the standing build'
+
+        @pytest.mark.parametrize(
+            ('data', 'change'),
+            [
+                pytest.param({'demand': 8.0}, {'demand': 5.0}, id='a number'),
+                pytest.param({'cap': pl.Series([10.0, 10.0])}, {'cap': pl.Series([9.0, 8.0])}, id='a column'),
+                pytest.param({'cap': [10.0, 10.0]}, {'cap': [9.0, 8.0]}, id='a list'),
+                pytest.param(
+                    {'cap': pl.DataFrame({'generator': ['b', 'a'], 'value': [10.0, 7.0]})},
+                    {'cap': pl.DataFrame({'generator': ['b', 'a'], 'value': [8.0, 9.0]})},
+                    id='a table whose rows are not in label order',
+                ),
+                pytest.param(
+                    {'price': pl.DataFrame({'generator': ['b', 'a'], 'value': [2.0, 1.0]})},
+                    {'price': pl.DataFrame({'generator': ['b', 'a'], 'value': [5.0, 3.0]})},
+                    id='a cost whose rows are not in label order',
+                ),
+                pytest.param(
+                    {'eff': pl.DataFrame({'generator': ['b', 'a'], 'value': [1.0, 1.0]})},
+                    {'eff': pl.DataFrame({'generator': ['b', 'a'], 'value': [2.0, 0.5]})},
+                    id='a coefficient whose rows are not in label order',
+                ),
+            ],
+        )
+        def test_each_source_that_gives_numbers_at_the_rows_it_had_is_put_on_the_standing_build(
+            self, stamped, data, change
+        ):
+            """A number, a column in label order and a table in any row order each say where their values belong."""
+            data = UPDATE_ROLE_DATA | data
+            with (
+                sps.build(UPDATE_EVERY_ROLE, data) as model,
+                sps.build(UPDATE_EVERY_ROLE, data | change) as reference,
+            ):
+                model.update(change)
+                _same_tables(model._built.tables, reference._built.tables)
+                _same_diagnostics(model, reference, 'numbers at the rows they had')
+                assert model.solve().objective == pytest.approx(reference.solve().objective, rel=1e-12), (
+                    'the optimum of a fresh build, to rounding'
+                )
+            assert stamped, 'the numbers changed alone, so the update put them on the standing build'
+
+        @pytest.mark.parametrize(
+            ('entries', 'data', 'upper'),
+            [
+                pytest.param({}, _kinds([4.0, 1.0], a='main', b='spare', c='main'), [6.0, 3.0, 6.0], id='every unit'),
+                pytest.param(
+                    {
+                        'mappings': {'f': {'kind': {'missing': 'absent'}}},
+                        'variables': {'x': {'bounds': {'upper': 'at(limit, by=f[kind], missing=2)'}}},
+                    },
+                    _kinds([4.0, 1.0], a='main', c='spare'),
+                    [6.0, 2.0, 3.0],
+                    id='a unit of no kind keeps the bound its lookup writes',
+                ),
+            ],
+        )
+        def test_a_bound_looked_up_through_a_mapping_follows_the_value_it_reads(self, stamped, entries, data, upper):
+            """`x`'s upper bound is the limit of its unit's kind, so a new limit moves the bound of each unit of that kind."""
+            spec = override(KINDS, [entries])
+            change = {'limit': data['limit'].with_columns(value=pl.Series([6.0, 3.0]))}
+            with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
+                model.update(change)
+                _same_tables(model._built.tables, reference._built.tables)
+                assert model._built.tables.cols.get_column(InternalColumn.UB).to_list() == upper, (
+                    'each unit bounded by the new limit of its kind'
+                )
+            assert stamped, 'the numbers changed alone, so the update put them on the standing build'
+
+        @pytest.mark.parametrize('filed', ['cap', 'generator'])
+        def test_a_model_with_a_source_in_a_file_reads_it_again_at_an_update(self, stamped, tmp_path, filed):
+            """A file can change between two updates with nothing to say so, so an update of a parameter it backs, or one over a dimension it backs, builds."""
+            tables = UPDATE_ROLE_DATA | {'generator': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS})}
+            path = tmp_path / f'{filed}.parquet'
+            tables[filed].write_parquet(path)
+            change = _roles(cap=[9.0, 8.0])
+            if filed == 'cap':
+                change['cap'].write_parquet(path)
+                change = {'cap': path}
+            with (
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {filed: path}) as model,
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | _roles(cap=[9.0, 8.0])) as reference,
+            ):
+                model.update(change)
+                _same_tables(model._built.tables, reference._built.tables)
+            assert not stamped, 'a file was taken to say what it said at the last read'
 
     class TestWhenTheSolverIsLoadedAgain:
         def test_a_solve_on_each_solver_asking_for_other_options_loads_the_model_again(self, update_model, solver_name):
@@ -1335,8 +1700,14 @@ class TestEdgeCases:
             member = SOLVERS[solver_name]
             push, close, closed = member._push, member.close, []
 
-            def stop_after_one(self, tables, rows, cols, values):
-                push(self, tables, rows[:1], cols[:1], values[:1])
+            def stop_after_one(self, tables, moved):
+                first = replace(
+                    moved,
+                    coefficient_rows=moved.coefficient_rows[:1],
+                    coefficient_cols=moved.coefficient_cols[:1],
+                    coefficients=moved.coefficients[:1],
+                )
+                push(self, tables, first)
                 raise KeyboardInterrupt
 
             def counted(self):
@@ -1368,23 +1739,30 @@ class TestEdgeCases:
             )
 
         def test_a_rebuild_takes_the_evidence_and_the_fast_path_still_holds(self, update_model, monkeypatch):
-            """One digest per solve, and the fast path still holds (#1608)."""
+            """One digest per solve after a build, and the fast path still holds (#1608)."""
             taken = _hashes(monkeypatch)
             update_model.solve()
-            update_model.update(
-                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [10.0, 20.0, 30.0, 40.0]})}
-            ).solve()
+            update_model.update(_load(10.0, 20.0, 30.0, 40.0) | {'snapshot': UPDATE_SNAPSHOTS}).solve()
             assert update_model.metrics().solver_instances == 1, 'a pushable update still takes the fast path'
             assert len(taken) == 2, (
                 f'two solves take two digests — the outgoing model at the rebuild and the incoming one at the '
                 f'comparison — and not {len(taken)}'
             )
 
-            update_model.update(
-                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [11.0, 21.0, 31.0, 41.0]})}
-            ).solve()
+            update_model.update(_load(11.0, 21.0, 31.0, 41.0) | {'snapshot': UPDATE_SNAPSHOTS}).solve()
             assert update_model.metrics().solver_instances == 1, 'and again'
             assert len(taken) == 3, f'each further solve adds one, not two: {len(taken)} after three solves'
+
+        def test_an_update_of_numbers_alone_hashes_the_model_once_however_often_it_is_given(
+            self, update_model, monkeypatch
+        ):
+            """The solver hashes the model it loaded when the first plan is made, which lets go of its tables, and no update after compares a digest."""
+            taken = _hashes(monkeypatch)
+            update_model.solve()
+            for load in (_load(10.0, 20.0, 30.0, 40.0), _load(11.0, 21.0, 31.0, 41.0), _load(12.0, 22.0, 32.0, 42.0)):
+                update_model.update(load).solve()
+            assert update_model.metrics().solver_instances == 1, 'new numbers are pushed onto the loaded solver'
+            assert len(taken) == 1, f'three updates of numbers alone took {len(taken)} digests'
 
         def test_solving_the_same_model_twice_keeps_it_without_a_rebuild_between(self, update_model, monkeypatch):
             """A second solve of an *unchanged* model still takes the fast path (#1608)."""
@@ -1446,17 +1824,18 @@ class TestEdgeCases:
                 assert model.metrics().solver_instances == 2, 'a quadratic row whose linear part changed was kept'
 
     class TestWhatAnUpdateReadsAgain:
-        def test_an_update_of_a_constant_reads_no_coefficient_again(self, update_model, monkeypatch):
-            """A parameter that scales no variable changes no coefficient, so the constraint that reads it hands over no linear term."""
-            real = assembly.Assembly._linear_query
-            handed: list[int] = []
+        def test_the_entries_an_update_of_numbers_names_are_read_once_however_often_it_is_given(
+            self, update_model, monkeypatch
+        ):
+            """The first update of `load` reads `power_balance` to make its plan, and each one after is arithmetic on what that read."""
+            real = assembly.Assembly._constant_and_coefficients
+            read: list[str] = []
 
-            def spy(self, placement, linear):
-                handed.append(len(linear))
-                return real(self, placement, linear)
+            def spy(self, name, *args):
+                read.append(name)
+                return real(self, name, *args)
 
-            monkeypatch.setattr(assembly.Assembly, '_linear_query', spy)
-            update_model.update(
-                {'load': pl.DataFrame({'snapshot': UPDATE_SNAPSHOTS, 'value': [41.0, 81.0, 56.0, 96.0]})}
-            )
-            assert handed == [0], '`balance` reads `load` in its constant alone, and was handed no linear term'
+            monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', spy)
+            for load in (_load(41.0, 81.0, 56.0, 96.0), _load(42.0, 82.0, 57.0, 97.0), _load(43.0, 83.0, 58.0, 98.0)):
+                update_model.update(load)
+            assert read == ['power_balance'], f'three updates of `load` read {read}'
