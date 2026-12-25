@@ -82,7 +82,7 @@ def without_pyarrow() -> str:
         assert abs(updated.objective - expected) < 1e-6, (
             f'new numbers on the loaded model, a higher load at a dearer gas: {updated.objective} != {expected}'
         )
-        assert 'stamp' in model.timings()['step'].to_list(), 'the update of numbers alone ran a build'
+        assert 'linear_update' in model.timings()['step'].to_list(), 'the linear update ran a build'
 
     axis = json.loads(json.dumps(sps.EachLabel('scenario').to_dict()))
     objectives = _objectives(sps.solve_over(SPEC, _by_scenario(), axis))
