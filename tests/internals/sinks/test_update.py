@@ -1884,6 +1884,23 @@ class TestEdgeCases:
                 with sps.build(spec, data | {name: table(labels)}) as fresh:
                     same_tables(model._built.tables, fresh._built.tables)
 
+        def test_a_struct_of_members_written_into_and_passed_again_is_seen_to_have_changed(self):
+            """`cap` names its rows by one struct column over arrays the caller writes into (#2507)."""
+            capped = {'parameters': {'cap': {'dims': ['cover']}}, 'variables': {'x': {'bounds': {'upper': 'cap'}}}}
+            spec, start = named_spec('update_members_over_an_alias', capped), np.array([0, 1])
+
+            def cap(*values: float) -> dict[str, object]:
+                members = pl.DataFrame({'start': start, 'plant': ['a', 'a']}).to_struct('cover')
+                return {'cap': pl.DataFrame({'cover': members, 'value': values})}
+
+            cover = pl.DataFrame({'start': [0, 1], 'plant': ['a', 'a']})
+            data = {'snapshot': [0, 1], 'plant': ['a'], 'cover': cover}
+            with sps.build(spec, data | cap(5.0, 10.0)) as model:
+                start[:] = [1, 0]
+                change = cap(6.0, 11.0)
+                with sps.build(spec, data | change) as fresh:
+                    same_tables(model.update(change)._built.tables, fresh._built.tables)
+
         def test_solving_the_same_model_twice_keeps_the_solver(self, update_model):
             """A second solve of an *unchanged* model takes the loaded solver (#1608)."""
             update_model.solve()
