@@ -135,8 +135,9 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
   `Result` at its solution.
 
 **update**
-: `model.update(sources)` puts new numbers on a built model in place. A change
-  to a [structural parameter](#how-it-runs) builds again.
+: `model.update(sources)` gives a built model new data in place. A
+  [linear update](#how-it-runs) computes the new numbers, and any other update
+  builds the model again.
 
 **`read_…`** · **`scan_…`**
 : `read_…` reads a saved answer whole. `scan_…` reads each table when asked,
@@ -185,8 +186,14 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 **Structural parameter**
 : A parameter that decides which rows and columns a model has, as one that a
   `where:` or a `cases:` condition reads does. Changing one builds the
-  model again; any other parameter only gives numbers, which `update` puts in
-  place.
+  model and loads the solver again; any other parameter only gives numbers.
+
+**Linear update**
+: An `update` that gives parameters new values at the rows they had, where the
+  model's numbers are linear in those parameters together. An objective term
+  with no variable in it can multiply two of them. Each new number is a base
+  plus a factor times the new value, so nothing is built
+  ([which updates are fast](../howto/faster.md#which-updates-are-fast)).
 
 **Sink**
 : Where a built model goes: a solver (`highs`, `gurobi`, `xpress`) or a file

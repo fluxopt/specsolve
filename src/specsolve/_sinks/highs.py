@@ -34,7 +34,7 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from specsolve._sinks.solver import Moved
+    from specsolve._sinks.solver import Numbers
     from specsolve._sinks.tables import Bools, SinkTables
 
 
@@ -143,7 +143,7 @@ class Highs(Solver):
         _pass_hessian(h, tables)
         return Loaded(h, h.clear)
 
-    def _push(self, tables: SinkTables, moved: Moved) -> None:
+    def _push(self, tables: SinkTables, numbers: Numbers) -> None:
         """Each vector by index, and ``changeCoeff`` per coefficient.
 
         ``changeCoeff`` drops a value at or below ``small_matrix_value`` as a
@@ -152,22 +152,22 @@ class Highs(Solver):
         import highspy
 
         h, inf = self.handle, highspy.kHighsInf
-        values = moved.coefficients
+        values = numbers.coefficients
         if len(values):
             _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
         for row, col, value in zip(
-            moved.coefficient_rows.tolist(), moved.coefficient_cols.tolist(), values.tolist(), strict=True
+            numbers.coefficient_rows.tolist(), numbers.coefficient_cols.tolist(), values.tolist(), strict=True
         ):
             _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
-        if len(at := moved.priced):
-            _accepted(h, h.changeColsCost(len(at), at.astype(np.int32), moved.cost), 'new costs')
-        if len(at := moved.bounded):
-            lower, upper = np.clip(moved.lower, -inf, inf), np.clip(moved.upper, -inf, inf)
+        if len(at := numbers.priced):
+            _accepted(h, h.changeColsCost(len(at), at.astype(np.int32), numbers.cost), 'new costs')
+        if len(at := numbers.bounded):
+            lower, upper = np.clip(numbers.lower, -inf, inf), np.clip(numbers.upper, -inf, inf)
             _accepted(h, h.changeColsBounds(len(at), at.astype(np.int32), lower, upper), 'new bounds')
-        if len(at := moved.rows):
-            lower, upper = _row_bounds(RowVectors(moved.sense, moved.constant), inf)
+        if len(at := numbers.rows):
+            lower, upper = _row_bounds(RowVectors(numbers.sense, numbers.constant), inf)
             _accepted(h, h.changeRowsBounds(len(at), at.astype(np.int32), lower, upper), 'new constants')
-        if moved.quadratic_objective:
+        if numbers.quadratic_objective:
             _pass_hessian(h, tables)
 
     def _append(self, tables: SinkTables, added: Bools) -> None:

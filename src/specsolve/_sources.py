@@ -798,36 +798,49 @@ def _members_typed(
     return table
 
 
-def renumbered(p: Parameter, source: ReadSource, last: ReadSource | None, rows: int) -> pl.Series | None:
-    """The values of *source*, where it differs from *last* in its numbers alone, else ``None``.
+def in_order_of(source: pl.DataFrame, last: pl.DataFrame) -> pl.DataFrame:
+    """*source* with its rows in the order of *last*'s, where both list the same coordinates in the same types, else as it is.
+
+    *last* lists no coordinate twice, so a *source* of as many rows that
+    leaves none of them out lists the same ones.
+    """
+    keys = [c for c in last.columns if c != PublicColumn.VALUE]
+    if source.columns != last.columns or source.height != last.height:
+        return source
+    if any(source.schema[c] != last.schema[c] for c in keys) or all(source[c].equals(last[c]) for c in keys):
+        return source
+    ordered = last.lazy().select(keys).join(source.lazy(), on=keys, how='left', maintain_order='left').pipe(collected)
+    return source if ordered.get_column(PublicColumn.VALUE).null_count() else ordered.select(source.columns)
+
+
+def new_values(p: Parameter, source: ReadSource, last: ReadSource | None, rows: int) -> pl.Series | None:
+    """The values of *source*, where it differs from *last* in its values alone, else ``None``.
 
     *last* is the source the standing build read the parameter from, which
     attached *rows* rows, and the values come back in that table's row
     order. Two polars tables are compared column by column, type included,
-    so a table with its rows in another order is not the same. Two columns
-    agree at one type and *rows* values, and two numbers at one type. Every
-    value is finite, and of the type *last* had, so a full read of *source*
-    would refuse none.
+    once [`in_order_of`][] has their rows in one order. Two columns agree at
+    *rows* values, and two numbers always do. Every value is finite and of a
+    type *p* takes, so a full read of *source* would refuse none.
     """
     if p.dtype not in ('float', 'int'):
         return None
-    value = PublicColumn.VALUE
     if isinstance(source, pl.DataFrame) and isinstance(last, pl.DataFrame):
-        if source.columns != last.columns:
+        keys = [c for c in source.columns if c != PublicColumn.VALUE]
+        if source.columns != last.columns or not all(
+            source.schema[c] == last.schema[c] and source[c].equals(last[c]) for c in keys
+        ):
             return None
-        pairs = [(c, source.get_column(c), last.get_column(c)) for c in source.columns]
-        if not all(new.dtype == old.dtype and (c == value or new.equals(old)) for c, new, old in pairs):
-            return None
-        values = source.get_column(value)
+        values = source.get_column(PublicColumn.VALUE)
     elif isinstance(source, pl.Series) and isinstance(last, pl.Series):
-        if source.dtype != last.dtype:
-            return None
         values = source
-    elif isinstance(source, (int, float)) and type(source) is type(last):
+    elif isinstance(source, (int, float)) and isinstance(last, (int, float)) and not isinstance(source, bool):
         values = pl.repeat(source, rows, dtype=pl.Int64 if isinstance(source, int) else pl.Float64, eager=True)
     else:
         return None
-    return values if len(values) == rows and np.isfinite(values.to_numpy()).all() else None
+    if values.dtype not in ACCEPTED_VALUE_TYPES[p.dtype] or len(values) != rows:
+        return None
+    return values if np.isfinite(values.to_numpy()).all() else None
 
 
 def _refuse_rows_over_no_dimension(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
