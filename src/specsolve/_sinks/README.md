@@ -35,10 +35,10 @@ that evidence at the load; a member owns **the handoff**:
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
-| `Solver.push(tables, moved=)` | only after `keeps`: `_push` with the numbers a plan moved, or, given none, with the build's bounds, costs and constants and the coefficients that changed |
+| `Solver.push(tables, numbers=)` | only after `keeps`: `_push` with the numbers linear updates moved, or, given none, with the build's bounds, costs and constants and the coefficients that changed |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
-| `_push(tables, moved)` | the bounds, costs, constants and existing coefficients a `Moved` lists, each set by its index |
+| `_push(tables, numbers)` | the bounds, costs, constants and existing coefficients a `Numbers` lists, each set by its index |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=, basis=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
@@ -78,9 +78,9 @@ release being what keeps an updated build at one model's peak. What a diff would
 need is exactly what is not kept. The one exception is the matrix's
 coefficients, which the solver keeps a copy of at its load: a linear row takes
 the ones that changed in place, and a quadratic constraint, loaded whole, is
-loaded again. **After an update of numbers alone, the difference is sent**: the
-model keeps the numbers its plan last sent, which are the few a set of
-parameters feeds, and hands `push` a `Moved` that lists the ones that differ.
+loaded again. **After a linear update, the difference is sent**: the
+model keeps the numbers it last sent, which are the few a set of parameters
+feeds, and hands `push` a `Numbers` that lists the ones that differ.
 A solver sent coefficients that way drops its copy of the matrix's, so the next
 build loads it again.
 

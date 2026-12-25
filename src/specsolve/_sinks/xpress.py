@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.solver import Moved
+    from specsolve._sinks.solver import Numbers
     from specsolve._sinks.tables import SinkTables
 
 
@@ -121,22 +121,22 @@ class Xpress(Solver):
             p.chgObj([-1], [-tables.objective_constant])
         return Loaded(p, p.reset)
 
-    def _push(self, tables: SinkTables, moved: Moved) -> None:
+    def _push(self, tables: SinkTables, numbers: Numbers) -> None:
         """``chgMCoef`` for every coefficient in one call, then each vector by index."""
         import xpress
 
         p, infinity = self.handle, xpress.infinity
-        if len(moved.coefficients):
-            p.chgMCoef(moved.coefficient_rows, moved.coefficient_cols, moved.coefficients)
-        if count := len(moved.bounded):
+        if len(numbers.coefficients):
+            p.chgMCoef(numbers.coefficient_rows, numbers.coefficient_cols, numbers.coefficients)
+        if count := len(numbers.bounded):
             p.chgBounds(
-                np.concatenate([moved.bounded, moved.bounded]),
+                np.concatenate([numbers.bounded, numbers.bounded]),
                 ['L'] * count + ['U'] * count,
-                np.clip(np.concatenate([moved.lower, moved.upper]), -infinity, infinity),
+                np.clip(np.concatenate([numbers.lower, numbers.upper]), -infinity, infinity),
             )
-        p.chgObj(np.append(moved.priced, -1), np.append(moved.cost, -tables.objective_constant))
-        if len(moved.rows):
-            p.chgRHS(moved.rows, moved.constant)
+        p.chgObj(np.append(numbers.priced, -1), np.append(numbers.cost, -tables.objective_constant))
+        if len(numbers.rows):
+            p.chgRHS(numbers.rows, numbers.constant)
 
     def _start(self, given: Any) -> None:
         """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.
