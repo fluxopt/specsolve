@@ -507,6 +507,26 @@ class TestEdgeCases:
                 _same_build(model, SCALED, base | past, 'after the update')
                 assert _builds(model) == 2, 'the update built the model'
 
+        def test_a_factor_past_what_a_float_holds_is_left_to_a_build(self):
+            """`scale * scale` is infinite where `cut_slope * scale * scale` is not, and a build multiplies in the order written."""
+            spec = named_spec(
+                'update_cuts',
+                {
+                    'parameters': {'scale': {'dims': []}},
+                    'constraints': {
+                        'optimality_cut': {
+                            'expression': 'theta >= cut_const - sum(cut_slope * scale * scale * cap, over=generator)'
+                        }
+                    },
+                },
+            )
+
+            def small(count: int) -> dict[str, Any]:
+                return _cuts(count, slope=lambda branch, cut, generator: 1e-300 * _slope(branch, cut, generator))
+
+            with _grown(spec, BASE | {'scale': 1e200}, small, 2, 3) as model:
+                assert _builds(model) == 2, 'the update built the model'
+
         @pytest.mark.parametrize(
             ('before', 'after'),
             [
