@@ -695,6 +695,7 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
     constant_ranges: list[tuple[str, int, int]] = []
     coefficient_ranges: list[tuple[str, int, int]] = []
     objective_constant = Affine.fixed(np.array([tables.objective_constant]))
+    objective_products = (np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0, np.float64))
     with in_memory(lift.collects_in_memory):
         value_of = lift._values_by_column(keys, spans)
         for name, c in lift.program.constraints.items():
@@ -731,10 +732,10 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
                 weight[is_lifted],
             )
             costs.bases.append((col[~is_lifted], weight[~is_lifted]))
-            real, of_name, weight = _columns(share.quadratic, *_SCHEMAS['quad'])
-            scaled = of_name >= columns
-            assert (real[scaled] < columns).all(), 'the objective multiplies two of the parameters a plan follows'
-            costs.weights.append((real[scaled], value_of[of_name[scaled] - columns], weight[scaled]))
+            smaller, larger, weight = _columns(share.quadratic, *_SCHEMAS['quad'])
+            scaled, both = (smaller < columns) & (larger >= columns), smaller >= columns
+            costs.weights.append((smaller[scaled], value_of[larger[scaled] - columns], weight[scaled]))
+            objective_products = (value_of[smaller[both] - columns], value_of[larger[both] - columns], weight[both])
 
     places = {
         name: keys[name]
@@ -809,6 +810,7 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
         coefficient_at=np.searchsorted(pattern, entries),
         coefficient=coefficient,
         objective_constant=objective_constant,
+        objective_products=objective_products,
         pattern_rows=pattern // max(columns, 1),
         pattern_cols=(pattern % max(columns, 1)).astype(np.int32),
         pattern_values=pattern_values,

@@ -46,8 +46,9 @@ compared with the rows the model was built from. These still build again:
 - a parameter with rows left out or filled by `missing:`
 - a parameter under a divisor or a power, or one an `assumptions:` entry,
   a `where:` or a `cases:` condition reads
-- two updated parameters multiplied together, or one read by a quadratic
-  constraint
+- two updated parameters multiplied together, unless their product is a
+  constant of the objective
+- a parameter read by a quadratic constraint
 
 A number such an update computes can differ in its last bit from the one a
 build computes.

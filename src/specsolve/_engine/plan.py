@@ -3,7 +3,8 @@
 A bound, a constant, a cost or a linear coefficient that reads a parameter
 is a number plus a weighted sum of that parameter's values, so long as the
 parameter decides no coordinate and stands under no divisor, power or
-second parameter of the set ([`plannable`][]). A [`Plan`][] holds those
+second parameter of the set ([`plannable`][]). The objective's constant
+alone may also hold products of two such values. A [`Plan`][] holds those
 weights for a standing build;
 [`planned`][specsolve._engine.assembly.planned] reads them off the program
 with each parameter rewritten as a variable ([`lifted`][]), where a
@@ -44,8 +45,10 @@ def plannable(compiled: Program, names: Collection[str]) -> bool:
     window's amount. None is read by an assumption, which only a build
     checks. Every term that reads one is of degree one
     in them and of degree two at most with its variables, which rules out a
-    divisor, a power and a nonzero fill over one. A quadratic constraint
-    reads none, since a sink takes that row whole.
+    divisor, a power and a nonzero fill over one. The objective may also
+    multiply two of them where no variable stands beside them, which moves
+    its constant alone. A quadratic constraint reads none, since a sink
+    takes that row whole.
     """
     names = frozenset(names)
     if names & (specialized_on(compiled) | _amounts(compiled) | _assumed(compiled)):
@@ -53,11 +56,9 @@ def plannable(compiled: Program, names: Collection[str]) -> bool:
     rows = [_degrees(c.lhs, names) | _degrees(c.rhs, names) for c in compiled.constraints.values()]
     o = compiled.objective
     objective = frozenset() if o is None else _degrees(o.expression, names)
-    if not all(
-        in_names <= 1 and in_variables + in_names <= 2
-        for terms in (*rows, objective)
-        for in_variables, in_names in terms
-    ):
+    if not all(in_names <= 1 for terms in rows for _, in_names in terms):
+        return False
+    if not all(in_variables + in_names <= 2 for in_variables, in_names in objective):
         return False
     return not any(
         any(in_names for _, in_names in terms) and any(in_variables == 2 for in_variables, _ in terms) for terms in rows
@@ -82,7 +83,7 @@ def _assumed(compiled: Program) -> frozenset[str]:
 def _degrees(e: program.Expression, names: frozenset[str]) -> frozenset[tuple[int, int]]:
     """The degree of each term of *e*, as ``(in its variables, in the parameters names)``.
 
-    ``(0, 2)`` stands for a term no weight describes: one of *names* under a
+    ``(0, 3)`` stands for a term no weight describes: one of *names* under a
     divisor, a power, or a lookup or a shift that writes a nonzero fill,
     which the program admits over no variable.
     """
@@ -103,7 +104,7 @@ def _degrees(e: program.Expression, names: frozenset[str]) -> frozenset[tuple[in
         else ()
     )
     if program.parameters_of(*closed) & names:
-        return frozenset({(0, 2)})
+        return frozenset({(0, 3)})
     open_children = [child for child in program.children(e) if all(child is not under for under in closed)]
     return frozenset({(0, 0)}).union(*(_degrees(child, names) for child in open_children))
 
@@ -196,6 +197,9 @@ class Plan:
         bounded: The columns with a bound that reads a name, with both
             bounds of each and whether it takes whole values beside it.
         priced: The columns whose cost reads a name.
+        objective_products: The products of two values in the objective's
+            constant, as the place of each value and the weight of their
+            product.
         coefficient_rows: The row of each linear coefficient that reads a
             name, with its column, the coefficient, and its place in the
             pattern beside it.
@@ -226,6 +230,7 @@ class Plan:
     coefficient_at: Ints
     coefficient: Affine
     objective_constant: Affine
+    objective_products: tuple[Ints, Ints, Floats]
     pattern_rows: Ints
     pattern_cols: np.ndarray[tuple[int, ...], np.dtype[np.int32]]
     pattern_values: Floats
@@ -258,7 +263,10 @@ class Plan:
         rounds it ([`_bounds`][specsolve._engine.assembly.Assembly._bounds]).
         """
         constant, cost, coefficient = (affine.at(values) for affine in (self.constant, self.cost, self.coefficient))
-        objective_constant = float(self.objective_constant.at(values)[0])
+        one, other, weight = self.objective_products
+        with np.errstate(over='ignore', invalid='ignore'):
+            products = float((weight * values[one] * values[other]).sum())
+        objective_constant = float(self.objective_constant.at(values)[0]) + products
         if not (math.isfinite(objective_constant) and all(np.isfinite(v).all() for v in (constant, cost, coefficient))):
             return None
         lower, upper = self.lower.at(values), self.upper.at(values)
