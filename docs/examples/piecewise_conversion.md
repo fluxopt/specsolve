@@ -219,8 +219,8 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
     ```
 
     ```python
-    # sources: parameter name -> table or parquet path
-    with sps.solve(to_spec('examples/piecewise_conversion.yaml').expand(), sources) as result:
+    # sources: parameter name -> table, or Path to a parquet file
+    with sps.solve(to_spec(Path('examples/piecewise_conversion.yaml')).expand(), sources) as result:
         result.objective  # 5990.0
     ```
 

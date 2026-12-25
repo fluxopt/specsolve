@@ -6,10 +6,12 @@ packages.
 
 Example::
 
+    from pathlib import Path
+
     import specsolve as sps
 
     try:
-        result = sps.solve('spec.yaml', sources)
+        result = sps.solve(Path('spec.yaml'), sources)
     except sps.errors.NoSolutionError:
         ...
 """

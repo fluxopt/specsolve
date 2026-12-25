@@ -13,6 +13,7 @@ from bench.arms import gurobipy as runtime
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
 DIALECT = 'gurobipy-matrix'
 SINKS = runtime.SINKS
@@ -35,7 +36,7 @@ def load_setup(sink: str, prepared: runtime.Prepared) -> tuple[tuple[runtime.Arr
     return (read_finished(prepared.paths, DIALECT, runtime.Arrays),), {}
 
 
-def prepare(case_name: str, size: str, paths: dict[str, str], options: Mapping[str, Any]) -> runtime.Prepared:
+def prepare(case_name: str, size: str, paths: dict[str, Path], options: Mapping[str, Any]) -> runtime.Prepared:
     """Where the parquet is, with the finished arrays built from it and written beside it."""
     from bench.arms import write_finished
 

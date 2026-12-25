@@ -2123,7 +2123,7 @@ u^{z}_{j,\xi,t} \le \mathrm{N}^{z,\mathrm{fix}}_{j,\xi} \qquad \forall\, j \in \
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve('differential/pypsa/rungs/rung_28_start_up_ramp.yaml', sources) as result:
+    with sps.solve(Path('differential/pypsa/rungs/rung_28_start_up_ramp.yaml'), sources) as result:
         result.objective  # 83283.0
     ```
 

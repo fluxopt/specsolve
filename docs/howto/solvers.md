@@ -8,10 +8,12 @@ to a file. HiGHS ships with specsolve and is the default.
 Name a solver that does not exist, and the refusal lists the ones that do:
 
 ```python exec="true" source="material-block" result="text"
+from pathlib import Path
+
 import specsolve as sps
 
 try:
-    sps.solve('examples/dispatch.yaml', {}, solver_name='cplex')
+    sps.solve(Path('examples/dispatch.yaml'), {}, solver_name='cplex')
 except sps.errors.SpecsolveError as exc:
     print(exc)
 ```
@@ -31,7 +33,7 @@ pip install "specsolve[gurobi]"
 [`solve_over`](../reference/sweeps.md):
 
 ```python
-result = sps.solve('dispatch.yaml', sources, solver_name='gurobi')
+result = sps.solve(Path('dispatch.yaml'), sources, solver_name='gurobi')
 ```
 
 ## Pass solver options
@@ -39,7 +41,7 @@ result = sps.solve('dispatch.yaml', sources, solver_name='gurobi')
 `solver_options=` goes to the solver verbatim, in its own vocabulary:
 
 ```python
-result = sps.solve('dispatch.yaml', sources, solver_name='gurobi', solver_options={'TimeLimit': 60})
+result = sps.solve(Path('dispatch.yaml'), sources, solver_name='gurobi', solver_options={'TimeLimit': 60})
 ```
 
 ## A solver that cannot take the model
@@ -48,9 +50,11 @@ result = sps.solve('dispatch.yaml', sources, solver_name='gurobi', solver_option
 names the solvers that do. To ask without solving, build and check:
 
 ```python
+from pathlib import Path
+
 import specsolve as sps
 
-model = sps.build('dispatch.yaml', sources)
+model = sps.build(Path('dispatch.yaml'), sources)
 model.check_sink('gurobi')
 ```
 
@@ -63,7 +67,7 @@ For a solver specsolve does not run, write the model. The suffix picks the
 format, `.lp` or `.mps`:
 
 ```python
-sps.write('dispatch.yaml', sources, 'dispatch.lp')
+sps.write(Path('dispatch.yaml'), sources, Path('dispatch.lp'))
 ```
 
 A written column is `x0` and a row is `c0` unless you ask for names. With
@@ -73,7 +77,7 @@ dimensions, which is by name. Use it when the tool that reads the file finds a
 variable by name, as JuMP's `variable_by_name` does:
 
 ```python
-sps.write('dispatch.yaml', sources, 'dispatch.lp', names=True)
+sps.write(Path('dispatch.yaml'), sources, Path('dispatch.lp'), names=True)
 ```
 
 A label keeps its letters, digits and ``!"#$%&'.;?@`{|}~``. Every other

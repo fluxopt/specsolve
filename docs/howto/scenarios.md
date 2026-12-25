@@ -11,6 +11,8 @@ declare. [`EachLabel`](../reference/api.md#specsolve.EachLabel)
 solves once for each label:
 
 ```python exec="true" source="material-block" result="text" session="scenarios"
+from pathlib import Path
+
 import polars as pl
 
 import specsolve as sps
@@ -30,7 +32,7 @@ loads = pl.concat(
         load.with_columns(scenario=pl.lit('cold'), value=1.3 * pl.col('value')),
     ]
 )
-scenarios = sps.solve_over('examples/dispatch.yaml', sources | {'load': loads}, sps.EachLabel('scenario'))
+scenarios = sps.solve_over(Path('examples/dispatch.yaml'), sources | {'load': loads}, sps.EachLabel('scenario'))
 print(scenarios.records.select('scenario', 'objective'))
 ```
 
@@ -63,7 +65,9 @@ costs = pl.concat(
         ),
     ]
 )
-both = sps.solve_over('examples/dispatch.yaml', sources | {'load': loads, 'cost': costs}, sps.EachLabel('scenario'))
+both = sps.solve_over(
+    Path('examples/dispatch.yaml'), sources | {'load': loads, 'cost': costs}, sps.EachLabel('scenario')
+)
 print(both.records.select('scenario', 'objective'))
 ```
 

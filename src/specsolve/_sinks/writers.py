@@ -10,7 +10,6 @@ two files describe one model to a reader holding both.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import IO, TYPE_CHECKING, get_args
 
 import numpy as np
@@ -22,6 +21,7 @@ from specsolve._sinks.tables import IS_INTEGRAL, SENSE_LETTERS, ranges
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
     from specsolve._sinks.tables import SinkTables
 
@@ -58,13 +58,13 @@ _LP_DOMAIN_SECTION = {
 NUMBERED = Names()
 
 
-def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED) -> None:
+def write_lp_file(tables: SinkTables, path: Path, names: Names = NUMBERED) -> None:
     """Write the model as LP text, its columns and rows called what *names* calls them.
 
     The constraints go in chunks of about two million nonzeros, which bounds
     the writer's peak memory, not its speed.
     """
-    with open(Path(path), 'wb') as f:
+    with path.open('wb') as f:
         f.write((b'max' if tables.objective_sense == 'maximize' else b'min') + b'\n\nobj:\n')
         if tables.objective_constant:
             f.write(f'{tables.objective_constant:+.17g}\n'.encode())
@@ -216,7 +216,7 @@ def _term(coeff: pl.Expr, col: pl.Expr, names: Names) -> pl.Expr:
     )
 
 
-def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED) -> None:
+def write_mps_file(tables: SinkTables, path: Path, names: Names = NUMBERED) -> None:
     """Write the model as MPS text, its columns and rows called what *names* calls them.
 
     MPS is column-major and the matrix row-major, so the matrix is sorted by
@@ -233,7 +233,7 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
         ([0], np.cumsum(np.bincount(coefficients[InternalColumn.COL].to_numpy(), minlength=tables.column_count)))
     )
     row = names.row(pl.col(InternalColumn.ROW))
-    with open(Path(path), 'wb') as f:
+    with path.open('wb') as f:
         f.write(b'NAME\n')
         if tables.objective_sense == 'maximize':
             f.write(b'OBJSENSE\n    MAX\n')

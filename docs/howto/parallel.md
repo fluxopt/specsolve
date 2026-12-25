@@ -10,6 +10,8 @@ A forked worker hangs, so pass a `spawn` or `forkserver` context and guard
 the entry point:
 
 ```python
+from pathlib import Path
+
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
 
@@ -19,7 +21,7 @@ import specsolve as sps
 def main():
     ctx = multiprocessing.get_context('spawn')  # or 'forkserver'
     with ProcessPoolExecutor(4, mp_context=ctx) as pool:
-        sweep = sps.solve_over('spec.yaml', sources, sps.EachLabel('scenario'), executor=pool)
+        sweep = sps.solve_over(Path('spec.yaml'), sources, sps.EachLabel('scenario'), executor=pool)
     print(sweep.records)
 
 
@@ -36,8 +38,8 @@ path**, so each worker reads the file itself. Where the workers mount the same
 storage, pass the paths:
 
 ```python
-sources = {'load': '/shared/load.parquet', 'cost': '/shared/cost.parquet', 'p_max': '/shared/p_max.parquet'}
-sweep = sps.solve_over('spec.yaml', sources, sps.EachLabel('scenario'), executor=client)
+sources = {name: Path(f'/shared/{name}.parquet') for name in ('load', 'cost', 'p_max')}
+sweep = sps.solve_over(Path('spec.yaml'), sources, sps.EachLabel('scenario'), executor=client)
 ```
 
 Where they do not, pass the tables. Each crosses as parquet bytes, once per
@@ -47,7 +49,7 @@ slice:
 import polars as pl
 
 sources = {name: pl.read_parquet(f'{name}.parquet') for name in ('load', 'cost', 'p_max')}
-sweep = sps.solve_over('spec.yaml', sources, sps.EachLabel('scenario'), executor=client)
+sweep = sps.solve_over(Path('spec.yaml'), sources, sps.EachLabel('scenario'), executor=client)
 ```
 
 A worker that cannot read a path refuses the slice and names the source.

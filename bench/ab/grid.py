@@ -189,13 +189,13 @@ def cell(cell_id: str, cache: Path = DEFAULT_CACHE / 'ab') -> Cell:
         for source, table in tables(shape, SIZES[size]).items():
             table.write_parquet(key / f'{source}.parquet')
         stamp.write_text(repr(asdict(shape)))
-    paths = {p.stem: str(p) for p in sorted(key.glob('*.parquet'))}
+    paths = {p.stem: p for p in sorted(key.glob('*.parquet'))}
     return Cell(cell_id, spec(shape), paths, solvable=not shape.quadratic)
 
 
 def _captured(cell_id: str, folder: Path) -> Cell:
     """A model as *folder* holds it, its curves expanded, since specsolve builds no ``piecewise:`` block."""
-    sources: dict[str, object] = {p.stem: str(p) for p in sorted((folder / 'sources').glob('*.parquet'))}
+    sources: dict[str, object] = {p.stem: p for p in sorted((folder / 'sources').glob('*.parquet'))}
     if (scalars := folder / 'scalars.json').exists():
         sources |= json.loads(scalars.read_text())
     return Cell(cell_id, to_spec(folder / 'spec.yaml').expand('piecewise'), sources)

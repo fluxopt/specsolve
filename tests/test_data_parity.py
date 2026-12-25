@@ -177,7 +177,7 @@ def _spelled(spelling: str, columns: dict[str, list[Any]], path: Path) -> Any:
     if spelling == 'polars-datetime-ns':
         return table
     table.write_parquet(path)
-    return str(path)
+    return path
 
 
 #: Five spellings of one day, as a caller holds them.

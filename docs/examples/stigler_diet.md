@@ -117,8 +117,8 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
     ```
 
     ```python
-    # sources: parameter name -> table or parquet path
-    with sps.solve('examples/ports/stigler_diet.yaml', sources) as result:
+    # sources: parameter name -> table, or Path to a parquet file
+    with sps.solve(Path('examples/ports/stigler_diet.yaml'), sources) as result:
         result.objective  # 0.10866227820675685
         result.dual('meet_requirement')
     ```

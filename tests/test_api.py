@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 import textwrap
@@ -235,13 +236,14 @@ class TestContract:
         import sys
         assert "linopy" not in sys.modules
 
+        from pathlib import Path
         import polars as pl
         import specsolve as sps
         for lib in {absent!r}:
             assert lib not in sys.modules, f"package import pulled in {{lib}}"
 
         result = sps.solve(
-            {str(DISPATCH_YAML)!r},
+            Path({str(DISPATCH_YAML)!r}),
             {{
                 "p_max": pl.DataFrame({{"generator": ["wind", "solar", "gas"],
                                        "value": [100.0, 60.0, 200.0]}}),
@@ -267,10 +269,10 @@ class TestContract:
 
         @pytest.mark.parametrize('form', ['path', 'str', 'dict', 'spec'])
         def test_every_verb_opens_a_model_the_way_the_language_does(self, tmp_path: Path, form: str) -> None:
-            """One first argument across the five verbs, and it is `to_spec`'s own; both writes hand back their path (#2387)."""
+            """One first argument across the five verbs, a `str` being YAML text; both writes hand back their path (#2387)."""
             spec = {
                 'path': DISPATCH_YAML,
-                'str': str(DISPATCH_YAML),
+                'str': DISPATCH_YAML.read_text(),
                 'dict': to_spec(DISPATCH_YAML).to_dict(),
                 'spec': to_spec(DISPATCH_YAML),
             }[form]
@@ -280,11 +282,11 @@ class TestContract:
             assert sps.check(spec).variables['p'].dims == ('generator', 'snapshot'), 'check reads every form alike'
             with sps.build(spec, dispatch_table_inputs()) as model:
                 assert model.solve(solver_name='highs').objective == pytest.approx(expected, rel=1e-9), 'build takes it'
-                built = model.write(path=str(tmp_path / f'{form}-built.lp'))
+                built = model.write(path=tmp_path / f'{form}-built.lp')
             with sps.solve(spec, dispatch_table_inputs()) as result:
                 assert result.objective == pytest.approx(expected, rel=1e-9), 'and so does solve'
-            written = sps.write(spec, dispatch_table_inputs(), path=str(tmp_path / f'{form}.lp'))
-            assert written == tmp_path / f'{form}.lp', 'and write, which hands back the path it wrote, as a Path'
+            written = sps.write(spec, dispatch_table_inputs(), path=tmp_path / f'{form}.lp')
+            assert written == tmp_path / f'{form}.lp', 'and write, which hands back the path it wrote'
             assert built == tmp_path / f'{form}-built.lp', "and so does the model's write"
             assert built.read_bytes() == written.read_bytes(), 'one model, one file'
 
@@ -294,6 +296,12 @@ class TestContract:
             assert runs.records['objective'].to_list() == pytest.approx([expected], rel=1e-9), (
                 'and a sweep of one slice'
             )
+
+        def test_a_str_is_yaml_text_and_never_a_path(self) -> None:
+            """Text on one line is a spec, and the name of a file that exists is read as text, which is no spec."""
+            assert sps.check(json.dumps(to_spec(DISPATCH_YAML).to_dict())) == sps.check(DISPATCH_YAML)
+            with pytest.raises(sps.errors.SchemaError, match='not a mapping of sections'):
+                sps.check(str(DISPATCH_YAML))
 
         def test_every_refusal_is_one_catchable_tree_and_no_list_or_registry_is_offered(self) -> None:
             """One ``except`` covers the package; a list of models, an unknown solver and a registry are not offered."""
@@ -332,7 +340,7 @@ class TestContract:
                 'to_spec': lambda: to_spec(raw),
                 'sps.check': lambda: sps.check(raw),
                 'sps.solve': lambda: sps.solve(raw, {}),
-                'sps.write': lambda: sps.write(raw, {}, str(tmp_path / 'm.lp')),
+                'sps.write': lambda: sps.write(raw, {}, tmp_path / 'm.lp'),
                 'Spec.model_validate': lambda: Spec.model_validate(raw),
             }
             for name, call in functions.items():
@@ -389,7 +397,7 @@ class TestContract:
             for name, table in sources.items():
                 p = tmp_path / f'{name}.parquet'
                 table.write_parquet(p)
-                paths[name] = str(p)
+                paths[name] = p
 
             with sps.solve(DISPATCH_YAML, paths) as result:
                 assert result.is_ok
@@ -428,7 +436,7 @@ class TestContract:
         ) -> None:
             path = tmp_path / 'cost.parquet'
             dispatch_table_inputs()['cost'].write_parquet(path)
-            with sps.build(DISPATCH_YAML, dispatch_table_inputs() | {'cost': str(path)}) as model:
+            with sps.build(DISPATCH_YAML, dispatch_table_inputs() | {'cost': path}) as model:
                 dispatch_table_inputs()['cost'].with_columns(pl.col('value') * 10).write_parquet(path)
                 with model.solve() as after, sps.solve(DISPATCH_YAML, dispatch_table_inputs()) as before:
                     assert after.objective == pytest.approx(before.objective, rel=1e-9), (
@@ -919,6 +927,32 @@ class TestRefusals:
             ):
                 sps.build(_LABELLED['str'], {'d': ['a', 'b'], 'p': [1, 2.5]}).close()
 
+        @pytest.mark.parametrize(
+            ('name', 'match'),
+            [
+                pytest.param('cap', r"^parameter 'cap': cannot adapt str .* pathlib\.Path", id='a-parameter'),
+                pytest.param('g', r"^dimension 'g': cannot read labels out of str .* pathlib\.Path", id='a-dimension'),
+                pytest.param('g.bus', r"^mapping 'g\.bus': cannot adapt str .* pathlib\.Path", id='a-mapping'),
+            ],
+        )
+        def test_a_str_is_no_source_even_where_it_names_a_parquet_file(
+            self, name: str, match: str, tmp_path: Path
+        ) -> None:
+            """A file is a ``Path``, so a ``str`` is refused by the entry it was given for, and the refusal names the ``Path``."""
+            spec = named_spec(
+                'over_g',
+                {
+                    'dimensions': {'bus': {'dtype': 'str'}},
+                    'mappings': {'g': {'bus': {'dim': 'bus'}}},
+                    'parameters': {'cap': {'dims': ['g']}},
+                },
+            )
+            table = pl.DataFrame({'g': ['a'], 'bus': ['n'], 'value': [1.0]})
+            table.write_parquet(tmp_path / 'table.parquet')
+            sources = {'g': ['a'], 'bus': ['n'], 'g.bus': table, 'cap': table}
+            with pytest.raises(sps.errors.DataError, match=match):
+                sps.tidy(spec, sources | {name: str(tmp_path / 'table.parquet')})
+
         def test_a_mapping_given_as_a_sequence_is_refused_before_any_source_is_read(self):
             """Only a table carries a mapping's columns, which its kind alone says."""
             spec = named_spec(
@@ -961,7 +995,7 @@ class TestEdgeCases:
             paths = {}
             for name, table in tables.items():
                 table.write_parquet(tmp_path / f'{name}.parquet')
-                paths[name] = str(tmp_path / f'{name}.parquet')
+                paths[name] = tmp_path / f'{name}.parquet'
 
             with (
                 sps.solve(to_spec(port_spec('piecewise_ragged')).expand(), paths) as from_paths,

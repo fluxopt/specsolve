@@ -5,6 +5,8 @@ solver keep its model between them. Every block runs from the `examples/`
 folder. We start from the sources of the last tutorial:
 
 ```python exec="true" source="material-block" session="change" workdir="examples"
+from pathlib import Path
+
 import polars as pl
 
 import specsolve as sps
@@ -26,7 +28,7 @@ sources = {
 away, so you can solve it more than once:
 
 ```python exec="true" source="material-block" result="text" session="change" workdir="examples"
-model = sps.build('dispatch.yaml', sources)
+model = sps.build(Path('dispatch.yaml'), sources)
 print(model.solve().objective)
 ```
 
@@ -60,7 +62,7 @@ The solver loaded the model once and solved it five times. The answer is the
 one a new `solve` gives:
 
 ```python exec="true" source="material-block" result="text" session="change" workdir="examples"
-fresh = sps.solve('dispatch.yaml', sources | {'p_max': p_max})
+fresh = sps.solve(Path('dispatch.yaml'), sources | {'p_max': p_max})
 print(fresh.objective)
 ```
 

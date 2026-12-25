@@ -2069,7 +2069,7 @@ z_{j,\xi,t} - \mathit{Process\_previous\_p}_{j,\xi,t} \le \mathit{Process\_ramp\
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve('differential/pypsa/rungs/rung_46_initial_output.yaml', sources) as result:
+    with sps.solve(Path('differential/pypsa/rungs/rung_46_initial_output.yaml'), sources) as result:
         result.objective  # 101294.125
     ```
 

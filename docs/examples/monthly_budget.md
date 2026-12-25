@@ -144,8 +144,8 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
     ```
 
     ```python
-    # sources: parameter name -> table or parquet path
-    with sps.solve('examples/monthly_budget.yaml', sources) as result:
+    # sources: parameter name -> table, or Path to a parquet file
+    with sps.solve(Path('examples/monthly_budget.yaml'), sources) as result:
         result.objective  # 9500.0
         result.dual('monthly_budget')
     ```

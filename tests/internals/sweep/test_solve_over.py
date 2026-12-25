@@ -14,6 +14,7 @@ import warnings
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import replace
 from itertools import accumulate
+from pathlib import Path
 from unittest import mock
 
 import polars as pl
@@ -55,7 +56,7 @@ def solve_over_p_max_as_a_path(directory) -> tuple[dict[str, object], pl.DataFra
     table = sources.pop('p_max')
     assert isinstance(table, pl.DataFrame)
     table.write_parquet(directory / 'p_max.parquet')
-    return {**sources, 'p_max': 'p_max.parquet'}, table
+    return {**sources, 'p_max': Path('p_max.parquet')}, table
 
 
 #: Every slice carries its own state into the next window.
@@ -763,7 +764,7 @@ class TestContract:
             sources = {
                 **scenario_sources(),
                 'generator': pl.DataFrame({'generator': SWEEP_GENERATORS, 'scenario': ['low', 'mid']}),
-                'cost': str(tmp_path / 'missing.parquet'),
+                'cost': tmp_path / 'missing.parquet',
             }
             with pytest.raises(sps.errors.DataError) as refused:
                 sps.solve_over(SOLVE_OVER_DISPATCH, sources, sps.EachLabel('scenario'))
@@ -810,7 +811,7 @@ class TestContract:
 
         def test_a_carry_is_refused_before_a_single_source_is_read(self, tmp_path):
             """A carry is checked before the data, and before a pool, which a carry, sequential by definition, cannot take."""
-            sources = {**span_sources(), 'load': str(tmp_path / 'not-written-yet.parquet')}
+            sources = {**span_sources(), 'load': tmp_path / 'not-written-yet.parquet'}
             with pytest.raises(sps.errors.SpecsolveError, match='does not declare'):
                 sps.solve_over(WINDOW, sources, replace(WINDOW_AXIS, carry={'soc_initial': 'nope'}))
             with pytest.raises(sps.errors.SpecsolveError, match='mutually exclusive'):
@@ -836,7 +837,7 @@ class TestContract:
             """A sweep refuses it in the same `as_program`, and before the first slice is taken."""
             sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
             with pytest.raises(sps.errors.SpecsolveError, match='was compiled from'):
-                sps.solve_over(sps.check(DISPATCH_YAML), sources, sps.EachLabel('scenario'), archive='never.zip')
+                sps.solve_over(sps.check(DISPATCH_YAML), sources, sps.EachLabel('scenario'), archive=Path('never.zip'))
 
         @pytest.mark.parametrize(
             ('options', 'refusal'),
@@ -1020,7 +1021,7 @@ class TestContract:
             inline = sps.solve_over(SOLVE_OVER_DISPATCH, sources, sps.EachLabel('scenario'), executor=Inline())
 
             assert len(crossed) == 6, 'p_max crosses once per slice, three slices under each executor'
-            assert set(crossed) == {'p_max.parquet'}, 'a path was read here and shipped as bytes'
+            assert set(crossed) == {Path('p_max.parquet')}, 'a path was read here and shipped as bytes'
             assert answer_of(inline).equals(answer_of(pooled)), 'both executors read the same file'
 
         @pytest.mark.parametrize('make_executor', EXECUTORS[:2])
@@ -1484,7 +1485,7 @@ class TestEdgeCases:
             assert isinstance(table, pl.DataFrame)
             table.write_parquet(path)
 
-            runs = sps.solve_over(SOLVE_OVER_DISPATCH, {**sources, 'load': str(path)}, sps.EachLabel('scenario'))
+            runs = sps.solve_over(SOLVE_OVER_DISPATCH, {**sources, 'load': path}, sps.EachLabel('scenario'))
             assert runs.keys == ['high', 'low', 'mid'], 'every scenario the file holds, sorted'
             assert runs.primal('p').height == 3 * 4 * 2, 'three scenarios, four snapshots, two generators'
 

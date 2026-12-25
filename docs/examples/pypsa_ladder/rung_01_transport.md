@@ -596,7 +596,7 @@ f_{l,\xi,t} = \mathrm{f}^{\mathrm{set}}_{l,\xi,t} \qquad \forall\, l \in \mathca
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve('differential/pypsa/rungs/rung_01_transport.yaml', sources) as result:
+    with sps.solve(Path('differential/pypsa/rungs/rung_01_transport.yaml'), sources) as result:
         result.objective  # 7182.222222222221
     ```
 

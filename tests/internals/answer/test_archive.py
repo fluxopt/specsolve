@@ -369,7 +369,7 @@ class TestContract:
             load = dispatch_table_inputs()['load'].with_columns(pl.lit('a stray column').alias('note'))
             path = tmp_path / 'load.parquet'
             load.write_parquet(path)
-            sources = {**dispatch_table_inputs(), 'load': str(path)}
+            sources = {**dispatch_table_inputs(), 'load': path}
             archive = archive_written(DISPATCH_YAML, sources, tmp_path / 'dispatch')
             member = archive / 'sources' / 'load.parquet'
 
@@ -770,7 +770,7 @@ class TestContract:
             (out / ANSWER_DIR / 'format.json').write_text(json.dumps(ARCHIVE_IN_ANOTHER_LAYOUT))
             with pytest.raises(sps.errors.LayoutError) as refused:
                 sps.read_archive(out)
-            assert f'sps.read_inputs({str(out)!r})' in str(refused.value), (
+            assert f'sps.read_inputs(Path({str(out)!r}))' in str(refused.value), (
                 'the archive as passed, and the reader that takes it'
             )
             inputs = sps.read_inputs(out)
@@ -826,7 +826,7 @@ class TestContract:
 
             with pytest.raises(sps.errors.LayoutError) as refused:
                 sps.read_archive(out)
-            assert f'sps.read_inputs({str(out)!r})' in str(refused.value), (
+            assert f'sps.read_inputs(Path({str(out)!r}))' in str(refused.value), (
                 'the refusal names the archive as the caller passed it, and the reader that still takes it'
             )
 
@@ -931,7 +931,7 @@ class TestEdgeCases:
             given = {
                 'p_max': dict(zip(DISPATCH_GENERATORS, DISPATCH_P_MAX, strict=True)),
                 'cost': list(DISPATCH_COST),
-                'load': str(path),
+                'load': path,
                 'snapshot': range(DISPATCH_SNAPSHOTS),
                 'generator': list(DISPATCH_GENERATORS),
             }
@@ -1102,7 +1102,7 @@ class TestEdgeCases:
             pl.DataFrame(
                 {'value': [100.0, 90.0], 't': [0, 0], 'note': ['a stray column'] * 2, 'g': ['wind', 'gas']}
             ).write_parquet(path)
-            archive_written(spec, {'g': ['wind', 'gas'], 't': [0], 'p_max': str(path)}, tmp_path / 'case')
+            archive_written(spec, {'g': ['wind', 'gas'], 't': [0], 'p_max': path}, tmp_path / 'case')
             held = pl.read_parquet_schema(tmp_path / 'case' / 'sources' / 'p_max.parquet')
             catalog = pl.read_parquet(tmp_path / 'case' / 'catalog.parquet')
             places = catalog.filter(pl.col('path') == 'sources/p_max.parquet').select('column', 'dim').rows()

@@ -1062,7 +1062,7 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot F_{l} \qquad \forall\, l \
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve('differential/pypsa/rungs/rung_11_ac_dc_meshed.yaml', sources) as result:
+    with sps.solve(Path('differential/pypsa/rungs/rung_11_ac_dc_meshed.yaml'), sources) as result:
         result.objective  # 18441021.477729
     ```
 

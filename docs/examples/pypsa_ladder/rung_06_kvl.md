@@ -988,7 +988,7 @@ f_{l,\xi,t} \le \overline{\mathrm{f}}_{l,\xi,t} \cdot \mathrm{f}^{\mathrm{nom}}_
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve('differential/pypsa/rungs/rung_06_kvl.yaml', sources) as result:
+    with sps.solve(Path('differential/pypsa/rungs/rung_06_kvl.yaml'), sources) as result:
         result.objective  # 23962.0
     ```
 

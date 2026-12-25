@@ -9,9 +9,11 @@ again later. The reference is
 `sps.solve`, `model.solve` and `sps.solve_over` take `archive=`:
 
 ```python
+from pathlib import Path
+
 import specsolve as sps
 
-sps.solve('dispatch.yaml', sources, archive='case/')
+sps.solve(Path('dispatch.yaml'), sources, archive=Path('case/'))
 ```
 
 A path without a `.zip` suffix is a directory:
@@ -37,7 +39,7 @@ limit or a gap. Any other option is `<not recorded>` unless you name it in
 ## Read it back
 
 ```python
-result = sps.read_archive('case/')
+result = sps.read_archive(Path('case/'))
 
 result.objective  # what it reached
 result.primal('p')  # the values it came back with
@@ -67,9 +69,9 @@ it took; a sweep also carries its `axis`.
 
 ```python
 result = sps.solve(spec, sources)  # result.sources is None: no archive
-result = sps.solve(spec, sources, archive='case/')  # the paths under case/sources/
-result = sps.solve(spec, sources, archive='case.zip')  # the tables it wrote
-result = sps.read_archive('case/')  # the tables
+result = sps.solve(spec, sources, archive=Path('case/'))  # the paths under case/sources/
+result = sps.solve(spec, sources, archive=Path('case.zip'))  # the tables it wrote
+result = sps.read_archive(Path('case/'))  # the tables
 sps.solve(result.spec, result.sources)
 ```
 
@@ -85,7 +87,7 @@ reads an archive whose answer layout `read_archive` refuses.
 **`scan_archive` reads nothing until asked:**
 
 ```python
-sweep = sps.scan_archive('sweep.zip', 'sweep/')
+sweep = sps.scan_archive(Path('sweep.zip'), Path('sweep/'))
 sweep.scan('p')  # read at the collect, one name at a time
 ```
 
@@ -103,9 +105,9 @@ runs again from the archive alone:
 
 ```python
 axis = sps.EachWindow('snapshot', horizon=24, lookahead=24, carry={'soc_initial': 'soc'})
-sps.solve_over('window.yaml', sources, axis, archive='roll/')
+sps.solve_over(Path('window.yaml'), sources, axis, archive=Path('roll/'))
 
-sweep = sps.read_archive('roll/')
+sweep = sps.read_archive(Path('roll/'))
 sps.solve_over(sweep.spec, sweep.sources, sweep.axis)
 ```
 

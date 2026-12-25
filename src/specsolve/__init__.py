@@ -5,9 +5,11 @@ docs/development/architecture.md.
 
 Example::
 
+    from pathlib import Path
+
     import specsolve as sps
 
-    result = sps.solve('spec.yaml', {'p_max': 'p_max.parquet', 'load': 'load.parquet'})
+    result = sps.solve(Path('spec.yaml'), {'p_max': Path('p_max.parquet'), 'load': Path('load.parquet')})
     result.objective
     result.primal('p')  # tidy polars.DataFrame
     result.to_dataarray('p')  # labelled, for array post-processing

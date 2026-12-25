@@ -9,6 +9,7 @@ After: the sweep archived as a zip and read back, and solved again from it.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import polars as pl
 
@@ -75,7 +76,7 @@ def without_pyarrow() -> str:
     objectives = _objectives(sps.solve_over(SPEC, _by_scenario(), axis))
     assert objectives == EXPECTED, f'one solve per scenario, gas covering the flat load above the wind: {objectives}'
     try:
-        sps.solve(SPEC, sources, archive='/tmp/refused')
+        sps.solve(SPEC, sources, archive=Path('/tmp/refused'))
     except sps.errors.SpecsolveError as refused:
         assert 'this polars was built without it' in str(refused), f'the refusal names parquet: {refused}'
     else:
@@ -87,9 +88,9 @@ def without_pyarrow() -> str:
 
 
 def with_pyarrow() -> str:
-    archived = sps.solve_over(SPEC, _by_scenario(), sps.EachLabel('scenario'), archive='/tmp/study.zip')
+    archived = sps.solve_over(SPEC, _by_scenario(), sps.EachLabel('scenario'), archive=Path('/tmp/study.zip'))
     assert _objectives(archived) == EXPECTED, 'the archived sweep answers as the one in memory did'
-    study = sps.read_archive('/tmp/study.zip', '/tmp/study')
+    study = sps.read_archive(Path('/tmp/study.zip'), Path('/tmp/study'))
     assert _objectives(study) == EXPECTED, 'the archive reads back through pyarrow'
     assert study.primal('p').equals(archived.primal('p')), 'every value it wrote'
     again = sps.solve_over(study.spec, study.sources, study.axis)

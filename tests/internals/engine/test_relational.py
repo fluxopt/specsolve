@@ -479,7 +479,7 @@ class TestContract:
 
         def test_a_parquet_labels_table_short_of_its_column_is_refused_by_name(self, tmp_path):
             given = {'g': {'gg': ['w', 's']}}
-            paths = {key: str(tmp_path / f'{key}.parquet') for key in given}
+            paths = {key: tmp_path / f'{key}.parquet' for key in given}
             for key, path in paths.items():
                 pl.DataFrame(given[key]).write_parquet(path)
             with pytest.raises(DataError, match="without a 'g' column"):
@@ -689,7 +689,7 @@ class TestContract:
             paths = {}
             for key, table in {**sources, name: pl.DataFrame(short)}.items():
                 table.write_parquet(path := tmp_path / f'{key}.parquet')
-                paths[key] = str(path)
+                paths[key] = path
 
             with pytest.raises(DataError, match=match):
                 sps.tidy(TIMINGS_GROUPED, paths)
@@ -823,7 +823,7 @@ class TestEdgeCases:
             pl.DataFrame({'t': [0, 1], 'value': [1.0, 2.0]}).write_parquet(odd / 'load.parquet')
             pl.DataFrame({'t': [0, 1]}).write_parquet(odd / 'labels.parquet')
             spec = override(SOLVER_VECTOR_SPEC, [{'objective': {'expression': 'sum(x, over=t)'}}])
-            sources = {'load': str(odd / 'load.parquet'), 't': str(odd / 'labels.parquet')}
+            sources = {'load': odd / 'load.parquet', 't': odd / 'labels.parquet'}
             sps.write(spec, sources, odd / 'model.lp')
             assert sps.solve(spec, sources, archive=odd / 'solution').objective == pytest.approx(3.0), (
                 'p meets each load'

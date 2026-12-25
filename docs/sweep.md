@@ -20,6 +20,8 @@ Solve one day. The sources gain `p_min`, `no_load_cost` and the battery's
 level at the start, `soc_initial`:
 
 ```python exec="true" source="material-block" result="text" session="horizon" workdir="examples"
+from pathlib import Path
+
 import polars as pl
 
 import specsolve as sps
@@ -30,7 +32,9 @@ fleet = {'generator': generators['generator']} | {
     name: generators.select('generator', value=name) for name in ('p_max', 'cost', 'p_min', 'no_load_cost')
 }
 
-result = sps.solve('tutorial/storage.yaml', fleet | {'snapshot': load['snapshot'], 'load': load, 'soc_initial': 0.0})
+result = sps.solve(
+    Path('tutorial/storage.yaml'), fleet | {'snapshot': load['snapshot'], 'load': load, 'soc_initial': 0.0}
+)
 print(result.objective)
 ```
 
@@ -49,7 +53,7 @@ def span(days: int) -> dict:
 
 sizes = []
 for days in (1, 3, 30, 365):
-    with sps.build('tutorial/storage.yaml', span(days)) as model:
+    with sps.build(Path('tutorial/storage.yaml'), span(days)) as model:
         size = model.metrics()
     sizes.append({'days': days, 'columns': size.columns, 'rows': size.rows})
 print(pl.DataFrame(sizes))
@@ -79,7 +83,7 @@ of the next:
 
 ```python exec="true" source="material-block" result="text" session="horizon" workdir="examples"
 windows = sps.solve_over(
-    'tutorial/storage.yaml',
+    Path('tutorial/storage.yaml'),
     three_days,
     sps.EachWindow('snapshot', horizon=3, lookahead=0, carry={'soc_initial': 'soc'}),
 )
@@ -101,7 +105,7 @@ def schedule_cost(sweep: sps.types.Sweep) -> float:
     return (output['value'] * output['cost']).sum() + (on['value'] * on['no_load_cost']).sum()
 
 
-whole = sps.solve('tutorial/storage.yaml', three_days)
+whole = sps.solve(Path('tutorial/storage.yaml'), three_days)
 print(f'one solve {whole.objective:.1f}, windows {schedule_cost(windows):.1f}')
 ```
 
@@ -124,7 +128,7 @@ too. Try none, one and three:
 rows = []
 for lookahead in (0, 1, 3):
     sweep = sps.solve_over(
-        'tutorial/storage.yaml',
+        Path('tutorial/storage.yaml'),
         three_days,
         sps.EachWindow('snapshot', horizon=3, lookahead=lookahead, carry={'soc_initial': 'soc'}),
     )

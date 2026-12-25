@@ -247,7 +247,7 @@ class TestContract:
             scope: dict = {}
             (block,) = [b.code for b in _blocks('python') if b.doc == 'docs/howto/data.md' and marker in b.code]
             exec(block, scope)
-            with sps.solve(str(REPO / 'examples' / 'dispatch.yaml'), scope['sources']) as result:
+            with sps.solve(REPO / 'examples' / 'dispatch.yaml', scope['sources']) as result:
                 assert result.objective == pytest.approx(10500.0, rel=1e-9), (
                     'the dispatch optimum references.json records'
                 )
@@ -276,7 +276,7 @@ class TestContract:
                 key: pl.DataFrame(instance[key])
                 for key in ('line', 'cap', 'neg_cap', 'generator', 'line.line_from', 'line.line_to')
             }
-            with sps.solve(str(REPO / 'examples' / 'transport.yaml'), sources) as result:
+            with sps.solve(REPO / 'examples' / 'transport.yaml', sources) as result:
                 assert result.objective == pytest.approx(4400.0, rel=1e-9), (
                     'pypsa-shaped sources do not reach the recorded transport optimum'
                 )

@@ -409,7 +409,7 @@ def _pack(tree: Path, into: Path) -> None:
 
 
 @contextmanager
-def opened(path: Path, into: str | Path | None) -> Generator[Path, None, None]:
+def opened(path: Path, into: Path | None) -> Generator[Path, None, None]:
     """Where an archive's members are on disk for the block: *path* for a directory, else a zip unpacked to *into*, or to scratch removed at the end.
 
     Anything outside the layout is refused before a byte is unpacked, and so
@@ -426,8 +426,9 @@ def opened(path: Path, into: str | Path | None) -> Generator[Path, None, None]:
         yield path
         return
     with zipfile.ZipFile(path) as zipped, tempfile.TemporaryDirectory() as scratch:
-        zipped.extractall(scratch if into is None else into)
-        yield Path(scratch if into is None else into)
+        under = Path(scratch) if into is None else into
+        zipped.extractall(under)
+        yield under
 
 
 def _members(path: Path) -> list[str]:

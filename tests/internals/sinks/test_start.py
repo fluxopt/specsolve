@@ -173,7 +173,7 @@ def _shaped(shape: str, tmp_path: Path) -> object:
     table = pl.DataFrame({'item': list(two_in), 'value': list(two_in.values())})
     if shape == 'parquet':
         table.write_parquet(tmp_path / 'take.parquet')
-        return str(tmp_path / 'take.parquet')
+        return tmp_path / 'take.parquet'
     if shape == 'pandas':
         pytest.importorskip('pandas')
         pytest.importorskip('pyarrow')

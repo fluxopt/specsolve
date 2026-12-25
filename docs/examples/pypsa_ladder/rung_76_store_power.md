@@ -1080,7 +1080,7 @@ q_{\xi,t,v} + q^{-}_{\xi,t,v} \le \frac{\overline{\mathrm{q}}_{\xi,t,v}}{\mathrm
         'snapshot_weightings_stores': weighting(n, 'stores'),
     }
 
-    with sps.solve('differential/pypsa/rungs/rung_76_store_power.yaml', sources) as result:
+    with sps.solve(Path('differential/pypsa/rungs/rung_76_store_power.yaml'), sources) as result:
         result.objective  # 11362.944444
     ```
 

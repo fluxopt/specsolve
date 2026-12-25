@@ -8,8 +8,9 @@ maps each name a [spec](glossary.md) declares to its numbers.
 
 For a parameter declared `dims: [d1, d2]`, the value under its key is one of:
 
-- a **parquet path**;
-- a **polars `LazyFrame`**, collected when the data attaches;
+- a **`pathlib.Path`** to a parquet file. A `str` is never a path, and is refused;
+- a **polars `LazyFrame`**, collected when the data attaches. A file behind a
+  URL is one: `pl.scan_parquet('s3://bucket/load.parquet')`;
 - **a table exposing the Arrow PyCapsule protocol** (polars, pandas, pyarrow,
   duckdb) with columns `d1, d2, value`;
 - an **`int` or `float`**, one value for every
@@ -42,9 +43,9 @@ was meant.
 ## Where coordinates come from
 
 **Each dimension's labels are a key in `sources` named after the dimension**:
-a table with a column of that name, a parquet path, or a bare sequence of
-labels. Other columns of the table are ignored. A `pd.Series` and a `dict` are
-refused: each holds labels in two places. Pass `series.to_numpy()` or
+a table with a column of that name, a `Path` to a parquet file, or a bare
+sequence of labels. Other columns of the table are ignored. A `pd.Series` and a
+`dict` are refused: each holds labels in two places. Pass `series.to_numpy()` or
 `series.index`, and `list(mapping)` for a dict's keys.
 
 **A dimension's labels, and every column over the dimension, are of its declared

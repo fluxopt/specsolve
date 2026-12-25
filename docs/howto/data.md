@@ -47,7 +47,11 @@ sources = {
 ```
 
 With one parquet file per parameter, pass the paths instead:
-`sources = {'p_max': 'p_max.parquet', ...}`.
+`sources = {'p_max': Path('p_max.parquet'), ...}`. A path is always a
+`pathlib.Path`, and a `str` is refused.
+
+A file behind a URL is a scan, which polars reads with the credentials you
+give it: `pl.scan_parquet('s3://bucket/p_max.parquet', storage_options=...)`.
 
 ## From a large file
 

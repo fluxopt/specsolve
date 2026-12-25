@@ -90,7 +90,7 @@ class Shape:
 class Case:
     name: str
     ladder: tuple[Shape, ...]
-    write: Callable[[Shape, Path], dict[str, str]]
+    write: Callable[[Shape, Path], dict[str, Path]]
     spec: Path | None = None
     generate_spec: Callable[[Shape], str] | None = None
     #: A parameter that multiplies a variable inside a constraint, so new values of it move the matrix.
@@ -120,7 +120,7 @@ class Case:
         known = ', '.join(s.label for s in self.ladder)
         raise KeyError(f"{self.name}: no size '{label}' (have: {known})")
 
-    def data(self, shape: Shape, cache: Path = DEFAULT_CACHE) -> dict[str, str]:
+    def data(self, shape: Shape, cache: Path = DEFAULT_CACHE) -> dict[str, Path]:
         """Parquet paths for *shape*, generating them on first use."""
         out = cache / self.name / shape.key
         stamp = out / '.complete'
@@ -129,7 +129,7 @@ class Case:
             paths = self.write(shape, out)
             stamp.write_text('\n'.join(sorted(paths)))
             return paths
-        return {p.stem: str(p) for p in sorted(out.glob('*.parquet'))}
+        return {p.stem: p for p in sorted(out.glob('*.parquet'))}
 
 
 def shortened(shape: Shape) -> Shape:
@@ -146,7 +146,7 @@ def shortened(shape: Shape) -> Shape:
     )
 
 
-def rescaled(path: str) -> pl.DataFrame:
+def rescaled(path: Path) -> pl.DataFrame:
     """The parameter at *path* with every value one percent larger: new coefficients on the same pattern.
 
     A zero stays zero, so no coefficient enters or leaves the matrix; only its numbers move.
@@ -160,12 +160,12 @@ def _seed(shape: Shape) -> np.random.Generator:
     return np.random.default_rng(int.from_bytes(digest, 'big'))
 
 
-def _dump(tables: dict[str, pd.DataFrame], dest: Path) -> dict[str, str]:
+def _dump(tables: dict[str, pd.DataFrame], dest: Path) -> dict[str, Path]:
     paths = {}
     for name, df in tables.items():
         path = (dest / f'{name}.parquet').absolute()
         df.to_parquet(path, index=False)
-        paths[name] = str(path)
+        paths[name] = path
     return paths
 
 
@@ -185,7 +185,7 @@ def _installed_table(nodes: list[str], techs: list[str], installed: np.ndarray, 
 # dispatch
 
 
-def _dispatch_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _dispatch_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of the ``dispatch`` ladder.
 
     Load is drawn against the fleet total, so it is feasible.
@@ -214,7 +214,7 @@ def _dispatch_data(shape: Shape, dest: Path) -> dict[str, str]:
 # commitment
 
 
-def _commitment_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _commitment_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of the ``commitment`` ladder.
 
     Load is ``dispatch``'s draw, so every snapshot is feasible with the whole
@@ -275,7 +275,7 @@ def _portfolios(rng: np.random.Generator, n_node: int, n_tech: int, density: flo
     return installed
 
 
-def _nodal_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _nodal_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of the ``nodal`` ladder.
 
     Every node meets its own demand from its own portfolio. Only installed pairs
@@ -320,7 +320,7 @@ def _nodal_data(shape: Shape, dest: Path) -> dict[str, str]:
 CARRIERS = ('electricity', 'heat', 'hydrogen', 'gas', 'transport')
 
 
-def _sector_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _sector_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of the ``sector`` ladder.
 
     ``reachable`` is what a node can deliver into a carrier. Demand exists only
@@ -370,7 +370,7 @@ def _sector_data(shape: Shape, dest: Path) -> dict[str, str]:
 # transport
 
 
-def _transport_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _transport_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of the ``transport`` ladder.
 
     Generation is dealt round-robin so every bus has some, and the network is a
@@ -425,10 +425,10 @@ def _curves_spec(shape: Shape) -> str:
     from mathspec import to_spec
 
     del shape
-    return to_spec(str(MODELS / 'curves' / 'piecewise.yaml')).expand('piecewise').to_yaml()
+    return to_spec(MODELS / 'curves' / 'piecewise.yaml').expand('piecewise').to_yaml()
 
 
-def _curves_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _curves_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of the ``curves`` ladder.
 
     Each unit's curve runs from 0 to its ``p_max`` in equal steps, with slopes
@@ -460,7 +460,7 @@ def _curves_data(shape: Shape, dest: Path) -> dict[str, str]:
 # fleet
 
 
-def _fleet_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _fleet_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of the ``fleet`` ladder — and of ``declarations``,
     whose generated models read the same three tables.
 
@@ -595,7 +595,7 @@ def _empty_declarations(per_kind: int) -> dict[str, str]:
 # profiled
 
 
-def _profiled_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _profiled_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of the ``profiled`` ladder.
 
     ``availability`` has one row per variable and is never zero. Demand is half
@@ -671,7 +671,7 @@ def _availability(rng: np.random.Generator, n_snap: int, techs: list[str]) -> np
     return out
 
 
-def _network_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _network_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of the ``network`` ladder.
 
     Every bus has `FIRM` and draws the rest of its portfolio to the shape's
@@ -763,7 +763,7 @@ def _network_data(shape: Shape, dest: Path) -> dict[str, str]:
 # storage
 
 
-def _storage_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _storage_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of the ``storage`` ladder.
 
     Load is ``dispatch``'s, so the generators alone serve every snapshot.
@@ -813,7 +813,7 @@ def _milp_spec(shape: Shape) -> str:
     return yaml.dump(spec(SHAPES['milp']), Dumper=Plain, sort_keys=False)
 
 
-def _milp_data(shape: Shape, dest: Path) -> dict[str, str]:
+def _milp_data(shape: Shape, dest: Path) -> dict[str, Path]:
     """Parquet for one rung of ``milp``: the grid's tables at this rung's snapshot count."""
     from bench.ab.grid import SHAPES, per_label, tables
 
@@ -822,7 +822,7 @@ def _milp_data(shape: Shape, dest: Path) -> dict[str, str]:
     for name, table in tables(milp, shape.sizes['snapshot'] * per_label(milp)).items():
         path = (dest / f'{name}.parquet').absolute()
         table.write_parquet(path)
-        paths[name] = str(path)
+        paths[name] = path
     return paths
 
 

@@ -31,21 +31,21 @@ def _in_memory(verb: Callable[..., Any], *args: Any) -> Any:
         return verb(*args)
 
 
-def build_and_emit(sink: str, prepared: tuple[Path, dict[str, str]]) -> Counts:
+def build_and_emit(sink: str, prepared: tuple[Path, dict[str, Path]]) -> Counts:
     """The `specsolve` arm's build and hand-over, on the in-memory engine."""
     return _in_memory(specsolve.build_and_emit, sink, prepared)
 
 
-def build_only(prepared: tuple[Path, dict[str, str]]) -> Counts:
+def build_only(prepared: tuple[Path, dict[str, Path]]) -> Counts:
     """The `specsolve` arm's build alone, on the in-memory engine."""
     return _in_memory(specsolve.build_only, prepared)
 
 
-def written(prepared: tuple[Path, dict[str, str]], path: Path) -> None:
+def written(prepared: tuple[Path, dict[str, Path]], path: Path) -> None:
     """The `specsolve` arm's LP file, on the in-memory engine."""
     _in_memory(specsolve.written, prepared, path)
 
 
-def objective(prepared: tuple[Path, dict[str, str]]) -> float:
+def objective(prepared: tuple[Path, dict[str, Path]]) -> float:
     """The `specsolve` arm's solve, on the in-memory engine."""
     return _in_memory(specsolve.objective, prepared)

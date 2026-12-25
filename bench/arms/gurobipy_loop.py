@@ -8,6 +8,7 @@ from bench.arms import gurobipy as runtime
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from pathlib import Path
 
 DIALECT = 'gurobipy-loop'
 SINKS = runtime.SINKS
@@ -19,5 +20,5 @@ objective = runtime.objective
 written = runtime.written
 
 
-def prepare(case_name: str, size: str, paths: dict[str, str], options: Mapping[str, Any]) -> Any:
+def prepare(case_name: str, size: str, paths: dict[str, Path], options: Mapping[str, Any]) -> Any:
     return runtime.prepare(DIALECT, case_name, size, paths, options)

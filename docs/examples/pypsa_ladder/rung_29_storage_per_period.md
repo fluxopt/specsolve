@@ -1326,7 +1326,7 @@ q^{-}_{\xi,t,v} \le \mathrm{Store\_charge\_cap\_pu}_{\xi,t,v} \cdot \mathrm{e}^{
         'snapshot_weightings_stores': weighting(n, 'stores'),
     }
 
-    with sps.solve('differential/pypsa/rungs/rung_29_storage_per_period.yaml', sources) as result:
+    with sps.solve(Path('differential/pypsa/rungs/rung_29_storage_per_period.yaml'), sources) as result:
         result.objective  # 7438.461538
     ```
 

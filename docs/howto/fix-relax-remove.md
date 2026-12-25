@@ -13,12 +13,14 @@ edit to the spec.
 The spec is `examples/dispatch.yaml`.
 
 ```python exec="true" source="material-block" session="lifecycle"
+from pathlib import Path
+
 import polars as pl
 from mathspec import to_spec
 
 import specsolve as sps
 
-MODEL = 'examples/dispatch.yaml'
+MODEL = Path('examples/dispatch.yaml')
 GENERATORS = ['wind', 'solar', 'gas']
 
 sources = {
@@ -89,7 +91,7 @@ whether a generator is on. `on` becomes continuous, and two bounds hold it at
 the MIP's answer:
 
 ```python exec="true" source="material-block" result="text" session="lifecycle"
-UNITS = 'examples/tutorial/commitment.yaml'
+UNITS = Path('examples/tutorial/commitment.yaml')
 
 generators = pl.read_csv('examples/tutorial/data/generators.csv')
 load = pl.read_csv('examples/tutorial/data/load.csv')

@@ -27,6 +27,8 @@ The columns `p_min` and `no_load_cost` wait for a later tutorial.
 Read both files with polars:
 
 ```python exec="true" source="material-block" result="text" session="data" workdir="examples"
+from pathlib import Path
+
 import polars as pl
 
 import specsolve as sps
@@ -49,13 +51,13 @@ sources = {
 }
 ```
 
-A source can also be a pandas `DataFrame` or a parquet path; see
+A source can also be a pandas `DataFrame` or a `Path` to a parquet file; see
 [the data contract](reference/data.md).
 
 ## Solve
 
 ```python exec="true" source="material-block" result="text" session="data" workdir="examples"
-result = sps.solve('dispatch.yaml', sources)
+result = sps.solve(Path('dispatch.yaml'), sources)
 print(result.objective)
 ```
 
@@ -85,10 +87,9 @@ Gas costs 7500 and wind 3000, which add up to the objective.
 
 ```python exec="true" source="material-block" result="text" session="data" workdir="examples"
 import tempfile
-from pathlib import Path
 
 run = Path(tempfile.mkdtemp()) / 'first_run'
-sps.solve('dispatch.yaml', sources, archive=run)
+sps.solve(Path('dispatch.yaml'), sources, archive=run)
 
 for file in sorted(run.rglob('*.parquet')):
     print(file.relative_to(run))

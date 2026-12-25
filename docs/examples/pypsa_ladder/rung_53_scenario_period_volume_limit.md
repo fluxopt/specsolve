@@ -609,7 +609,7 @@ s_{k,\xi,t} \le \overline{\mathrm{s}}_{k,\xi,t} \cdot S_{k} \qquad \forall\, k \
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve('differential/pypsa/rungs/rung_53_scenario_period_volume_limit.yaml', sources) as result:
+    with sps.solve(Path('differential/pypsa/rungs/rung_53_scenario_period_volume_limit.yaml'), sources) as result:
         result.objective  # 15005.0
     ```
 

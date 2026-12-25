@@ -12,9 +12,11 @@ The examples solve [dispatch](../examples/dispatch.md).
 ## As a pandas table
 
 ```python
+from pathlib import Path
+
 import specsolve as sps
 
-result = sps.solve('dispatch.yaml', sources)
+result = sps.solve(Path('dispatch.yaml'), sources)
 print(result.to_pandas('p').head(3))
 ```
 
