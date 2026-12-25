@@ -30,9 +30,15 @@ for numbers in steps:
 ```
 
 An `update` that changes which coordinates a `where:` keeps, or adds a label,
-builds again. The solver stays loaded where the build only added constraint
-rows, such as a new cut, and takes the new rows; any other change of rows or
-columns loads it again. An `update` that gives a parameter new numbers at the
+builds again. A label added after the last of a dimension that only parameters
+and constraints are over, such as a new cut, is the exception: its data is read
+and checked, and its rows are written without a build. The first such update
+of a dimension with a label reads how one label's rows follow its values, and
+each one after is arithmetic. It builds where a `where:`, a shift, a window, a
+mapping, the objective or a constraint not over the dimension reads it, or the
+model has a quadratic constraint. The solver stays loaded where the update
+only added constraint rows, and takes the new rows; any other change of rows
+or columns loads it again. An `update` that gives a parameter new numbers at the
 rows it already has skips the build, where the parameter is only a bound, a
 constant, a cost or a coefficient of a linear constraint. The first
 such update works out how the model's numbers follow the parameter, and each

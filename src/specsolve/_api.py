@@ -33,9 +33,9 @@ from specsolve._archive_layout import carried_sources, check_the_target, write_a
 from specsolve._clock import Clock, untimed
 from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
-from specsolve._engine.assembly import Assembly, Measured, added_rows, planned
+from specsolve._engine.assembly import Assembly, Measured, added_rows, grown, planned, templated
 from specsolve._engine.attaching import attach
-from specsolve._engine.plan import plannable, with_column
+from specsolve._engine.plan import grows_by, plannable, with_column
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source, rereads
 from specsolve._messages import unknown_name_message
 from specsolve._names import PublicColumn
@@ -54,7 +54,7 @@ if TYPE_CHECKING:
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
     from specsolve._engine.conditions import Placement
-    from specsolve._engine.plan import Plan, Stamp
+    from specsolve._engine.plan import Plan, Stamp, Template
     from specsolve._inputs import Label, ReadSource, Source, SpecLike
 
 
@@ -268,6 +268,8 @@ class Model:
         self._follows = False
         #: Where the build the loaded solver was handed placed its constraints, from a build that replaced it to the next handoff.
         self._earlier: Mapping[str, Placement] | None = None
+        #: The rows a label of one dimension adds, from the first update that added one to the build or the new numbers that drop it.
+        self._template: Template | None = None
         self._build()
 
     def _standing(self, doing: str) -> BuiltModel:
@@ -289,8 +291,9 @@ class Model:
         previous build is released, since that read lets go of its tables.
         """
         lap = self._clock.lap
-        standing = self._built
-        last = None if standing is None else (self._tidied, standing.attached)
+        standing, read = self._built, self._tidied
+        last = None if standing is None else (read, standing.attached)
+        template, self._template = self._template, None
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
             if self._solver is not None:
@@ -302,11 +305,55 @@ class Model:
             self._solved = None
             self._plan = self._stamped = self._sent = None
             self._follows = False
-            self._measured = Measured()
-            self._built = Assembly(attached, self._measured, lap).run()
+            built = None if standing is None else self._grown(standing, read, attached, template)
+            if built is None:
+                self._measured = Measured()
+                built = Assembly(attached, self._measured, lap).run()
+            self._built = built
         except BaseException:
             self.close()
             raise
+
+    def _grown(
+        self,
+        standing: BuiltModel,
+        read: Mapping[str, pl.DataFrame],
+        attached: AttachedSources,
+        template: Template | None,
+    ) -> BuiltModel | None:
+        """The build of *attached* as *standing* with rows from a template, or ``None`` where only a build says it.
+
+        A template says it where the sources differ from *read*, those
+        *standing* was built from, in two things alone: labels after the
+        last of one dimension, and the values of the parameters over it.
+        *template* is used where it is that dimension's; else one is read
+        off *standing*, where [`grows_by`][specsolve._engine.plan.grows_by]
+        allows the dimension one.
+        """
+        tidied, parameters = self._tidied, self._program.parameters
+        differing = {name for name, table in tidied.items() if table is not read[name] and not table.equals(read[name])}
+        dimensions = differing & self._program.dimensions.keys()
+        if len(dimensions) != 1:
+            return None
+        (dimension,) = dimensions
+        was, now = read[dimension], tidied[dimension]
+        over = {name for name in differing - dimensions if name in parameters and dimension in parameters[name].dims}
+        if not was.height or not now.head(was.height).equals(was) or differing != over | dimensions:
+            return None
+        if template is None or template.dimension != dimension:
+            names = grows_by(self._program, dimension)
+            template = None if names is None else templated(standing, dimension, names)
+            if template is None:
+                return None
+            self._clock.lap('build', 'template')
+        measured = replace(
+            self._measured, coefficients=dict(self._measured.coefficients), constant=dict(self._measured.constant)
+        )
+        built = grown(standing, attached, template, measured)
+        if built is not None:
+            self._template, self._measured = template, measured
+            self._clock.lap('build', 'stamp')
+        return built
 
     def update(self, sources: Mapping[str, Source]) -> Model:
         """Put new numbers on the same model, in place.
@@ -317,7 +364,12 @@ class Model:
 
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
         whatever changed. Data that changes which coordinates exist, or which
-        a condition admits, builds the model again. A loaded solver then takes
+        a condition admits, builds the model again. Labels added after the
+        last of a dimension that only parameters and constraints are over,
+        with the values at them, are read and checked as a build reads
+        them, and their rows are written without one, where each row of
+        those constraints reads the dimension at its own label alone. A
+        loaded solver then takes
         the build's numbers, and its new rows where constraint rows are all it
         added; after any other change of rows or columns the model is loaded
         again and solved cold.
@@ -405,6 +457,8 @@ class Model:
         moved and the solver was not yet sent.
         """
         standing, lap = self._standing('to update'), self._clock.lap
+        if self._template is not None and values.keys() & self._template.reads:
+            self._template = None
         plan = self._plan
         if plan is None or not values.keys() <= plan.names:
             names = values.keys() if plan is None else plan.names | values.keys()
@@ -884,7 +938,7 @@ class Model:
             self._solver = None
         self._built = None
         self._solved = None
-        self._plan = self._stamped = self._sent = self._earlier = None
+        self._plan = self._stamped = self._sent = self._earlier = self._template = None
         self._follows = False
 
     def __enter__(self) -> Model:

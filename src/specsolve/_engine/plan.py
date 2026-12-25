@@ -23,7 +23,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve import _sinks as sinks
-from specsolve._engine.attaching import specialized_on
+from specsolve._engine.attaching import specialized_on, wheres_and_regions
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.tables import as_index
 
@@ -64,6 +64,52 @@ def plannable(compiled: Program, names: Collection[str]) -> bool:
     return not any(
         any(in_names for _, in_names in terms) and any(in_variables == 2 for in_variables, _ in terms) for terms in rows
     )
+
+
+def grows_by(compiled: Program, dimension: str) -> frozenset[str] | None:
+    """The parameters over *dimension*, where a label added to it adds rows like those its other labels have and moves nothing else; else ``None``.
+
+    The dimension is over no variable and a column of no dimension table,
+    its own included, and no ``where`` or region reads it. Only the
+    constraints over it read it: no other constraint and no objective sums
+    it away, and a bound reads it only through a dimension table. Each of
+    those constraints reads the dimension at the row's own label, with no
+    shift or window along it. No constraint of the program is quadratic,
+    since a row added before a quadratic one renumbers it. A [`Plan`][] can
+    follow the parameters ([`plannable`][]), which is what a [`Template`][]
+    is read off.
+    """
+    names = frozenset(name for name, p in compiled.parameters.items() if dimension in p.dims)
+    over = {name: c for name, c in compiled.constraints.items() if dimension in c.dims}
+    sides = {name: (c.lhs, c.rhs) for name, c in compiled.constraints.items()}
+    elsewhere = [side for name, both in sides.items() if name not in over for side in both]
+    if compiled.objective is not None:
+        elsewhere.append(compiled.objective.expression)
+    if (
+        not names
+        or any(dimension in dict(table.columns).values() for table in compiled.dimension_tables.values())
+        or any(dimension in v.dims for v in compiled.variables.values())
+        or any(program.is_quadratic(side) for both in sides.values() for side in both)
+        or any(dimension in node.dims for node in program.walk(*elsewhere))
+        or any(
+            isinstance(node, program.Translate | program.WindowSum) and node.along == dimension
+            for name in over
+            for node in program.walk(*sides[name])
+        )
+        or any(_reads_dimension(mask, dimension) for mask in wheres_and_regions(compiled))
+    ):
+        return None
+    return names if plannable(compiled, names) else None
+
+
+def _reads_dimension(mask: program.Mask, dimension: str) -> bool:
+    """Whether *mask* reads *dimension*, at its own coordinates or under a count, a shift or a lookup that leaves it out of them."""
+    inner = [
+        atom.condition if isinstance(atom, program.CountComparison) else atom.operand
+        for atom in mask.atoms
+        if isinstance(atom, program.CountComparison | program.TranslatedCondition | program.JoinedCondition)
+    ]
+    return dimension in mask.dims or any(_reads_dimension(under, dimension) for under in inner)
 
 
 def _amounts(compiled: Program) -> frozenset[str]:
@@ -169,6 +215,16 @@ class Affine:
                 as_index(self.number), weights=self.weight * values[self.value], minlength=len(self.base)
             )
             return self.base + moved
+
+    def at_each(self, values: Floats) -> Floats:
+        """The numbers at each row of *values*, one row of numbers each."""
+        sets, count = len(values), len(self.base)
+        number = (np.arange(sets, dtype=np.int64)[:, None] * count + self.number).ravel()
+        with np.errstate(over='ignore', invalid='ignore'):
+            weights = (values[:, self.value] * self.weight).ravel()
+            return self.base + np.bincount(as_index(number), weights=weights, minlength=sets * count).reshape(
+                sets, count
+            )
 
 
 @dataclass(frozen=True)
@@ -358,6 +414,73 @@ class Plan:
             coefficient_cols=self.coefficient_cols[coefficient],
             coefficients=now.coefficient[coefficient],
         )
+
+
+@dataclass(frozen=True)
+class RowTemplate:
+    """The rows one label of a dimension gives one constraint over it, as they follow the values at that label.
+
+    A row stands at each coordinate of the constraint's other dimensions,
+    row-major. ``rows`` and ``cols`` list every coefficient a label's rows
+    may hold, by row and then by column, and ``sense`` is the one sense
+    every row of the constraint has.
+    """
+
+    sense: pl.Series
+    constant: Affine
+    rows: Ints
+    cols: np.ndarray[tuple[int, ...], np.dtype[np.int32]]
+    coefficient: Affine
+
+    def at(self, values: Floats, order: Ints) -> tuple[Floats, Ints, np.ndarray, Floats] | None:
+        """The constraint's rows at *values*, one row of them a label, or ``None`` where a number is not finite, which a build refuses.
+
+        ``order[label, row]`` is where the template's *row* at *label*
+        stands among the constraint's rows.
+
+        Returns:
+            Each row's constant and its number of coefficients, then every
+            coefficient's column and value, in row order. A coefficient at
+            zero is left out, as a build leaves it.
+        """
+        constant, coefficient = self.constant.at_each(values), self.coefficient.at_each(values)
+        if not (np.isfinite(constant).all() and np.isfinite(coefficient).all()):
+            return None
+        placed = np.empty(order.size, dtype=np.float64)
+        placed[order.ravel()] = constant.ravel()
+        kept = coefficient != 0
+        rows = order[:, self.rows][kept]
+        by_row = np.argsort(rows, kind='stable')
+        cols = np.broadcast_to(self.cols, coefficient.shape)[kept][by_row]
+        return placed, np.bincount(as_index(rows), minlength=order.size), cols, coefficient[kept][by_row]
+
+
+@dataclass(frozen=True)
+class Template:
+    """The rows each label of ``dimension`` gives the constraints over it, which a label added to it is given without a build.
+
+    Attributes:
+        names: The parameters over the dimension ([`grows_by`][]), in the
+            order their values at one label stand side by side.
+        reads: Every other parameter those constraints read. The template
+            holds what their values were when it was read.
+        rows: Each constraint over the dimension to its rows.
+    """
+
+    dimension: str
+    names: tuple[str, ...]
+    reads: frozenset[str]
+    rows: Mapping[str, RowTemplate]
+
+    def values(self, attached: AttachedSources) -> Floats:
+        """The values of ``names`` in *attached*, one row a label of the dimension: each name's at that label, in the row-major order of its other dimensions."""
+        parts = []
+        for name in self.names:
+            dims = attached.program.parameters[name].dims
+            sizes, axis = attached.positions(dims).sizes, dims.index(self.dimension)
+            dense = attached.dense_values(name).to_numpy().reshape(sizes)
+            parts.append(np.moveaxis(dense, axis, 0).reshape(sizes[axis], -1))
+        return np.concatenate(parts, axis=1)
 
 
 def with_column(table: pl.DataFrame, column: str, values: pl.Series) -> pl.DataFrame:

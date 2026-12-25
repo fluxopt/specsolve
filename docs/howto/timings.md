@@ -125,7 +125,9 @@ An update that [skips the build](faster.md#keep-the-model-loaded) builds
 nothing again. Its build logs `stamp`, the numbers those parameters feed
 computed from the new values. The first such update of a set of parameters
 logs `plan` before it, which works out once how those numbers follow the
-values. Any other update logs the steps of a build.
+values. An update that only adds labels to a dimension logs `stamp` too,
+the rows of the constraints over that dimension, after a `template` the
+first time. Any other update logs the steps of a build.
 
 ## The steps of a handoff
 

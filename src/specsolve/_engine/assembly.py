@@ -34,7 +34,7 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
-from specsolve._engine.plan import Affine, Plan, lifted
+from specsolve._engine.plan import Affine, Plan, RowTemplate, Template, lifted, magnitude_range, with_column
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
@@ -817,6 +817,170 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
         coefficient_ranges=tuple(coefficient_ranges),
         bound_ranges=tuple(bound_ranges),
     )
+
+
+def templated(standing: BuiltModel, dimension: str, names: Collection[str]) -> Template | None:
+    """The rows each label of *dimension* gives *standing*'s constraints over it, or ``None`` where a constraint over it leaves a row out or one of *names* is not attached as its source lists it.
+
+    Asked where [`grows_by`][specsolve._engine.plan.grows_by] gives *names*
+    for the program as compiled, and *standing* holds a label of the
+    dimension. Read off the plan that follows *names*, at the rows of the
+    first label: a number the plan lists follows that label's values by
+    the plan's weights, and any other is the number the build wrote there.
+    """
+    attached, tables = standing.attached, standing.tables
+    over = {name: placement for name, placement in standing.constraints.items() if dimension in placement.dims}
+    plan = None if not all(placement.dense for placement in over.values()) else planned(standing, names)
+    if plan is None:
+        return None
+    assert tables.rows.height == tables.row_count, 'a build lists every row it holds'
+    columns, ordered, width = tables.column_count, tuple(sorted(names)), 0
+    place = np.empty(sum(stop - first for first, stop in plan.spans.values()), dtype=np.int64)
+    for name in ordered:
+        dims = attached.program.parameters[name].dims
+        positions = attached.positions(dims)
+        position = plan.keys[name].select(positions.of(lambda d: attached.dimensions[d].position(pl.col(d))))
+        label, rest = _label_and_rest(position.to_series().to_numpy(), positions.sizes, dims.index(dimension))
+        first, stop = plan.spans[name]
+        place[first:stop] = np.where(label == 0, width + rest, -1)
+        width += positions.size // attached.dimensions[dimension].size
+    row_of = np.repeat(np.arange(tables.row_count, dtype=np.int64), as_index(np.diff(tables.row_starts)))
+    col_of = tables.matrix[InternalColumn.COL].to_numpy().astype(np.int64)
+    followed = plan.coefficient_rows * columns + plan.coefficient_cols
+    rows: dict[str, RowTemplate] = {}
+    for name, placement in over.items():
+        sizes = attached.positions(placement.dims).sizes
+        label, rest = _label_and_rest(np.arange(placement.height), sizes, placement.dims.index(dimension))
+        first = placement.start + np.flatnonzero(label == 0)
+        at = np.full(tables.row_count, -1, dtype=np.int64)
+        at[first] = rest[label == 0]
+        fixed = (at[row_of] >= 0) & ~np.isin(row_of * columns + col_of, followed)
+        listed = at[plan.coefficient_rows] >= 0
+        entry_rows = np.concatenate([at[row_of[fixed]], at[plan.coefficient_rows[listed]]])
+        entry_cols = np.concatenate([col_of[fixed], plan.coefficient_cols[listed]])
+        order = np.lexsort((entry_cols, entry_rows))
+        rank = np.empty(len(order), dtype=np.int64)
+        rank[order] = np.arange(len(order))
+        written = np.zeros(len(order))
+        written[rank[: int(fixed.sum())]] = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[fixed]
+        entry = np.full(len(listed), -1, dtype=np.int64)
+        entry[listed] = rank[int(fixed.sum()) :]
+        rows[name] = RowTemplate(
+            sense=tables.rows[InternalColumn.SENSE].slice(placement.start, 1),
+            constant=_at_one_label(
+                plan.constant, at[plan.rows], place, tables.rows[InternalColumn.CONSTANT].to_numpy()[first]
+            ),
+            rows=entry_rows[order],
+            cols=entry_cols[order].astype(np.int32),
+            coefficient=_at_one_label(plan.coefficient, entry, place, written),
+        )
+    written_by = attached.program.constraints
+    sides = [side for name in over for side in (written_by[name].lhs, written_by[name].rhs)]
+    return Template(dimension, ordered, program.parameters_of(*sides) - set(ordered), rows)
+
+
+def _label_and_rest(position: Ints, sizes: tuple[int, ...], axis: int) -> tuple[Ints, Ints]:
+    """A row-major *position* over *sizes* as its label along *axis* and its row-major position over the other axes."""
+    inner = math.prod(sizes[axis + 1 :])
+    return position // inner % sizes[axis], position // (inner * sizes[axis]) * inner + position % inner
+
+
+def _at_one_label(affine: Affine, at: Ints, place: Ints, written: Floats) -> Affine:
+    """The numbers of one label as they follow that label's values, read off *affine*, which follows every label's.
+
+    *at* says of each number of *affine* where it stands among the label's,
+    or ``-1`` for one of another label, and *place* says the same of each
+    value. *written* holds the label's numbers; one *affine* lists is
+    replaced by what it starts from there.
+    """
+    chosen = at >= 0
+    base = written.copy()
+    base[at[chosen]] = affine.base[chosen]
+    kept = chosen[affine.number]
+    value = place[affine.value[kept]]
+    assert (value >= 0).all(), 'a row of a label reads a value at another label'
+    return Affine(base, at[affine.number[kept]], value, affine.weight[kept])
+
+
+def grown(standing: BuiltModel, attached: AttachedSources, template: Template, measured: Measured) -> BuiltModel | None:
+    """The build of *attached* as *standing* with the rows *template* gives each label of its dimension, or ``None`` where the template cannot say them.
+
+    *attached* differs from what *standing* was built from in labels after
+    the last of the template's dimension and in the values of the
+    parameters over it, which the caller settles. ``None`` where one of
+    those parameters is attached short of its product, or a number is not
+    finite, which a build refuses. Every row of a constraint over the
+    dimension is written from the values, the rows of the labels
+    *standing* has included; every other row keeps its numbers and takes
+    the place a build gives it. *measured*, a copy of what *standing*'s
+    build measured, takes the counts and the ranges that moved.
+    """
+    if not all(attached.is_dense(name) for name in template.names):
+        return None
+    values, tables = template.values(attached), standing.tables
+    scope = Scope(attached.program, attached, standing.variables)
+    sense, constant = tables.rows[InternalColumn.SENSE], tables.rows[InternalColumn.CONSTANT].to_numpy()
+    starts, cols = tables.row_starts, tables.matrix[InternalColumn.COL].to_numpy()
+    coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
+    constraints: dict[str, Placement] = {}
+    shares: list[tuple[pl.Series, Floats, Ints, np.ndarray, Floats]] = []
+    start = 0
+    for name, was in standing.constraints.items():
+        if name in template.rows:
+            index = conditions.table(scope, was.dims, None, InternalColumn.ROW, start)
+            now = conditions.placement(scope, ('constraint', name), was.dims, None, index, start)
+            sizes, axis = attached.positions(was.dims).sizes, was.dims.index(template.dimension)
+            order = np.moveaxis(np.arange(now.height).reshape(sizes), axis, 0).reshape(sizes[axis], -1)
+            rows = template.rows[name].at(values, order)
+            if rows is None:
+                return None
+            shares.append((template.rows[name].sense.new_from_index(0, now.height), *rows))
+            measured.constant[name] = magnitude_range(rows[0])
+            measured.coefficients[name] = magnitude_range(rows[3])
+        else:
+            now = was if was.start == start else _restarted(was, start)
+            first, stop = starts[was.start], starts[was.start + was.height]
+            lengths = np.diff(starts[was.start : was.start + was.height + 1])
+            in_block = slice(was.start, was.start + was.height)
+            shares.append(
+                (
+                    sense.slice(was.start, was.height),
+                    constant[in_block],
+                    lengths,
+                    cols[first:stop],
+                    coefficients[first:stop],
+                )
+            )
+        constraints[name] = now
+        start += now.height
+    senses, constants, lengths, columns, numbers = zip(*shares, strict=True) if shares else ((), (), (), (), ())
+    row_starts = np.zeros(start + 1, dtype=np.int64)
+    np.cumsum(np.concatenate([np.empty(0, dtype=np.int64), *lengths]), out=row_starts[1:])
+    matrix = {
+        InternalColumn.COL: np.concatenate([cols[:0], *columns]),
+        InternalColumn.COEFFICIENT: np.concatenate([coefficients[:0], *numbers]),
+    }
+    listed = {
+        InternalColumn.ROW: np.arange(start, dtype=np.int64),
+        InternalColumn.SENSE: pl.concat([sense.clear(), *senses]),
+        InternalColumn.CONSTANT: np.concatenate([constant[:0], *constants]),
+    }
+    measured.rows, measured.nonzeros = start, int(row_starts[-1])
+    grown_tables = replace(
+        tables,
+        rows=pl.DataFrame(listed, schema=tables.rows.schema),
+        matrix=pl.DataFrame(matrix, schema=tables.matrix.schema),
+        row_starts=row_starts,
+        row_count=start,
+    )
+    return BuiltModel(attached, standing.variables, constraints, grown_tables)
+
+
+def _restarted(placement: Placement, start: int) -> Placement:
+    """*placement* with its run of solver indices starting at *start*, its coordinates as they were."""
+    table = collected(placement.table)
+    index = pl.Series(table[InternalColumn.ROW].to_numpy() + (start - placement.start)).set_sorted()
+    return replace(placement, table=with_column(table, InternalColumn.ROW, index).lazy(), start=start)
 
 
 def added_rows(earlier: Mapping[str, Placement], built: BuiltModel) -> Bools | None:
