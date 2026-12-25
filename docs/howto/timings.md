@@ -121,11 +121,11 @@ the `objective`, then `matrix`, which stacks every constraint into one matrix,
 and `sink_tables`, the rest of what the solver is handed. An
 entry's seconds are its own: they hold when the entries build in another
 order.
-An update that gives only new numbers at the rows a parameter had builds
+An update that [skips the build](faster.md#keep-the-model-loaded) builds
 nothing again. Its build logs `stamp`, the numbers those parameters feed
 computed from the new values. The first such update of a set of parameters
 logs `plan` before it, which works out once how those numbers follow the
-values.
+values. Any other update logs the steps of a build.
 
 ## The steps of a handoff
 
