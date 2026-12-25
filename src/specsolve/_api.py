@@ -40,7 +40,7 @@ from specsolve._inputs import as_program, as_spec, expression_node, mapping_sour
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import as_sources, in_order_of, new_values, tidy_sources
-from specsolve.errors import SpecsolveError, SpecsolveWarning
+from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
@@ -348,7 +348,12 @@ class Model:
         read = as_sources(self._program, sources)
         values = self._new_values(read)
         self._sources |= read
-        if values is None or not self._update_linearly(values):
+        try:
+            linear = values is not None and self._update_linearly(values)
+        except BaseException:
+            self.close()
+            raise
+        if not linear:
             self._build(sources.keys())
         return self
 
@@ -361,8 +366,10 @@ class Model:
         a query, is read as a build reads it and compared with the tidy table
         the standing build read. So is every dimension and mapping where one
         of them is a file or a query: a build reads those on every update,
-        since a file rewritten in place says nothing. A read that raises is
-        the build's to raise, which releases the model as it does.
+        since a file rewritten in place says nothing. A column the standing
+        build holds in another order than its own is a build's, since the
+        column after it is compared with it place by place. A read that
+        raises is the build's to raise, which releases the model as it does.
         """
         standing, parameters = self._built, self._program.parameters
         if standing is None or not read or not read.keys() <= parameters.keys():
@@ -384,9 +391,10 @@ class Model:
                 return None
             for name in unread:
                 ordered = in_order_of(again[name], self._tidied[name])
+                if ordered is again[name] or not isinstance(read[name], pl.Series):
+                    found[name] = new_values(parameters[name], ordered, self._tidied[name], rows.get(name, 0))
                 if ordered is not again[name] and isinstance(read[name], pl.DataFrame):
                     read[name] = ordered
-                found[name] = new_values(parameters[name], ordered, self._tidied[name], rows.get(name, 0))
             if not all(again[name].equals(self._tidied[name]) for name in again.keys() - parameters.keys()):
                 return None
         values = {name: series for name, series in found.items() if series is not None}
@@ -401,7 +409,12 @@ class Model:
         then sends every number it lists, which holds whatever the one before
         moved and the solver was not yet sent. Where the model is not linear
         in them together, it is read for those of *values* alone, and a solver
-        with a number still to be sent is compared with the build whole.
+        with a number still to be sent is compared with the build whole. A
+        factor that is not finite is refused as it is read, where a build
+        that multiplies in the order written may hold a finite number, so the
+        update is the build's. The sources hold *values* by now, so
+        [`update`][specsolve._api.Model.update] releases the model where this
+        raises.
         """
         standing, lap = self._standing('to update'), self._clock.lap
         linear = standing.linear_update
@@ -413,7 +426,10 @@ class Model:
             if self._solver is not None:
                 self._solver.structure()
                 lap('handoff', 'digest')
-            linear = linear_update(standing, names)
+            try:
+                linear = linear_update(standing, names)
+            except DataError:
+                return False
             if linear is None:
                 return False
             if names != together:
