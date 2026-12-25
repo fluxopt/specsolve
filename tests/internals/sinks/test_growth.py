@@ -188,9 +188,19 @@ class TestContract:
                     'the cut that cannot hold'
                 )
 
-        def test_a_discrete_model_gains_rows_on_the_loaded_solver(self, solver_name):
-            """Whole capacities take a cut as real ones do."""
-            spec = named_spec('update_cuts', {'variables': {'cap': {'domain': 'integer'}}})
+        @pytest.mark.parametrize(
+            'patch',
+            [
+                pytest.param({'variables': {'cap': {'domain': 'integer'}}}, id='whole capacities'),
+                pytest.param(
+                    {'constraints': {'budget': {'dims': [], 'expression': 'sum(cap, over=generator) <= 150'}}},
+                    id='a constraint over no dimension',
+                ),
+            ],
+        )
+        def test_a_model_of_another_shape_gains_rows_on_the_loaded_solver(self, patch, solver_name):
+            """A cut is taken beside a discrete column, and beside a row that no coordinate tells from another."""
+            spec = named_spec('update_cuts', patch)
             with sps.build(spec, BASE | _cuts(0)) as model:
                 model.solve(solver_name=solver_name)
                 got = model.update(_cuts(0, 1, 2)).solve(solver_name=solver_name)
