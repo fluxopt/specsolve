@@ -326,11 +326,13 @@ class Model:
         leaves alone is not read or checked again: a file rewritten in place at
         a path it was built from is read once its name is passed again.
 
-        Parameters given as they were last given but for their values, each a
-        polars table with the same rows in the same order, a column or a
-        number, are put on the model without a build, where each is only a
-        bound, a constant, a cost or a linear coefficient. A number computed
-        that way agrees with a build's to rounding, not to the last bit.
+        New values for parameters at the rows they were built from, in the
+        same order, are put on the model without a build, where each
+        parameter is only a bound, a constant, a cost or a linear
+        coefficient. A polars table, a column and a number are compared with
+        the source before them, and any other source is read first. A number
+        computed that way agrees with a build's to rounding, not to the last
+        bit.
 
         Args:
             sources: Only what changed; the rest keeps what [`build`][]
@@ -356,38 +358,36 @@ class Model:
     def _renumbered(self, read: Mapping[str, ReadSource]) -> dict[str, pl.Series] | None:
         """The values of *read*, where it gives parameters of the standing build new numbers at the rows they were attached at, else ``None``.
 
-        ``None`` too where a dimension or a mapping no longer holds what
-        the standing build read ([`_reread_alike`][]).
+        A source [`renumbered`][] cannot compare with the one before it, as
+        a file or a query, is read as a build reads it and compared with the
+        tidy table the standing build read. So is every dimension and
+        mapping where one of them is a file or a query: a build reads those
+        on every update, since a file rewritten in place says nothing. A
+        read that raises is the build's to raise, which releases the model
+        as it does.
         """
-        standing = self._built
-        if standing is None or not read:
+        standing, parameters = self._built, self._program.parameters
+        if standing is None or not read or not read.keys() <= parameters.keys():
             return None
-        values: dict[str, pl.Series] = {}
-        for name, source in read.items():
-            p = self._program.parameters.get(name)
-            rows = standing.attached.parameter_rows.get(name, 0)
-            found = None if p is None else renumbered(p, source, self._sources.get(name), rows)
-            if found is None:
-                return None
-            values[name] = found
+        rows = standing.attached.parameter_rows
+        found = {
+            name: renumbered(parameters[name], source, self._sources.get(name), rows.get(name, 0))
+            for name, source in read.items()
+        }
         self._clock.lap('tidy', 'shape')
-        return values if self._reread_alike() else None
-
-    def _reread_alike(self) -> bool:
-        """Whether each dimension and mapping holds what the standing build read, reading them all again where one is a file or a query.
-
-        A build reads those on every update, since a file rewritten in place
-        says nothing. A read that raises is the build's to raise, which
-        releases the model as it does.
-        """
-        parameters = self._program.parameters
-        if not any(rereads(source) for name, source in self._sources.items() if name not in parameters):
-            return True
-        try:
-            again = tidy_sources(self._program, self._sources, self._clock.lap, self._tidied, parameters.keys())
-        except Exception:  # the build that follows reads them again, raises this and closes the model
-            return False
-        return all(table.equals(self._tidied[name]) for name, table in again.items() if name not in parameters)
+        unread = {name for name, values in found.items() if values is None}
+        if unread or any(rereads(source) for name, source in self._sources.items() if name not in parameters):
+            sources, kept = {**self._sources, **read}, parameters.keys() - unread
+            try:
+                again = tidy_sources(self._program, sources, self._clock.lap, self._tidied, kept)
+            except Exception:  # the build that follows reads them again, raises this and closes the model
+                return None
+            for name in unread:
+                found[name] = renumbered(parameters[name], again[name], self._tidied[name], rows.get(name, 0))
+            if not all(again[name].equals(self._tidied[name]) for name in again.keys() - parameters.keys()):
+                return None
+        values = {name: series for name, series in found.items() if series is not None}
+        return values if len(values) == len(found) else None
 
     def _restamp(self, values: Mapping[str, pl.Series]) -> bool:
         """Put *values* on the standing build through a plan, and say whether one could.

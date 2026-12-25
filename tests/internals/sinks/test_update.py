@@ -1586,7 +1586,6 @@ class TestEdgeCases:
                     {'cap': pl.DataFrame({'generator': ['b', 'a'], 'value': [8.0, 9.0]})},
                     id='rows in another order',
                 ),
-                pytest.param({}, {}, {'cap': _roles(cap=[9.0, 8.0])['cap'].lazy()}, id='a query'),
                 pytest.param(
                     {},
                     {},
@@ -1600,18 +1599,7 @@ class TestEdgeCases:
                     {'cap': pl.Series([9.5, 8.5])},
                     id='floats where the column gave whole numbers',
                 ),
-                pytest.param(
-                    {},
-                    {},
-                    {
-                        'cap': pl.DataFrame(
-                            {'generator': UPDATE_ROLE_GENERATORS, 'note': ['x', 'y'], 'value': [9.0, 8.0]}
-                        )
-                    },
-                    id='a table with a column more',
-                ),
                 pytest.param({}, {}, {}, id='nothing'),
-                pytest.param({}, {}, {'cap': {'a': 9.0, 'b': 8.0}}, id='a mapping from labels'),
                 pytest.param(
                     {'parameters': {'price': {'missing': 'absent'}}},
                     {'price': pl.DataFrame({'generator': ['a'], 'value': [1.0]})},
@@ -1655,6 +1643,22 @@ class TestEdgeCases:
                 pytest.param({'demand': 8.0}, {'demand': 5.0}, id='a number'),
                 pytest.param({'cap': pl.Series([10.0, 10.0])}, {'cap': pl.Series([9.0, 8.0])}, id='a column'),
                 pytest.param({'cap': [10.0, 10.0]}, {'cap': [9.0, 8.0]}, id='a list'),
+                pytest.param({}, {'cap': _roles(cap=[9.0, 8.0])['cap'].lazy()}, id='a query'),
+                pytest.param({}, {'cap': {'a': 9.0, 'b': 8.0}}, id='a mapping from labels'),
+                pytest.param(
+                    {},
+                    {
+                        'cap': pl.DataFrame(
+                            {'generator': UPDATE_ROLE_GENERATORS, 'note': ['x', 'y'], 'value': [9.0, 8.0]}
+                        )
+                    },
+                    id='a table with a column more',
+                ),
+                pytest.param(
+                    {'cap': _roles(cap=[10.0, 10.0])['cap'].lazy()},
+                    {'cap': pl.DataFrame({'generator': UPDATE_ROLE_GENERATORS, 'value': [9.0, 8.0]})},
+                    id='a table after a query',
+                ),
                 pytest.param(
                     {'cap': pl.DataFrame({'generator': ['b', 'a'], 'value': [10.0, 7.0]})},
                     {'cap': pl.DataFrame({'generator': ['b', 'a'], 'value': [8.0, 9.0]})},
@@ -1675,7 +1679,7 @@ class TestEdgeCases:
         def test_each_source_that_gives_numbers_at_the_rows_it_had_is_put_on_the_standing_build(
             self, stamped, data, change
         ):
-            """A number, a column in label order and a table in any row order each say where their values belong."""
+            """A number, a column and a table are compared with the source before them, and any other source is read and compared with the rows built from."""
             data = UPDATE_ROLE_DATA | data
             with (
                 sps.build(UPDATE_EVERY_ROLE, data) as model,
@@ -1800,19 +1804,28 @@ class TestEdgeCases:
                 'the numbers checked, the plan made and the numbers put on the build'
             )
 
-        def test_a_parameter_given_as_a_file_is_read_again_at_an_update(self, stamped, tmp_path):
-            """A file can change between two updates with nothing to say so, so the parameter it backs is read and built."""
+        @pytest.mark.parametrize(
+            ('generators', 'skips'),
+            [
+                pytest.param(['a', 'b'], True, id='the rows it had'),
+                pytest.param(['b', 'a'], False, id='rows in another order'),
+            ],
+        )
+        def test_a_parameter_given_as_a_file_is_read_again_and_compared_with_the_rows_built_from(
+            self, stamped, tmp_path, generators, skips
+        ):
+            """A file can change between two updates with nothing to say so, so it is read, and only new numbers at the rows built from skip the build."""
             path = tmp_path / 'cap.parquet'
             UPDATE_ROLE_DATA['cap'].write_parquet(path)
-            change = _roles(cap=[9.0, 8.0])
+            rewritten = pl.DataFrame({'generator': generators, 'value': [9.0, 8.0]})
             with (
                 sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {'cap': path}) as model,
-                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | change) as reference,
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {'cap': rewritten}) as reference,
             ):
-                change['cap'].write_parquet(path)
+                rewritten.write_parquet(path)
                 model.update({'cap': path})
                 _same_tables(model._built.tables, reference._built.tables)
-            assert not stamped, 'a file was taken to say what it said at the last read'
+            assert bool(stamped) is skips, f'the update {"skipped" if stamped else "ran"} the build'
 
         def test_a_dimension_given_as_a_file_that_still_says_the_same_keeps_the_standing_build(self, stamped, tmp_path):
             """The file is read again at each update, as a build reads it, and its labels are the ones built from."""

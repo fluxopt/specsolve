@@ -37,13 +37,12 @@ such update works out how the model's numbers follow the parameter, and each
 one after is arithmetic on the new values. The solver stays loaded and is
 sent only the numbers that moved.
 
-Pass the parameter as you passed it before: a polars `DataFrame` with the
-same rows in the same order, a column of the same length, or a number. These
-still build again:
+A polars `DataFrame` with the same rows in the same order, a column of the
+same length or a number is compared with the one you passed before, which
+costs least. A file path, a `LazyFrame` or any other source is read first and
+compared with the rows the model was built from. These still build again:
 
-- a file path or a `LazyFrame`, which may hold other rows than at the last
-  read
-- rows in another order, or a table of another type than the last
+- rows in another order, or values of another type than the last
 - a parameter with rows left out or filled by `missing:`
 - a parameter under a divisor or a power, or one an `assumptions:` entry,
   a `where:` or a `cases:` condition reads
