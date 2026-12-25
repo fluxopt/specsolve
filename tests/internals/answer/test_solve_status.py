@@ -86,7 +86,7 @@ class _Answering(Solver):
     def _push(self, tables: SinkTables, rows: np.ndarray, cols: np.ndarray, values: np.ndarray) -> None:
         pass
 
-    def _append(self, added: SinkTables) -> None:
+    def _append(self, tables: SinkTables, added: np.ndarray) -> None:
         pass
 
     def _start(self, given: Any) -> None:

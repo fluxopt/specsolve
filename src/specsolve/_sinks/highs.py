@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from specsolve._sinks.solver import Moved
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.tables import Bools, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -170,26 +170,17 @@ class Highs(Solver):
         if moved.quadratic_objective:
             _pass_hessian(h, tables)
 
-    def _append(self, added: SinkTables) -> None:
+    def _append(self, tables: SinkTables, added: Bools) -> None:
         """``addRows``, which leaves a basis standing with each new row basic; the warning of a dropped value goes first, as at a load."""
         import highspy
 
         h, inf = self.handle, highspy.kHighsInf
-        coefficients, starts = added.row_chunk(0, added.row_count)
-        values = coefficients[InternalColumn.COEFFICIENT]
-        _warn_dropped(h, values, values, 'constraint')
-        lower, upper = _row_bounds(added.dense_rows(inf), inf)
+        rows, starts, columns, values = tables.chosen_rows(added, inf)
+        _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
+        lower, upper = _row_bounds(rows, inf)
         _accepted(
             h,
-            h.addRows(
-                added.row_count,
-                lower,
-                upper,
-                coefficients.height,
-                starts[:-1].astype(np.int32),
-                coefficients[InternalColumn.COL].to_numpy(),
-                values.to_numpy(),
-            ),
+            h.addRows(len(lower), lower, upper, len(values), starts[:-1].astype(np.int32), columns, values),
             'new rows',
         )
 

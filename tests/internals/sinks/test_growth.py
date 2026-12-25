@@ -210,6 +210,34 @@ class TestContract:
                 assert model.metrics().solver_instances == 1, 'the cuts went onto the solver that was loaded'
 
         @pytest.mark.parametrize(
+            ('before', 'after', 'instances'),
+            [
+                pytest.param(0.0, 1.0, 1, id='it comes with the cuts'),
+                pytest.param(1.0, 0.0, 2, id='it goes as the cuts come'),
+            ],
+        )
+        def test_a_row_over_no_dimension_beside_new_cuts_answers_as_a_fresh_build(
+            self, before, after, instances, solver_name
+        ):
+            """A constraint over no dimension has no coordinate to compare, so its one row is new or gone whole."""
+            spec = named_spec(
+                'update_cuts',
+                {
+                    'parameters': {'limited': {'dims': []}},
+                    'constraints': {
+                        'budget': {'dims': [], 'where': 'limited > 0', 'expression': 'sum(cap, over=generator) <= 150'}
+                    },
+                },
+            )
+            with sps.build(spec, BASE | _cuts(0) | {'limited': before}) as model:
+                model.solve(solver_name=solver_name)
+                data = _cuts(0, 1, 2) | {'limited': after}
+                got = model.update(data).solve(solver_name=solver_name, outputs={'activity', 'basis'})
+                with _fresh(spec, BASE | data, solver_name) as fresh:
+                    _same_answer(got, fresh, spec, 'after the row over no dimension moved')
+                assert model.metrics().solver_instances == instances, 'rows are added to a solver and never taken off'
+
+        @pytest.mark.parametrize(
             'change',
             [
                 pytest.param({'branch': BRANCHES[::-1]} | _cuts(0, 1, 2), id='the branches in another order'),
@@ -327,7 +355,7 @@ class TestEdgeCases:
             member = SOLVERS[solver_name]
             close, closed = member.close, []
 
-            def stop(self, added):
+            def stop(self, tables, added):
                 raise KeyboardInterrupt
 
             def counted(self):
@@ -359,19 +387,44 @@ class TestEdgeCases:
                     model.update(tiny).solve()
                 assert model.metrics().solver_instances == 1, 'the row went onto the solver that was loaded'
 
-    class TestTheRowsASolverIsHandedAlone:
+    class TestSomeRowsOfTheTables:
         @pytest.mark.parametrize('chosen', [pytest.param([0, 3, 4, 9], id='some rows'), pytest.param([], id='no row')])
-        def test_tables_cut_to_some_rows_say_of_each_what_the_whole_tables_say(self, chosen):
-            """Rows cut out keep their sense, constant and coefficients under a new number, a row the build listed none for among them."""
+        def test_the_rows_chosen_say_of_each_what_the_whole_tables_say(self, chosen):
+            """Rows chosen keep their sense, constant and coefficients, a row the build listed none for among them."""
             with sps.build(CUTS, BASE | _cuts(0, 1, 2)) as model:
                 built = model._built.tables
             whole = replace(built, rows=built.rows.filter(pl.col(InternalColumn.ROW) != 3))
-            cut = whole.with_rows(np.asarray(chosen, dtype=np.int64))
+            mask = np.isin(np.arange(whole.row_count), chosen)
+            rows, starts, columns, values = whole.chosen_rows(mask, np.inf)
 
-            assert cut.row_count == len(chosen), 'one row for each row chosen'
+            assert len(starts) == len(chosen) + 1, 'one row for each row chosen'
             for name in ('sense', 'constant'):
-                got, want = (getattr(tables.dense_rows(np.inf), name) for tables in (cut, whole))
-                assert got.tolist() == want[chosen].tolist(), f'{name} of each row cut out'
+                assert getattr(rows, name).tolist() == getattr(whole.dense_rows(np.inf), name)[chosen].tolist(), name
             for number, row in enumerate(chosen):
-                got, want = cut.matrix_chunk(number, number + 1), whole.matrix_chunk(row, row + 1)
-                assert got.drop(InternalColumn.ROW).equals(want.drop(InternalColumn.ROW)), f'row {row} lost its terms'
+                want, _ = whole.row_chunk(row, row + 1)
+                got = pl.DataFrame(
+                    {
+                        InternalColumn.COL: columns[starts[number] : starts[number + 1]],
+                        InternalColumn.COEFFICIENT: values[starts[number] : starts[number + 1]],
+                    }
+                )
+                assert_frame_equal(got, want.select(got.columns), check_dtypes=False)
+
+        @pytest.mark.parametrize(
+            'unlisted',
+            [pytest.param(-1, id='every row listed'), pytest.param(0, id='a row the build listed none for')],
+        )
+        def test_the_structure_over_some_rows_is_that_of_a_build_of_them_alone(self, unlisted):
+            """Tables without some rows are told from a build that never had them by nothing a solver is loaded with."""
+            both = []
+            for labels in ((0, 1, 2), (0, 2)):
+                with sps.build(CUTS, BASE | _cuts(*labels)) as model:
+                    tables, cut = model._built.tables, model._built.constraints['optimality_cut']
+                    kept = np.ones(tables.row_count, dtype=np.bool_)
+                    kept[cut.start : cut.start + cut.height] = (cut.table.collect()['cut'] != 'cut 1').to_numpy()
+                both.append((replace(tables, rows=tables.rows.filter(pl.col(InternalColumn.ROW) != unlisted)), kept))
+            (more, kept), (fewer, every) = both
+
+            assert every.all(), 'the smaller build has no row of the cut left out'
+            assert more.structure_over(kept) == fewer.structure, 'the rows left are the smaller build, to a solver'
+            assert more.structure_over(None) == more.structure != fewer.structure, 'the whole tables are their own'

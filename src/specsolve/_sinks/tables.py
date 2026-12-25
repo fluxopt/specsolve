@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -168,11 +168,25 @@ class SinkTables:
         member and each quadratic constraint whole are digested. Every vector
         read has an order contract, so two builds of one model agree.
         """
+        return self.structure_over(None)
+
+    def structure_over(self, rows: Bools | None) -> bytes:
+        """[`structure`][] as a build that holds only *rows* of these would give it; of these whole, given ``None``.
+
+        *rows* says of each row whether it is kept, and is given only for
+        tables with no quadratic row, which is numbered by its place among
+        the others.
+        """
         import hashlib
 
-        digest = hashlib.blake2b(
-            f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(), digest_size=16
-        )
+        listed, starts, count = self.rows[InternalColumn.ROW].to_numpy(), self.row_starts, self.row_count
+        sense = self.rows[InternalColumn.SENSE].to_physical().to_numpy()
+        columns = self.matrix[InternalColumn.COL].to_numpy()
+        if rows is not None:
+            lengths = np.diff(starts)
+            sense, columns = sense[rows[listed]], columns[np.repeat(rows, as_index(lengths))]
+            starts, count = np.concatenate(([0], np.cumsum(lengths[rows]))).astype(starts.dtype), int(rows.sum())
+        digest = hashlib.blake2b(f'{self.column_count} {count} {self.objective_sense}'.encode(), digest_size=16)
         for vector in (
             self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
             self.quad[InternalColumn.SMALLER_COL].to_numpy(),
@@ -181,29 +195,24 @@ class SinkTables:
             self.qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
             self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
             self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
-            self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
-            self.rows[InternalColumn.SENSE].to_physical().to_numpy(),
-            self.matrix[InternalColumn.COL].to_numpy(),
-            self.row_starts,
+            self.rows[InternalColumn.CONSTANT].to_numpy()[listed >= self.linear_row_count],
+            sense,
+            columns,
+            starts,
             *(self.sos[column].to_numpy() for column in self.sos.columns),
         ):
             digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
 
-    def with_rows(self, rows: Ints) -> SinkTables:
-        """These tables holding only *rows*, which ascend, numbered from 0 in that order; for a model with no quadratic row."""
-        assert not self.qmatrix.height, 'a quadratic row is numbered by its place in the tail'
-        chosen = np.zeros(self.row_count, dtype=np.bool_)
-        chosen[rows] = True
-        lengths = np.diff(self.row_starts)
-        listed = self.rows[InternalColumn.ROW].to_numpy()
-        number = (np.cumsum(chosen) - 1)[listed[chosen[listed]]]
-        return replace(
-            self,
-            rows=self.rows.filter(chosen[listed]).with_columns(pl.Series(InternalColumn.ROW, number, dtype=pl.Int64)),
-            matrix=self.matrix.filter(np.repeat(chosen, as_index(lengths))),
-            row_starts=np.concatenate(([0], np.cumsum(lengths[rows]))).astype(np.int64),
-            row_count=len(rows),
+    def chosen_rows(self, rows: Bools, infinity: float) -> tuple[RowVectors, Ints, Ints, Floats]:
+        """The rows *rows* says yes to, as a solver adds rows: their sense and constant, each one's first coefficient, and every coefficient's column and value."""
+        dense, lengths = self.dense_rows(infinity), np.diff(self.row_starts)
+        entries = np.repeat(rows, as_index(lengths))
+        return (
+            RowVectors(dense.sense[rows], dense.constant[rows]),
+            np.concatenate(([0], np.cumsum(lengths[rows]))).astype(np.int64),
+            self.matrix[InternalColumn.COL].to_numpy()[entries],
+            self.matrix[InternalColumn.COEFFICIENT].to_numpy()[entries],
         )
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:

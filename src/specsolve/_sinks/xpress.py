@@ -32,7 +32,7 @@ from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
     from specsolve._sinks.solver import Moved
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.tables import Bools, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -138,18 +138,17 @@ class Xpress(Solver):
         if len(moved.rows):
             p.chgRHS(moved.rows, moved.constant)
 
-    def _append(self, added: SinkTables) -> None:
+    def _append(self, tables: SinkTables, added: Bools) -> None:
         """``addRows``, as the load calls it."""
         import xpress
 
-        rows = added.dense_rows(xpress.infinity)
-        coefficients, starts = added.row_chunk(0, added.row_count)
+        rows, starts, columns, values = tables.chosen_rows(added, xpress.infinity)
         self.handle.addRows(
             rowtype=np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense].tolist(),
             rhs=rows.constant,
             start=starts,
-            colind=coefficients[InternalColumn.COL].to_numpy(),
-            rowcoef=coefficients[InternalColumn.COEFFICIENT].to_numpy(),
+            colind=columns,
+            rowcoef=values,
         )
 
     def _start(self, given: Any) -> None:

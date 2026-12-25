@@ -31,7 +31,7 @@ from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
     from specsolve._sinks.solver import Moved
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.tables import Bools, SinkTables
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
@@ -179,18 +179,14 @@ class Gurobi(Solver):
             m.setMObjective(pairs, tables.dense_columns(infinity).cost, tables.objective_constant)
         m.update()
 
-    def _append(self, added: SinkTables) -> None:
+    def _append(self, tables: SinkTables, added: Bools) -> None:
         """``addMConstr`` over every column, applied by one ``update``."""
         import gurobipy
         import scipy.sparse
 
         grb, m = gurobipy.GRB, self.handle
-        rows = added.dense_rows(grb.INFINITY)
-        coefficients, starts = added.row_chunk(0, added.row_count)
-        matrix = scipy.sparse.csr_matrix(
-            (coefficients[InternalColumn.COEFFICIENT].to_numpy(), coefficients[InternalColumn.COL].to_numpy(), starts),
-            shape=(added.row_count, added.column_count),
-        )
+        rows, starts, columns, values = tables.chosen_rows(added, grb.INFINITY)
+        matrix = scipy.sparse.csr_matrix((values, columns, starts), shape=(len(starts) - 1, tables.column_count))
         spelling = np.array([{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES])
         m.addMConstr(matrix, None, spelling[rows.sense], rows.constant)
         m.update()

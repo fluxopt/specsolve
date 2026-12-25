@@ -834,14 +834,20 @@ def added_rows(earlier: Mapping[str, Placement], built: BuiltModel) -> Bools | N
     added = np.zeros(built.tables.row_count, dtype=np.bool_)
     for name, now in built.constraints.items():
         was = earlier[name]
-        if now.height == was.height:
-            continue
-        new = now.table
-        if was.height:
-            keys = [pl.col(dim).to_physical() for dim in now.dims]
-            new = new.select(*keys, InternalColumn.ROW).join(was.table.select(*keys), on=list(now.dims), how='anti')
-        added[collected(new.select(InternalColumn.ROW))[InternalColumn.ROW].to_numpy()] = True
+        if now.height != was.height:
+            new = ~np.isin(_coordinates(now), _coordinates(was)) if was.height and now.height else True
+            added[now.start : now.start + now.height] = new
     return added
+
+
+def _coordinates(placement: Placement) -> np.ndarray:
+    """One record a row of *placement*, in row order: its coordinate as the build numbers its labels, to compare whole.
+
+    For a placement over dimensions: one over none has no column to read.
+    """
+    numbers = collected(placement.table.select(pl.col(dim).to_physical() for dim in placement.dims))
+    table = np.column_stack([numbers[dim].to_numpy().astype(np.int64) for dim in placement.dims])
+    return table.view([('', np.int64)] * len(placement.dims)).ravel()
 
 
 def _joined(parts: list[tuple[np.ndarray, ...]], member: int, dtype: type[np.generic]) -> np.ndarray:

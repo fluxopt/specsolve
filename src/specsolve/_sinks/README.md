@@ -37,12 +37,12 @@ that evidence at the load; a member owns **the handoff**:
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
 | `Solver.push(tables, moved=)` | only after `keeps`: `_push` with the numbers a plan moved, or, given none, with the build's bounds, costs and constants and the coefficients that changed |
-| `Solver.grows(tables, options, added)` | where the tables are the loaded model with linear rows added: `push` onto the loaded rows, `_append` with the new ones, and the solver's index of each row kept from then on |
+| `Solver.grows(tables, options, added)` | where the tables are the loaded model with linear rows added: `_append` with the new ones, the solver's index of each row kept from then on, and `push` of every number |
 | `Solver.infeasible_subsystem()` | `_infeasible_subsystem`, each row named by its index in the tables |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
 | `_push(tables, moved)` | the bounds, costs, constants and existing coefficients a `Moved` lists, each set by its index |
-| `_append(added)` | the rows of `added`, each one linear, after the rows the model has |
+| `_append(tables, added)` | the rows of `tables` that `added` says yes to, each one linear, after the rows the model has |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=, basis=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
@@ -65,8 +65,9 @@ while carrying its progress wins or loses by model.
 
 **A build that only adds linear rows keeps the solver too** (`Solver.grows`).
 The engine says which rows of the new tables are new, compared by coordinate
-with the build before; the solver holds the rest to its digest, so a wrong
-claim is a reload and never a wrong model. The new rows go last in the solver
+with the build before; the solver holds the rest to its digest
+(`SinkTables.structure_over`), so a wrong claim is a reload and never a wrong
+model. The new rows go last in the solver
 wherever the tables hold them, so the base keeps the solver's index of each
 of the tables' rows, and `push`, `start`, `run` and `infeasible_subsystem`
 cross by it: a member never sees a row number that is not its own. A model

@@ -262,24 +262,22 @@ class Solver(ABC):
     def grows(self, tables: SinkTables, solver_options: Mapping[str, Any] | None, added: Bools) -> bool:
         """Take *tables* where they are the loaded model with linear rows added, and say whether they were taken.
 
-        The loaded rows take every number that can have moved, as [`push`][]
-        gives them, and the new rows are added after them. Where *tables* are
+        The new rows are added after the loaded ones, and every number that
+        can have moved is then pushed, as [`push`][] does. Where *tables* are
         anything else, nothing is changed.
 
         Args:
             tables: The model to take.
             solver_options: The options to solve it with.
             added: Which rows of *tables* are new. It is a claim, checked
-                here: [`keeps`][] has to say yes to *tables* without them.
+                here: *tables* without them have to have the loaded
+                [`structure`][].
         """
-        if tables.qmatrix.height:
+        if tables.qmatrix.height or self._coefficients is None or self._options != dict(solver_options or {}):
             return False
-        standing = tables.with_rows(np.flatnonzero(~added))
-        if not self.keeps(standing, solver_options):
+        if self.structure() != tables.structure_over(~added):
             return False
-        self.push(standing)
-        self._append(tables.with_rows(np.flatnonzero(added)))
-        assert self._coefficients is not None, 'keeps() refuses a solver that no longer follows its matrix'
+        self._append(tables, added)
         coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy().copy()
         coefficients[np.repeat(~added, as_index(np.diff(tables.row_starts)))] = self._coefficients
         at = np.empty(tables.row_count, dtype=np.int64)
@@ -287,6 +285,7 @@ class Solver(ABC):
         at[added] = np.arange(self._row_count, tables.row_count)
         self._structure, self._coefficients, self._solver_rows = tables, coefficients, at
         self._row_count = tables.row_count
+        self.push(tables)
         return True
 
     @classmethod
@@ -424,8 +423,8 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _append(self, added: SinkTables) -> None:
-        """Every row of *added*, each one linear, onto the loaded model after its own rows; the columns of *added* are the model's."""
+    def _append(self, tables: SinkTables, added: Bools) -> None:
+        """The rows of *tables* that *added* says yes to, each one linear, onto the loaded model after its own rows."""
 
     @abstractmethod
     def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]] | None) -> None:
