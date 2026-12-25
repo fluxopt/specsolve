@@ -1791,6 +1791,15 @@ class TestEdgeCases:
             stored = sps.read_inputs(tmp_path / 'updated.zip').sources['demand']
             assert stored.get_column('value').to_list() == [5.0], 'the demand the update gave, not the one built from'
 
+        def test_an_update_of_numbers_alone_reads_nothing_again_where_every_dimension_is_in_memory(self, update_model):
+            """A table in memory says what it said when it was read, so the update laps its check of the new numbers and nothing else of a tidy."""
+            logged = update_model.timings().height
+            update_model.update(_load(41.0, 81.0, 56.0, 96.0))
+            steps = update_model.timings().slice(logged).select('phase', 'step').rows()
+            assert steps == [('tidy', 'shape'), ('build', 'plan'), ('build', 'stamp')], (
+                'the numbers checked, the plan made and the numbers put on the build'
+            )
+
         def test_a_parameter_given_as_a_file_is_read_again_at_an_update(self, stamped, tmp_path):
             """A file can change between two updates with nothing to say so, so the parameter it backs is read and built."""
             path = tmp_path / 'cap.parquet'
