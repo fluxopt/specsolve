@@ -1960,6 +1960,40 @@ class TestEdgeCases:
                     model.update(_roles(cap=[9.0, 8.0]))
                 assert model._built is None, 'a model whose dimension can no longer be read still stands'
 
+        def test_a_column_after_a_column_is_put_at_the_rows_the_model_was_built_from(self):
+            """A column lists its values in label order, and the model keeps the rows of a table that listed them in another (#2515)."""
+            data = UPDATE_ROLE_DATA | {'cap': pl.DataFrame({'generator': ['b', 'a'], 'value': [10.0, 10.0]})}
+            last = {'cap': pl.Series([4.0, 8.0])}
+            with sps.build(UPDATE_ROLES, data) as model, sps.build(UPDATE_ROLES, data | last) as reference:
+                model.update({'cap': pl.Series([3.0, 7.0])})
+                model.update(last)
+                _same_tables(model._built.tables, reference._built.tables)
+
+        def test_a_factor_too_large_to_hold_is_left_to_a_build(self, linear):
+            """`on * on` is infinite where `eff * on * on` is not, and a build multiplies in the order written (#2515)."""
+            spec = override(
+                UPDATE_ROLES,
+                [{'constraints': {'meet': {'expression': 'sum(eff * on * on * p, over=generator) >= demand'}}}],
+            )
+            data = UPDATE_ROLE_DATA | _roles(eff=[1e-300, 1e-300], on=[1e200, 1e200])
+            change = _roles(eff=[2e-300, 3e-300])
+            with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
+                model.update(change)
+                _same_tables(model._built.tables, reference._built.tables)
+            assert not linear, 'a factor that is not finite was put on the standing build'
+
+        def test_an_update_interrupted_while_its_numbers_are_computed_releases_the_model(self, monkeypatch):
+            """The sources already hold the new values, so a standing build left behind would answer for the old ones (#2515)."""
+
+            def interrupted(*args):
+                raise KeyboardInterrupt
+
+            monkeypatch.setattr(linear_update.LinearUpdate, 'numbers', interrupted)
+            with sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA) as model:
+                with pytest.raises(KeyboardInterrupt):
+                    model.update(_roles(cap=[9.0, 8.0]))
+                assert model._built is None, 'a model whose update was interrupted still stands'
+
     class TestWhenTheSolverIsLoadedAgain:
         def test_a_solve_on_each_solver_asking_for_other_options_loads_the_model_again(self, update_model, solver_name):
             """Options are recorded at the load, so they are part of what may be kept."""
