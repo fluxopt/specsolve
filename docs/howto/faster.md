@@ -35,10 +35,11 @@ entry from the build before.
 
 New bounds, costs, constants and coefficients go onto the solver that
 holds the model. An `update` that changes which coordinates a `where:` keeps,
-which coefficients are zero, or how many labels a dimension has, loads the
-solver again, and an LP starts from the basis the last solve ended on. A window
-that moves to as many other labels keeps it loaded, where the model has the same
-rows and columns there, with coefficients in the same places.
+which coefficients are zero, a coefficient of a quadratic constraint, or how
+many labels a dimension has, loads the solver again, and an LP starts from the
+basis the last solve ended on. A window that moves to as many other labels keeps
+it loaded, where the model has the same rows and columns there, with
+coefficients in the same places.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 
