@@ -1438,6 +1438,26 @@ class TestEdgeCases:
                 with sps.build(spec, data | {'load': load}) as fresh:
                     assert model.solve().objective == pytest.approx(fresh.solve().objective), 'as a fresh build answers'
 
+        @pytest.mark.parametrize(
+            ('kinds', 'cap'),
+            [
+                pytest.param(['solar', 'solar', 'solar'], None, id='a missing row more'),
+                pytest.param(['solar', 'wind', 'solar'], 6.0, id='the missing row elsewhere, and new values'),
+                pytest.param(['solar', 'wind', 'wind'], 6.0, id='a missing row less, and new values'),
+            ],
+        )
+        def test_a_mapping_that_fills_other_rows_is_answered_as_a_fresh_build_answers_it(self, kinds, cap):
+            """`cap` lists the coordinates it did while `kind` fills others, and an update took its numbers for those of the rows it had (#2507)."""
+            spec = named_spec('missing_by_kind')
+            given = {'g': ['a', 'b', 'c'], 'kind': ['solar', 'wind'], 'cap': pl.DataFrame({'g': ['a'], 'value': [5.0]})}
+            data = given | {'g.kind': pl.DataFrame({'g': given['g'], 'kind': ['solar', 'solar', 'wind']})}
+            change = {'g.kind': pl.DataFrame({'g': given['g'], 'kind': kinds})}
+            change |= {} if cap is None else {'cap': pl.DataFrame({'g': ['a'], 'value': [cap]})}
+            with sps.build(spec, data) as model, sps.build(spec, data | change) as fresh:
+                model.update({'cap': pl.DataFrame({'g': ['a'], 'value': [5.5]})}).update({'cap': given['cap']})
+                model.update(change)
+                same_tables(model._built.tables, fresh._built.tables)
+
         def test_a_written_file_follows_the_update(self, update_model, tmp_path):
             """`write` reads the built model, so it reads the updated one."""
             update_model.write(tmp_path / 'before.lp')
@@ -1746,6 +1766,51 @@ class TestEdgeCases:
                 model.update({'t': labels})
                 with sps.build(spec, numbers | {'t': labels}) as fresh:
                     same_tables(model._built.tables, fresh._built.tables)
+
+        @pytest.mark.parametrize(
+            ('spec', 'data', 'name', 'table'),
+            [
+                pytest.param(
+                    named_spec('data_parity_mapping_int'),
+                    {'g': ['w', 's'], 'b': [1, 2], 'p_max': pl.DataFrame({'g': ['w', 's'], 'value': [8.0, 9.0]})},
+                    'g.b',
+                    lambda labels: pl.DataFrame({'g': ['w', 's'], 'b': labels}),
+                    id='a-mapping',
+                ),
+                pytest.param(
+                    named_spec('dimension_tables_two_roles'),
+                    {'snapshot': [1, 2], 'cost': pl.DataFrame({'snapshot': [1, 2], 'value': [1.0, 2.0]})},
+                    'cover',
+                    lambda labels: pl.DataFrame({'start': labels, 'snapshot': [1, 2]}),
+                    id='a-dimension-with-members',
+                ),
+            ],
+        )
+        def test_a_table_of_labels_written_into_and_passed_again_is_seen_to_have_changed(self, spec, data, name, table):
+            """A caller may write other labels into a numpy array and pass its table once more (#2511)."""
+            labels = np.array([1, 1])
+            with sps.build(spec, data | {name: table(labels)}) as model:
+                labels[:] = [1, 2]
+                model.update({name: table(labels)})
+                with sps.build(spec, data | {name: table(labels)}) as fresh:
+                    same_tables(model._built.tables, fresh._built.tables)
+
+        def test_a_struct_of_members_written_into_and_passed_again_is_seen_to_have_changed(self):
+            """`cap` names its rows by one struct column over arrays the caller writes into (#2507)."""
+            capped = {'parameters': {'cap': {'dims': ['cover']}}, 'variables': {'x': {'bounds': {'upper': 'cap'}}}}
+            spec, start = named_spec('update_members_over_an_alias', capped), np.array([0, 1])
+
+            def cap(*values: float) -> dict[str, object]:
+                members = pl.DataFrame({'start': start, 'plant': ['a', 'a']}).to_struct('cover')
+                return {'cap': pl.DataFrame({'cover': members, 'value': values})}
+
+            cover = pl.DataFrame({'start': [0, 1], 'plant': ['a', 'a']})
+            data = {'snapshot': [0, 1], 'plant': ['a'], 'cover': cover}
+            with sps.build(spec, data | cap(5.0, 10.0)) as model:
+                start[:] = [1, 0]
+                change = cap(6.0, 11.0)
+                with sps.build(spec, data | change) as fresh:
+                    same_tables(model.update(change)._built.tables, fresh._built.tables)
 
         def test_solving_the_same_model_twice_keeps_the_solver(self, update_model):
             """A second solve of an *unchanged* model takes the loaded solver (#1608)."""

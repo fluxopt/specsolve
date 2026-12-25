@@ -343,7 +343,8 @@ def tidy_sources(
     for dim, declared in program.dimensions.items():
         if dim in data and declared.over:
             columns = member_columns(program, dim)
-            sources[dim] = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+            rows = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+            sources[dim] = in_own_memory(rows)
             if set(declared.over) <= labels_by_dimension.keys():
                 labels_by_dimension[dim] = labels_of(program, sources, dim)
             lap('tidy', 'shape', dim)
@@ -352,7 +353,8 @@ def tidy_sources(
             continue
         columns = mapping_columns(program, subject, mapping)
         key = subject_key(program, subject)
-        sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
+        rows = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
+        sources[source] = in_own_memory(rows)
         lap('tidy', 'shape', source)
     if last is not None:
         _relabel(program, last, sources, labels_by_dimension, compared)
@@ -361,7 +363,7 @@ def tidy_sources(
         if name in kept:
             sources[name] = (last or {})[name]
             continue
-        sources[name] = checked_parameter(name, p, shaped[name], labels_by_dimension)
+        sources[name] = in_own_memory(checked_parameter(name, p, shaped[name], labels_by_dimension))
         lap('tidy', 'shape', name)
 
     _refuse_a_dimension_without_labels(program, sources)
@@ -485,8 +487,16 @@ def _dtype_holding(column: pl.DataType) -> str | None:
 
 
 def in_own_memory(table: pl.DataFrame) -> pl.DataFrame:
-    """*table* in memory of its own, so a caller who writes into an array and passes it again is seen to have changed it."""
-    return table.select(pl.all().gather(pl.int_range(pl.len())))
+    """*table* in memory of its own, so a caller who writes into an array and passes it again is seen to have changed it.
+
+    Rows appended to a table are written into new memory with it. On a small
+    table that takes a sixtieth of the time of gathering every row (#2511).
+    A struct column so appended still shares its fields with the caller, and
+    gathering its rows copies them (#2507).
+    """
+    if any(dtype.is_nested() for dtype in table.dtypes):
+        return table.select(pl.all().gather(pl.int_range(pl.len())))
+    return table.head(1).extend(table).slice(1)
 
 
 def _labels_table(source: ReadSource, dim: str, dtype: str) -> pl.DataFrame:
