@@ -820,7 +820,7 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
 
 
 def added_rows(earlier: Mapping[str, Placement], built: BuiltModel) -> Bools | None:
-    """Which rows of *built* the build that placed its constraints at *earlier* lacked, or ``None`` where it lacked none.
+    """Which rows of *built* the build that placed its constraints at *earlier* lacked, or ``None`` where *built* has no more rows than it.
 
     A constraint with as many rows as it had is taken to have the same ones,
     and any other is compared by coordinate, as each build numbers its labels.
@@ -829,6 +829,8 @@ def added_rows(earlier: Mapping[str, Placement], built: BuiltModel) -> Bools | N
     [`grows`][specsolve._sinks.solver.Solver.grows] to check, never a fact to
     build on.
     """
+    if sum(now.height for now in built.constraints.values()) <= sum(was.height for was in earlier.values()):
+        return None
     added = np.zeros(built.tables.row_count, dtype=np.bool_)
     for name, now in built.constraints.items():
         was = earlier[name]
@@ -839,7 +841,7 @@ def added_rows(earlier: Mapping[str, Placement], built: BuiltModel) -> Bools | N
             keys = [pl.col(dim).to_physical() for dim in now.dims]
             new = new.select(*keys, InternalColumn.ROW).join(was.table.select(*keys), on=list(now.dims), how='anti')
         added[collected(new.select(InternalColumn.ROW))[InternalColumn.ROW].to_numpy()] = True
-    return added if added.any() else None
+    return added
 
 
 def _joined(parts: list[tuple[np.ndarray, ...]], member: int, dtype: type[np.generic]) -> np.ndarray:

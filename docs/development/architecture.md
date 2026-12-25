@@ -321,10 +321,10 @@ dimensions, so a parameter is kept only where none of them was passed.
 **The loaded solver decides the last.** One that was handed the standing
 build is sent the numbers the plan moved since (`Plan.moved`), a coefficient
 that reached or left zero among them. Any other is compared with the build
-whole (`Solver.keeps`, `_sinks/solver.py`). Where that says no, the model
-says which rows the build added to the one the solver was handed
-(`assembly.added_rows`): a constraint with more rows than the earlier build
-placed is compared with it by coordinate. The solver checks that claim
+whole (`Solver.keeps`, `_sinks/solver.py`). Where that says no and the build
+has more rows than the one the solver was handed, the model says which are
+new (`assembly.added_rows`): a constraint whose number of rows moved is
+compared with the earlier build's by coordinate. The solver checks that claim
 against its digest, takes the build's numbers on the rows it has and adds the
 others after them (`Solver.grows`). A new row is then last in the solver wherever
 the build holds it, so the solver keeps its index of each of the build's rows
