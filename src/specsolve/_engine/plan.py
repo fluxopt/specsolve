@@ -163,7 +163,9 @@ class Affine:
     def at(self, values: Floats) -> Floats:
         """The numbers at *values*; one past what a float holds is not finite, which [`Plan.stamp`][specsolve._engine.plan.Plan.stamp] reads."""
         with np.errstate(over='ignore', invalid='ignore'):
-            moved = np.bincount(self.number, weights=self.weight * values[self.value], minlength=len(self.base))
+            moved = np.bincount(
+                as_index(self.number), weights=self.weight * values[self.value], minlength=len(self.base)
+            )
             return self.base + moved
 
 
@@ -311,7 +313,7 @@ class Plan:
             kept = values != 0
             rows, cols, values = self.pattern_rows[kept], self.pattern_cols[kept], values[kept]
             starts = np.zeros(tables.row_count + 1, dtype=np.int64)
-            np.cumsum(np.bincount(rows, minlength=tables.row_count), out=starts[1:])
+            np.cumsum(np.bincount(as_index(rows), minlength=tables.row_count), out=starts[1:])
             changed['matrix'] = pl.DataFrame(
                 {InternalColumn.COL: cols, InternalColumn.COEFFICIENT: values}, schema=tables.matrix.schema
             )
@@ -347,6 +349,11 @@ class Plan:
             coefficient_cols=self.coefficient_cols[coefficient],
             coefficients=now.coefficient[coefficient],
         )
+
+
+def as_index(integers: Ints) -> np.ndarray[tuple[int, ...], np.dtype[np.intp]]:
+    """*integers* in numpy's own index type, which ``bincount`` and ``repeat`` cast to safely: a 32-bit numpy, the browser's, refuses 64-bit integers there."""
+    return integers.astype(np.intp, copy=False)
 
 
 def with_column(table: pl.DataFrame, column: str, values: pl.Series) -> pl.DataFrame:

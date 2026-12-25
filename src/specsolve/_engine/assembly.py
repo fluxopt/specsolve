@@ -34,7 +34,7 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
-from specsolve._engine.plan import Affine, Plan, lifted
+from specsolve._engine.plan import Affine, Plan, as_index, lifted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
@@ -778,9 +778,8 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
         base[number] = 0.0
         return Affine(base, number, value, np.ones(len(number)))
 
-    standing_entries = np.repeat(np.arange(tables.row_count), np.diff(tables.row_starts)) * columns + tables.matrix[
-        InternalColumn.COL
-    ].to_numpy().astype(np.int64)
+    row_of = np.repeat(np.arange(tables.row_count, dtype=np.int64), as_index(np.diff(tables.row_starts)))
+    standing_entries = row_of * columns + tables.matrix[InternalColumn.COL].to_numpy().astype(np.int64)
     entered = entries[~np.isin(entries, standing_entries)] if len(entries) else entries
     pattern = np.concatenate([standing_entries, entered]) if len(entries) else entered
     order = np.argsort(pattern, kind='stable')
