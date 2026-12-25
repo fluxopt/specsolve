@@ -1,0 +1,48 @@
+description: >-
+  Regions that each commit and dispatch their own plant to meet their own load,
+  and draw on one gas supply. A plant that is on runs at least at its minimum
+  and costs its no-load cost. The shared supply is the only row that sums over
+  regions; without it each region would solve alone. This is the oracle the
+  decomposition has to reach.
+dimensions:
+  region: {dtype: str, description: "regions, each with its own plant and load"}
+  tech: {dtype: str, description: "kinds of plant every region may hold"}
+  snapshot: {dtype: int, description: "dispatch periods", ordered: true}
+parameters:
+  cost: {dims: [region, tech], description: "marginal cost of a plant in a region"}
+  no_load: {dims: [region, tech], description: "cost of keeping a plant on for a period"}
+  cap: {dims: [region, tech], description: "capacity of a plant in a region"}
+  p_min: {dims: [region, tech], description: "the least a plant runs at while it is on"}
+  load: {dims: [region, snapshot], description: "demand a region meets on its own"}
+  gas_rate: {dims: [tech], description: "gas burned per unit of output"}
+  supply: {dims: [snapshot], description: "gas the regions share in a period"}
+variables:
+  p:
+    description: output of a plant in a region in a period
+    dims: [region, tech, snapshot]
+    bounds: {lower: 0}
+  on:
+    description: whether a plant in a region is on in a period
+    dims: [region, tech, snapshot]
+    domain: binary
+constraints:
+  capacity:
+    description: a plant runs only while it is on, and at most at its capacity
+    dims: [region, tech, snapshot]
+    expression: p <= cap * on
+  minimum:
+    description: a plant that is on runs at least at its minimum
+    dims: [region, tech, snapshot]
+    expression: p >= p_min * on
+  balance:
+    description: each region covers its own load
+    dims: [region, snapshot]
+    expression: sum(p, over=tech) >= load
+  shared_gas:
+    description: the regions together burn no more gas than the supply — the row that links them
+    dims: [snapshot]
+    expression: sum(p * gas_rate, over=[region, tech]) <= supply
+objective:
+  sense: minimize
+  description: what running and keeping on the plant costs, over every region
+  expression: sum(p * cost) + sum(on * no_load)

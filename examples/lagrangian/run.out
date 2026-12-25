@@ -1,0 +1,7 @@
+rows no region holds alone: shared_gas
+the row each region prices: shared_gas
+the whole model: 77371.7347
+
+the bounds hold the optimum between them at every step: True
+no price can raise the lower bound further: True
+the plan, fixed in the whole model, costs the upper bound: True

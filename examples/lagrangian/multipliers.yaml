@@ -1,0 +1,28 @@
+description: >-
+  The best price for the shared gas row, as far as the regions have answered so
+  far. Each answer is a cut: at any price, the regions' bound is at most what
+  that answer's plan costs at it. The cuts grow as data.
+dimensions:
+  snapshot: {dtype: int, description: "dispatch periods", ordered: true}
+  cut: {dtype: int, description: "answers gathered so far"}
+parameters:
+  cut_cost: {dims: [cut], description: "what the regions' plant cost in that answer, gas unpriced"}
+  cut_overdraw: {dims: [cut, snapshot], description: "how far that answer overdrew the supply"}
+  price_cap: {dims: [], description: "a price no unit of gas can be worth"}
+variables:
+  price:
+    description: the multiplier of the shared gas row in each period
+    dims: [snapshot]
+    bounds: {lower: 0, upper: price_cap}
+  bound:
+    description: the regions' bound at that price, as the cuts estimate it
+    dims: []
+constraints:
+  cut_holds:
+    description: no answer's plan, priced at this price, costs less than the bound
+    dims: [cut]
+    expression: bound <= cut_cost + sum(price * cut_overdraw, over=snapshot)
+objective:
+  sense: maximize
+  description: the highest bound the cuts allow
+  expression: bound
