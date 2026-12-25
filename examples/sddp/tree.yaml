@@ -1,0 +1,72 @@
+description: >-
+  Every stage over every inflow path at once, on a scenario tree: a node is a
+  stage under one history of inflows, and starts from the level its parent
+  left. The extensive form, and the oracle the decomposition has to reach.
+dimensions:
+  node: {dtype: str, description: "a stage under one history of inflows"}
+  snapshot: {dtype: int, description: "dispatch periods inside a stage", ordered: true}
+mappings:
+  node:
+    parent:
+      description: the node a node follows; a root follows none and starts from level_initial
+      dim: node
+      missing: absent
+parameters:
+  probability: {dims: [node], description: "how likely the node's history of inflows is"}
+  load: {dims: [node, snapshot], description: "demand to be met"}
+  inflow: {dims: [node, snapshot], description: "water arriving in the reservoir"}
+  level_initial: {dims: [node], missing: absent, description: "the level a root starts from; a node with a parent has none"}
+  thermal_cost: {dims: [], description: "marginal cost of the thermal unit"}
+  shortfall_cost: {dims: [], description: "what a unit of load left unserved costs"}
+variables:
+  hydro:
+    description: water turbined in a snapshot
+    dims: [node, snapshot]
+    bounds: {lower: 0, upper: 50}
+  spill:
+    description: water let past the turbine
+    dims: [node, snapshot]
+    bounds: {lower: 0}
+  thermal:
+    description: output of the thermal unit
+    dims: [node, snapshot]
+    bounds: {lower: 0, upper: 40}
+  shortfall:
+    description: load left unserved
+    dims: [node, snapshot]
+    bounds: {lower: 0}
+  level:
+    description: water in the reservoir at the end of a snapshot
+    dims: [node, snapshot]
+    bounds: {lower: 0, upper: 100}
+  level_end:
+    description: the level a node hands to its children
+    dims: [node]
+constraints:
+  balance:
+    description: hydro, thermal and shortfall cover the load
+    dims: [node, snapshot]
+    expression: hydro + thermal + shortfall == load
+  level_root:
+    description: a root's first snapshot starts from the given level
+    dims: [node, snapshot]
+    where: 'position(snapshot) == 0'
+    expression: level == level_initial + inflow - hydro - spill
+  level_branch:
+    description: any other node's first snapshot starts from the level its parent left
+    dims: [node, snapshot]
+    where: 'position(snapshot) == 0'
+    expression: level == at(level_end, by=node[parent]) + inflow - hydro - spill
+  level_step:
+    description: every later snapshot starts from the one before
+    dims: [node, snapshot]
+    expression: level == shift(level, along=snapshot, offset=1) + inflow - hydro - spill
+  outgoing:
+    description: the level at a node's last snapshot is what it hands on
+    dims: [node, snapshot]
+    where: 'position(snapshot) == -1'
+    expression: level_end == level
+objective:
+  sense: minimize
+  description: the expected cost of running every stage, each node weighted by how likely its history is
+  expression: sum(probability * (thermal * thermal_cost + shortfall * shortfall_cost))
