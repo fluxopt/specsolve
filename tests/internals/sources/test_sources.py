@@ -194,6 +194,15 @@ class TestContract:
             assert as_table(table).collect().equals(table), 'a table is normalised as before'
             assert as_table(2.0) is None, 'a number is not a table, and the caller says what it is'
 
+        def test_a_url_reaches_polars_as_the_str_it_was_given_as(self, monkeypatch):
+            """A ``Path`` folds the two slashes of a scheme into one, so a URL is never made one."""
+            from specsolve._inputs import as_table
+
+            scanned: list[object] = []
+            monkeypatch.setattr(pl, 'scan_parquet', scanned.append)
+            as_table('s3://bucket/load.parquet')
+            assert scanned == ['s3://bucket/load.parquet'], 'polars reads the scheme off the URL, unchanged'
+
     class TestAResultAndItsBridges:
         """A result is tables until it is closed, and pandas and xarray are bridges out of it."""
 

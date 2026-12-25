@@ -267,7 +267,7 @@ class TestContract:
 
         @pytest.mark.parametrize('form', ['path', 'str', 'dict', 'spec'])
         def test_every_verb_opens_a_model_the_way_the_language_does(self, tmp_path: Path, form: str) -> None:
-            """One first argument across the five verbs, and it is `to_spec`'s own; both writes hand back their path (#2387)."""
+            """One first argument across the five verbs, in every form `check` documents; both writes hand back their path (#2387)."""
             spec = {
                 'path': DISPATCH_YAML,
                 'str': str(DISPATCH_YAML),
@@ -294,6 +294,13 @@ class TestContract:
             assert runs.records['objective'].to_list() == pytest.approx([expected], rel=1e-9), (
                 'and a sweep of one slice'
             )
+
+        def test_a_str_is_the_path_of_a_file_and_never_yaml_text(self) -> None:
+            """A newline made a ``str`` a spec, so what one meant was read off its content."""
+            text = named_spec('scalar').to_yaml()
+            with pytest.raises(OSError):
+                sps.check(text)
+            assert set(sps.check(to_spec(text)).variables) == {'x'}, 'the text is a spec once to_spec has read it'
 
         def test_every_refusal_is_one_catchable_tree_and_no_list_or_registry_is_offered(self) -> None:
             """One ``except`` covers the package; a list of models, an unknown solver and a registry are not offered."""

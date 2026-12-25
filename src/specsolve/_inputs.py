@@ -35,12 +35,16 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
 
-#: Not a ``Program``: compiling has no inverse.
+#: A ``str`` is the path of a file, as a ``Path`` is. Not a ``Program``: compiling has no inverse.
 type SpecLike = str | Path | Mapping[str, object] | Spec
 
 
 def as_spec(spec: SpecLike) -> Spec:
-    """*spec* as the spec it is, whatever shape it arrived in."""
+    """*spec* as the spec it is, whatever shape it arrived in.
+
+    ``to_spec`` reads a ``str`` that holds a newline as YAML text, so a ``str``
+    is handed to it as a ``Path``.
+    """
     if isinstance(spec, Program):
         raise SpecsolveError(
             'a compiled Program is not a spec this takes. Compiling has no inverse, so an answer from one '
@@ -49,7 +53,7 @@ def as_spec(spec: SpecLike) -> Spec:
             'the form worth keeping, since it carries its program. '
             'sps.check() still hands back the Program, for reading.'
         )
-    return to_spec(spec)
+    return to_spec(Path(spec) if isinstance(spec, str) else spec)
 
 
 def as_program(spec: SpecLike) -> Program:

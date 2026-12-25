@@ -1043,7 +1043,7 @@ class TestContract:
             monkeypatch.setattr(inputs, 'to_spec', spy)
             with entered(make_executor()) as executor:
                 sps.solve_over(
-                    SOLVE_OVER_DISPATCH.to_yaml(), scenario_sources(), sps.EachLabel('scenario'), executor=executor
+                    SOLVE_OVER_DISPATCH.to_dict(), scenario_sources(), sps.EachLabel('scenario'), executor=executor
                 )
             assert len(parsed) == 1, f'the model was parsed {len(parsed)} times for three slices'
 

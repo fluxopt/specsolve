@@ -62,12 +62,13 @@ def check(spec: SpecLike) -> Program:
     [`Model.check_sink`][specsolve.types.Model.check_sink] answers it with no solve.
 
     Args:
-        spec: A YAML path, a mapping, or a ``Spec`` — what ``mathspec.to_spec``
-            takes. A compiled ``Program`` is not taken. A ``piecewise:`` block
-            is written out first: ``to_spec(spec).expand('piecewise')`` keeps
-            every ``sos:`` set for a sink that takes one, and
-            ``to_spec(spec).expand()`` writes the sets out as binaries every
-            sink takes.
+        spec: The path of a YAML file, as a ``str`` or a ``Path``, a mapping,
+            or a ``Spec``. A ``str`` is always a path: YAML text is passed as
+            the ``Spec`` that ``mathspec.to_spec`` reads it into. A compiled
+            ``Program`` is not taken. A ``piecewise:`` block is written out
+            first: ``to_spec(spec).expand('piecewise')`` keeps every ``sos:``
+            set for a sink that takes one, and ``to_spec(spec).expand()``
+            writes the sets out as binaries every sink takes.
 
     Returns:
         The compiled program; typeset it or read its entries through
