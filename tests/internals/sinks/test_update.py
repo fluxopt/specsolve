@@ -1335,6 +1335,15 @@ class TestEdgeCases:
             update_model.solve(solver_options={'time_limit': 120.0})
             assert update_model.metrics().solver_instances == 2, 'the same options ask for the model the solver holds'
 
+        def test_a_solve_naming_another_solver_loads_that_solver(self, update_model):
+            """A loaded solver is kept only for a solve that names it."""
+            pytest.importorskip('gurobipy', reason='the second solver here is gurobi')
+            first = update_model.solve().objective
+            second = update_model.solve(solver_name='gurobi').objective
+            assert update_model._solver.name == 'gurobi', 'the solver of the first solve answered the second'
+            assert second == pytest.approx(first), 'the optimum either solver reaches'
+            assert update_model.metrics().solver_instances == 2, 'the second solver was loaded'
+
         def test_a_coefficient_reaches_highs_as_given_down_to_its_cut_and_one_below_it_warns(self):
             """HiGHS holds a coefficient below its own default cut; only a last-bit difference stays as loaded."""
             spec = named_spec(
