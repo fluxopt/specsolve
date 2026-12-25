@@ -576,7 +576,11 @@ def in_own_memory(table: pl.DataFrame) -> pl.DataFrame:
 
     Rows appended to a table are written into new memory with it. On a small
     table that takes a sixtieth of the time of gathering every row (#2511).
+    A struct column so appended still shares its fields with the caller, and
+    gathering its rows copies them (#2507).
     """
+    if any(dtype.is_nested() for dtype in table.dtypes):
+        return table.select(pl.all().gather(pl.int_range(pl.len())))
     return table.head(1).extend(table).slice(1)
 
 
