@@ -38,8 +38,9 @@ if TYPE_CHECKING:
 def plannable(compiled: Program, names: Collection[str]) -> bool:
     """Whether a [`Plan`][] can follow an update of the parameters *names* and nothing else.
 
-    Each holds numbers and decides no coordinate: none is read by a
-    ``where`` or a region ([`specialized_on`][]), or is a shift's or a
+    Each is a parameter of numbers, which
+    [`renumbered`][specsolve._sources.renumbered] settles, and decides no
+    coordinate: none is read by a ``where`` or a region ([`specialized_on`][]), or is a shift's or a
     window's amount. None is read by an assumption, which only a build
     checks. Every term that reads one is of degree one
     in them and of degree two at most with its variables, which rules out a
@@ -47,9 +48,6 @@ def plannable(compiled: Program, names: Collection[str]) -> bool:
     reads none, since a sink takes that row whole.
     """
     names = frozenset(names)
-    declared = compiled.parameters
-    if not all(name in declared and declared[name].dtype in ('float', 'int') for name in names):
-        return False
     if names & (specialized_on(compiled) | _amounts(compiled) | _assumed(compiled)):
         return False
     rows = [_degrees(c.lhs, names) | _degrees(c.rhs, names) for c in compiled.constraints.values()]

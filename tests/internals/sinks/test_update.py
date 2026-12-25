@@ -1179,7 +1179,7 @@ class TestEdgeCases:
                     id='a coefficient unsent when another parameter moves',
                 ),
                 pytest.param(
-                    [{'demand': [5.0]}, None, {'generator': UPDATE_ROLE_GENERATORS}, {'demand': [6.0]}, None],
+                    [{'demand': [5.0]}, None, {'generator': UPDATE_ROLE_GENERATORS}, None, {'cap': [4.0, 6.0]}, None],
                     id='a build between two solves',
                 ),
                 pytest.param(
