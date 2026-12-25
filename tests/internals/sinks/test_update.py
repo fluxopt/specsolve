@@ -387,7 +387,8 @@ def _same_diagnostics(model: Any, reference: Any, where: str) -> None:
     got, want = model.diagnostics(), reference.diagnostics()
     for table in ('omissions', 'sparse_parameters', 'coefficient_range', 'bound_range', 'constant_range'):
         assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
-    assert got.objective_range == pytest.approx(want.objective_range, rel=1e-12), f'{where}: another objective range'
+    alike = None if want.objective_range is None else pytest.approx(want.objective_range, rel=1e-12)
+    assert got.objective_range == alike, f'{where}: another objective range'
 
 
 def _no_variable_data(floor: float) -> dict[str, object]:
