@@ -416,12 +416,12 @@ class TestEdgeCases:
         )
         def test_the_structure_over_some_rows_is_that_of_a_build_of_them_alone(self, unlisted):
             """Tables without some rows are told from a build that never had them by nothing a solver is loaded with."""
-            both = []
-            for labels in ((0, 1, 2), (0, 2)):
-                with sps.build(CUTS, BASE | _cuts(*labels)) as model:
+            spec, both = named_spec('update_cuts', {'constraints': {'reserve': {'expression': 'cap <= spare'}}}), []
+            for labels in ((0, 1, 2), (0, 1)):
+                with sps.build(spec, BASE | _cuts(*labels)) as model:
                     tables, cut = model._built.tables, model._built.constraints['optimality_cut']
                     kept = np.ones(tables.row_count, dtype=np.bool_)
-                    kept[cut.start : cut.start + cut.height] = (cut.table.collect()['cut'] != 'cut 1').to_numpy()
+                    kept[cut.start : cut.start + cut.height] = (cut.table.collect()['cut'] != 'cut 2').to_numpy()
                 both.append((replace(tables, rows=tables.rows.filter(pl.col(InternalColumn.ROW) != unlisted)), kept))
             (more, kept), (fewer, every) = both
 

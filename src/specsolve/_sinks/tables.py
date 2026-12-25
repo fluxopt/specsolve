@@ -173,9 +173,9 @@ class SinkTables:
     def structure_over(self, rows: Bools | None) -> bytes:
         """[`structure`][] as a build that holds only *rows* of these would give it; of these whole, given ``None``.
 
-        *rows* says of each row whether it is kept, and is given only for
-        tables with no quadratic row, which is numbered by its place among
-        the others.
+        *rows* says of each row whether it is kept. A quadratic row keeps
+        the number it has, so tables that hold one are no build's once a row
+        before it is left out.
         """
         import hashlib
 

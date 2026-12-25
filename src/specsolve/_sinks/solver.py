@@ -271,9 +271,10 @@ class Solver(ABC):
             solver_options: The options to solve it with.
             added: Which rows of *tables* are new. It is a claim, checked
                 here: *tables* without them have to have the loaded
-                [`structure`][].
+                [`structure`][], which a model with a quadratic row never
+                has.
         """
-        if tables.qmatrix.height or self._coefficients is None or self._options != dict(solver_options or {}):
+        if self._coefficients is None or self._options != dict(solver_options or {}):
             return False
         if self.structure() != tables.structure_over(~added):
             return False
