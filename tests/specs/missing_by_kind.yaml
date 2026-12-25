@@ -1,0 +1,13 @@
+# A cap whose missing row reads the kind its label is given: a number, or none at all.
+dimensions:
+  g: {dtype: str}
+  kind: {dtype: str, one_of: [solar, wind]}
+mappings:
+  g: {kind: {dim: kind}}
+parameters:
+  cap: {dims: [g], missing: {by: 'g[kind]', fill: {solar: 7, wind: absent}, otherwise: 3}}
+variables:
+  x: {dims: [g], bounds: {lower: 0, upper: 10}}
+constraints:
+  capped: {dims: [g], expression: x <= cap}
+objective: {sense: maximize, expression: sum(x)}

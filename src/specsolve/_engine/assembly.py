@@ -946,8 +946,7 @@ def _changes(before: AttachedSources, now: AttachedSources) -> tuple[set[str], s
     """The dimensions and parameters *now* holds otherwise than *before*, and those of them that differ in more than a parameter's values.
 
     A parameter read again is a new object, and counts as changed whatever it
-    holds: a caller who writes into an array and passes it again changed
-    *before*'s values with it.
+    holds.
     """
     reread = {name for name, table in now.parameters.items() if table is not before.parameters[name]}
     moved = {name for name in reread - now.in_place if not _same_coordinates(before, now, name)}
