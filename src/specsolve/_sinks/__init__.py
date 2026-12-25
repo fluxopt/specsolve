@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from specsolve._sinks.capabilities import Capability
+    from specsolve._sinks.tables import Bools
     from specsolve._sinks.writers import Names
 
 __all__ = ['SOLVERS', 'WRITERS', 'Moved', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
@@ -74,22 +75,29 @@ def loaded(
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
     moved: Moved | None = None,
+    added: Bools | None = None,
 ) -> Solver:
     """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
     *moved* is every number that differs from what *current* holds, where
-    the caller knows it. Otherwise *current* is closed, after *name* is
-    resolved, and it is closed too when the push raises.
+    the caller knows it. *added* says which rows of *tables* are new to
+    *current*, where some are: *current* then stays where it
+    [`grows`][specsolve._sinks.solver.Solver.grows] to take them. Otherwise
+    *current* is closed, after *name* is resolved, and it is closed too when
+    a push or a new row raises.
     """
     wanted = solver(name)
     if current is not None:
-        if type(current) is wanted and current.keeps(tables, solver_options, moved):
-            try:
-                current.push(tables, moved)
-            except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
-                current.close()
-                raise
-            return current
+        try:
+            if type(current) is wanted:
+                if current.keeps(tables, solver_options, moved):
+                    current.push(tables, moved)
+                    return current
+                if added is not None and current.grows(tables, solver_options, added):
+                    return current
+        except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
+            current.close()
+            raise
         current.close()
     return wanted(tables, solver_options)
 

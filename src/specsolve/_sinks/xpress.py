@@ -138,6 +138,20 @@ class Xpress(Solver):
         if len(moved.rows):
             p.chgRHS(moved.rows, moved.constant)
 
+    def _append(self, added: SinkTables) -> None:
+        """``addRows``, as the load calls it."""
+        import xpress
+
+        rows = added.dense_rows(xpress.infinity)
+        coefficients, starts = added.row_chunk(0, added.row_count)
+        self.handle.addRows(
+            rowtype=np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense].tolist(),
+            rhs=rows.constant,
+            start=starts,
+            colind=coefficients[InternalColumn.COL].to_numpy(),
+            rowcoef=coefficients[InternalColumn.COEFFICIENT].to_numpy(),
+        )
+
     def _start(self, given: Any) -> None:
         """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.
 
@@ -213,7 +227,7 @@ class Xpress(Solver):
         """``getDualRay``, which is ``None`` where presolve found the infeasibility."""
         return self.handle.getDualRay()
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``firstIIS``, emphasising a small subsystem over a quick one; a fixed column is both of its bounds."""
         if self.handle.firstIIS(1) != 0:
             return None

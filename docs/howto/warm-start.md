@@ -18,8 +18,9 @@ for numbers in steps:
 ```
 
 Each solve carries on from the last while `update` keeps the loaded solver. An
-`update` that changes which coordinates a `where:` keeps, or which coordinates
-exist, loads the solver again
+`update` that only adds constraint rows keeps it too, and the new rows go onto
+the loaded model. One that adds a column, takes a row or a column away, or
+moves a coefficient to another column loads the solver again
 ([`Model.update`](../reference/api.md#specsolve.types.Model.update)).
 `start=None` begins from nothing every time. The answer is the same either way.
 
@@ -64,16 +65,17 @@ tuesday = sps.solve_over('dispatch.yaml', tuesday_sources, axis, start=monday)
 
 ## Start from an earlier answer
 
-A model that gains a row, such as a cutting-plane master that gains a cut,
-loads again. Start it from an earlier answer that carries its basis:
+A model that gains a column, such as a column-generation master that gains a
+pattern, loads again. Start it from an earlier answer that carries its basis:
 
 ```python
 previous = master.solve(outputs={'basis'})
-for cut in cuts:
-    previous = master.update(cut).solve(start=previous, outputs={'basis'})
+for pattern in patterns:
+    previous = master.update(pattern).solve(start=previous, outputs={'basis'})
 ```
 
-Over a Benders run with HiGHS, this saved 66% to 73% of the simplex iterations
+Over a Benders run with HiGHS, whose master was loaded again at each cut when
+this was measured, it saved 66% to 73% of the simplex iterations
 ([#1877](https://github.com/fluxopt/specsolve/pull/1877)).
 
 ## Start a MIP from values

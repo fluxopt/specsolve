@@ -25,6 +25,7 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._engine.attaching import specialized_on
 from specsolve._names import InternalColumn, PublicColumn
+from specsolve._sinks.tables import as_index
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -357,11 +358,6 @@ class Plan:
             coefficient_cols=self.coefficient_cols[coefficient],
             coefficients=now.coefficient[coefficient],
         )
-
-
-def as_index(integers: Ints) -> np.ndarray[tuple[int, ...], np.dtype[np.intp]]:
-    """*integers* in numpy's own index type, which ``bincount`` and ``repeat`` cast to safely: a 32-bit numpy, the browser's, refuses 64-bit integers there."""
-    return integers.astype(np.intp, copy=False)
 
 
 def with_column(table: pl.DataFrame, column: str, values: pl.Series) -> pl.DataFrame:

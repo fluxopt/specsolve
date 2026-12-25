@@ -1,0 +1,16 @@
+# A plan held above the cuts the data appends, a run of them to each branch: a new cut's rows land among `optimality_cut`'s, before `reserve`'s.
+dimensions: {generator: {dtype: str}, branch: {dtype: str}, cut: {dtype: str}}
+parameters:
+  invest: {dims: [generator]}
+  need: {dims: [branch]}
+  spare: {dims: [generator]}
+  cut_const: {dims: [branch, cut]}
+  cut_slope: {dims: [branch, cut, generator]}
+variables:
+  cap: {dims: [generator], bounds: {lower: 0, upper: 100}}
+  theta: {dims: [branch], bounds: {lower: 0}}
+constraints:
+  adequacy: {dims: [branch], expression: 'sum(cap, over=generator) >= need'}
+  optimality_cut: {dims: [branch, cut], expression: 'theta >= cut_const - sum(cut_slope * cap, over=generator)'}
+  reserve: {dims: [generator], expression: 'cap >= spare'}
+objective: {sense: minimize, expression: 'sum(cap * invest) + sum(theta, over=branch)'}

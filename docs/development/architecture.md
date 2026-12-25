@@ -282,18 +282,22 @@ flowchart TB
         FOLLOWS{{"was the loaded solver handed this build,<br/>with these options?"}}
         SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
         MOVED["<b>push</b><br/>the numbers the plan moved since the last handoff,<br/>each by its column, its row or its place in the matrix"]
+        ADDED{{"is the build the one the solver was handed,<br/>with linear rows added and no quadratic row?"}}
         PUSHED["<b>push</b><br/>the new bounds, costs, constants<br/>and linear coefficients onto the loaded solver"]
+        GROWN["<b>push</b><br/>the same onto the loaded rows,<br/>then the new rows after them"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
         FOLLOWS -->|yes| MOVED
         FOLLOWS -->|no| SAME
         SAME -->|yes| PUSHED
-        SAME -->|no| LOADED
+        SAME -->|no| ADDED
+        ADDED -->|yes| GROWN
+        ADDED -->|no| LOADED
     end
     STAMPED --> FOLLOWS
     WHOLE --> SAME
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,NUMBERS,FOLLOWS,SAME fork
+    class TOUCHED,NUMBERS,FOLLOWS,SAME,ADDED fork
 ```
 
 **Whether a plan can follow the update decides the first fork**
@@ -317,7 +321,14 @@ dimensions, so a parameter is kept only where none of them was passed.
 **The loaded solver decides the last.** One that was handed the standing
 build is sent the numbers the plan moved since (`Plan.moved`), a coefficient
 that reached or left zero among them. Any other is compared with the build
-whole (`Solver.keeps`, `_sinks/solver.py`).
+whole (`Solver.keeps`, `_sinks/solver.py`). Where that says no, the model
+says which rows the build added to the one the solver was handed
+(`assembly.added_rows`): a constraint with more rows than the earlier build
+placed is compared with it by coordinate. The solver checks that claim
+against its digest, takes the build's numbers on the rows it has and adds the
+others after them (`Solver.grows`). A new row is then last in the solver wherever
+the build holds it, so the solver keeps its index of each of the build's rows
+and every number, basis and answer crosses by it.
 
 ## The public API
 
@@ -610,7 +621,9 @@ The names the code uses for its own parts. The names a caller meets are in
   (`Plan.moved`, `Moved`). Any other takes the build's numbers while the
   structure digest holds: a digest of everything a re-solve may not change,
   with each quadratic constraint's linear part within 1e-12 relative of the
-  one it holds (`Solver.keeps`).
+  one it holds (`Solver.keeps`). A build that only added linear rows is taken
+  as that push onto the loaded rows and the new rows after them
+  (`Solver.grows`).
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

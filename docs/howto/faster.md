@@ -30,7 +30,9 @@ for numbers in steps:
 ```
 
 An `update` that changes which coordinates a `where:` keeps, or adds a label,
-builds and loads again. An `update` that gives a parameter new numbers at the
+builds again. The solver stays loaded where the build only added constraint
+rows, such as a new cut, and takes the new rows; any other change of rows or
+columns loads it again. An `update` that gives a parameter new numbers at the
 rows it already has skips the build, where the parameter is only a bound, a
 constant, a cost or a coefficient of a linear constraint. The first
 such update works out how the model's numbers follow the parameter, and each

@@ -170,6 +170,29 @@ class Highs(Solver):
         if moved.quadratic_objective:
             _pass_hessian(h, tables)
 
+    def _append(self, added: SinkTables) -> None:
+        """``addRows``, which leaves a basis standing with each new row basic; the warning of a dropped value goes first, as at a load."""
+        import highspy
+
+        h, inf = self.handle, highspy.kHighsInf
+        coefficients, starts = added.row_chunk(0, added.row_count)
+        values = coefficients[InternalColumn.COEFFICIENT]
+        _warn_dropped(h, values, values, 'constraint')
+        lower, upper = _row_bounds(added.dense_rows(inf), inf)
+        _accepted(
+            h,
+            h.addRows(
+                added.row_count,
+                lower,
+                upper,
+                coefficients.height,
+                starts[:-1].astype(np.int32),
+                coefficients[InternalColumn.COL].to_numpy(),
+                values.to_numpy(),
+            ),
+            'new rows',
+        )
+
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.
 
@@ -256,7 +279,7 @@ class Highs(Solver):
         _, has_ray, values = self.handle.getDualRay()
         return values if has_ray else None
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``getIis``, kept only where HiGHS proved it irreducible; 1.15.1 searches without integrality."""
         import highspy
 

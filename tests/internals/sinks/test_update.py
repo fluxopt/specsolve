@@ -760,7 +760,7 @@ class TestContract:
                     'the grown master answers as a fresh build'
                 )
                 assert grown.primal('cap').equals(reference.primal('cap'))
-                assert model.metrics().solver_instances == 2, 'more rows than the solver holds is a load, not a push'
+                assert model.metrics().solver_instances == 1, 'rows added to the ones loaded go onto the loaded solver'
 
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
             """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
@@ -946,7 +946,7 @@ class TestContract:
                     {'constraints': {'meet': {'where': 'demand > 10'}}},
                     {'demand': [15.0]},
                     False,
-                    2,
+                    1,
                     id='a constraint where',
                 ),
                 pytest.param(

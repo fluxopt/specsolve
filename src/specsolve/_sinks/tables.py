@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 type Ints = np.ndarray[tuple[int, ...], np.dtype[np.int64]]
 #: A number per column or per row.
 type Floats = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
+#: A yes or no per column or per row.
+type Bools = np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
 
 #: ``sense`` as a number, which a solver indexes its own spelling with.
 SENSE_CODES: Mapping[program.ConstraintSense, int] = {
@@ -188,6 +190,22 @@ class SinkTables:
             digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
 
+    def with_rows(self, rows: Ints) -> SinkTables:
+        """These tables holding only *rows*, which ascend, numbered from 0 in that order; for a model with no quadratic row."""
+        assert not self.qmatrix.height, 'a quadratic row is numbered by its place in the tail'
+        chosen = np.zeros(self.row_count, dtype=np.bool_)
+        chosen[rows] = True
+        lengths = np.diff(self.row_starts)
+        listed = self.rows[InternalColumn.ROW].to_numpy()
+        number = (np.cumsum(chosen) - 1)[listed[chosen[listed]]]
+        return replace(
+            self,
+            rows=self.rows.filter(chosen[listed]).with_columns(pl.Series(InternalColumn.ROW, number, dtype=pl.Int64)),
+            matrix=self.matrix.filter(np.repeat(chosen, as_index(lengths))),
+            row_starts=np.concatenate(([0], np.cumsum(lengths[rows]))).astype(np.int64),
+            row_count=len(rows),
+        )
+
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.
 
@@ -205,6 +223,11 @@ class SinkTables:
         coefficients, starts = self.row_chunk(lo, hi)
         rows = np.repeat(np.arange(lo, hi, dtype=np.int64), np.diff(starts))
         return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
+
+
+def as_index(integers: Ints) -> np.ndarray[tuple[int, ...], np.dtype[np.intp]]:
+    """*integers* in numpy's own index type, which ``bincount`` and ``repeat`` cast to safely: a 32-bit numpy, the browser's, refuses 64-bit integers there."""
+    return integers.astype(np.intp, copy=False)
 
 
 def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's

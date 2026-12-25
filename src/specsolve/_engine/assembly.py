@@ -34,13 +34,13 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
-from specsolve._engine.plan import Affine, Plan, as_index, lifted
+from specsolve._engine.plan import Affine, Plan, lifted
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE
+from specsolve._sinks.tables import SENSE, as_index
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
-    from specsolve._sinks.tables import Floats, Ints
+    from specsolve._sinks.tables import Bools, Floats, Ints
 
 
 @dataclass(frozen=True)
@@ -817,6 +817,29 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
         coefficient_ranges=tuple(coefficient_ranges),
         bound_ranges=tuple(bound_ranges),
     )
+
+
+def added_rows(earlier: Mapping[str, Placement], built: BuiltModel) -> Bools | None:
+    """Which rows of *built* the build that placed its constraints at *earlier* lacked, or ``None`` where it lacked none.
+
+    A constraint with as many rows as it had is taken to have the same ones,
+    and any other is compared by coordinate, as each build numbers its labels.
+    So a row a condition traded for another, or a label that moved within its
+    dimension, is not told apart: the answer is a claim for
+    [`grows`][specsolve._sinks.solver.Solver.grows] to check, never a fact to
+    build on.
+    """
+    added = np.zeros(built.tables.row_count, dtype=np.bool_)
+    for name, now in built.constraints.items():
+        was = earlier[name]
+        if now.height == was.height:
+            continue
+        new = now.table
+        if was.height:
+            keys = [pl.col(dim).to_physical() for dim in now.dims]
+            new = new.select(*keys, InternalColumn.ROW).join(was.table.select(*keys), on=list(now.dims), how='anti')
+        added[collected(new.select(InternalColumn.ROW))[InternalColumn.ROW].to_numpy()] = True
+    return added if added.any() else None
 
 
 def _joined(parts: list[tuple[np.ndarray, ...]], member: int, dtype: type[np.generic]) -> np.ndarray:
