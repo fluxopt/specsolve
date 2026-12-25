@@ -1,19 +1,15 @@
-"""An update of numbers alone: how a model's numbers follow a set of parameters, worked out once and applied to every update after it.
+"""A linear update: the numbers of a standing build computed from new parameter values, in place of a build.
 
-A bound, a constant, a cost or a linear coefficient that reads a parameter
-is a number plus a weighted sum of that parameter's values, so long as the
-parameter decides no coordinate and stands under no divisor, power or
-second parameter of the set ([`plannable`][]). A [`Plan`][] holds those
-weights for a standing build;
-[`planned`][specsolve._engine.assembly.planned] reads them off the program
-with each parameter rewritten as a variable ([`lifted`][]), where a
-variable's coefficient is the weight. From then on new values are a
-[`Stamp`][]: arithmetic on arrays, with no query.
+At fixed rows, a bound, a constant, a cost or a linear coefficient that is
+linear in some parameters ([`is_linear`][]) is a base plus a factor times
+each of their values. [`linear_update`][specsolve._engine.assembly.linear_update]
+reads a [`LinearUpdate`][] once, off a build with each parameter a variable
+([`as_variables`][]), where a variable's coefficient is the factor. From
+then on new values give new numbers by arithmetic on arrays, with no query.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING
 
@@ -21,7 +17,6 @@ import numpy as np
 import polars as pl
 from mathspec import program
 
-from specsolve import _sinks as sinks
 from specsolve._engine.attaching import specialized_on
 from specsolve._names import InternalColumn, PublicColumn
 
@@ -30,22 +25,23 @@ if TYPE_CHECKING:
 
     from mathspec.program import Program
 
+    from specsolve import _sinks as sinks
     from specsolve._attached import AttachedSources
     from specsolve._engine.assembly import Measured
     from specsolve._sinks.tables import Floats, Ints
 
 
-def plannable(compiled: Program, names: Collection[str]) -> bool:
-    """Whether a [`Plan`][] can follow an update of the parameters *names* and nothing else.
+def is_linear(compiled: Program, names: Collection[str]) -> bool:
+    """Whether *compiled*, at the rows it has, is linear in the values of the parameters *names*, so a [`LinearUpdate`][] gives its numbers.
 
     Each is a parameter of numbers, which
-    [`renumbered`][specsolve._sources.renumbered] settles, and decides no
-    coordinate: none is read by a ``where`` or a region ([`specialized_on`][]), or is a shift's or a
-    window's amount. None is read by an assumption, which only a build
-    checks. Every term that reads one is of degree one
-    in them and of degree two at most with its variables, which rules out a
-    divisor, a power and a nonzero fill over one. A quadratic constraint
-    reads none, since a sink takes that row whole.
+    [`new_values`][specsolve._sources.new_values] settles, and decides no
+    coordinate: none is read by a ``where`` or a region
+    ([`specialized_on`][]), or is a shift's or a window's amount. None is
+    read by an assumption, which only a build checks. Every term that reads
+    one is of degree one in them and of degree two at most with its
+    variables, which rules out a divisor, a power and a nonzero fill over
+    one. A quadratic constraint reads none, since a sink takes that row whole.
     """
     names = frozenset(names)
     if names & (specialized_on(compiled) | _amounts(compiled) | _assumed(compiled)):
@@ -82,7 +78,7 @@ def _assumed(compiled: Program) -> frozenset[str]:
 def _degrees(e: program.Expression, names: frozenset[str]) -> frozenset[tuple[int, int]]:
     """The degree of each term of *e*, as ``(in its variables, in the parameters names)``.
 
-    ``(0, 2)`` stands for a term no weight describes: one of *names* under a
+    ``(0, 2)`` stands for a term no factor describes: one of *names* under a
     divisor, a power, or a lookup or a shift that writes a nonzero fill,
     which the program admits over no variable.
     """
@@ -108,126 +104,76 @@ def _degrees(e: program.Expression, names: frozenset[str]) -> frozenset[tuple[in
     return frozenset({(0, 0)}).union(*(_degrees(child, names) for child in open_children))
 
 
-def lifted(compiled: Program, names: Collection[str]) -> Program:
+def as_variables(compiled: Program, names: Collection[str]) -> Program:
     """*compiled* with each parameter of *names* a free variable of the same name wherever a constraint or the objective reads it.
 
     A build of such an entry then holds how its numbers move with the
-    parameter's values. The variable's coefficient in a row is the weight of
+    parameter's values. The variable's coefficient in a row is the factor of
     the value in what stands against the row's constant, and its product
-    with a variable of *compiled* is the weight in that variable's
+    with a variable of *compiled* is the factor in that variable's
     coefficient. A bound still reads the parameter.
     """
     variables = dict(compiled.variables) | {
         name: program.Variable(dims=compiled.parameters[name].dims) for name in names
     }
     constraints = {
-        name: replace(c, lhs=_lifted(c.lhs, names), rhs=_lifted(c.rhs, names))
+        name: replace(c, lhs=_with_variables(c.lhs, names), rhs=_with_variables(c.rhs, names))
         for name, c in compiled.constraints.items()
     }
     o = compiled.objective
-    objective = None if o is None else replace(o, expression=_lifted(o.expression, names))
+    objective = None if o is None else replace(o, expression=_with_variables(o.expression, names))
     return replace(compiled, variables=variables, constraints=constraints, objective=objective)
 
 
-def _lifted(e: program.Expression, names: Collection[str]) -> program.Expression:
+def _with_variables(e: program.Expression, names: Collection[str]) -> program.Expression:
     """*e* with each read of a parameter of *names* a read of the variable of that name."""
     if isinstance(e, program.ParameterReference):
         return program.VariableReference(e.name, dims=e.dims) if e.name in names else e
     if isinstance(e, program.Cases):
-        return replace(e, regions=tuple(program.Region(r.when, _lifted(r.value, names)) for r in e.regions))
+        return replace(e, regions=tuple(program.Region(r.when, _with_variables(r.value, names)) for r in e.regions))
     children = {
-        f.name: _lifted(value, names) for f in fields(e) if isinstance(value := getattr(e, f.name), program.Expression)
+        f.name: _with_variables(value, names)
+        for f in fields(e)
+        if isinstance(value := getattr(e, f.name), program.Expression)
     }
     return replace(e, **children) if children else e  # pyrefly: ignore[bad-argument-type] each field keeps its node type
 
 
 @dataclass(frozen=True)
-class Affine:
-    """Numbers that each are a constant plus a weighted sum of parameter values.
+class LinearUpdate:
+    """How the numbers of a standing build depend on the values of the parameters ``names``.
 
-    Number ``i`` is ``base[i]`` plus ``weight[k] * values[value[k]]`` over
-    every ``k`` whose ``number[k]`` is ``i``.
-    """
-
-    base: Floats
-    number: Ints
-    value: Ints
-    weight: Floats
-
-    @classmethod
-    def fixed(cls, base: Floats) -> Affine:
-        """*base*, moved by no value."""
-        none = np.empty(0, dtype=np.int64)
-        return cls(base, none, none, np.empty(0, dtype=np.float64))
-
-    def at(self, values: Floats) -> Floats:
-        """The numbers at *values*; one past what a float holds is not finite, which [`Plan.stamp`][specsolve._engine.plan.Plan.stamp] reads."""
-        with np.errstate(over='ignore', invalid='ignore'):
-            moved = np.bincount(
-                as_index(self.number), weights=self.weight * values[self.value], minlength=len(self.base)
-            )
-            return self.base + moved
-
-
-@dataclass(frozen=True)
-class Stamp:
-    """Every number a [`Plan`][] follows, at one set of parameter values: one array per array of solver indices the plan holds."""
-
-    values: Floats
-    constant: Floats
-    lower: Floats
-    upper: Floats
-    cost: Floats
-    coefficient: Floats
-    objective_constant: float
-
-
-@dataclass(frozen=True)
-class Plan:
-    """How the numbers of a standing build follow the values of the parameters ``names``.
-
-    The values of every name stand in one array, each name's at its
-    ``spans`` entry in the order its attached table lists them, which
-    ``keys`` holds. Every number that reads one is listed once, beside its
-    solver index, and a number listed nowhere keeps what the build gave it.
+    Number ``i`` is ``base[i]`` plus ``factor[k] * values[value_at[k]]`` over
+    every ``k`` whose ``number_at[k]`` is ``i``, where *values* are those of
+    each name in turn, in the order of its table in ``keys``. The numbers are
+    stacked as ``at_base`` lists them: constants, lower and upper bounds,
+    costs, coefficients, and the objective's constant. A number that reads
+    no name is not listed, and keeps what the build gave it.
 
     Attributes:
-        rows: The solver row of each constant, with its place in the
-            ``rows`` table, its [`SENSE_CODES`][specsolve._sinks.tables.SENSE_CODES]
-            code and the constant itself beside it.
-        bounded: The columns with a bound that reads a name, with both
-            bounds of each and whether it takes whole values beside it.
-        priced: The columns whose cost reads a name.
-        coefficient_rows: The row of each linear coefficient that reads a
-            name, with its column, the coefficient, and its place in the
-            pattern beside it.
+        at_base: The solver index of each number, beside its base.
+        rows_at: The place of each constant's row in the ``rows`` table.
+        whole: Whether each column with a bound listed takes whole values.
+        coefficient_at: The place of each coefficient in the pattern.
         pattern_rows: The matrix of the build as ``(row, column, value)`` in
             row-major order, with a zero wherever a coefficient listed here
             has no entry in it; empty where no coefficient is listed.
         constant_ranges: ``(constraint, first, stop)`` over the ``rows``
             table for each constraint with a constant listed, which
-            [`stamped`][] measures again; ``coefficient_ranges`` is the same
+            [`put_on`][] measures again; ``coefficient_ranges`` is the same
             over the solver rows and ``bound_ranges`` over the columns.
     """
 
-    names: frozenset[str]
-    spans: Mapping[str, tuple[int, int]]
+    names: tuple[str, ...]
     keys: Mapping[str, pl.DataFrame]
-    rows: Ints
+    base: Floats
+    number_at: Ints
+    value_at: Ints
+    factor: Floats
+    at_base: sinks.Numbers
     rows_at: Ints
-    sense: np.ndarray[tuple[int, ...], np.dtype[np.uint8]]
-    constant: Affine
-    bounded: Ints
     whole: np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
-    lower: Affine
-    upper: Affine
-    priced: Ints
-    cost: Affine
-    coefficient_rows: Ints
-    coefficient_cols: Ints
     coefficient_at: Ints
-    coefficient: Affine
-    objective_constant: Affine
     pattern_rows: Ints
     pattern_cols: np.ndarray[tuple[int, ...], np.dtype[np.int32]]
     pattern_values: Floats
@@ -235,81 +181,80 @@ class Plan:
     coefficient_ranges: tuple[tuple[str, int, int], ...]
     bound_ranges: tuple[tuple[str, int, int], ...]
 
-    def values(self, new: Mapping[str, pl.Series], last: Stamp | None) -> Floats:
-        """The values of every name: *new*'s for the names it holds, each in the order of its name's ``keys``, and *last*'s for the rest, or the build's own where it has no stamp yet."""
-        if last is None:
-            values = np.concatenate(
-                [table[PublicColumn.VALUE].cast(pl.Float64).to_numpy() for table in self.keys.values()]
-            )
-        else:
-            values = last.values.copy()
-        for name, series in new.items():
-            first, stop = self.spans[name]
-            values[first:stop] = series.cast(pl.Float64).to_numpy()
-        return values
-
-    def attached(self, attached: AttachedSources, new: Mapping[str, pl.Series]) -> AttachedSources:
-        """*attached* with *new*'s values in place of those of the names it holds."""
-        tables = {name: with_column(self.keys[name], PublicColumn.VALUE, series).lazy() for name, series in new.items()}
-        return replace(attached, parameters={**attached.parameters, **tables})
-
-    def stamp(self, values: Floats) -> Stamp | None:
-        """Every number at *values*, or ``None`` where a constant, a cost or a coefficient is not finite, which a build refuses.
+    def numbers(self, tables: Mapping[str, pl.DataFrame]) -> sinks.Numbers | None:
+        """The numbers at the values *tables* gives each name, or ``None`` where a constant, a cost or a coefficient is not finite, which a build refuses.
 
         A bound of a column that takes whole values is rounded as a build
         rounds it ([`_bounds`][specsolve._engine.assembly.Assembly._bounds]).
         """
-        constant, cost, coefficient = (affine.at(values) for affine in (self.constant, self.cost, self.coefficient))
-        objective_constant = float(self.objective_constant.at(values)[0])
-        if not (math.isfinite(objective_constant) and all(np.isfinite(v).all() for v in (constant, cost, coefficient))):
+        values = np.concatenate([tables[name][PublicColumn.VALUE].cast(pl.Float64).to_numpy() for name in self.names])
+        with np.errstate(over='ignore', invalid='ignore'):
+            moved = np.bincount(
+                as_index(self.number_at), weights=self.factor * values[self.value_at], minlength=len(self.base)
+            )
+            numbers = self.base + moved
+        at = self.at_base
+        stops = np.cumsum([len(at.rows), len(at.bounded), len(at.bounded), len(at.priced), len(at.coefficient_rows)])
+        constant, lower, upper, cost, coefficients, objective = np.split(numbers, stops)
+        if not all(np.isfinite(v).all() for v in (constant, cost, coefficients, objective)):
             return None
-        lower, upper = self.lower.at(values), self.upper.at(values)
         if self.whole.any():
             lower = np.where(self.whole, _whole(lower, np.ceil), lower)
             upper = np.where(self.whole, _whole(upper, np.floor), upper)
-        return Stamp(
-            values=values,
+        return replace(
+            at,
             constant=constant,
             lower=lower,
             upper=upper,
             cost=cost,
-            coefficient=coefficient,
-            objective_constant=objective_constant,
+            coefficients=coefficients,
+            objective_constant=float(objective[0]),
         )
 
-    def stamped(self, tables: sinks.SinkTables, stamp: Stamp, measured: Measured) -> sinks.SinkTables:
-        """*tables*, the build's or an earlier stamp's of this plan, with *stamp*'s numbers; *measured* takes the ranges that moved.
+    def attached(self, attached: AttachedSources, new: Mapping[str, pl.Series]) -> AttachedSources:
+        """*attached* with *new*'s values in place of those of the names it holds, a ``float``'s as ``Float64``."""
+        tables = {
+            name: with_values(
+                self.keys[name],
+                series.cast(pl.Float64) if attached.program.parameters[name].dtype == 'float' else series,
+            ).lazy()
+            for name, series in new.items()
+        }
+        return replace(attached, parameters={**attached.parameters, **tables})
+
+    def put_on(self, tables: sinks.SinkTables, numbers: sinks.Numbers, measured: Measured) -> sinks.SinkTables:
+        """*tables* with *numbers*, which [`numbers`][] gave, in place; *measured* takes the ranges that moved.
 
         A coefficient at zero leaves the matrix and one that leaves zero
         enters it, as a build writes them.
         """
-        changed: dict[str, object] = {'objective_constant': stamp.objective_constant}
-        if len(self.rows):
+        changed: dict[str, object] = {'objective_constant': numbers.objective_constant}
+        if len(numbers.rows):
             constant = tables.rows[InternalColumn.CONSTANT].to_numpy().copy()
-            constant[self.rows_at] = stamp.constant
+            constant[self.rows_at] = numbers.constant
             changed['rows'] = with_column(tables.rows, InternalColumn.CONSTANT, pl.Series(constant))
             for name, first, stop in self.constant_ranges:
                 measured.constant[name] = magnitude_range(constant[first:stop])
-        if len(self.bounded):
+        if len(numbers.bounded):
             lower, upper = (tables.cols[c].to_numpy().copy() for c in (InternalColumn.LB, InternalColumn.UB))
-            lower[self.bounded], upper[self.bounded] = stamp.lower, stamp.upper
+            lower[numbers.bounded], upper[numbers.bounded] = numbers.lower, numbers.upper
             bounded = with_column(tables.cols, InternalColumn.LB, pl.Series(lower))
             changed['cols'] = with_column(bounded, InternalColumn.UB, pl.Series(upper))
             for name, first, stop in self.bound_ranges:
                 measured.bounds[name] = magnitude_range(lower[first:stop], upper[first:stop])
-        if len(self.priced):
+        if len(numbers.priced):
             cost = np.zeros(tables.column_count)
             cost[tables.obj[InternalColumn.COL].to_numpy()] = tables.obj[InternalColumn.COEFFICIENT].to_numpy()
-            cost[self.priced] = stamp.cost
+            cost[numbers.priced] = numbers.cost
             at = np.flatnonzero(cost)
             changed['obj'] = pl.DataFrame(
                 {InternalColumn.COL: at.astype(np.int32), InternalColumn.COEFFICIENT: cost[at]},
                 schema=tables.obj.schema,
             )
             measured.objective_range = magnitude_range(cost[at])
-        if len(self.coefficient_rows):
+        if len(numbers.coefficients):
             values = self.pattern_values.copy()
-            values[self.coefficient_at] = stamp.coefficient
+            values[self.coefficient_at] = numbers.coefficients
             kept = values != 0
             rows, cols, values = self.pattern_rows[kept], self.pattern_cols[kept], values[kept]
             starts = np.zeros(tables.row_count + 1, dtype=np.int64)
@@ -323,33 +268,6 @@ class Plan:
                 measured.coefficients[name] = magnitude_range(values[starts[first] : starts[stop]])
         return replace(tables, **changed)  # pyrefly: ignore[bad-argument-type] each field keeps its type
 
-    def moved(self, sent: Stamp | None, now: Stamp) -> sinks.Moved:
-        """What a solver that holds *sent* is sent to hold *now*: every number that differs, or every one listed where it holds no stamp."""
-
-        def differing(*pairs: tuple[Floats, Floats]) -> Ints | slice:
-            if sent is None:
-                return slice(None)
-            return np.flatnonzero(np.any([before != after for before, after in pairs], axis=0))
-
-        was = now if sent is None else sent
-        constant = differing((was.constant, now.constant))
-        bound = differing((was.lower, now.lower), (was.upper, now.upper))
-        cost = differing((was.cost, now.cost))
-        coefficient = differing((was.coefficient, now.coefficient))
-        return sinks.Moved(
-            bounded=self.bounded[bound],
-            lower=now.lower[bound],
-            upper=now.upper[bound],
-            priced=self.priced[cost],
-            cost=now.cost[cost],
-            rows=self.rows[constant],
-            sense=self.sense[constant],
-            constant=now.constant[constant],
-            coefficient_rows=self.coefficient_rows[coefficient],
-            coefficient_cols=self.coefficient_cols[coefficient],
-            coefficients=now.coefficient[coefficient],
-        )
-
 
 def as_index(integers: Ints) -> np.ndarray[tuple[int, ...], np.dtype[np.intp]]:
     """*integers* in numpy's own index type, which ``bincount`` and ``repeat`` cast to safely: a 32-bit numpy, the browser's, refuses 64-bit integers there."""
@@ -357,9 +275,13 @@ def as_index(integers: Ints) -> np.ndarray[tuple[int, ...], np.dtype[np.intp]]:
 
 
 def with_column(table: pl.DataFrame, column: str, values: pl.Series) -> pl.DataFrame:
-    """*table* with *values* as its *column*, in the type the column has; it runs no query, which ``with_columns`` does."""
-    dtype = table.get_column(column).dtype
-    return table.clone().replace_column(table.get_column_index(column), values.cast(dtype).alias(column))
+    """*table* with *values* as its *column*, in the type they have; it runs no query, which ``with_columns`` does."""
+    return table.clone().replace_column(table.get_column_index(column), values.alias(column))
+
+
+def with_values(table: pl.DataFrame, values: pl.Series) -> pl.DataFrame:
+    """A parameter's *table* with *values* in place of its own, row by row."""
+    return with_column(table, PublicColumn.VALUE, values)
 
 
 def _whole(bound: Floats, inward: np.ufunc) -> Floats:

@@ -49,8 +49,8 @@ class Loaded:
 
 
 @dataclass(frozen=True)
-class Moved:
-    """New numbers for a loaded model, each beside the solver index it replaces.
+class Numbers:
+    """Numbers of a model, each beside the solver index it stands at.
 
     A bound is given as the model holds it, so one past a solver's infinity
     is the member's to clip.
@@ -79,13 +79,30 @@ class Moved:
     coefficient_rows: Ints
     coefficient_cols: Ints
     coefficients: Floats
+    objective_constant: float
     quadratic_objective: bool = False
 
-    @classmethod
-    def nothing(cls) -> Moved:
-        """No number moved."""
-        ints, floats = np.empty(0, dtype=np.int64), np.empty(0, dtype=np.float64)
-        return cls(ints, floats, floats, ints, floats, ints, np.empty(0, dtype=np.uint8), floats, ints, ints, floats)
+    def since(self, sent: Numbers | None) -> Numbers:
+        """Those that differ from *sent*, given at the same indices, or every one without it."""
+        if sent is None:
+            return self
+        bound = (self.lower != sent.lower) | (self.upper != sent.upper)
+        cost, constant = self.cost != sent.cost, self.constant != sent.constant
+        coefficient = self.coefficients != sent.coefficients
+        return Numbers(
+            bounded=self.bounded[bound],
+            lower=self.lower[bound],
+            upper=self.upper[bound],
+            priced=self.priced[cost],
+            cost=self.cost[cost],
+            rows=self.rows[constant],
+            sense=self.sense[constant],
+            constant=self.constant[constant],
+            coefficient_rows=self.coefficient_rows[coefficient],
+            coefficient_cols=self.coefficient_cols[coefficient],
+            coefficients=self.coefficients[coefficient],
+            objective_constant=self.objective_constant,
+        )
 
 
 @dataclass(frozen=True)
@@ -201,17 +218,19 @@ class Solver(ABC):
             self._structure = self._structure.structure
         return self._structure
 
-    def keeps(self, tables: SinkTables, solver_options: Mapping[str, Any] | None, moved: Moved | None = None) -> bool:
+    def keeps(
+        self, tables: SinkTables, solver_options: Mapping[str, Any] | None, numbers: Numbers | None = None
+    ) -> bool:
         """Whether this solver may keep its load and take *tables* by value.
 
-        The same options, always. Given *moved*, everything else is as this
+        The same options, always. Given *numbers*, everything else is as this
         solver holds it. Otherwise the same [`structure`][], and each
         quadratic constraint's linear coefficients as loaded: a sink loads
         that row whole, so only a linear row takes a coefficient in place.
         """
         if self._options != dict(solver_options or {}):
             return False
-        if moved is not None:
+        if numbers is not None:
             return True
         if self._coefficients is None or self.structure() != tables.structure:
             return False
@@ -220,21 +239,21 @@ class Solver(ABC):
             _unchanged(tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[tail:], self._coefficients[tail:]).all()
         )
 
-    def push(self, tables: SinkTables, moved: Moved | None = None) -> None:
-        """*moved* onto the loaded model, once [`keeps`][] said yes; without it, every number of *tables* that can have moved.
+    def push(self, tables: SinkTables, numbers: Numbers | None = None) -> None:
+        """*numbers* onto the loaded model, once [`keeps`][] said yes; without it, every number of *tables* that can have moved.
 
         Those are every bound, cost and linear row's constant, the quadratic
         objective, and the coefficients that differ from the ones this
         solver holds.
         """
-        if moved is None:
+        if numbers is None:
             assert self._coefficients is not None, 'keeps() refuses a solver that no longer follows its matrix'
             new = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
             unchanged = _unchanged(new, self._coefficients)
             changed = np.flatnonzero(~unchanged)
             columns, rows = tables.dense_columns(np.inf), tables.dense_rows(np.inf)
             every, linear = np.arange(tables.column_count), np.arange(tables.linear_row_count)
-            moved = Moved(
+            numbers = Numbers(
                 bounded=every,
                 lower=columns.lb,
                 upper=columns.ub,
@@ -246,13 +265,14 @@ class Solver(ABC):
                 coefficient_rows=np.searchsorted(tables.row_starts, changed, side='right') - 1,
                 coefficient_cols=tables.matrix[InternalColumn.COL].to_numpy()[changed],
                 coefficients=new[changed],
+                objective_constant=tables.objective_constant,
                 quadratic_objective=True,
             )
             if changed.size:
                 self._coefficients = np.where(unchanged, self._coefficients, new)
-        elif len(moved.coefficients):
+        elif len(numbers.coefficients):
             self._coefficients = None
-        self._push(tables, moved)
+        self._push(tables, numbers)
 
     @classmethod
     def is_available(cls) -> bool:
@@ -359,8 +379,8 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _push(self, tables: SinkTables, moved: Moved) -> None:
-        """*moved* onto the loaded model, with *tables*' objective constant, and its quadratic objective where *moved* says so.
+    def _push(self, tables: SinkTables, numbers: Numbers) -> None:
+        """*numbers* onto the loaded model, with *tables*' quadratic objective where *numbers* says so.
 
         A coefficient is set at its row and column, whether the loaded matrix
         holds one there or not.
