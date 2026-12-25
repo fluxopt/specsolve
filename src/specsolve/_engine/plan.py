@@ -161,9 +161,10 @@ class Affine:
         return cls(base, none, none, np.empty(0, dtype=np.float64))
 
     def at(self, values: Floats) -> Floats:
-        """The numbers at *values*."""
-        moved = np.bincount(self.number, weights=self.weight * values[self.value], minlength=len(self.base))
-        return self.base + moved
+        """The numbers at *values*; one past what a float holds is not finite, which [`Plan.stamp`][specsolve._engine.plan.Plan.stamp] reads."""
+        with np.errstate(over='ignore', invalid='ignore'):
+            moved = np.bincount(self.number, weights=self.weight * values[self.value], minlength=len(self.base))
+            return self.base + moved
 
 
 @dataclass(frozen=True)

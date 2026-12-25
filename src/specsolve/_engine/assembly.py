@@ -668,9 +668,9 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
     """How *standing*'s numbers follow the values of the parameters *names*, or ``None`` where one is not attached as its source lists it.
 
     Asked where [`plannable`][specsolve._engine.plan.plannable] holds of the
-    program as compiled. A parameter attached short of its product, or with
-    its missing rows written in, has no row per value of its source, so it
-    has no plan. Each constraint and the objective that reads a name is
+    program as compiled. A parameter attached short of its product has no
+    plan: its bound is read by a join, and its table is not one row per
+    coordinate. Each constraint and the objective that reads a name is
     read once off the program [`lifted`][specsolve._engine.plan.lifted], onto
     the indices *standing* holds. A bound is read with each parameter's
     values replaced by their own places, so the bound read back says which
@@ -678,7 +678,7 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
     """
     attached, tables = standing.attached, standing.tables
     ordered = sorted(names)
-    if any(name in attached.given or not attached.is_dense(name) for name in ordered):
+    if not all(attached.is_dense(name) for name in ordered):
         return None
     keys = {name: attached.parameters[name].pipe(collected) for name in ordered}
     stops = np.cumsum([keys[name].height for name in ordered]).tolist()

@@ -866,6 +866,13 @@ class TestContract:
                     id='two parameters multiplied together in a constant',
                 ),
                 pytest.param(
+                    {'objective': {'expression': 'sum(eff * p * p)'}},
+                    {'eff': [0.5, 2.0]},
+                    False,
+                    1,
+                    id='the coefficient of a squared variable',
+                ),
+                pytest.param(
                     {'objective': {'expression': 'sum(p * price) + sum(eff * cap)'}},
                     {'eff': [0.5, 2.0]},
                     True,
@@ -1126,6 +1133,35 @@ class TestRefusals:
                 model.update(_roles(cap=[-3.0, 4.0]))
             assert not stamped, 'numbers an assumption reads were put on the standing build unchecked'
 
+        def test_a_column_of_another_length_is_refused_as_a_build_refuses_it(self, stamped):
+            """A column is positional, so one value more than the labels is refused, however the last column was read."""
+            with (
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {'cap': pl.Series([10.0, 10.0])}) as model,
+                pytest.raises(sps.errors.DataError, match="3 values against 2 'generator' labels"),
+            ):
+                model.update({'cap': pl.Series([9.0, 8.0, 7.0])})
+            assert not stamped, 'a column of another length was put on the standing build'
+
+        def test_numbers_whose_product_is_past_a_float_are_refused_as_a_build_refuses_them(self, stamped):
+            """`eff * on` at 1e200 each is not finite, which a build refuses where it reads the coefficient."""
+            spec = override(
+                UPDATE_ROLES, [{'constraints': {'meet': {'expression': 'sum(eff * on * p, over=generator) >= demand'}}}]
+            )
+            with (
+                sps.build(spec, UPDATE_ROLE_DATA | _roles(on=[1e200, 1.0])) as model,
+                pytest.raises(sps.errors.DataError, match=r"constraint 'meet': 1 value\(s\) are not finite"),
+            ):
+                model.update(_roles(eff=[1e200, 1.0]))
+            assert not stamped, 'a coefficient that is not finite was put on the standing build'
+
+        def test_an_update_of_numbers_alone_leaves_no_solve_to_explain(self):
+            """The solver no longer holds the model its last solve answered, so there is no infeasible subsystem to ask for."""
+            with sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | _roles(demand=[50.0])) as model:
+                assert model.solve().termination_condition == 'infeasible'
+                model.update(_roles(demand=[51.0]))
+                with pytest.raises(sps.errors.SpecsolveError, match='there is no solve to explain'):
+                    model.infeasible_subsystem()
+
         @pytest.mark.parametrize(
             ('value', 'refusal'),
             [
@@ -1205,6 +1241,39 @@ class TestEdgeCases:
                         assert got.objective == pytest.approx(fresh.objective, rel=1e-9), f'after {step}'
                         assert_frame_equal(got.primal('p'), fresh.primal('p'), rel_tol=1e-9, abs_tol=1e-9)
                 assert model.metrics().solver_instances == 1, 'every update went onto the loaded solver'
+
+        def test_a_build_then_an_update_of_numbers_before_one_solve_reaches_the_solver_whole(self, solver_name):
+            """The build moved a column, which the plan made after it does not list, so the solver is compared with the build whole."""
+            spec = override(UPDATE_ROLES, [{'variables': {'p': {'where': 'on > 0'}}}])
+            data = UPDATE_ROLE_DATA | _roles(demand=[5.0])
+            with sps.build(spec, data) as model:
+                model.solve(solver_name=solver_name)
+                model.update(_roles(on=[0.0, 1.0]))
+                model.update(_roles(cap=[4.0, 6.0]))
+                got = model.solve(solver_name=solver_name)
+                after = data | _roles(on=[0.0, 1.0], cap=[4.0, 6.0])
+                with sps.solve(spec, after, solver_name=solver_name) as fresh:
+                    assert got.objective == pytest.approx(fresh.objective, rel=1e-9), 'the optimum of a fresh build'
+                assert model.metrics().solver_instances == 2, 'a build that moved a column loads the solver again'
+
+        def test_a_build_after_coefficients_were_sent_by_index_loads_the_solver_again(self, solver_name):
+            """A solver sent coefficients one at a time cannot say which of a build's differ from its own, so the build is loaded."""
+            back = {'generator': UPDATE_ROLE_GENERATORS} | _roles(eff=[1.0, 1.0])
+            with sps.build(UPDATE_EVERY_ROLE, UPDATE_ROLE_DATA) as model:
+                model.solve(solver_name=solver_name)
+                model.update(_roles(eff=[2.0, 1.0])).solve(solver_name=solver_name)
+                got = model.update(back).solve(solver_name=solver_name)
+                with sps.solve(UPDATE_EVERY_ROLE, UPDATE_ROLE_DATA | back, solver_name=solver_name) as fresh:
+                    assert got.objective == pytest.approx(fresh.objective, rel=1e-9), 'the optimum of a fresh build'
+                assert model.metrics().solver_instances == 2, 'the build after the coefficients went by index is loaded'
+
+        def test_other_options_after_an_update_of_numbers_alone_load_the_model_again(self, update_model):
+            """Options are recorded at the load, so numbers that could be pushed still go to a solver told the same ones."""
+            update_model.solve(solver_options={'time_limit': 60.0})
+            update_model.update(_load(10.0, 20.0, 30.0, 40.0)).solve(solver_options={'time_limit': 60.0})
+            assert update_model.metrics().solver_instances == 1, 'the same options keep the solver'
+            update_model.update(_load(11.0, 21.0, 31.0, 41.0)).solve(solver_options={'time_limit': 120.0})
+            assert update_model.metrics().solver_instances == 2, 'a solver told the first options cannot be told others'
 
         def test_an_update_of_numbers_alone_sends_the_solver_only_the_numbers_that_moved(self, monkeypatch):
             """One generator's bound and the one constant moved, so the solver is sent that column and that row and nothing else."""
@@ -1525,6 +1594,23 @@ class TestEdgeCases:
                     id='whole numbers where the table gave floats',
                 ),
                 pytest.param({}, {'demand': 8}, {'demand': 5.0}, id='a float where the number was whole'),
+                pytest.param(
+                    {},
+                    {'cap': pl.Series([10, 10])},
+                    {'cap': pl.Series([9.5, 8.5])},
+                    id='floats where the column gave whole numbers',
+                ),
+                pytest.param(
+                    {},
+                    {},
+                    {
+                        'cap': pl.DataFrame(
+                            {'generator': UPDATE_ROLE_GENERATORS, 'note': ['x', 'y'], 'value': [9.0, 8.0]}
+                        )
+                    },
+                    id='a table with a column more',
+                ),
+                pytest.param({}, {}, {}, id='nothing'),
                 pytest.param({}, {}, {'cap': {'a': 9.0, 'b': 8.0}}, id='a mapping from labels'),
                 pytest.param(
                     {'parameters': {'price': {'missing': 'absent'}}},
@@ -1629,6 +1715,81 @@ class TestEdgeCases:
                     'each unit bounded by the new limit of its kind'
                 )
             assert stamped, 'the numbers changed alone, so the update put them on the standing build'
+
+        @pytest.mark.parametrize(
+            ('spec', 'data', 'change'),
+            [
+                pytest.param(
+                    override(
+                        KINDS,
+                        [
+                            {
+                                'mappings': {'f': {'kind': {'missing': 'absent'}}},
+                                'variables': {'x': {'bounds': {'upper': 10}}},
+                                'constraints': {'c': {'expression': 'x <= at(limit, by=f[kind], missing=2)'}},
+                            }
+                        ],
+                    ),
+                    _kinds([4.0, 1.0], a='main', c='spare'),
+                    {'limit': pl.DataFrame({'kind': ['main', 'spare'], 'value': [6.0, 3.0]})},
+                    id='a lookup',
+                ),
+                pytest.param(
+                    named_spec(
+                        'over_t',
+                        {
+                            'parameters': {'load': {'dims': ['t']}},
+                            'constraints': {
+                                'c': {'dims': ['t'], 'expression': 'x >= shift(load, along=t, offset=1, edge=5)'}
+                            },
+                        },
+                    ),
+                    {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 2.0, 3.0]})},
+                    {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [4.0, 5.0, 6.0]})},
+                    id='a shift',
+                ),
+            ],
+        )
+        def test_a_parameter_read_with_a_number_written_where_it_has_no_row_is_built_again(
+            self, stamped, spec, data, change
+        ):
+            """A fill that is not zero is a number the parameter's values do not scale, and no variable takes one."""
+            with sps.build(spec, data) as model, sps.build(spec, data | change) as reference:
+                model.update(change)
+                _same_tables(model._built.tables, reference._built.tables)
+            assert not stamped, 'a parameter under a nonzero fill was put on the standing build'
+
+        def test_a_build_between_two_updates_of_one_parameter_ends_its_plan(self, stamped):
+            """`on` decides which columns `p` has, so the plan made for `cap` before it names indices the build after it moved."""
+            spec = override(UPDATE_ROLES, [{'variables': {'p': {'where': 'on > 0'}}}])
+            after = _roles(on=[0.0, 1.0], cap=[4.0, 6.0])
+            with sps.build(spec, UPDATE_ROLE_DATA) as model, sps.build(spec, UPDATE_ROLE_DATA | after) as reference:
+                model.update(_roles(cap=[9.0, 8.0]))
+                model.update(_roles(on=[0.0, 1.0]))
+                model.update(_roles(cap=[4.0, 6.0]))
+                _same_tables(model._built.tables, reference._built.tables)
+            assert len(stamped) == 2, 'each update of `cap` was put on the build that stood then'
+
+        def test_a_table_changed_in_place_after_it_was_passed_is_compared_with_what_was_read(self, stamped):
+            """The model keeps the table as it was read, so rows a caller reorders in place are rows in another order."""
+            cap = pl.DataFrame({'generator': ['a', 'b'], 'value': [10.0, 10.0]})
+            new = {'cap': pl.DataFrame({'generator': ['b', 'a'], 'value': [8.0, 9.0]})}
+            with (
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | {'cap': cap}) as model,
+                sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA | new) as reference,
+            ):
+                cap.replace_column(0, new['cap'].get_column('generator'))
+                cap.replace_column(1, new['cap'].get_column('value'))
+                model.update({'cap': cap})
+                _same_tables(model._built.tables, reference._built.tables)
+            assert not stamped, 'rows reordered in place were taken for the rows the build read'
+
+        def test_an_archive_after_an_update_of_numbers_alone_holds_the_new_numbers(self, tmp_path):
+            """The sources an archive stores are the ones the answer beside them was solved from."""
+            with sps.build(UPDATE_ROLES, UPDATE_ROLE_DATA) as model:
+                model.update(_roles(demand=[5.0])).solve(archive=tmp_path / 'updated.zip').close()
+            stored = sps.read_inputs(tmp_path / 'updated.zip').sources['demand']
+            assert stored.get_column('value').to_list() == [5.0], 'the demand the update gave, not the one built from'
 
         @pytest.mark.parametrize('filed', ['cap', 'generator'])
         def test_a_model_with_a_source_in_a_file_reads_it_again_at_an_update(self, stamped, tmp_path, filed):

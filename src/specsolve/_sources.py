@@ -801,18 +801,19 @@ def _members_typed(
 def renumbered(p: Parameter, source: ReadSource, last: ReadSource | None, rows: int) -> pl.Series | None:
     """The values of *source*, where it differs from *last* in its numbers alone, else ``None``.
 
-    *last* is the source the parameter was last read from, which attached
-    *rows* rows, and the values come back in that table's row order. Two
-    polars tables are compared column by column, type included, so a table
-    with its rows in another order is not the same. Two columns agree at
-    one length, and two numbers at one type. Every value is a finite number
-    of a type *p* accepts, so a full read of *source* would refuse none.
+    *last* is the source the standing build read the parameter from, which
+    attached *rows* rows, and the values come back in that table's row
+    order. Two polars tables are compared column by column, type included,
+    so a table with its rows in another order is not the same. Two columns
+    agree at one type and *rows* values, and two numbers at one type. Every
+    value is finite, and of the type *last* had, so a full read of *source*
+    would refuse none.
     """
     if p.dtype not in ('float', 'int'):
         return None
     value = PublicColumn.VALUE
     if isinstance(source, pl.DataFrame) and isinstance(last, pl.DataFrame):
-        if source.columns != last.columns or source.height != last.height or value not in source.columns:
+        if source.columns != last.columns:
             return None
         pairs = [(c, source.get_column(c), last.get_column(c)) for c in source.columns]
         if not all(new.dtype == old.dtype and (c == value or new.equals(old)) for c, new, old in pairs):
@@ -826,9 +827,7 @@ def renumbered(p: Parameter, source: ReadSource, last: ReadSource | None, rows: 
         values = pl.repeat(source, rows, dtype=pl.Int64 if isinstance(source, int) else pl.Float64, eager=True)
     else:
         return None
-    if values.dtype not in ACCEPTED_VALUE_TYPES[p.dtype] or len(values) != rows or values.null_count():
-        return None
-    return values if np.isfinite(values.to_numpy()).all() else None
+    return values if len(values) == rows and np.isfinite(values.to_numpy()).all() else None
 
 
 def _refuse_rows_over_no_dimension(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:

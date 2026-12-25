@@ -583,9 +583,8 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._follows, follows = False, self._follows
         plan, stamped = self._plan, self._stamped
-        moved = plan.moved(self._sent, stamped) if follows and plan is not None and stamped is not None else None
+        moved = plan.moved(self._sent, stamped) if self._follows and plan is not None and stamped is not None else None
         self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, moved)
         self._follows, self._sent = True, stamped
         reloaded = self._solver is not current
