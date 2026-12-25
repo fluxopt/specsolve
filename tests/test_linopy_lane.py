@@ -715,14 +715,13 @@ class TestTheConventionThisLaneSpeaks:
         spec.write_text(law_spec('x - w * y <= 0', dims=['f', 't']).to_yaml())
         probe = textwrap.dedent(f"""
         import warnings; warnings.simplefilter('ignore')
-        from pathlib import Path
         import pandas as pd, polars as pl
         import specsolve as sps
         from tests import linopy_lane as fkl
         data = {{'f': ['a', 'b'], 't': [0], 'gate': pd.Series({{'a': True}}), 'w': pd.Series({{'a': 0.5, 'b': 0.5}})}}
-        m = fkl.build(Path({str(spec)!r}), data)
+        m = fkl.build({str(spec)!r}, data)
         m.solve(solver_name='highs', output_flag=False)
-        native = sps.solve(Path({str(spec)!r}), {{
+        native = sps.solve({str(spec)!r}, {{
             'f': ['a', 'b'],
             't': [0],
             'gate': pl.DataFrame({{'f': ['a'], 'value': [True]}}),

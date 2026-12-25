@@ -2,11 +2,9 @@
 
 Example::
 
-    from pathlib import Path
-
     import specsolve as sps
 
-    result = sps.solve(Path('spec.yaml'), {'p_max': Path('p_max.parquet'), 'snapshot': range(8760)})
+    result = sps.solve('spec.yaml', {'p_max': 'p_max.parquet', 'snapshot': range(8760)})
     result.primal('p')
 """
 
@@ -19,6 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
 import numpy as np
@@ -44,7 +43,6 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
-    from pathlib import Path
 
     from mathspec.program import Parameter, Program
 
@@ -64,12 +62,12 @@ def check(spec: SpecLike) -> Program:
     [`Model.check_sink`][specsolve.types.Model.check_sink] answers it with no solve.
 
     Args:
-        spec: A ``Path`` to a YAML file, a ``str`` of YAML text, a mapping, or
-            a ``Spec``. A ``str`` is never read as a path, and a compiled
-            ``Program`` is not taken. A ``piecewise:`` block is written out
-            first: ``to_spec(spec).expand('piecewise')`` keeps every ``sos:``
-            set for a sink that takes one, and ``to_spec(spec).expand()``
-            writes the sets out as binaries every sink takes.
+        spec: A YAML path, a mapping, or a ``Spec`` — what ``mathspec.to_spec``
+            takes. A compiled ``Program`` is not taken. A ``piecewise:`` block
+            is written out first: ``to_spec(spec).expand('piecewise')`` keeps
+            every ``sos:`` set for a sink that takes one, and
+            ``to_spec(spec).expand()`` writes the sets out as binaries every
+            sink takes.
 
     Returns:
         The compiled program; typeset it or read its entries through
@@ -344,7 +342,7 @@ class Model:
         solver_name: str = 'highs',
         solver_options: Mapping[str, object] | None = None,
         also_record: Sequence[str] | None = None,
-        archive: Path | None = None,
+        archive: str | Path | None = None,
         outputs: Iterable[Output] = (),
         start: Result | Start | Literal['previous'] | None = 'previous',
     ) -> Result:
@@ -432,7 +430,7 @@ class Model:
         self,
         options: SolveOptions,
         start: Result | Start | Literal['previous'] | None = 'previous',
-        archive: Path | None = None,
+        archive: str | Path | None = None,
     ) -> Result:
         """[`solve`][] with its options already checked; starts no clock, so its laps run on from the build or update.
 
@@ -440,9 +438,10 @@ class Model:
         covers every other member; writing and landing it are in [`timings`][],
         not in the row.
         """
-        if archive is not None:
+        out = None if archive is None else Path(archive)
+        if out is not None:
             parquet.require('archive=')
-            check_the_target(archive)
+            check_the_target(out)
         if isinstance(start, Mapping):
             read = self._read_start(start)
         else:
@@ -460,8 +459,8 @@ class Model:
         answered = self._with_record_fields(solved, options.solver_name, options.solver_options, options.also_record)
         self._clock.lap('readback')
         answered = replace(answered, _answer=replace(answered._answer, metrics=self._metrics(self._clock.run)))
-        if archive is not None:
-            answered = self._archive(archive, answered)
+        if out is not None:
+            answered = self._archive(out, answered)
         self._clock.next_run()
         return answered
 
@@ -563,7 +562,7 @@ class Model:
         record = answer._answer.record._replace(solved_at=datetime.now(UTC), **provenance._asdict())
         return replace(answer, _spec=self._spec, _answer=replace(answer._answer, record=record))
 
-    def write(self, path: Path, *, names: bool = False) -> Path:
+    def write(self, path: str | Path, *, names: bool = False) -> Path:
         """Write the built model to *path*, in the format its suffix names.
 
         Args:
@@ -584,6 +583,7 @@ class Model:
                 *names*.
         """
         self._clock.start()
+        path = Path(path)
         suffix = path.suffix.lower()
         chosen = sinks.writer(suffix)
         self.check_sink(suffix)
@@ -597,7 +597,7 @@ class Model:
 
         ::
 
-            sps.build(Path('dispatch.yaml'), sources).check_sink('highs')
+            sps.build('dispatch.yaml', sources).check_sink('highs')
 
         The answer is read off the built model, not the file: a square the
         data prices at zero, an integer variable with no built column or a set
@@ -809,10 +809,10 @@ def build(spec: SpecLike, sources: Mapping[str, Source]) -> Model:
 
     Args:
         spec: As [`check`][] takes it.
-        sources: Parameter names to a ``Path`` to a parquet file or an
-            in-memory table, and dimension names to their labels — a table of
-            labels, a ``Path``, or a bare sequence — wherever the YAML declares
-            none. The shapes a value may take, and what attaching refuses, are
+        sources: Parameter names to parquet paths or in-memory tables, and
+            dimension names to their labels — a table of labels, a parquet path,
+            or a bare sequence — wherever the YAML declares none. The shapes a
+            value may take, and what attaching refuses, are
             [the data contract](https://specsolve.readthedocs.io/en/latest/reference/data/).
             Each is read once and kept without a copy, so it must not change
             while the model or its answers are in use; change data through
@@ -835,7 +835,7 @@ def solve(
     solver_name: str = 'highs',
     solver_options: Mapping[str, object] | None = None,
     also_record: Sequence[str] | None = None,
-    archive: Path | None = None,
+    archive: str | Path | None = None,
     outputs: Iterable[Output] = (),
     start: Result | Start | None = None,
 ) -> Result:
@@ -874,7 +874,7 @@ def solve(
 def write(
     spec: SpecLike,
     sources: Mapping[str, Source],
-    path: Path,
+    path: str | Path,
     *,
     names: bool = False,
 ) -> Path:
@@ -897,7 +897,7 @@ def write(
             built model, naming the sinks that take it; or, with *names*, two
             coordinates of one entry that write as one name.
     """
-    sinks.writer(path.suffix.lower())
+    sinks.writer(Path(path).suffix.lower())
     with build(spec, sources) as model:
         return model.write(path, names=names)
 

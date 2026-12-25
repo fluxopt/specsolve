@@ -119,8 +119,8 @@ An answer carries its `sources` exactly where an archive holds it:
 
 ```python
 result = sps.solve(spec, sources)  # result.sources is None: no archive
-result = sps.solve(spec, sources, archive=Path('case/'))  # the paths under case/sources/
-result = sps.read_archive(Path('case/'))  # the tables
+result = sps.solve(spec, sources, archive='case/')  # the paths under case/sources/
+result = sps.read_archive('case/')  # the tables
 sps.solve(result.spec, result.sources, **result.solver_settings)
 ```
 

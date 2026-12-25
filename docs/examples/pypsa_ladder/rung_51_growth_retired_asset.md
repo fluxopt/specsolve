@@ -580,7 +580,7 @@ p_{g,\xi,t} \le \overline{\mathrm{p}}_{g,\xi,t} \cdot \mathrm{p}^{\mathrm{nom}}_
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve(Path('differential/pypsa/rungs/rung_51_growth_retired_asset.yaml'), sources) as result:
+    with sps.solve('differential/pypsa/rungs/rung_51_growth_retired_asset.yaml', sources) as result:
         result.objective  # 3432.5
     ```
 

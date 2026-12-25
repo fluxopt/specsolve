@@ -14,17 +14,16 @@ a model or a value comes out, and nothing is retained. :func:`evaluate` takes
 
     from tests import linopy_lane as specsolve_linopy
 
-    spec = Path('spec.yaml')
-    m = specsolve_linopy.build(spec, {...})
+    m = specsolve_linopy.build('spec.yaml', {...})
     m.solve(...)
-    specsolve_linopy.evaluate(m, spec, 'co2', {...})  # a name the file declares
-    specsolve_linopy.evaluate(m, spec, 'sum(p * rate)', {...})  # one it never did
+    specsolve_linopy.evaluate(m, 'spec.yaml', 'co2', {...})  # a name the file declares
+    specsolve_linopy.evaluate(m, 'spec.yaml', 'sum(p * rate)', {...})  # one it never did
 
 The same spec on the other lane, which streams::
 
     import specsolve as sps
 
-    with sps.solve(spec, {...}) as result:
+    with sps.solve('spec.yaml', {...}) as result:
         result.primal('p')
 
 **Importing this module sets** ``linopy.options['semantics'] = 'v1'``. This
@@ -113,4 +112,4 @@ def _context(
 
 
 def _named(spec: SpecLike) -> str:
-    return f"YAML '{spec}'" if isinstance(spec, Path) else 'the spec passed in'
+    return f"YAML '{spec}'" if isinstance(spec, (str, Path)) else 'the spec passed in'

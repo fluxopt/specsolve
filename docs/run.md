@@ -45,11 +45,9 @@ The file holds no numbers, only five parts:
 It needs no data:
 
 ```python exec="true" source="material-block" session="first" workdir="examples"
-from pathlib import Path
-
 import specsolve as sps
 
-program = sps.check(Path('dispatch.yaml'))
+program = sps.check('dispatch.yaml')
 ```
 
 The check passes, so the block prints nothing. Now change the line of
@@ -90,7 +88,7 @@ Wind is cheap but small, gas large but expensive, and solar has no capacity.
 and hands it to HiGHS:
 
 ```python exec="true" source="material-block" result="text" session="first" workdir="examples"
-result = sps.solve(Path('dispatch.yaml'), sources)
+result = sps.solve('dispatch.yaml', sources)
 print(result.objective)
 ```
 

@@ -353,7 +353,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 def paths() -> Any:
     """``(case, rung) -> parquet paths``, generated once per session outside every measured region."""
 
-    def resolve(case_name: str, size: str) -> dict[str, Path]:
+    def resolve(case_name: str, size: str) -> dict[str, str]:
         case = CASES[case_name]
         return case.data(case.shape(size))
 

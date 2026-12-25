@@ -633,7 +633,7 @@ u_{g,\xi,t} \le \mathrm{N}^{\mathrm{fix}}_{g,\xi} \qquad \forall\, g \in \mathca
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve(Path('differential/pypsa/rungs/rung_62_startup_cost_per_snapshot.yaml'), sources) as result:
+    with sps.solve('differential/pypsa/rungs/rung_62_startup_cost_per_snapshot.yaml', sources) as result:
         result.objective  # 6850.0
     ```
 

@@ -189,8 +189,8 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
     ```
 
     ```python
-    # sources: parameter name -> table, or Path to a parquet file
-    with sps.solve(Path('examples/ports/pypsa_ramp.yaml'), sources) as result:
+    # sources: parameter name -> table or parquet path
+    with sps.solve('examples/ports/pypsa_ramp.yaml', sources) as result:
         result.objective  # 18200.0
         result.dual('nodal_balance')
     ```

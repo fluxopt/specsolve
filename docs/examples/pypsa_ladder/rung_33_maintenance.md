@@ -1542,7 +1542,7 @@ z_{j,\xi,t} \le \overline{\mathrm{z}}_{j,\xi,t} \cdot \mathrm{z}^{\mathrm{nom}}_
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve(Path('differential/pypsa/rungs/rung_33_maintenance.yaml'), sources) as result:
+    with sps.solve('differential/pypsa/rungs/rung_33_maintenance.yaml', sources) as result:
         result.objective  # 7367.560185
     ```
 

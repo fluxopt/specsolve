@@ -48,7 +48,7 @@ def require(what: str) -> Literal['polars', 'pyarrow']:
     )
 
 
-def read(source: Path | Sequence[Path] | BinaryIO, *, columns: Sequence[str] | None = None) -> pl.DataFrame:
+def read(source: str | Path | Sequence[Path] | BinaryIO, *, columns: Sequence[str] | None = None) -> pl.DataFrame:
     """*source*, one file, several read as one in order, or bytes in memory, read whole; *columns* alone where given."""
     given = _one_or_many(source)
     taken = None if columns is None else list(columns)
@@ -60,7 +60,7 @@ def read(source: Path | Sequence[Path] | BinaryIO, *, columns: Sequence[str] | N
     return pl.concat([_from_arrow(pq.read_table(path, columns=taken)) for path in paths], how='vertical')
 
 
-def scan(source: Path | Sequence[Path]) -> pl.LazyFrame:
+def scan(source: str | Path | Sequence[Path]) -> pl.LazyFrame:
     """*source* as a lazy table, read when it is collected; through pyarrow, whole, with nothing pushed down."""
     given = _one_or_many(source)
     if require('reading parquet') == 'polars':
@@ -89,9 +89,9 @@ def write(table: pl.DataFrame | pl.LazyFrame, target: Path | BinaryIO) -> None:
     pq.write_table(arrow.cast(unviewed), target, compression='zstd')
 
 
-def _one_or_many(source: Path | Sequence[Path] | BinaryIO) -> Path | BinaryIO | list[Path]:
+def _one_or_many(source: str | Path | Sequence[Path] | BinaryIO) -> str | Path | BinaryIO | list[Path]:
     """*source* as polars takes it: one path or buffer as it is, several as a list."""
-    return source if isinstance(source, (Path, io.IOBase)) else list(source)  # pyrefly: ignore[bad-return]  — an IOBase is the BinaryIO it was given as
+    return source if isinstance(source, (str, Path, io.IOBase)) else list(source)  # pyrefly: ignore[bad-return]  — an IOBase is the BinaryIO it was given as
 
 
 def _unviewed(kind: pa.DataType) -> pa.DataType:

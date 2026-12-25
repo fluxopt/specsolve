@@ -8,14 +8,12 @@ to their labels. One archive is [archiving a solve](archiving.md).
 **Put runs in one directory when their tables should combine:**
 
 ```python
-from pathlib import Path
-
 import specsolve as sps
 
-sps.solve(spec, sources, archive=Path('runs/base'))
-sps.solve(spec, peak, archive=Path('runs/peak'))
-sps.solve_over(spec, by_scenario, sps.EachLabel('scenario'), archive=Path('runs/scenarios'))
-sps.solve_over(spec, longer, sps.EachWindow('t', horizon=4, lookahead=0), archive=Path('runs/rolling'))
+sps.solve(spec, sources, archive='runs/base')
+sps.solve(spec, peak, archive='runs/peak')
+sps.solve_over(spec, by_scenario, sps.EachLabel('scenario'), archive='runs/scenarios')
+sps.solve_over(spec, longer, sps.EachWindow('t', horizon=4, lookahead=0), archive='runs/rolling')
 ```
 
 **A sweep writes one file per slice, and each carries the sweep's key**:
@@ -164,8 +162,8 @@ assert len(specs) == 1, 'one spec, or this compares nothing'
 **Find the sources that differ:**
 
 ```python
-base = sps.read_archive(Path('runs/base'))
-other = sps.read_archive(Path('runs/peak'))
+base = sps.read_archive('runs/base')
+other = sps.read_archive('runs/peak')
 
 moved = [name for name in sorted(base.sources) if not base.sources[name].equals(other.sources[name])]
 moved  # ['load']

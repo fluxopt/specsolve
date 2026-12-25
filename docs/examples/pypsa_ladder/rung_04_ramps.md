@@ -1221,7 +1221,7 @@ f_{l,\xi,t} - \mathit{Link\_previous\_p}_{l,\xi,t} \le \mathit{Link\_ramp\_up\_a
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve(Path('differential/pypsa/rungs/rung_04_ramps.yaml'), sources) as result:
+    with sps.solve('differential/pypsa/rungs/rung_04_ramps.yaml', sources) as result:
         result.objective  # 8785.0
     ```
 

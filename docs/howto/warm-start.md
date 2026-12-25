@@ -9,11 +9,9 @@ kept. The reference is
 Build once, then update and solve:
 
 ```python
-from pathlib import Path
-
 import specsolve as sps
 
-model = sps.build(Path('dispatch.yaml'), sources)
+model = sps.build('dispatch.yaml', sources)
 model.solve()
 for numbers in steps:
     result = model.update(numbers).solve()
@@ -31,7 +29,7 @@ Run the loop once each way and read the clock:
 
 ```python
 for start in ('previous', None):
-    model = sps.build(Path('dispatch.yaml'), sources)
+    model = sps.build('dispatch.yaml', sources)
     model.solve()
     for numbers in steps:
         model.update(numbers).solve(start=start)
@@ -60,8 +58,8 @@ before it, except under an executor. `start=None` turns it off. Pass an earlier
 sweep as `start=` to start each slice from the earlier slice of its key:
 
 ```python
-monday = sps.read_archive(Path('runs/monday.zip'))
-tuesday = sps.solve_over(Path('dispatch.yaml'), tuesday_sources, axis, start=monday)
+monday = sps.read_archive('runs/monday.zip')
+tuesday = sps.solve_over('dispatch.yaml', tuesday_sources, axis, start=monday)
 ```
 
 ## Start from an earlier answer
@@ -84,9 +82,9 @@ The solver takes the values as its first incumbent. Pass an earlier answer, or
 values per variable under `'primal'`:
 
 ```python
-yesterday = sps.read_archive(Path('runs/monday'))
-today = sps.solve(Path('commitment.yaml'), sources, start=yesterday)
-today = sps.solve(Path('commitment.yaml'), sources, start={'primal': {'on': 1.0}})
+yesterday = sps.read_archive('runs/monday')
+today = sps.solve('commitment.yaml', sources, start=yesterday)
+today = sps.solve('commitment.yaml', sources, start={'primal': {'on': 1.0}})
 ```
 
 A start never changes the optimum.

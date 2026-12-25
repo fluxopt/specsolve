@@ -644,7 +644,7 @@ s_{k,\xi,t} \le \overline{\mathrm{s}}_{k,\xi,t} \cdot \mathrm{s}^{\mathrm{nom}}_
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve(Path('differential/pypsa/rungs/rung_68_outage_factors_per_period.yaml'), sources) as result:
+    with sps.solve('differential/pypsa/rungs/rung_68_outage_factors_per_period.yaml', sources) as result:
         result.objective  # 13000.0
     ```
 

@@ -26,14 +26,11 @@ import statistics
 import sys
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 
 from bench import cases as bench_cases
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 CASE = 'transport'
 
@@ -88,7 +85,7 @@ class Floor:
         return len(self.vals)
 
 
-def read(paths: dict[str, Path]) -> Raw:
+def read(paths: dict[str, str]) -> Raw:
     """The parquet into numpy, bus labels resolved to positions in the bus table's order."""
     import polars as pl
 

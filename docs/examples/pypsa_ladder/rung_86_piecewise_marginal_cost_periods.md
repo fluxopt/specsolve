@@ -496,7 +496,7 @@ p_{g,\xi,t} \ge \mathrm{p}^{\mathrm{curve}}_{b,g} \qquad \forall\, b \in \mathca
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve(Path('differential/pypsa/rungs/rung_86_piecewise_marginal_cost_periods.yaml'), sources) as result:
+    with sps.solve('differential/pypsa/rungs/rung_86_piecewise_marginal_cost_periods.yaml', sources) as result:
         result.objective  # 4245.0
     ```
 

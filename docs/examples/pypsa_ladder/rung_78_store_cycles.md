@@ -1002,7 +1002,7 @@ q^{-}_{\xi,t,v} \ge 0 \qquad \forall\, \xi \in \Xi,\ t \in \mathcal{T},\ v \in \
         'snapshot_weightings_stores': weighting(n, 'stores'),
     }
 
-    with sps.solve(Path('differential/pypsa/rungs/rung_78_store_cycles.yaml'), sources) as result:
+    with sps.solve('differential/pypsa/rungs/rung_78_store_cycles.yaml', sources) as result:
         result.objective  # 15004.0
     ```
 

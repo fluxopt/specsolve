@@ -31,7 +31,7 @@ class Prepared(NamedTuple):
     """Where the parquet is; every verb reads it, `load_setup` excepted, which reads the finished arrays."""
 
     case_name: str
-    paths: dict[str, Path]
+    paths: dict[str, str]
 
 
 class Arrays(NamedTuple):
@@ -48,7 +48,7 @@ class Arrays(NamedTuple):
     integrality: Any
 
 
-def prepare(case_name: str, size: str, paths: dict[str, Path], options: Mapping[str, Any]) -> Prepared:
+def prepare(case_name: str, size: str, paths: dict[str, str], options: Mapping[str, Any]) -> Prepared:
     """Where the parquet is, with the finished arrays built from it and written beside it."""
     from bench.arms import write_finished
 

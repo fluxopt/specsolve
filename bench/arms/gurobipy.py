@@ -32,10 +32,10 @@ class Prepared(NamedTuple):
 
     dialect: str
     case_name: str
-    paths: dict[str, Path]
+    paths: dict[str, str]
 
 
-def prepare(dialect: str, case_name: str, size: str, paths: dict[str, Path], options: Mapping[str, Any]) -> Prepared:
+def prepare(dialect: str, case_name: str, size: str, paths: dict[str, str], options: Mapping[str, Any]) -> Prepared:
     del size, options
     return Prepared(dialect, case_name, dict(paths))
 

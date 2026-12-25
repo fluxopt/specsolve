@@ -60,13 +60,13 @@ import is part of what an arm costs.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from bench.arms import gurobipy_loop, gurobipy_matrix, highspy_matrix, linopy, pyomo, specsolve, specsolve_in_memory
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from pathlib import Path
     from types import ModuleType
 
 #: What every verb returns: the counts the published tables carry, read after the action.
@@ -115,12 +115,12 @@ def unmeasurable(arm: str, case_name: str, sink: str) -> str | None:
     return None
 
 
-def _finished_path(paths: Mapping[str, Path], dialect: str) -> Path:
+def _finished_path(paths: Mapping[str, str], dialect: str) -> Path:
     """Where a floor in *dialect* keeps its finished arrays: beside the parquet it was built from."""
-    return next(iter(paths.values())).with_name(f'{dialect}.npz')
+    return Path(next(iter(paths.values()))).with_name(f'{dialect}.npz')
 
 
-def write_finished(paths: Mapping[str, Path], dialect: str, arrays: Any) -> None:
+def write_finished(paths: Mapping[str, str], dialect: str, arrays: Any) -> None:
     """Write *arrays*, a NamedTuple of numpy arrays, beside the parquet, replacing what was there.
 
     Written whole on every `prepare` rather than kept, so a formulation that
@@ -134,7 +134,7 @@ def write_finished(paths: Mapping[str, Path], dialect: str, arrays: Any) -> None
     partial.replace(path)
 
 
-def read_finished(paths: Mapping[str, Path], dialect: str, kind: Any) -> Any:
+def read_finished(paths: Mapping[str, str], dialect: str, kind: Any) -> Any:
     """The arrays `write_finished` wrote, as the NamedTuple *kind*, every page read into memory.
 
     A floor's isolated pass then holds the interpreter, the arrays and the
@@ -149,7 +149,7 @@ def read_finished(paths: Mapping[str, Path], dialect: str, kind: Any) -> Any:
         return kind(**{name: stored[name] for name in kind._fields})
 
 
-def solved(arm: str, case_name: str, size: str, paths: dict[str, Path], options: Mapping[str, Any]) -> float:
+def solved(arm: str, case_name: str, size: str, paths: dict[str, str], options: Mapping[str, Any]) -> float:
     """Prepare and solve on *arm*, unmeasured — what `bench.floor` checks its own answer against."""
     module = ARMS[arm]
     return float(module.objective(module.prepare(case_name, size, paths, options)))

@@ -54,7 +54,7 @@ one it needs, is refused, and the message names the keys the axis takes.
 
 ```python
 axis = sps.EachWindow('snapshot', horizon=24, lookahead=24, carry={'soc_initial': 'soc'})
-sps.solve_over(Path('window.yaml'), sources, axis.to_dict())
+sps.solve_over('window.yaml', sources, axis.to_dict())
 ```
 
 **Sources cross a slice in every shape `build` takes.** A parameter, mapping or
@@ -131,9 +131,7 @@ directory archive takes each slice's tables as the fold goes, so memory stays
 at one slice:
 
 ```python
-sweep = sps.solve_over(
-    Path('window.yaml'), sources, sps.EachWindow('snapshot', horizon=24, lookahead=24), archive=Path('runs/')
-)
+sweep = sps.solve_over('window.yaml', sources, sps.EachWindow('snapshot', horizon=24, lookahead=24), archive='runs/')
 sweep.scan('soc')  # a LazyFrame: (snapshot, value), the answer
 sweep.scan('balance', 'dual', per_window=True).collect()  # the same readers, the same keywords
 ```
@@ -155,7 +153,7 @@ next slice's data.** `EachLabel` and `EachWindow` take it.
 
 ```python
 sweep = sps.solve_over(
-    Path('window.yaml'),
+    'window.yaml',
     sources,
     sps.EachWindow('snapshot', horizon=24, lookahead=24, carry={'soc_initial': 'soc'}),
 )
@@ -185,8 +183,8 @@ slice:
 
 ```python
 axis = sps.EachWindow('snapshot', horizon=24, lookahead=24, carry={'soc_initial': 'soc'})
-model = sps.build_slice(Path('window.yaml'), sources, axis, 888)
-model.write(Path('window-888.lp'))
+model = sps.build_slice('window.yaml', sources, axis, 888)
+model.write('window-888.lp')
 ```
 
 **A carried parameter is a source like any other.** The window above starts
@@ -194,7 +192,7 @@ from the `soc_initial` in `sources`, which is the seed of the sweep. Overwrite
 it to start the window from another level:
 
 ```python
-model = sps.build_slice(Path('window.yaml'), sources | {'soc_initial': 40.0}, axis, 888)
+model = sps.build_slice('window.yaml', sources | {'soc_initial': 40.0}, axis, 888)
 ```
 
 **`sweep=` starts the slice from what that sweep handed it.** Each carried
@@ -202,8 +200,8 @@ parameter is then what the slice before left in the sweep, so the model is the
 one the sweep solved. A sweep that stopped is read back off its archive:
 
 ```python
-stopped = sps.scan_archive(Path('runs/'))
-model = sps.build_slice(Path('window.yaml'), sources, axis, stopped.keys[-1], sweep=stopped)
+stopped = sps.scan_archive('runs/')
+model = sps.build_slice('window.yaml', sources, axis, stopped.keys[-1], sweep=stopped)
 ```
 
 | Rule | |
@@ -219,8 +217,8 @@ model = sps.build_slice(Path('window.yaml'), sources, axis, stopped.keys[-1], sw
 earlier sweep. **A start is cut by the axis, as a source is.**
 
 ```python
-again = sps.solve_over(Path('dispatch.yaml'), new_sources, axis, start=earlier)
-cold = sps.solve_over(Path('dispatch.yaml'), sources, axis, start=None)
+again = sps.solve_over('dispatch.yaml', new_sources, axis, start=earlier)
+cold = sps.solve_over('dispatch.yaml', sources, axis, start=None)
 ```
 
 | Rule | |

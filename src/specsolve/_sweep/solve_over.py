@@ -56,7 +56,7 @@ def solve_over(
     solver_options: Mapping[str, object] | None = None,
     also_record: Sequence[str] | None = None,
     solver_name: str = 'highs',
-    archive: Path | None = None,
+    archive: str | Path | None = None,
     outputs: Iterable[Output] = (),
     start: Sweep | Result | Start | Literal['previous'] | None = 'previous',
 ) -> Sweep:
@@ -150,21 +150,22 @@ def solve_over(
             'carry and executor are mutually exclusive: a carried value makes slice i+1 depend on '
             "slice i's answer, so the slices cannot run concurrently. Drop the executor, or drop the carry."
         )
-    if archive is not None:
+    out = None if archive is None else Path(archive)
+    if out is not None:
         parquet.require('archive=')
-        check_the_target(archive, resumable=True)
+        check_the_target(out, resumable=True)
     options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
     slicing = slice_sources(spec, sources, axis)
     spec, sources, program, keys, slices = slicing.spec, slicing.sources, slicing.program, slicing.keys, slicing.slices
     starts = _slice_starts(start, axis, slices, program)
-    if archive is None:
+    if out is None:
         return _swept(slicing, axis, options, starts, executor, None)
-    refuse_another_sweep(archive, keys, slicing.stitch, options.outputs)
+    refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
     tables = _archived_sources(program, axis, sources, slices[0].sources)
-    with sweep_archive(archive, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as (answer, write):
+    with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as (answer, write):
         sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, write))
-        sweep = replace(sweep, sources=carried_sources(archive, tables))
-        if archive.suffix == '.zip':
+        sweep = replace(sweep, sources=carried_sources(out, tables))
+        if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, eager=True))
     return sweep
 
@@ -627,7 +628,7 @@ def _run_slice(
     """One slice, start to finish, over plain data; module-level so a remote executor can pickle it."""
     sources = _decode(encoded)
     for name, obj in sources.items():
-        if isinstance(obj, Path) and not obj.exists():
+        if isinstance(obj, (str, Path)) and not Path(obj).exists():
             raise SpecsolveError(
                 f'source {name!r}: the worker that runs this slice cannot read {str(obj)!r}, because a path '
                 f'crosses to the workers as the path. Pass the table instead, such as pl.read_parquet({str(obj)!r}), '
@@ -653,7 +654,7 @@ def _encode(
     for name, obj in sources.items():
         if name in memo and memo[name][0] is obj:
             continue
-        if (table := None if isinstance(obj, Path) else as_table(obj)) is None:
+        if (table := None if isinstance(obj, (str, Path)) else as_table(obj)) is None:
             memo[name] = (obj, obj)
         else:
             buffer = io.BytesIO()

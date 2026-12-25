@@ -24,7 +24,7 @@ Build once, then `update` and solve. The solver keeps the model, and the next
 solve skips the build:
 
 ```python
-model = sps.build(Path('dispatch.yaml'), sources)
+model = sps.build('dispatch.yaml', sources)
 for numbers in steps:
     result = model.update(numbers).solve()
 ```
@@ -90,7 +90,7 @@ A MIP solver proves its answer optimal by closing a gap between the answer and
 a bound. Most of the time can go into the last part. Stop at 1%:
 
 ```python
-result = sps.solve(Path('commitment.yaml'), sources, solver_options={'mip_rel_gap': 0.01})
+result = sps.solve('commitment.yaml', sources, solver_options={'mip_rel_gap': 0.01})
 ```
 
 The option names are the solver's own; [Choosing a solver](solvers.md) shows
@@ -123,7 +123,7 @@ faster and has prices:
 ```python
 from mathspec import to_spec
 
-relaxed = to_spec(Path('commitment.yaml')).to_dict()
+relaxed = to_spec('commitment.yaml').to_dict()
 relaxed['variables']['on'] |= {'domain': 'continuous', 'bounds': {'lower': 0, 'upper': 1}}
 ```
 
@@ -138,7 +138,7 @@ same size, however many snapshots there are:
 
 ```python
 sweep = sps.solve_over(
-    Path('storage.yaml'),
+    'storage.yaml',
     sources,
     sps.EachWindow('snapshot', horizon=24, lookahead=12, carry={'soc_initial': 'soc'}),
 )

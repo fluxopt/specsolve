@@ -183,13 +183,14 @@ class TestContract:
     class TestTheShapesASourceArrivesIn:
         """A parquet path, a table and plain Python reach one answer, and a shape that does not fit is refused."""
 
-        def test_a_path_is_scanned_as_parquet_at_every_door(self, tmp_path):
+        def test_a_string_is_a_parquet_path_at_every_door(self, tmp_path):
             """Every reader of a source goes through `as_table`, so a path attaches the same everywhere."""
             from specsolve._inputs import as_table
 
             table = pl.DataFrame({'snapshot': [0, 1], 'value': [1.0, 2.0]})
             table.write_parquet(tmp_path / 'load.parquet')
-            assert as_table(tmp_path / 'load.parquet').collect().equals(table), 'a Path is scanned as parquet'
+            assert as_table(str(tmp_path / 'load.parquet')).collect().equals(table), 'a str is scanned as parquet'
+            assert as_table(tmp_path / 'load.parquet').collect().equals(table), 'and so is a Path'
             assert as_table(table).collect().equals(table), 'a table is normalised as before'
             assert as_table(2.0) is None, 'a number is not a table, and the caller says what it is'
 
@@ -328,7 +329,7 @@ class TestEdgeCases:
             path = data_parity_written(tmp_path, DATA_PARITY_MAPPING_SPEC)
             labels = tmp_path / 'g.parquet'
             data_parity_tidy(g=['w', 's']).write_parquet(labels)
-            sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, 'b': data_parity_tidy(b=['n', 'e']), 'g': labels}
+            sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, 'b': data_parity_tidy(b=['n', 'e']), 'g': str(labels)}
 
             monkeypatch.setitem(sys.modules, 'pyarrow', None)
             with sps.solve(path, sources) as relational:
@@ -344,7 +345,7 @@ class TestEdgeCases:
             path = data_parity_written(tmp_path, DATA_PARITY_MAPPING_SPEC)
             labels = tmp_path / 'g.parquet'
             data_parity_tidy(g=['w', 's']).write_parquet(labels)
-            sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, 'b': data_parity_tidy(b=['n', 'e']), 'g': labels}
+            sources = {**DATA_PARITY_P_MAX, **DATA_PARITY_MAP, 'b': data_parity_tidy(b=['n', 'e']), 'g': str(labels)}
 
             # pandas factorizes through pyarrow's cached compute module, which cannot load once the import is blocked
             pyarrow.array(['w']).dictionary_encode()

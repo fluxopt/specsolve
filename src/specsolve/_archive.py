@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, replace
 from functools import cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -44,7 +45,6 @@ from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
-    from pathlib import Path
 
     from mathspec.spec import Spec
 
@@ -75,7 +75,7 @@ class ArchivedInputs:
     axis: Axis | None
 
 
-def read_inputs(path: Path, into: Path | None = None) -> ArchivedInputs:
+def read_inputs(path: str | Path, into: str | Path | None = None) -> ArchivedInputs:
     """Read the spec and the data an archive holds, without its answer.
 
     The spec and the sources have a layout of their own, so this reads an
@@ -95,11 +95,11 @@ def read_inputs(path: Path, into: Path | None = None) -> ArchivedInputs:
             they were written.
         zipfile.BadZipFile: A file that is not a zip archive.
     """
-    with opened(path, into) as under:
-        return _inputs(under, path, eager=True)
+    with opened(Path(path), into) as under:
+        return _inputs(under, Path(path), eager=True)
 
 
-def read_archive(path: Path, into: Path | None = None) -> Result | Sweep:
+def read_archive(path: str | Path, into: str | Path | None = None) -> Result | Sweep:
     """Read an archive back whole: the answer, its tables in memory, carrying the spec and the sources as tables.
 
     ``sps.solve(result.spec, result.sources)`` asks the question again, and
@@ -130,24 +130,25 @@ def read_archive(path: Path, into: Path | None = None) -> Result | Sweep:
             beside it.
         zipfile.BadZipFile: A file that is not a zip archive.
     """
-    with opened(path, into) as under:
-        return _read(under, path, eager=True)
+    with opened(Path(path), into) as under:
+        return _read(under, Path(path), eager=True)
 
 
-def scan_archive(path: Path, into: Path | None = None) -> Result | Sweep:
+def scan_archive(path: str | Path, into: str | Path | None = None) -> Result | Sweep:
     """Read an archive back off disk: the sources as paths, each table read at the call that asks for it.
 
     As [`read_archive`][], except that *into* is required for a zip, and kept,
     since the members have to outlive the value; a zip with no *into* raises
     ``LayoutError``.
     """
-    if into is None and not path.is_dir():
+    archive = Path(path)
+    if into is None and not archive.is_dir():
         raise LayoutError(
-            f'{str(path)!r} is one file, so reading it needs somewhere to unpack: pass into=. A directory '
+            f'{str(archive)!r} is one file, so reading it needs somewhere to unpack: pass into=. A directory '
             f'archive is read where it lies and needs none.'
         )
-    with opened(path, into) as under:
-        return _read(under, path, eager=False)
+    with opened(archive, into) as under:
+        return _read(under, archive, eager=False)
 
 
 def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
@@ -180,7 +181,7 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
         raise LayoutError(
             f'{str(archive)!r} holds an answer {other} and this package reads layout {ANSWER_LAYOUT}, so it '
             f'does not read the answer back. The spec and the data are in a layout this package reads: '
-            f'sps.read_inputs(Path({str(archive)!r})) returns them, to solve again.'
+            f'sps.read_inputs({str(archive)!r}) returns them, to solve again.'
         )
     if inputs.axis is not None:
         return _read_sweep(saved, inputs, eager=eager)

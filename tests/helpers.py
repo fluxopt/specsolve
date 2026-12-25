@@ -192,7 +192,7 @@ def mapping_table(subject: str, mapping: str, labels: Sequence[Any], values: Seq
     return pl.DataFrame({subject: [a for a, _ in rows], mapping: [b for _, b in rows]})
 
 
-def solve_written_file(path: Path) -> float:
+def solve_written_file(path: Path | str) -> float:
     """Objective HiGHS reaches reading a written model back from disk.
 
     The third opinion in a differential: without it a sink that writes a wrong

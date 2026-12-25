@@ -1158,7 +1158,7 @@ z_{j,\xi,t} = \mathrm{z}^{\mathrm{set}}_{j,\xi,t} \qquad \forall\, j \in \mathca
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve(Path('differential/pypsa/rungs/rung_17_process.yaml'), sources) as result:
+    with sps.solve('differential/pypsa/rungs/rung_17_process.yaml', sources) as result:
         result.objective  # 9730.0
     ```
 

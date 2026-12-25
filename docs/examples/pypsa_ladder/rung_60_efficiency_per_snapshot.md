@@ -1447,7 +1447,7 @@ h^{-}_{\xi,t,s} \le -\underline{\mathrm{h}}_{\xi,t,s} \cdot \mathrm{h}^{\mathrm{
         'snapshot_weightings_stores': weighting(n, 'stores'),
     }
 
-    with sps.solve(Path('differential/pypsa/rungs/rung_60_efficiency_per_snapshot.yaml'), sources) as result:
+    with sps.solve('differential/pypsa/rungs/rung_60_efficiency_per_snapshot.yaml', sources) as result:
         result.objective  # 130562.094184
     ```
 

@@ -136,12 +136,10 @@ availability and summed over snapshots. `sources` is the data attached to
 the spec ([glossary](../../docs/reference/glossary.md#how-it-runs)):
 
 ```python
-from pathlib import Path
-
 import specsolve as sps
 import polars as pl
 
-with sps.solve(Path('examples/benders/sub.yaml'), sources) as sub:
+with sps.solve('examples/benders/sub.yaml', sources) as sub:
     slope = (
         sub.dual('capacity')
         .join(avail, on=['snapshot', 'generator'], suffix='_avail')

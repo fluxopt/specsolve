@@ -51,9 +51,9 @@ def _call_snippet(name: str) -> str:
     ports_yaml = constructs.ROOT / 'examples' / 'ports' / f'{name}.yaml'
     path = f'examples/ports/{name}.yaml' if ports_yaml.exists() else f'examples/{name}.yaml'
     written = to_spec(constructs.ROOT / path)
-    handed = f"to_spec(Path('{path}')).expand()" if written.piecewise or written.sos else f"Path('{path}')"
+    handed = f"to_spec('{path}').expand()" if written.piecewise or written.sos else f"'{path}'"
     lines = [
-        '# sources: parameter name -> table, or Path to a parquet file',
+        '# sources: parameter name -> table or parquet path',
         f'with sps.solve({handed}, sources) as result:',
         f'    result.objective  # {recorded["objective"]!r}',
     ]

@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from bench.cases import Case
 
 
-def checked_sources(case: Case, size: str, paths: dict[str, Path]) -> dict[str, Path]:
+def checked_sources(case: Case, size: str, paths: dict[str, str]) -> dict[str, str]:
     """Every generated parquet, checked against what the model declares, before the clock.
 
     A path the model declares nothing for raises; it is usually a stale parquet
@@ -44,8 +44,8 @@ def checked_sources(case: Case, size: str, paths: dict[str, Path]) -> dict[str, 
 
 
 def prepare(
-    case_name: str, size: str, paths: dict[str, Path], options: Mapping[str, Any]
-) -> tuple[Path, dict[str, Path]]:
+    case_name: str, size: str, paths: dict[str, str], options: Mapping[str, Any]
+) -> tuple[Path, dict[str, str]]:
     """The spec to build and the sources to build it from, both already checked."""
     from bench.cases import CASES
 
@@ -111,7 +111,7 @@ def _laps(model: Any, since: int = 0) -> list[dict[str, Any]]:
     ]
 
 
-def build_and_emit(sink: str, prepared: tuple[Path, dict[str, Path]]) -> Counts:
+def build_and_emit(sink: str, prepared: tuple[Path, dict[str, str]]) -> Counts:
     """Build relationally and hand the model over — an LP file, or a solver; the solver never runs.
 
     A solver is constructed straight off the tables, so its load is in no
@@ -159,7 +159,7 @@ def unsupported(verb: str) -> str | None:
 
 
 def window_setup(
-    sink: str, prepared: tuple[Path, dict[str, Path]], following: tuple[Path, dict[str, Path]], change: str
+    sink: str, prepared: tuple[Path, dict[str, str]], following: tuple[Path, dict[str, str]], change: str
 ) -> tuple[tuple[Any, ...], dict[str, Any]]:
     """Window one, built and loaded before the clock, and held for the one that is timed.
 
@@ -181,7 +181,7 @@ def window_setup(
     return (model, sink, updated, change == 'cold'), {}
 
 
-def window(model: Any, sink: str, sources: dict[str, Path], cold: bool) -> Counts:
+def window(model: Any, sink: str, sources: dict[str, str], cold: bool) -> Counts:
     """What the second window of a rolling horizon costs, up to the solve.
 
     ``update`` rebuilds, and ``handoff`` is what ``solve`` does before the run: it
@@ -219,7 +219,7 @@ def _handed_off(model: Any, sink: str, *, cold: bool = False) -> bool:
 SWEEP_SLICES = 4
 
 
-def _under_each_scenario(spec: Path, sources: dict[str, Path]) -> dict[str, Any]:
+def _under_each_scenario(spec: Path, sources: dict[str, str]) -> dict[str, Any]:
     """*sources* with one parameter repeated under each of ``SWEEP_SLICES`` scenarios.
 
     The parameter over the fewest dimensions carries the column, so cutting it
@@ -235,7 +235,7 @@ def _under_each_scenario(spec: Path, sources: dict[str, Path]) -> dict[str, Any]
     return {**sources, carrier: pl.scan_parquet(sources[carrier]).join(scenarios, how='cross')}
 
 
-def sweep(sink: str, prepared: tuple[Path, dict[str, Path]]) -> Counts:
+def sweep(sink: str, prepared: tuple[Path, dict[str, str]]) -> Counts:
     """``solve_over`` across scenarios of the rung's own data, folded in order on one model.
 
     Every scenario carries the same values, so the first loads the solver and
@@ -261,7 +261,7 @@ def sweep(sink: str, prepared: tuple[Path, dict[str, Path]]) -> Counts:
     }
 
 
-def read_setup(prepared: tuple[Path, dict[str, Path]], into: str) -> tuple[tuple[Any, ...], dict[str, Any]]:
+def read_setup(prepared: tuple[Path, dict[str, str]], into: str) -> tuple[tuple[Any, ...], dict[str, Any]]:
     """A build and an answer to it, before the clock — every column and row zero, reported optimal.
 
     What reading an answer back costs is set by how many values it sets by coordinate,
@@ -352,7 +352,7 @@ def _write_answer(result: Any, out: Path) -> None:
     result._save(out, _named('write_whole', 'specsolve._answer.layout', 'specsolve._answer_layout'))
 
 
-def build_only(prepared: tuple[Path, dict[str, Path]]) -> Counts:
+def build_only(prepared: tuple[Path, dict[str, str]]) -> Counts:
     """Just the build — no sink, nothing to release."""
     import specsolve as sps
 
@@ -361,7 +361,7 @@ def build_only(prepared: tuple[Path, dict[str, Path]]) -> Counts:
         return _counts(_tables(model), nonzeros=False) | {'phases': _clocks(model), 'laps': _laps(model)}
 
 
-def written(prepared: tuple[Path, dict[str, Path]], path: Path) -> None:
+def written(prepared: tuple[Path, dict[str, str]], path: Path) -> None:
     """Build and write the model to *path* as an LP file, unsolved — what the whole-model comparison reads."""
     import specsolve as sps
 
@@ -370,7 +370,7 @@ def written(prepared: tuple[Path, dict[str, Path]], path: Path) -> None:
         model.write(path)
 
 
-def objective(prepared: tuple[Path, dict[str, Path]]) -> float:
+def objective(prepared: tuple[Path, dict[str, str]]) -> float:
     """Solve, and return the objective the parity gate compares."""
     import specsolve as sps
 

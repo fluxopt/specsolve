@@ -176,8 +176,8 @@ def as_parameter_source(
         return cast('Mapping[Label, float]', obj)
     raise DataError(
         f'{owner}: cannot adapt {type(obj).__name__} to a tidy table — pass any table polars can read with columns '
-        f'{[*dims, PublicColumn.VALUE]} (polars, pyarrow, pandas), a pathlib.Path to a parquet file, or the '
-        f'plain-Python shapes: a dict, a sequence, or one number.'
+        f'{[*dims, PublicColumn.VALUE]} (polars, pyarrow, pandas), a parquet path, or the plain-Python shapes: a '
+        f'dict, a sequence, or one number.'
     )
 
 
@@ -208,7 +208,9 @@ def _series_as_table(
     return series.rename(PublicColumn.VALUE).reset_index()
 
 
-def _with_members_packed(table: pl.LazyFrame | Path, members: Mapping[str, Sequence[str]]) -> pl.LazyFrame | Path:
+def _with_members_packed(
+    table: pl.LazyFrame | str | Path, members: Mapping[str, Sequence[str]]
+) -> pl.LazyFrame | str | Path:
     """*table* with one struct column per dimension of *members* it carries as a column per member.
 
     The dimension's own column is read where the table has one, so its members
@@ -244,7 +246,7 @@ def _as_labels_source(dim: str, obj: Source) -> ReadSource:
     if not _is_sequence(obj):
         raise DataError(
             f"dimension '{dim}': cannot read labels out of {type(obj).__name__} — pass a sequence of labels, a "
-            f'table polars can read with a {dim!r} column, or a pathlib.Path to a parquet file'
+            f'table polars can read with a {dim!r} column, or a parquet path'
         )
     return _sequence(owner, obj)
 
@@ -255,19 +257,19 @@ def _as_table_source(owner: str, obj: Source, columns: Sequence[str]) -> ReadSou
         return table
     raise DataError(
         f'{owner}: cannot adapt {type(obj).__name__} to a table — pass any table polars can read with '
-        f'columns {list(columns)} (polars, pyarrow, pandas), or a pathlib.Path to a parquet file.'
+        f'columns {list(columns)} (polars, pyarrow, pandas), or a parquet path.'
     )
 
 
 def _as_table_or_path(
     owner: str, obj: Source, columns: Sequence[str], members: Mapping[str, Sequence[str]] = MappingProxyType({})
-) -> pl.LazyFrame | Path | None:
+) -> pl.LazyFrame | str | Path | None:
     """*obj* as a lazy table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`read_table`][specsolve._inputs.read_table] takes them.
 
     An xarray array is refused here, and so is a pandas Series over two levels
     where [`as_parameter_source`][] has not read it.
     """
-    if isinstance(obj, Path):
+    if isinstance(obj, (str, Path)):
         return obj
     if is_dense_array(obj):
         raise DataError(
@@ -371,7 +373,7 @@ def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dic
     scans: dict[str, pl.LazyFrame] = {}
     for name, source in data.items():
         if (
-            isinstance(source, Path)
+            isinstance(source, (str, Path))
             and (table := as_table(source)) is not None
             and set(wanted[name]) <= set(table.collect_schema().names())
         ):
@@ -422,7 +424,7 @@ def _refuse_a_dimension_without_labels(program: Program, sources: Mapping[str, p
 def _no_labels_message(dim: str) -> str:
     return (
         f"dimension '{dim}' has no labels: pass them under key '{dim}' — a table "
-        f'carrying that column, a pathlib.Path to a parquet file, or a bare sequence of them. Its labels are what '
+        f'carrying that column, a parquet path, or a bare sequence of them. Its labels are what '
         f'say which coordinates exist, and without them a mistyped label is indistinguishable from '
         f'a new one.'
     )

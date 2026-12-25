@@ -1393,7 +1393,7 @@ u^{f}_{l,\xi,t} \le N^{f}_{l} \qquad \forall\, l \in \mathcal{L},\ \xi \in \Xi,\
         'snapshot_weightings_objective': weighting(n, 'objective'),
     }
 
-    with sps.solve(Path('differential/pypsa/rungs/rung_25_committable_link.yaml'), sources) as result:
+    with sps.solve('differential/pypsa/rungs/rung_25_committable_link.yaml', sources) as result:
         result.objective  # 13982.0
     ```
 

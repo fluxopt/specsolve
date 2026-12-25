@@ -1660,7 +1660,7 @@ def test_the_generated_declaration_model_is_the_language(label: str, tmp_path: P
 
     case = CASES['declarations']
     shape = case.shape(label)
-    schema = to_spec(case.spec_path(shape, cache=tmp_path))
+    schema = to_spec(str(case.spec_path(shape, cache=tmp_path)))
     n, empty = shape.sizes['declaration'], shape.empty
     assert len(schema.variables) == n + 2 * empty, 'a variable per swept declaration, and two kinds of empty one'
     assert len(schema.constraints) == n + 1 + 2 * empty, 'a capacity constraint per variable, plus one balance'
@@ -1829,7 +1829,7 @@ def test_the_milp_case_lowers_with_both_domains() -> None:
     """`commitment` only measures the vtype stream if the plan actually carries it."""
     from mathspec import to_spec
 
-    program = to_spec(CASES['commitment'].spec).program
+    program = to_spec(str(CASES['commitment'].spec)).program
     domains = {n: v.domain for n, v in program.variables.items()}
     assert domains == {'u': 'binary', 'p': 'continuous'}, (
         'the MILP case must declare one binary and one continuous variable, or vtype streaming goes unmeasured'
@@ -1928,7 +1928,7 @@ def test_the_window_payload_an_isolated_pass_ships_can_be_pickled() -> None:
 
     from bench.test_ladder import _CollectedSetup
 
-    prepared = (Path('spec.yaml'), {'p': Path('p.parquet')})
+    prepared = ('spec.yaml', {'p': 'p.parquet'})
     for name, module in sorted(ARMS.items()):
         if not hasattr(module, 'window'):
             continue

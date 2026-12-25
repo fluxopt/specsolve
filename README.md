@@ -89,8 +89,6 @@ objective:
 <!-- --8<-- [start:solve] -->
 
 ```python
-from pathlib import Path
-
 import specsolve as sps, polars as pl
 
 generators = ['wind', 'solar', 'gas']
@@ -102,17 +100,17 @@ sources = {  # (1)!
     'generator': generators,
 }
 
-result = sps.solve(Path('dispatch.yaml'), sources, archive=Path('runs/base/'))  # (2)!
+result = sps.solve('dispatch.yaml', sources, archive='runs/base/')  # (2)!
 print(result.objective)  # 1920.0
 print(result.primal('p'))  # (3)!
 print(result.dual('power_balance'))
 
-base = sps.scan_archive(Path('runs/base/'))  # (4)!
+base = sps.scan_archive('runs/base/')  # (4)!
 print(base.primal('p').group_by('generator').agg(pl.col('value').sum()))
 ```
 
 1. A source is any table: polars, pandas, pyarrow or DuckDB. It can also be a
-   path to a parquet file, such as `'load': Path('load.parquet')`.
+   parquet path, such as `'load': 'load.parquet'`.
 2. `archive=` writes the spec, the data and the answer to `runs/base/` as
    parquet files.
 3. A tidy table, with one row per snapshot and generator.

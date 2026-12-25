@@ -28,7 +28,7 @@ The dispatch model of [Your first model](../run.md), written both ways.
     ```
 
     ```python
-    result = sps.solve(Path('dispatch.yaml'), sources)
+    result = sps.solve('dispatch.yaml', sources)
     ```
 
 ## What maps to what

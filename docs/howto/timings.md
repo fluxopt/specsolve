@@ -7,15 +7,13 @@ slow decides which way to try.
 The spec is `examples/dispatch.yaml`.
 
 ```python exec="true" source="material-block" session="timings"
-from pathlib import Path
-
 import polars as pl
 
 import specsolve as sps
 
 pl.Config.set_tbl_rows(30)
 
-MODEL = Path('examples/dispatch.yaml')
+MODEL = 'examples/dispatch.yaml'
 GENERATORS = ['wind', 'solar', 'gas']
 
 sources = {
@@ -65,7 +63,7 @@ An archive keeps the same row, so you can read the clocks later or on another
 machine:
 
 ```python
-print(sps.read_archive(Path('runs/dispatch.zip')).metrics.phases)
+print(sps.read_archive('runs/dispatch.zip').metrics.phases)
 ```
 
 ## Every lap, one row each
@@ -196,13 +194,13 @@ model again. Write the report in five steps:
    data, the answer and the clocks.
 
     ```python
-    sps.solve(Path('model.yaml'), sources, archive=Path('runs/slow.zip'))
+    sps.solve('model.yaml', sources, archive='runs/slow.zip')
     ```
 
 2. **Paste the phases, the model's size and the versions.**
 
     ```python
-    result = sps.read_archive(Path('runs/slow.zip'))
+    result = sps.read_archive('runs/slow.zip')
     print(result.metrics.phases)
     print(result.metrics.columns, result.metrics.rows, result.metrics.nonzeros)
     print(result.provenance)

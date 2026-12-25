@@ -6,11 +6,9 @@ the order that finds the fault soonest.
 ## 1. Check the file
 
 ```python
-from pathlib import Path
-
 import specsolve as sps
 
-sps.check(Path('dispatch.yaml'))
+sps.check('dispatch.yaml')
 ```
 
 `check` raises on a construct outside the language. `model.check_sink('highs')`
@@ -20,7 +18,7 @@ refuses a built model the solver cannot take
 ## 2. Read the shape the build produced
 
 ```python
-model = sps.build(Path('dispatch.yaml'), sources)
+model = sps.build('dispatch.yaml', sources)
 size = model.metrics()
 size.columns, size.rows, size.nonzeros  # 8, 4, 8
 report = model.diagnostics()

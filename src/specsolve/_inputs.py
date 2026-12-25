@@ -35,16 +35,12 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
 
-#: A ``Path`` is a YAML file and a ``str`` is YAML text. Not a ``Program``: compiling has no inverse.
+#: Not a ``Program``: compiling has no inverse.
 type SpecLike = str | Path | Mapping[str, object] | Spec
 
 
 def as_spec(spec: SpecLike) -> Spec:
-    """*spec* as the spec it is, whatever shape it arrived in.
-
-    ``to_spec`` reads a ``str`` with no newline as a path, so text is handed
-    to it with one at its end.
-    """
+    """*spec* as the spec it is, whatever shape it arrived in."""
     if isinstance(spec, Program):
         raise SpecsolveError(
             'a compiled Program is not a spec this takes. Compiling has no inverse, so an answer from one '
@@ -53,7 +49,7 @@ def as_spec(spec: SpecLike) -> Spec:
             'the form worth keeping, since it carries its program. '
             'sps.check() still hands back the Program, for reading.'
         )
-    return to_spec(f'{spec}\n' if isinstance(spec, str) else spec)
+    return to_spec(spec)
 
 
 def as_program(spec: SpecLike) -> Program:
@@ -170,7 +166,8 @@ type Label = int | float | str | datetime
 #: Anything a verb takes under one name of ``sources``. A pandas Series is
 #: spelled once per dtype because pandas types ``Series`` invariantly.
 type Source = (
-    Path
+    str
+    | Path
     | pl.DataFrame
     | pl.LazyFrame
     | pd.DataFrame
@@ -188,7 +185,7 @@ type Source = (
 
 #: A source as [`as_sources`][specsolve._sources.as_sources] leaves it for every reader after the verb's entry: a
 #: path, which stays one until it is read, a table, a positional column, a ``{label: value}`` map, or one number.
-type ReadSource = Path | pl.LazyFrame | pl.DataFrame | pl.Series | Mapping[Label, float] | float
+type ReadSource = str | Path | pl.LazyFrame | pl.DataFrame | pl.Series | Mapping[Label, float] | float
 
 
 def is_dense_array(obj: object) -> bool:
@@ -209,8 +206,8 @@ def is_multi_indexed(obj: object) -> bool:
 
 
 def as_table(source: ReadSource) -> pl.LazyFrame | None:
-    """A source already read, as a lazy table, or ``None`` where it is no table; a path is a parquet file."""
-    if isinstance(source, Path):
+    """A source already read, as a lazy table, or ``None`` where it is no table; the one place a string is a parquet path."""
+    if isinstance(source, (str, Path)):
         parquet.require(f'a source given as the path {str(source)!r}')
         return parquet.scan(source)
     if isinstance(source, pl.LazyFrame):
