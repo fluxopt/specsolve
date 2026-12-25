@@ -1,0 +1,29 @@
+description: >-
+  The master of a cutting-stock problem: how many rolls to cut to each pattern
+  so that every item's demand is covered. A pattern is a label of `pattern`
+  and its counts are rows of `pieces`, so a new pattern is data, not YAML.
+dimensions:
+  item: {dtype: str, description: "widths the customers ordered"}
+  pattern: {dtype: str, description: "ways of cutting one roll, known so far"}
+parameters:
+  demand: {dims: [item], description: "how many pieces of an item were ordered"}
+  pieces:
+    dims: [pattern, item]
+    missing: 0
+    description: "how many pieces of an item one roll cut to a pattern yields"
+variables:
+  rolls:
+    description: how many rolls are cut to a pattern
+    dims: [pattern]
+    bounds: {lower: 0}
+constraints:
+  cover:
+    description: >-
+      the patterns cut yield at least the demand of every item — and its duals
+      are what the pricing problem values each item at
+    dims: [item]
+    expression: sum(pieces * rolls, over=pattern) >= demand
+objective:
+  sense: minimize
+  description: rolls used
+  expression: sum(rolls)
