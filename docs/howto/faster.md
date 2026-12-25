@@ -30,42 +30,91 @@ for numbers in steps:
 ```
 
 An `update` that changes which coordinates a `where:` keeps, or adds a label,
-builds again. A label added after the last of a dimension that only parameters
-and constraints are over, such as a new cut, is the exception: its data is read
-and checked, and its rows are written without a build. The first such update
-of a dimension with a label reads how one label's rows follow its values, and
-each one after is arithmetic. It builds where a `where:`, a shift, a window, a
-mapping, the objective or a constraint not over the dimension reads it, or the
-model has a quadratic constraint. The solver stays loaded where the update
-only added constraint rows, and takes the new rows; any other change of rows
-or columns loads it again. An `update` that gives a parameter new numbers at the
-rows it already has skips the build, where the parameter is only a bound, a
-constant, a cost or a coefficient of a linear constraint. The first
-such update works out how the model's numbers follow the parameter, and each
-one after is arithmetic on the new values. The solver stays loaded and is
-sent only the numbers that moved.
-
-A polars `DataFrame` with the same rows in the same order, a column of the
-same length or a number is compared with the one you passed before, which
-costs least. A file path, a `LazyFrame` or any other source is read first and
-compared with the rows the model was built from. These still build again:
-
-- rows in another order, or values of another type than the last
-- a parameter with rows left out or filled by `missing:`
-- a parameter under a divisor or a power, or one an `assumptions:` entry,
-  a `where:` or a `cases:` condition reads
-- two updated parameters multiplied together, unless their product is a
-  constant of the objective
-- a parameter read by a quadratic constraint
-
-A number such an update computes can differ in its last bit from the one a
-build computes.
+builds again. The solver stays loaded where the build only added constraint
+rows, such as a new cut, and takes the new rows; any other change of rows or
+columns loads it again.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 
 A serial [`solve_over`](../sweep.md) keeps one model loaded for you. Each
-slice after the first updates it with the tables the axis cut, so a sweep
-over labels whose slices have the same rows builds once.
+slice after the first updates it with the tables the axis cut. A sweep over
+labels whose slices have the same rows builds once where that update is a
+[linear update](#which-updates-are-fast).
+
+## Which updates are fast
+
+An `update` does as little work as its change allows. The kinds, fastest
+first:
+
+| The update | For example | What it does |
+|---|---|---|
+| **Linear update** | `cap` in `p <= cap * avail` | computes the new numbers, and sends the solver the ones that moved |
+| Any other new numbers | `eff` in `p / eff` | builds the model, and puts its numbers on the loaded solver |
+| **New labels** | a new cut | computes the rows of the new labels, and adds them to the loaded solver |
+| Other new constraint rows | a cut that reads a mapping | builds the model, and adds the rows to the loaded solver |
+| Other rows or columns | `on` in `where: on > 0`, or a new column | builds the model, and loads the solver again |
+
+An update of the second kind also loads the solver again where it changes a
+coefficient of a quadratic constraint, or where a linear update before it
+changed a coefficient.
+
+In a linear update, each number of the model is a base plus a factor times the
+new value. The first update of a parameter works out the bases and factors.
+Every later one only multiplies and adds.
+
+**Linear means linear in the parameters you pass, together.** The bound
+`cap * avail` is linear in `cap` and linear in `avail`, so an update of either
+one is a linear update. An update of both at once is not. The variables do not
+matter here: a model with integer variables has linear updates too.
+
+The one exception is an objective term with no variable in it. It can multiply
+two parameters you pass, or one by itself, as `rho * xbar * xbar` does. Write
+`xbar * xbar` there, since `xbar ** 2` is a power.
+
+Two rewrites make an update linear:
+
+- **Pass the inverse of a divisor.** Write `p * per_eff` for `p / eff`, and
+  pass `1 / eff` as `per_eff`.
+- **Pass a product as one parameter.** Write `p <= limit` for
+  `p <= cap * avail`, and pass `cap * avail` as `limit`.
+
+You can also update `cap` and `avail` one after the other. Each update then
+works out its bases and factors again. Counted until the solver has the new
+numbers, that is faster than a build and slower than a later linear update.
+
+A linear update gives a parameter a value at each row it had. The rows can come
+in another order, and whole numbers can replace floats. These updates build:
+
+- a dimension, a mapping, or a parameter with other rows than before
+- a parameter with rows left out or filled by `missing:`
+- a parameter that a `where:`, a `cases:` condition or an `assumptions:` entry
+  reads
+- a parameter in a divisor, a power or a quadratic constraint, or one that
+  multiplies two variables
+
+An update of new labels adds labels after the last of one dimension, with
+the values of the parameters over it at them. Its data is read and checked as
+a build reads it, and the rows are computed from the rows the first label
+has. So the dimension has a label already, and a new label can only add rows
+like the others':
+
+- only parameters and constraints are over the dimension: no variable, no
+  mapping and no member
+- each constraint over it has a row at every coordinate, and reads the
+  dimension at the row's own label, with no shift or window along it
+- no `where:`, `cases:` condition, objective or other constraint reads it
+- the model is linear in the parameters over it, and has no quadratic
+  constraint
+
+Any other new label builds.
+
+A polars `DataFrame`, a column or a number is compared with the one you passed
+before, which costs least. A file path, a `LazyFrame` or any other source is
+read first.
+
+A linear update can give a number that differs in its last bit from the one a
+build gives. To see which kind an update was, look for `linear_update` or
+`template` in [the steps of the build](timings.md#the-entry-a-build-spends).
 
 ## Start from an earlier answer
 

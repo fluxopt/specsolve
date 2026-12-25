@@ -9,7 +9,7 @@ from specsolve._messages import unknown_name_message
 from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Refusal, required
 from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.solver import Moved, Solver
+from specsolve._sinks.solver import Numbers, Solver
 from specsolve._sinks.tables import SinkTables
 from specsolve._sinks.writers import write_lp_file, write_mps_file
 from specsolve._sinks.xpress import Xpress
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from specsolve._sinks.tables import Bools
     from specsolve._sinks.writers import Names
 
-__all__ = ['SOLVERS', 'WRITERS', 'Moved', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
+__all__ = ['SOLVERS', 'WRITERS', 'Numbers', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
 
 #: Every solver a caller may name, by its [`name`][specsolve._sinks.solver.Solver.name]. Closed.
 SOLVERS: Mapping[str, type[Solver]] = {member.name: member for member in (Highs, Gurobi, Xpress)}
@@ -74,12 +74,12 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
-    moved: Moved | None = None,
+    numbers: Numbers | None = None,
     added: Bools | None = None,
 ) -> Solver:
     """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
 
-    *moved* is every number that differs from what *current* holds, where
+    *numbers* is every number that differs from what *current* holds, where
     the caller knows it. *added* says which rows of *tables* are new to
     *current*, where some are: *current* then stays where it
     [`grows`][specsolve._sinks.solver.Solver.grows] to take them. Otherwise
@@ -90,8 +90,8 @@ def loaded(
     if current is not None:
         try:
             if type(current) is wanted:
-                if current.keeps(tables, solver_options, moved):
-                    current.push(tables, moved)
+                if current.keeps(tables, solver_options, numbers):
+                    current.push(tables, numbers)
                     return current
                 if added is not None and current.grows(tables, solver_options, added):
                     return current

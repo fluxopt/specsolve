@@ -21,7 +21,7 @@ import pytest
 from mathspec import override
 
 import specsolve as sps
-from specsolve._engine import plan
+from specsolve._engine import linear_update
 from specsolve._inputs import as_program
 from specsolve._sources import as_sources
 from specsolve._sweep import axes
@@ -369,9 +369,9 @@ class TestContract:
 
         def test_a_label_sweep_whose_slices_differ_in_numbers_alone_builds_once(self, monkeypatch):
             """Each later slice gives `load` at the rows the first had, which the model takes without a build."""
-            real = plan.Plan.stamped
+            real = linear_update.LinearUpdate.put_on
             took: list[bool] = []
-            monkeypatch.setattr(plan.Plan, 'stamped', lambda *args: took.append(True) or real(*args))
+            monkeypatch.setattr(linear_update.LinearUpdate, 'put_on', lambda *args: took.append(True) or real(*args))
 
             sps.solve_over(SOLVE_OVER_DISPATCH, scenario_sources(), sps.EachLabel('scenario'))
 

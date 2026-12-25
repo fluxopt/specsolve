@@ -30,7 +30,7 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from specsolve._sinks.solver import Moved
+    from specsolve._sinks.solver import Numbers
     from specsolve._sinks.tables import Bools, SinkTables
 
 
@@ -146,7 +146,7 @@ class Gurobi(Solver):
             release = started.pop_all()
         return Loaded(m, weakref.finalize(self, release.close))
 
-    def _push(self, tables: SinkTables, moved: Moved) -> None:
+    def _push(self, tables: SinkTables, numbers: Numbers) -> None:
         """Each number as its object's attribute, and ``chgCoeff`` per coefficient, applied by one ``update``.
 
         A row here is linear, so its index is its ``Constr``'s. A quadratic
@@ -159,16 +159,19 @@ class Gurobi(Solver):
         m, infinity = self.handle, gurobipy.GRB.INFINITY
         variables, constraints = m.getVars(), m.getConstrs()
         for row, col, value in zip(
-            moved.coefficient_rows.tolist(), moved.coefficient_cols.tolist(), moved.coefficients.tolist(), strict=True
+            numbers.coefficient_rows.tolist(),
+            numbers.coefficient_cols.tolist(),
+            numbers.coefficients.tolist(),
+            strict=True,
         ):
             m.chgCoeff(constraints[row], variables[col], value)
-        bounded = [variables[col] for col in moved.bounded.tolist()]
-        m.setAttr('LB', bounded, np.clip(moved.lower, -infinity, infinity).tolist())
-        m.setAttr('UB', bounded, np.clip(moved.upper, -infinity, infinity).tolist())
-        m.setAttr('Obj', [variables[col] for col in moved.priced.tolist()], moved.cost.tolist())
-        m.setAttr('RHS', [constraints[row] for row in moved.rows.tolist()], moved.constant.tolist())
+        bounded = [variables[col] for col in numbers.bounded.tolist()]
+        m.setAttr('LB', bounded, np.clip(numbers.lower, -infinity, infinity).tolist())
+        m.setAttr('UB', bounded, np.clip(numbers.upper, -infinity, infinity).tolist())
+        m.setAttr('Obj', [variables[col] for col in numbers.priced.tolist()], numbers.cost.tolist())
+        m.setAttr('RHS', [constraints[row] for row in numbers.rows.tolist()], numbers.constant.tolist())
         m.ObjCon = tables.objective_constant
-        if moved.quadratic_objective and (quad := tables.quad).height:
+        if numbers.quadratic_objective and (quad := tables.quad).height:
             pairs = scipy.sparse.csr_matrix(
                 (
                     quad[InternalColumn.COEFFICIENT].to_numpy(),

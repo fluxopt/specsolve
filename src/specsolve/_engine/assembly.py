@@ -34,7 +34,14 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
-from specsolve._engine.plan import Affine, Plan, RowTemplate, Template, lifted, magnitude_range, with_column
+from specsolve._engine.linear_update import (
+    LinearUpdate,
+    RowTemplate,
+    Template,
+    as_variables,
+    magnitude_range,
+    with_column,
+)
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
@@ -51,6 +58,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
+    from specsolve._engine.linear_update import Linear
     from specsolve._sinks.tables import Bools, Floats, Ints
 
 
@@ -171,6 +179,11 @@ class BuiltModel:
     variables: dict[str, Placement]
     constraints: dict[str, Placement]
     tables: sinks.SinkTables
+    #: What an update computes the numbers it changes from, once one has, and those numbers as the tables hold them.
+    linear_update: LinearUpdate | None = None
+    numbers: sinks.Numbers | None = None
+    #: The rows a label of one dimension adds, once an update added one without a build.
+    template: Template | None = None
 
 
 class Assembly:
@@ -288,7 +301,7 @@ class Assembly:
         return placement
 
     def _values_by_column(self, keys: Mapping[str, pl.DataFrame], spans: Mapping[str, tuple[int, int]]) -> Ints:
-        """Each lifted parameter of *keys* given the next columns, and the place among a plan's values each column reads, from the first of them.
+        """Each parameter of *keys*, a variable here, given the next columns, and the place among all their values each column reads.
 
         A parameter is attached at every coordinate, so its variable's column
         is its coordinate's row-major position, and a value's place is its
@@ -635,44 +648,32 @@ class Assembly:
         }
 
 
-@dataclass
-class _Weights:
-    """What a read of the lifted program says of one array of numbers, gathered entry by entry.
+def _by_index(bases: list[tuple[np.ndarray, ...]], factors: list[tuple[np.ndarray, ...]]) -> tuple[Ints, Linear]:
+    """Each solver index a factor stands at, once and ascending, and the numbers there; one with no base starts from zero.
 
-    A weight is ``(index, value, weight)``: the number at solver *index*
-    takes *weight* times the value at place *value*. A base is ``(index,
-    number)``: what the number at *index* is before any weight.
+    A base is ``(index, number)`` and a factor ``(index, value_at, factor)``.
     """
-
-    weights: list[tuple[np.ndarray, ...]] = field(default_factory=list)
-    bases: list[tuple[np.ndarray, ...]] = field(default_factory=list)
-
-    def following(self) -> tuple[Ints, Affine]:
-        """Each index a weight names, once and ascending, and the numbers there; a number with no base starts from zero."""
-        index: Ints = _joined(self.weights, 0, np.int64)
-        value: Ints = _joined(self.weights, 1, np.int64)
-        weight: Floats = _joined(self.weights, 2, np.float64)
-        listed, number = np.unique(index, return_inverse=True)
-        base = np.zeros(len(listed))
-        if self.bases:
-            at, numbers = (np.concatenate([part[i] for part in self.bases]) for i in range(2))
-            order = np.argsort(at, kind='stable')
-            at, numbers = at[order], numbers[order]
-            found = np.minimum(np.searchsorted(at, listed), max(len(at) - 1, 0))
-            if len(at):
-                base = np.where(at[found] == listed, numbers[found], 0.0)
-        return listed, Affine(base, number, value, weight)
+    index: Ints = _joined(factors, 0, np.int64)
+    listed, number = np.unique(index, return_inverse=True)
+    base = np.zeros(len(listed))
+    at, numbers = _joined(bases, 0, np.int64), _joined(bases, 1, np.float64)
+    if len(at):
+        order = np.argsort(at, kind='stable')
+        at, numbers = at[order], numbers[order]
+        found = np.minimum(np.searchsorted(at, listed), len(at) - 1)
+        base = np.where(at[found] == listed, numbers[found], 0.0)
+    return listed, (base, number, _joined(factors, 1, np.int64), _joined(factors, 2, np.float64))
 
 
-def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
-    """How *standing*'s numbers follow the values of the parameters *names*, or ``None`` where one is not attached as its source lists it.
+def linear_update(standing: BuiltModel, names: Collection[str]) -> LinearUpdate | None:
+    """How *standing*'s numbers are computed from the values of the parameters *names*, or ``None`` where one is not attached as its source lists it.
 
-    Asked where [`plannable`][specsolve._engine.plan.plannable] holds of the
-    program as compiled. A parameter attached short of its product has no
-    plan: its bound is read by a join, and its table is not one row per
+    Asked where [`is_linear`][specsolve._engine.linear_update.is_linear] holds of the
+    program as compiled. A parameter attached short of its product has
+    none: its bound is read by a join, and its table is not one row per
     coordinate. Each constraint and the objective that reads a name is
-    read once off the program [`lifted`][specsolve._engine.plan.lifted], onto
-    the indices *standing* holds. A bound is read with each parameter's
+    read once with each of them a variable
+    ([`as_variables`][specsolve._engine.linear_update.as_variables]), onto the indices *standing* holds. A bound is read with each parameter's
     values replaced by their own places, so the bound read back says which
     value it holds, and a lookup that reaches no row reads as no number.
     """
@@ -686,56 +687,60 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
     columns = tables.column_count
     row_at = tables.rows[InternalColumn.ROW].to_numpy()
 
-    lift = Assembly(replace(attached, program=lifted(attached.program, ordered)), Measured(), untimed)
-    lift.variables.update(standing.variables)
-    lift.constraints.update(standing.constraints)
-    lift.n_rows = tables.row_count
-    lift.n_cols = columns
-    constants, coefficients, costs = _Weights(), _Weights(), _Weights()
+    reader = Assembly(replace(attached, program=as_variables(attached.program, ordered)), Measured(), untimed)
+    reader.variables.update(standing.variables)
+    reader.constraints.update(standing.constraints)
+    reader.n_rows = tables.row_count
+    reader.n_cols = columns
+    bases = {vector: list[tuple[np.ndarray, ...]]() for vector in ('constant', 'coefficient', 'cost')}
+    factors = {vector: list[tuple[np.ndarray, ...]]() for vector in bases}
     constant_ranges: list[tuple[str, int, int]] = []
     coefficient_ranges: list[tuple[str, int, int]] = []
-    objective_constant = Affine.fixed(np.array([tables.objective_constant]))
-    objective_products = (np.empty(0, np.int64), np.empty(0, np.int64), np.empty(0, np.float64))
-    with in_memory(lift.collects_in_memory):
-        value_of = lift._values_by_column(keys, spans)
-        for name, c in lift.program.constraints.items():
+    none = np.empty(0, dtype=np.int64)
+    objective_constant: Linear = np.array([tables.objective_constant]), none, none, np.empty(0)
+    objective_products = none, none, np.empty(0)
+    with in_memory(reader.collects_in_memory):
+        value_of = reader._values_by_column(keys, spans)
+        for name, c in reader.program.constraints.items():
             placement, written = standing.constraints[name], attached.program.constraints[name]
             if not placement.height or not program.parameters_of(written.lhs, written.rhs) & set(ordered):
                 continue
-            share = lift._constant_and_coefficients(name, c, placement, lift._lhs_minus_rhs(name, c))
+            share = reader._constant_and_coefficients(name, c, placement, reader._lhs_minus_rhs(name, c))
             stop = placement.start + placement.height
-            constants.bases.append(_columns(share.rows, InternalColumn.ROW, InternalColumn.CONSTANT))
+            bases['constant'].append(_columns(share.rows, InternalColumn.ROW, InternalColumn.CONSTANT))
             if share.matrix is not None:
-                row, col, weight = _columns(share.matrix, *_SCHEMAS['matrix'])
-                is_lifted = col >= columns
-                constants.weights.append((row[is_lifted], value_of[col[is_lifted] - columns], -weight[is_lifted]))
-                coefficients.bases.append((row[~is_lifted] * columns + col[~is_lifted], weight[~is_lifted]))
-                if is_lifted.any():
+                row, col, factor = _columns(share.matrix, *_SCHEMAS['matrix'])
+                is_parameter = col >= columns
+                factors['constant'].append(
+                    (row[is_parameter], value_of[col[is_parameter] - columns], -factor[is_parameter])
+                )
+                bases['coefficient'].append((row[~is_parameter] * columns + col[~is_parameter], factor[~is_parameter]))
+                if is_parameter.any():
                     first, last = np.searchsorted(row_at, [placement.start, stop]).tolist()
                     constant_ranges.append((name, first, last))
             if share.quadratic is not None and share.quadratic.height:
-                row, real, of_name, weight = _columns(share.quadratic, *_SCHEMAS['qmatrix'])
+                row, real, of_name, factor = _columns(share.quadratic, *_SCHEMAS['qmatrix'])
                 assert (real < columns).all() and (of_name >= columns).all(), (
-                    f"constraint '{name}' multiplies two variables, or two of the parameters a plan follows"
+                    f"constraint '{name}' multiplies two variables, or two of the parameters updated"
                 )
-                coefficients.weights.append((row * columns + real, value_of[of_name - columns], weight))
+                factors['coefficient'].append((row * columns + real, value_of[of_name - columns], factor))
                 coefficient_ranges.append((name, placement.start, stop))
-        o, written = lift.program.objective, attached.program.objective
+        o, written = reader.program.objective, attached.program.objective
         if o is not None and written is not None and program.parameters_of(written.expression) & set(ordered):
-            share = lift._build_objective(o)
-            col, weight = _columns(share.linear, *_SCHEMAS['obj'])
-            is_lifted = col >= columns
-            objective_constant = Affine(
+            share = reader._build_objective(o)
+            col, factor = _columns(share.linear, *_SCHEMAS['obj'])
+            is_parameter = col >= columns
+            objective_constant = (
                 np.array([share.constant]),
-                np.zeros(int(is_lifted.sum()), dtype=np.int64),
-                value_of[col[is_lifted] - columns],
-                weight[is_lifted],
+                np.zeros(int(is_parameter.sum()), dtype=np.int64),
+                value_of[col[is_parameter] - columns],
+                factor[is_parameter],
             )
-            costs.bases.append((col[~is_lifted], weight[~is_lifted]))
-            smaller, larger, weight = _columns(share.quadratic, *_SCHEMAS['quad'])
+            bases['cost'].append((col[~is_parameter], factor[~is_parameter]))
+            smaller, larger, factor = _columns(share.quadratic, *_SCHEMAS['quad'])
             scaled, both = (smaller < columns) & (larger >= columns), smaller >= columns
-            costs.weights.append((smaller[scaled], value_of[larger[scaled] - columns], weight[scaled]))
-            objective_products = (value_of[smaller[both] - columns], value_of[larger[both] - columns], weight[both])
+            factors['cost'].append((smaller[scaled], value_of[larger[scaled] - columns], factor[scaled]))
+            objective_products = value_of[smaller[both] - columns], value_of[larger[both] - columns], factor[both]
 
     places = {
         name: keys[name]
@@ -743,8 +748,8 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
         .lazy()
         for name in ordered
     }
-    probe = Assembly(replace(attached, parameters={**attached.parameters, **places}), Measured(), untimed)
-    probe.variables.update(standing.variables)
+    bounds_reader = Assembly(replace(attached, parameters={**attached.parameters, **places}), Measured(), untimed)
+    bounds_reader.variables.update(standing.variables)
     sides: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {InternalColumn.LB: [], InternalColumn.UB: []}
     bound_ranges: list[tuple[str, int, int]] = []
     for name, v in attached.program.variables.items():
@@ -755,29 +760,29 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
         }
         if not placement.height or not any(reads.values()):
             continue
-        read = probe._bounds(name, replace(v, lower=_unfilled(v.lower), upper=_unfilled(v.upper)), placement)
+        read = bounds_reader._bounds(name, replace(v, lower=_unfilled(v.lower), upper=_unfilled(v.upper)), placement)
         for column in (column for column, reading in reads.items() if reading):
             place = read[column].to_numpy()
             at = np.flatnonzero(np.isfinite(place))
             sides[column].append((placement.start + at, place[at].astype(np.int64)))
         bound_ranges.append((name, placement.start, placement.start + placement.height))
 
-    rows, constant = constants.following()
+    rows, constant = _by_index(bases['constant'], factors['constant'])
     rows_at = np.searchsorted(row_at, rows)
-    entries, coefficient = coefficients.following()
-    priced, cost = costs.following()
+    entries, coefficient = _by_index(bases['coefficient'], factors['coefficient'])
+    priced, cost = _by_index(bases['cost'], factors['cost'])
     bound = {
         column: tuple(np.concatenate([part[i] for part in parts]) if parts else np.empty(0, np.int64) for i in range(2))
         for column, parts in sides.items()
     }
     bounded = np.union1d(bound[InternalColumn.LB][0], bound[InternalColumn.UB][0])
 
-    def side(column: str) -> Affine:
+    def side(column: str) -> Linear:
         at, value = bound[column]
         base = tables.cols[column].to_numpy()[bounded]
         number = np.searchsorted(bounded, at)
         base[number] = 0.0
-        return Affine(base, number, value, np.ones(len(number)))
+        return base, number, value, np.ones(len(number))
 
     row_of = np.repeat(np.arange(tables.row_count, dtype=np.int64), as_index(np.diff(tables.row_starts)))
     standing_entries = row_of * columns + tables.matrix[InternalColumn.COL].to_numpy().astype(np.int64)
@@ -790,26 +795,34 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
         if len(entries)
         else np.empty(0)
     )
-    return Plan(
-        names=frozenset(ordered),
-        spans=spans,
+    lower, upper = side(InternalColumn.LB), side(InternalColumn.UB)
+    vectors = (constant, lower, upper, cost, coefficient, objective_constant)
+    first_of = np.cumsum([0, *(len(base) for base, *_ in vectors)])
+    return LinearUpdate(
+        names=tuple(ordered),
         keys=keys,
-        rows=rows,
-        rows_at=rows_at,
-        sense=tables.rows[InternalColumn.SENSE].to_physical().cast(pl.UInt8).to_numpy()[rows_at],
-        constant=constant,
-        bounded=bounded,
-        whole=tables.cols.select(sinks.tables.IS_INTEGRAL).to_series().to_numpy()[bounded],
-        lower=side(InternalColumn.LB),
-        upper=side(InternalColumn.UB),
-        priced=priced,
-        cost=cost,
-        coefficient_rows=entries // max(columns, 1),
-        coefficient_cols=entries % max(columns, 1),
-        coefficient_at=np.searchsorted(pattern, entries),
-        coefficient=coefficient,
-        objective_constant=objective_constant,
+        base=np.concatenate([base for base, *_ in vectors]),
+        number_at=np.concatenate([number + first for (_, number, *_), first in zip(vectors, first_of, strict=False)]),
+        value_at=np.concatenate([value for _, _, value, _ in vectors]),
+        factor=np.concatenate([factor for *_, factor in vectors]),
         objective_products=objective_products,
+        at_base=sinks.Numbers(
+            bounded=bounded,
+            lower=lower[0],
+            upper=upper[0],
+            priced=priced,
+            cost=cost[0],
+            rows=rows,
+            sense=tables.rows[InternalColumn.SENSE].to_physical().cast(pl.UInt8).to_numpy()[rows_at],
+            constant=constant[0],
+            coefficient_rows=entries // max(columns, 1),
+            coefficient_cols=entries % max(columns, 1),
+            coefficients=coefficient[0],
+            objective_constant=tables.objective_constant,
+        ),
+        rows_at=rows_at,
+        whole=tables.cols.select(sinks.tables.IS_INTEGRAL).to_series().to_numpy()[bounded],
+        coefficient_at=np.searchsorted(pattern, entries),
         pattern_rows=pattern // max(columns, 1),
         pattern_cols=(pattern % max(columns, 1)).astype(np.int32),
         pattern_values=pattern_values,
@@ -822,31 +835,36 @@ def planned(standing: BuiltModel, names: Collection[str]) -> Plan | None:
 def templated(standing: BuiltModel, dimension: str, names: Collection[str]) -> Template | None:
     """The rows each label of *dimension* gives *standing*'s constraints over it, or ``None`` where a constraint over it leaves a row out or one of *names* is not attached as its source lists it.
 
-    Asked where [`grows_by`][specsolve._engine.plan.grows_by] gives *names*
-    for the program as compiled, and *standing* holds a label of the
-    dimension. Read off the plan that follows *names*, at the rows of the
-    first label: a number the plan lists follows that label's values by
-    the plan's weights, and any other is the number the build wrote there.
+    Asked where [`grows_by`][specsolve._engine.linear_update.grows_by] gives
+    *names* for the program as compiled, and *standing* holds a label of
+    the dimension. Read off the [`linear_update`][] of *names*, at the rows
+    of the first label: a number it lists is its base plus its factors
+    times that label's values, and any other is the number the build wrote
+    there.
     """
     attached, tables = standing.attached, standing.tables
     over = {name: placement for name, placement in standing.constraints.items() if dimension in placement.dims}
-    plan = None if not all(placement.dense for placement in over.values()) else planned(standing, names)
-    if plan is None:
+    linear = None if not all(placement.dense for placement in over.values()) else linear_update(standing, names)
+    if linear is None:
         return None
     assert tables.rows.height == tables.row_count, 'a build lists every row it holds'
-    columns, ordered, width = tables.column_count, tuple(sorted(names)), 0
-    place = np.empty(sum(stop - first for first, stop in plan.spans.values()), dtype=np.int64)
-    for name in ordered:
+    columns, width = tables.column_count, 0
+    places: list[Ints] = []
+    for name in linear.names:
         dims = attached.program.parameters[name].dims
         positions = attached.positions(dims)
-        position = plan.keys[name].select(positions.of(lambda d: attached.dimensions[d].position(pl.col(d))))
+        position = linear.keys[name].select(positions.of(lambda d: attached.dimensions[d].position(pl.col(d))))
         label, rest = _label_and_rest(position.to_series().to_numpy(), positions.sizes, dims.index(dimension))
-        first, stop = plan.spans[name]
-        place[first:stop] = np.where(label == 0, width + rest, -1)
+        places.append(np.where(label == 0, width + rest, -1))
         width += positions.size // attached.dimensions[dimension].size
+    place = np.concatenate(places)
+    listed_rows, listed_cols = linear.at_base.rows, linear.at_base.coefficient_cols
+    coefficient_rows = linear.at_base.coefficient_rows
+    first_coefficient = len(listed_rows) + 2 * len(linear.at_base.bounded) + len(linear.at_base.priced)
+    constants = _vector(linear, 0, len(listed_rows))
+    coefficients = _vector(linear, first_coefficient, first_coefficient + len(coefficient_rows))
     row_of = np.repeat(np.arange(tables.row_count, dtype=np.int64), as_index(np.diff(tables.row_starts)))
     col_of = tables.matrix[InternalColumn.COL].to_numpy().astype(np.int64)
-    followed = plan.coefficient_rows * columns + plan.coefficient_cols
     rows: dict[str, RowTemplate] = {}
     for name, placement in over.items():
         sizes = attached.positions(placement.dims).sizes
@@ -854,10 +872,10 @@ def templated(standing: BuiltModel, dimension: str, names: Collection[str]) -> T
         first = placement.start + np.flatnonzero(label == 0)
         at = np.full(tables.row_count, -1, dtype=np.int64)
         at[first] = rest[label == 0]
-        fixed = (at[row_of] >= 0) & ~np.isin(row_of * columns + col_of, followed)
-        listed = at[plan.coefficient_rows] >= 0
-        entry_rows = np.concatenate([at[row_of[fixed]], at[plan.coefficient_rows[listed]]])
-        entry_cols = np.concatenate([col_of[fixed], plan.coefficient_cols[listed]])
+        fixed = (at[row_of] >= 0) & ~np.isin(row_of * columns + col_of, coefficient_rows * columns + listed_cols)
+        listed = at[coefficient_rows] >= 0
+        entry_rows = np.concatenate([at[row_of[fixed]], at[coefficient_rows[listed]]])
+        entry_cols = np.concatenate([col_of[fixed], listed_cols[listed]])
         order = np.lexsort((entry_cols, entry_rows))
         rank = np.empty(len(order), dtype=np.int64)
         rank[order] = np.arange(len(order))
@@ -868,15 +886,21 @@ def templated(standing: BuiltModel, dimension: str, names: Collection[str]) -> T
         rows[name] = RowTemplate(
             sense=tables.rows[InternalColumn.SENSE].slice(placement.start, 1),
             constant=_at_one_label(
-                plan.constant, at[plan.rows], place, tables.rows[InternalColumn.CONSTANT].to_numpy()[first]
+                constants, at[listed_rows], place, tables.rows[InternalColumn.CONSTANT].to_numpy()[first]
             ),
             rows=entry_rows[order],
             cols=entry_cols[order].astype(np.int32),
-            coefficient=_at_one_label(plan.coefficient, entry, place, written),
+            coefficient=_at_one_label(coefficients, entry, place, written),
         )
     written_by = attached.program.constraints
     sides = [side for name in over for side in (written_by[name].lhs, written_by[name].rhs)]
-    return Template(dimension, ordered, program.parameters_of(*sides) - set(ordered), rows)
+    return Template(dimension, linear.names, program.parameters_of(*sides) - set(linear.names), rows)
+
+
+def _vector(linear: LinearUpdate, first: int, stop: int) -> Linear:
+    """The numbers of *linear* from *first* up to *stop*, numbered from zero."""
+    listed = (linear.number_at >= first) & (linear.number_at < stop)
+    return linear.base[first:stop], linear.number_at[listed] - first, linear.value_at[listed], linear.factor[listed]
 
 
 def _label_and_rest(position: Ints, sizes: tuple[int, ...], axis: int) -> tuple[Ints, Ints]:
@@ -885,21 +909,22 @@ def _label_and_rest(position: Ints, sizes: tuple[int, ...], axis: int) -> tuple[
     return position // inner % sizes[axis], position // (inner * sizes[axis]) * inner + position % inner
 
 
-def _at_one_label(affine: Affine, at: Ints, place: Ints, written: Floats) -> Affine:
-    """The numbers of one label as they follow that label's values, read off *affine*, which follows every label's.
+def _at_one_label(numbers: Linear, at: Ints, place: Ints, written: Floats) -> Linear:
+    """The numbers of one label from that label's values, read off *numbers*, which are from every label's.
 
-    *at* says of each number of *affine* where it stands among the label's,
-    or ``-1`` for one of another label, and *place* says the same of each
-    value. *written* holds the label's numbers; one *affine* lists is
-    replaced by what it starts from there.
+    *at* says of each of *numbers* where it stands among the label's, or
+    ``-1`` for one of another label, and *place* says the same of each
+    value. *written* holds the label's numbers; one *numbers* lists is
+    replaced by its base.
     """
+    base, number_at, value_at, factor = numbers
     chosen = at >= 0
-    base = written.copy()
-    base[at[chosen]] = affine.base[chosen]
-    kept = chosen[affine.number]
-    value = place[affine.value[kept]]
+    start = written.copy()
+    start[at[chosen]] = base[chosen]
+    kept = chosen[number_at]
+    value = place[value_at[kept]]
     assert (value >= 0).all(), 'a row of a label reads a value at another label'
-    return Affine(base, at[affine.number[kept]], value, affine.weight[kept])
+    return start, at[number_at[kept]], value, factor[kept]
 
 
 def grown(standing: BuiltModel, attached: AttachedSources, template: Template, measured: Measured) -> BuiltModel | None:
@@ -973,7 +998,7 @@ def grown(standing: BuiltModel, attached: AttachedSources, template: Template, m
         row_starts=row_starts,
         row_count=start,
     )
-    return BuiltModel(attached, standing.variables, constraints, grown_tables)
+    return BuiltModel(attached, standing.variables, constraints, grown_tables, template=template)
 
 
 def _restarted(placement: Placement, start: int) -> Placement:

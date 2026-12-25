@@ -121,13 +121,12 @@ the `objective`, then `matrix`, which stacks every constraint into one matrix,
 and `sink_tables`, the rest of what the solver is handed. An
 entry's seconds are its own: they hold when the entries build in another
 order.
-An update that [skips the build](faster.md#keep-the-model-loaded) builds
-nothing again. Its build logs `stamp`, the numbers those parameters feed
-computed from the new values. The first such update of a set of parameters
-logs `plan` before it, which works out once how those numbers follow the
-values. An update that only adds labels to a dimension logs `stamp` too,
-the rows of the constraints over that dimension, after a `template` the
-first time. Any other update logs the steps of a build.
+A [linear update](faster.md#which-updates-are-fast) logs one step in place of
+these, `linear_update`: the new numbers computed. The first one for a parameter
+takes longest. An update that [only adds labels](faster.md#which-updates-are-fast)
+to a dimension logs `template` in their place: the rows of the constraints
+over that dimension, computed from the values at each label. The first one
+for a dimension takes longest. Any other update logs the steps of a build.
 
 ## The steps of a handoff
 
@@ -181,7 +180,7 @@ run holds the landing and the result does not.
 | Where the time goes | What to try |
 |---|---|
 | `solve` | [start from an earlier answer](faster.md#start-from-an-earlier-answer), [accept a gap](faster.md#accept-a-gap), and the ways after it |
-| `build` and `handoff`, again on every `update` | [keep the model loaded](faster.md#keep-the-model-loaded) |
+| `build` on every `update`, with no `linear_update` step | [make the update linear](faster.md#which-updates-are-fast) |
 | `handoff`, in `solver_instance` on every `update` | [keep the model loaded](faster.md#keep-the-model-loaded): only numbers may move |
 | `build` on many small models | [build many small models faster](faster.md#build-many-small-models-faster) |
 | `build` on a large model | the entry that holds the time, then [make the model smaller](faster.md#make-the-model-smaller) |

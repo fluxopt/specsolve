@@ -10,6 +10,8 @@ import pytest
 from polars.testing import assert_frame_equal
 
 import specsolve as sps
+from specsolve import _api
+from specsolve._engine.assembly import templated
 from specsolve.errors import DataError
 from tests.helpers import named_spec
 
@@ -143,9 +145,17 @@ def _builds(model: Any) -> int:
     return model.timings().filter(step='matrix').height
 
 
-def _templates(model: Any) -> int:
-    """How many times *model* read a template off its standing build."""
-    return model.timings().filter(step='template').height
+@pytest.fixture
+def reads(monkeypatch) -> list[str]:
+    """The dimension of each template read off a standing build while the test runs, in turn."""
+    read: list[str] = []
+
+    def counted(standing: Any, dimension: str, names: Any) -> Any:
+        read.append(dimension)
+        return templated(standing, dimension, names)
+
+    monkeypatch.setattr(_api, 'templated', counted)
+    return read
 
 
 def _same_build(model: Any, spec: Any, sources: dict[str, Any], where: str) -> None:
@@ -203,11 +213,14 @@ class TestContract:
                 pytest.param(ROUNDS, BASE | _cuts(2), _rounds, id='labels that are whole numbers'),
             ],
         )
-        def test_its_rows_are_given_without_a_build_and_the_model_is_a_fresh_builds(self, spec, base, sources_at):
+        def test_its_rows_are_given_without_a_build_and_the_model_is_a_fresh_builds(
+            self, spec, base, sources_at, reads
+        ):
             """One label, one more, then two at once: the template is read at the first and used for the rest."""
             with _grown(spec, base, sources_at, 2, 3, 4, 6) as model:
                 assert _builds(model) == 1, 'no label after the first build was built'
-                assert _templates(model) == 1, 'the template is read once and kept'
+                assert len(reads) == 1, 'the template is read once and kept'
+                assert model.timings().filter(step='template').height == 3, 'each update logs the one step'
 
         @pytest.mark.parametrize(
             'sources_at',
@@ -259,17 +272,15 @@ class TestContract:
                 pytest.param('spare', 1, id='a parameter its rows do not read'),
             ],
         )
-        def test_new_numbers_of_another_parameter_are_in_the_rows_of_the_next_label(self, name, read):
+        def test_new_numbers_of_another_parameter_are_in_the_rows_of_the_next_label(self, name, read, reads):
             moved = {name: BASE[name].with_columns(pl.col('value') + 11.0)}
             with _grown(PRICED, BASE, _cuts, 2, 3) as model:
                 model.update(moved)
                 model.update(_cuts(4))
                 _same_build(model, PRICED, BASE | moved | _cuts(4), 'after the new numbers')
-                assert (_builds(model), _templates(model)) == (1, read), (
-                    'a template is read again only where it is stale'
-                )
+                assert (_builds(model), len(reads)) == (1, read), 'a template is read again only where it is stale'
 
-        def test_two_dimensions_gain_labels_in_turn(self):
+        def test_two_dimensions_gain_labels_in_turn(self, reads):
             with sps.build(ROUNDS, BASE | _cuts(2) | _rounds(2)) as model:
                 steps = [_cuts(3), _rounds(3), _cuts(4), _rounds(5)]
                 sources = BASE | _cuts(2) | _rounds(2)
@@ -277,9 +288,9 @@ class TestContract:
                     sources = sources | step
                     model.update(step)
                     _same_build(model, ROUNDS, sources, f'after step {at}')
-                assert (_builds(model), _templates(model)) == (1, 4), 'a template is one dimension, read at each turn'
+                assert (_builds(model), len(reads)) == (1, 4), 'a template is one dimension, read at each turn'
 
-        def test_a_build_between_two_labels_leaves_no_template_of_the_model_before_it(self):
+        def test_a_build_between_two_labels_leaves_no_template_of_the_model_before_it(self, reads):
             """A third generator is a column in every cut's rows, which the template read before it does not hold."""
             wider: dict[str, Any] = {
                 'generator': [*GENERATORS, 'hydro'],
@@ -298,13 +309,7 @@ class TestContract:
                 model.update(wider | with_hydro(3))
                 model.update(with_hydro(4))
                 _same_build(model, CUTS, BASE | wider | with_hydro(4), 'after the wider model gained a cut')
-                assert (_builds(model), _templates(model)) == (2, 2), 'the wider model is built, and read again'
-
-        def test_a_closed_model_lets_go_of_its_template(self):
-            model = _grown(CUTS, BASE, _cuts, 2, 3)
-            assert model._template is not None
-            model.close()
-            assert model._template is None
+                assert (_builds(model), len(reads)) == (2, 2), 'the wider model is built, and read again'
 
 
 #: Every number of a cut's rows scaled by a parameter the cuts are not over.

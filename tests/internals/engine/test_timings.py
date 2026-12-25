@@ -44,8 +44,8 @@ TIMINGS_GROUPED_DATA = {
 }
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 
-#: What the first update of numbers alone logs in the build: the plan made, then the numbers put into the tables.
-PLANNED = [('plan', None), ('stamp', None)]
+#: What a linear update logs in the build.
+LINEAR_UPDATE = [('linear_update', None)]
 
 
 def _by_phase(laps: pl.DataFrame) -> dict[str, float]:
@@ -92,7 +92,7 @@ class TestContract:
                 timings, metrics = model.timings(), model.metrics()
 
             assert set(pending.get_column('phase')) >= {'tidy', 'build'}, 'an update opens the next run'
-            assert pending.filter(phase='build').select('step', 'entry').rows() == PLANNED, (
+            assert pending.filter(phase='build').select('step', 'entry').rows() == LINEAR_UPDATE, (
                 'no entry is built again, and no matrix'
             )
             assert timings.get_column('run').unique().sort().to_list() == [0, 1, 2], 'one run per result handed back'
@@ -159,8 +159,10 @@ class TestContract:
                 ),
             ],
         )
-        def test_reading_an_entry_for_a_plan_shows_in_the_plan_row(self, monkeypatch, entries, data, change, slowed):
-            """Ten seconds added to reading `balance` for the plan of an update land in the `plan` row, not in `stamp`."""
+        def test_reading_an_entry_for_a_linear_update_shows_in_its_row(
+            self, monkeypatch, entries, data, change, slowed
+        ):
+            """Ten seconds added to reading `balance` for the first linear update of a parameter land in the `linear_update` row."""
             with sps.build(override(TIMINGS_SPEC, [entries]), TIMINGS_DATA | data) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
@@ -172,11 +174,9 @@ class TestContract:
 
                 monkeypatch.setattr(assembly.Assembly, slowed, slow)
                 model.update(change)
-                took = model.timings().filter(phase='build', run=0).tail(2)
-            assert took.select('step', 'entry').rows() == PLANNED, 'the plan, then the stamp, and no entry between'
-            rows = dict(took.select('step', 'seconds').iter_rows())
-            assert rows['plan'] >= 10.0, 'the slowed read carries its delay in the plan'
-            assert rows['stamp'] < 10.0, 'and the stamp does not'
+                took = model.timings().filter(phase='build', run=0).tail(1)
+            assert took.select('step', 'entry').rows() == LINEAR_UPDATE, 'one row, with no entry of its own'
+            assert took.get_column('seconds').item() >= 10.0, 'the slowed read carries its delay in the row'
 
         @pytest.mark.parametrize(
             ('module', 'slowed', 'row'),

@@ -1,0 +1,20 @@
+# Each formula docs/howto/faster.md names: a product and a divisor, each beside its rewrite as one parameter, a parameter a `where:` reads, and an objective term with no variable.
+dimensions: {unit: {dtype: str}}
+parameters:
+  cap: {dims: [unit]}
+  avail: {dims: [unit]}
+  limit: {dims: [unit]}
+  eff: {dims: [unit]}
+  per_eff: {dims: [unit]}
+  'on': {dims: [unit]}
+  floor: {dims: [unit]}
+  fee: {dims: [unit]}
+  days: {dims: [unit]}
+assumptions: {floor_is_reachable: 'floor <= 10'}
+variables:
+  p: {dims: [unit], bounds: {lower: floor}}
+  q: {dims: [unit], where: 'on > 0', bounds: {lower: 0, upper: 5}}
+constraints:
+  by_product: {dims: [unit], expression: 'p <= cap * avail'}
+  by_limit: {dims: [unit], expression: 'p <= limit'}
+objective: {sense: maximize, expression: 'sum(3 * p - p / eff) + sum(p * per_eff) + sum(q) - sum(fee * days) - sum(days * days)'}
