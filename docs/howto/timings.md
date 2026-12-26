@@ -122,7 +122,7 @@ and `sink_tables`, the rest of what the solver is handed. An
 entry's seconds are its own: they hold when the entries build in another
 order.
 An update logs an entry that takes new numbers at the coordinates it had as
-`renewed`, and one it leaves alone as `kept`, the objective under the name
+`revalued`, and one it leaves alone as `kept`, the objective under the name
 `objective`. An entry with a row of its own step was built again.
 
 ## The steps of a handoff

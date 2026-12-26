@@ -218,7 +218,7 @@ class Assembly:
 
     The index tables fill as it goes, because an entry built later reads what
     earlier ones produced. Given the *standing* build of an update, it takes
-    from that each entry whose structure stands, *kept* as it is or *renewed*
+    from that each entry whose structure stands, *kept* as it is or *revalued*
     with the numbers it has now, and builds the others.
     """
 
@@ -351,7 +351,7 @@ class Assembly:
         return np.concatenate([np.zeros(1, dtype=np.int64), *(share.row_sizes for share in shares)]).cumsum()
 
     def _variable(self, name: str, v: program.Variable) -> pl.DataFrame:
-        """Variable *name*'s share of ``cols``: kept, renewed or built.
+        """Variable *name*'s share of ``cols``: kept, revalued or built.
 
         One built again at the coordinates it had counts as unchanged for the entries that read it.
         """
@@ -367,7 +367,7 @@ class Assembly:
                     self.changed_columns |= {('cols', column) for column in new}
                     cols = _with_columns(cols, new)
                     self.measured.bounds[name] = magnitude_range(*(_numbers(cols, c) for c in _BOUNDS))
-                self.lap('build', 'renewed' if new else 'kept', name)
+                self.lap('build', 'revalued' if new else 'kept', name)
                 return cols
         self._changes('cols')
         share = self._timed('variables', name, self._build_variable, name, v)
@@ -377,7 +377,7 @@ class Assembly:
         return share
 
     def _constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
-        """Constraint *name*'s share: kept, renewed or built."""
+        """Constraint *name*'s share: kept, revalued or built."""
         key = 'constraint', name
         if (standing := self._standing_with(key, c)) is not None:
             was = standing.constraints[name]
@@ -396,7 +396,7 @@ class Assembly:
                     sizes = np.bincount(new[InternalColumn.ROW], minlength=was.height)
                     share = replace(share, matrix=_coefficients(new), row_sizes=sizes)
                     self.measured.coefficients[name] = magnitude_range(new[InternalColumn.COEFFICIENT])
-                self.lap('build', 'renewed' if new else 'kept', name)
+                self.lap('build', 'revalued' if new else 'kept', name)
                 return share
         self._changes('rows', 'matrix', 'qmatrix')
         return self._timed('constraints', name, self._build_constraint, name, c)
@@ -412,7 +412,7 @@ class Assembly:
         return _ConstraintShare(rows, self._at_new_columns(matrix), np.diff(starts), self._at_new_columns(quadratic))
 
     def _objective(self) -> _ObjectiveShare:
-        """The objective's share: kept, renewed or built."""
+        """The objective's share: kept, revalued or built."""
         o, key = self.program.objective, ('objective', '')
         if o is None:
             return _ObjectiveShare.empty()
@@ -426,7 +426,7 @@ class Assembly:
                 if InternalColumn.COEFFICIENT in new:
                     share = replace(share, linear=_coefficients(new))
                     self.measured.objective_range = magnitude_range(new[InternalColumn.COEFFICIENT])
-                self.lap('build', 'renewed' if new else 'kept', 'objective')
+                self.lap('build', 'revalued' if new else 'kept', 'objective')
                 return share
         return self._timed('objective', None, self._build_objective, o)
 

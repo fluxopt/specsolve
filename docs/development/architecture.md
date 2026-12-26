@@ -177,7 +177,7 @@ flowchart TB
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         KEPT["<b>kept</b> · in an update, one lap per entry it leaves alone<br/>its share of the standing build, its rows and columns renumbered"]
-        RENEWED["<b>renewed</b> · in an update, one lap per entry with new numbers<br/>its share of the standing build, with the numbers its map gives<br/><i>linear_maps.py</i>"]
+        REVALUED["<b>revalued</b> · in an update, one lap per entry with new numbers<br/>its share of the standing build, with the numbers its map gives<br/><i>linear_maps.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -273,7 +273,7 @@ flowchart TB
     subgraph BUILDS["build"]
         direction TB
         STRUCTURE{{"for each entry:<br/>does its structure stand, its coordinates<br/>and what its coefficients are made from,<br/>and does a map give its new numbers, if any?"}}
-        TAKEN["taken from the standing build, renumbered:<br/>a <b>kept</b> lap, or with the numbers<br/>its map gives a <b>renewed</b> lap"]
+        TAKEN["taken from the standing build, renumbered:<br/>a <b>kept</b> lap, or with the numbers<br/>its map gives a <b>revalued</b> lap"]
         BUILT["built, its own lap"]
         STACKED["<b>matrix</b> and <b>sink_tables</b><br/>every share stacked, but for a table<br/>no share of which is new"]
         STRUCTURE -->|yes| TAKEN --> STACKED
@@ -319,16 +319,16 @@ every name found anywhere in an entry, in two sets: the parameters it only does
 arithmetic with, and every other name, which may decide its structure. The
 structure stands where no name of the second set changed and no parameter of the
 first has a row at other coordinates than before.
-**An `Assembly` given the standing build keeps, renews or builds each entry**
+**An `Assembly` given the standing build keeps, revalues or builds each entry**
 (`assembly.py`), in the order a first build takes them. One whose structure
-stands is kept, or renewed where a parameter it does arithmetic with changed.
+stands is kept, or revalued where a parameter it does arithmetic with changed.
 Any other is built, and so is one whose numbers no map gives, as where a changed
 parameter divides. A variable built at the coordinates it had counts as
 unchanged for the entries that read it. So a changed mask builds its variable
 and the entries that read that variable, and the rest are kept, whatever their
 new indices. A changed mapping counts under its own name, so an entry that is
 over its subject and does not read it is kept.
-**A renewed entry gets its new numbers from a linear map**
+**A revalued entry gets its new numbers from a linear map**
 (`Assembly._new_numbers`). The first change of a parameter reads the entry with that
 parameter as a variable, one column a value. Its coefficients are then the map
 from the values to the entry's numbers (`EntryMap`, `linear_maps.py`). The map
@@ -502,7 +502,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/tables.py` | a dimension table as a join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
-| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and which entries an update keeps, renews or builds |
+| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and which entries an update keeps, revalues or builds |
 | `_engine/relabelling.py` | the standing build at other labels, each in the place of an old one |
 | `_engine/linear_maps.py` | the numbers of an entry as a linear map of parameter values, which an update applies |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
@@ -639,12 +639,12 @@ The names the code uses for its own parts. The names a caller meets are in
   `assembly.py`). A share is collapsed once its repeats are summed and its
   zeros dropped (`_CollapsedShare`).
 
-**Kept**, **renewed** and **built** entry
+**Kept**, **revalued** and **built** entry
 : What an update does with each entry. The structure of an entry is the
   coordinates it is built at and what its coefficients are made from. Where that
   stands, the entry is taken from the standing build and renumbered: kept where
-  none of its numbers changed (the step `kept`), renewed where its entry map
-  gives it new ones (the step `renewed`). Any other entry is built (`Assembly`).
+  none of its numbers changed (the step `kept`), revalued where its entry map
+  gives it new ones (the step `revalued`). Any other entry is built (`Assembly`).
 
 **Entry map**
 : The numbers of an entry as linear maps of the values of the parameters an

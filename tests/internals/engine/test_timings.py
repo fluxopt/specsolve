@@ -50,7 +50,7 @@ NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 READ_AGAIN = [
     ('kept', 'p'),
     ('kept', 'q'),
-    ('renewed', 'balance'),
+    ('revalued', 'balance'),
     ('kept', 'cap'),
     ('kept', 'objective'),
     ('matrix', None),

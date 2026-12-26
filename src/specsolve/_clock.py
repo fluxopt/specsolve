@@ -26,7 +26,7 @@ Step = Literal[
     'specialize',
     'assumptions',
     'kept',
-    'renewed',
+    'revalued',
     'variables',
     'sos',
     'constraints',

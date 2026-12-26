@@ -741,7 +741,7 @@ class Model:
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
         entries build in another order. An update logs an entry it gives new
-        numbers where it stands as ``renewed``, and one it leaves alone as
+        numbers where it stands as ``revalued``, and one it leaves alone as
         ``kept``, the objective under the name ``objective``. The tidy's steps
         are ``read``, every path read at once, and ``shape``, one row per
         dimension, mapping and parameter, each shaped to its columns and their
