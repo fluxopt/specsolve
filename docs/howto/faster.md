@@ -30,7 +30,9 @@ for numbers in steps:
 ```
 
 An `update` that changes which coordinates a `where:` keeps, or adds a label,
-loads the solver again.
+builds again. The solver stays loaded where the build only added constraint
+rows, such as a new cut, and takes the new rows; any other change of rows or
+columns loads it again.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 
@@ -48,7 +50,8 @@ first:
 |---|---|---|
 | **Linear update** | `cap` in `p <= cap * avail` | computes the new numbers, and sends the solver the ones that moved |
 | Any other new numbers | `eff` in `p / eff` | builds the model, and puts its numbers on the loaded solver |
-| Other rows or columns | `on` in `where: on > 0`, or a new label | builds the model, and loads the solver again |
+| New constraint rows alone | a new cut | builds the model, and adds the rows to the loaded solver |
+| Other rows or columns | `on` in `where: on > 0`, or a new column | builds the model, and loads the solver again |
 
 An update of the second kind also loads the solver again where it changes a
 coefficient of a quadratic constraint, or where a linear update before it

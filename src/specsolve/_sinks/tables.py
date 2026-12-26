@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 type Ints = np.ndarray[tuple[int, ...], np.dtype[np.int64]]
 #: A number per column or per row.
 type Floats = np.ndarray[tuple[int, ...], np.dtype[np.float64]]
+#: A yes or no per column or per row.
+type Bools = np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
 
 #: ``sense`` as a number, which a solver indexes its own spelling with.
 SENSE_CODES: Mapping[program.ConstraintSense, int] = {
@@ -166,11 +168,25 @@ class SinkTables:
         member and each quadratic constraint whole are digested. Every vector
         read has an order contract, so two builds of one model agree.
         """
+        return self.structure_over(None)
+
+    def structure_over(self, rows: Bools | None) -> bytes:
+        """[`structure`][] as a build that holds only *rows* of these would give it; of these whole, given ``None``.
+
+        *rows* says of each row whether it is kept. A quadratic row keeps
+        the number it has, so tables that hold one are no build's once a row
+        before it is left out.
+        """
         import hashlib
 
-        digest = hashlib.blake2b(
-            f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(), digest_size=16
-        )
+        listed, starts, count = self.rows[InternalColumn.ROW].to_numpy(), self.row_starts, self.row_count
+        sense = self.rows[InternalColumn.SENSE].to_physical().to_numpy()
+        columns = self.matrix[InternalColumn.COL].to_numpy()
+        if rows is not None:
+            lengths = np.diff(starts)
+            sense, columns = sense[rows[listed]], columns[np.repeat(rows, as_index(lengths))]
+            starts, count = np.concatenate(([0], np.cumsum(lengths[rows]))).astype(starts.dtype), int(rows.sum())
+        digest = hashlib.blake2b(f'{self.column_count} {count} {self.objective_sense}'.encode(), digest_size=16)
         for vector in (
             self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
             self.quad[InternalColumn.SMALLER_COL].to_numpy(),
@@ -179,14 +195,25 @@ class SinkTables:
             self.qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
             self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
             self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
-            self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
-            self.rows[InternalColumn.SENSE].to_physical().to_numpy(),
-            self.matrix[InternalColumn.COL].to_numpy(),
-            self.row_starts,
+            self.rows[InternalColumn.CONSTANT].to_numpy()[listed >= self.linear_row_count],
+            sense,
+            columns,
+            starts,
             *(self.sos[column].to_numpy() for column in self.sos.columns),
         ):
             digest.update(np.ascontiguousarray(vector).data)
         return digest.digest()
+
+    def chosen_rows(self, rows: Bools, infinity: float) -> tuple[RowVectors, Ints, Ints, Floats]:
+        """The rows *rows* says yes to, as a solver adds rows: their sense and constant, each one's first coefficient, and every coefficient's column and value."""
+        dense, lengths = self.dense_rows(infinity), np.diff(self.row_starts)
+        entries = np.repeat(rows, as_index(lengths))
+        return (
+            RowVectors(dense.sense[rows], dense.constant[rows]),
+            np.concatenate(([0], np.cumsum(lengths[rows]))).astype(np.int64),
+            self.matrix[InternalColumn.COL].to_numpy()[entries],
+            self.matrix[InternalColumn.COEFFICIENT].to_numpy()[entries],
+        )
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.
@@ -205,6 +232,11 @@ class SinkTables:
         coefficients, starts = self.row_chunk(lo, hi)
         rows = np.repeat(np.arange(lo, hi, dtype=np.int64), np.diff(starts))
         return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
+
+
+def as_index(integers: Ints) -> np.ndarray[tuple[int, ...], np.dtype[np.intp]]:
+    """*integers* in numpy's own index type, which ``bincount`` and ``repeat`` cast to safely: a 32-bit numpy, the browser's, refuses 64-bit integers there."""
+    return integers.astype(np.intp, copy=False)
 
 
 def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's

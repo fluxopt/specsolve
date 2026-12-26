@@ -33,7 +33,7 @@ from specsolve._archive_layout import carried_sources, check_the_target, write_a
 from specsolve._clock import Clock, untimed
 from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
-from specsolve._engine.assembly import Assembly, Measured, linear_update
+from specsolve._engine.assembly import Assembly, Measured, added_rows, linear_update
 from specsolve._engine.attaching import attach
 from specsolve._engine.linear_update import is_linear, with_values
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source, rereads
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
+    from specsolve._engine.conditions import Placement
     from specsolve._inputs import Label, ReadSource, Source, SpecLike
 
 
@@ -259,6 +260,8 @@ class Model:
         #: Whether the loaded solver holds the standing build, but for the numbers linear updates gave it since ``_sent``.
         self._handed = False
         self._sent: sinks.Numbers | None = None
+        #: Where the build the loaded solver was handed placed its constraints, from a build that replaced it to the next handoff.
+        self._earlier: Mapping[str, Placement] | None = None
         self._build()
 
     def _standing(self, doing: str) -> BuiltModel:
@@ -287,6 +290,8 @@ class Model:
             if self._solver is not None:
                 self._solver.structure()
                 lap('handoff', 'digest')
+                if self._handed and standing is not None:
+                    self._earlier = standing.constraints
             self._built = None
             self._solved = None
             self._handed, self._sent = False, None
@@ -304,9 +309,11 @@ class Model:
             model.update({'cap_hat': capacity}).solve()
 
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
-        whatever changed. Data that changes which coordinates a condition admits
-        renumbers solver indices, so the model is rebuilt and solved cold rather
-        than pushed onto a loaded solver;
+        whatever changed. Data that changes which coordinates exist, or which
+        a condition admits, builds the model again. A loaded solver then takes
+        the build's numbers, and its new rows where constraint rows are all it
+        added; after any other change of rows or columns the model is loaded
+        again and solved cold.
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
 
         Results taken before the update keep reading their own tables, and
@@ -607,10 +614,11 @@ class Model:
         """[`solve`][] up to the run, lapped as ``handoff``: the solver, and whether it was loaded again.
 
         A solver handed the standing build is sent only the numbers that
-        moved since; any other is compared with the build whole. A load or
-        push that raises leaves no solver loaded, so the next handoff loads
-        one. Counts no solve, so a benchmark that times this alone leaves the
-        counters true.
+        moved since; any other is compared with the build whole, and one
+        that was handed the build before this one is told which rows this
+        build added, so that it can take them. A load or push that raises
+        leaves no solver loaded, so the next handoff loads one. Counts no
+        solve, so a benchmark that times this alone leaves the counters true.
         """
         lap = self._clock.lap
         model = self._standing('to hand over')
@@ -622,7 +630,9 @@ class Model:
         current, self._solver = self._solver, None
         numbers = model.numbers
         moved = numbers.since(self._sent) if self._handed and numbers is not None else None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, moved)
+        earlier, self._earlier = self._earlier, None
+        added = None if earlier is None else added_rows(earlier, model)
+        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, moved, added)
         self._handed, self._sent = True, numbers
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
@@ -894,7 +904,7 @@ class Model:
             self._solver = None
         self._built = None
         self._solved = None
-        self._handed, self._sent = False, None
+        self._handed, self._sent, self._earlier = False, None, None
 
     def __enter__(self) -> Model:
         return self

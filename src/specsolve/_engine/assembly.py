@@ -34,13 +34,13 @@ from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
-from specsolve._engine.linear_update import LinearUpdate, as_index, as_variables
+from specsolve._engine.linear_update import LinearUpdate, as_variables
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE
+from specsolve._sinks.tables import SENSE, as_index
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
-    from specsolve._sinks.tables import Floats, Ints
+    from specsolve._sinks.tables import Bools, Floats, Ints
 
 
 @dataclass(frozen=True)
@@ -825,6 +825,37 @@ def linear_update(standing: BuiltModel, names: Collection[str]) -> LinearUpdate 
         coefficient_ranges=tuple(coefficient_ranges),
         bound_ranges=tuple(bound_ranges),
     )
+
+
+def added_rows(earlier: Mapping[str, Placement], built: BuiltModel) -> Bools | None:
+    """Which rows of *built* the build that placed its constraints at *earlier* lacked, or ``None`` where *built* has no more rows than it.
+
+    A constraint with as many rows as it had is taken to have the same ones,
+    and any other is compared by coordinate, as each build numbers its labels.
+    So a row a condition traded for another, or a label that moved within its
+    dimension, is not told apart: the answer is a claim for
+    [`grows`][specsolve._sinks.solver.Solver.grows] to check, never a fact to
+    build on.
+    """
+    if sum(now.height for now in built.constraints.values()) <= sum(was.height for was in earlier.values()):
+        return None
+    added = np.zeros(built.tables.row_count, dtype=np.bool_)
+    for name, now in built.constraints.items():
+        was = earlier[name]
+        if now.height != was.height:
+            new = ~np.isin(_coordinates(now), _coordinates(was)) if was.height and now.height else True
+            added[now.start : now.start + now.height] = new
+    return added
+
+
+def _coordinates(placement: Placement) -> np.ndarray:
+    """One record a row of *placement*, in row order: its coordinate as the build numbers its labels, to compare whole.
+
+    For a placement over dimensions: one over none has no column to read.
+    """
+    numbers = collected(placement.table.select(pl.col(dim).to_physical() for dim in placement.dims))
+    table = np.column_stack([numbers[dim].to_numpy().astype(np.int64) for dim in placement.dims])
+    return table.view([('', np.int64)] * len(placement.dims)).ravel()
 
 
 def _joined(parts: list[tuple[np.ndarray, ...]], member: int, dtype: type[np.generic]) -> np.ndarray:

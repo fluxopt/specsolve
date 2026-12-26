@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(api): an update that only adds constraint rows keeps the solver loaded, which re-solves from its last basis ([#2521](https://github.com/fluxopt/specsolve/pull/2521))
 - perf(api): a sweep reads each shared source once, and a sweep over labels whose slices have the same rows builds once ([#2517](https://github.com/fluxopt/specsolve/pull/2517))
 - perf(api): an update of parameters that are multiplied together in the objective's constant skips the build ([#2516](https://github.com/fluxopt/specsolve/pull/2516))
 - perf(api): an update whose rows come in another order, or whose floats become whole numbers, skips the build, and so do updates of two multiplied parameters in turn ([#2520](https://github.com/fluxopt/specsolve/pull/2520))

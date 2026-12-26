@@ -772,7 +772,7 @@ class TestContract:
                     'the grown master answers as a fresh build'
                 )
                 assert grown.primal('cap').equals(reference.primal('cap'))
-                assert model.metrics().solver_instances == 2, 'more rows than the solver holds is a load, not a push'
+                assert model.metrics().solver_instances == 1, 'rows added to the ones loaded go onto the loaded solver'
 
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
             """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
@@ -958,7 +958,7 @@ class TestContract:
                     {'constraints': {'meet': {'where': 'demand > 10'}}},
                     {'demand': [15.0]},
                     False,
-                    2,
+                    1,
                     id='a constraint where',
                 ),
                 pytest.param(
@@ -1407,6 +1407,15 @@ class TestEdgeCases:
             assert update_model.metrics().solver_instances == 2, 'a solver told the first options cannot be told others'
             update_model.solve(solver_options={'time_limit': 120.0})
             assert update_model.metrics().solver_instances == 2, 'the same options ask for the model the solver holds'
+
+        def test_a_solve_naming_another_solver_loads_that_solver(self, update_model):
+            """A loaded solver is kept only for a solve that names it."""
+            pytest.importorskip('gurobipy', reason='the second solver here is gurobi')
+            first = update_model.solve().objective
+            second = update_model.solve(solver_name='gurobi').objective
+            assert update_model._solver.name == 'gurobi', 'the solver of the first solve answered the second'
+            assert second == pytest.approx(first), 'the optimum either solver reaches'
+            assert update_model.metrics().solver_instances == 2, 'the second solver was loaded'
 
         def test_a_coefficient_reaches_highs_as_given_down_to_its_cut_and_one_below_it_warns(self):
             """HiGHS holds a coefficient below its own default cut; only a last-bit difference stays as loaded."""

@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from specsolve._sinks.solver import Numbers
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.tables import Bools, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -111,6 +111,10 @@ class Highs(Solver):
         leaves it. The whole model is quicker to pass from 45 to 150 of those,
         by size (#2515). Either way drops a value at or below
         ``small_matrix_value``, silently, so the same warning goes first.
+
+        A model passed whole stands in the build's row order, whatever rows
+        [`_append`][] added last: the basis goes back in that order, and the
+        solver's rows are the build's again.
         """
         import highspy
 
@@ -122,7 +126,10 @@ class Highs(Solver):
             basis = h.getBasis()
             _pass_model(h, tables)
             if basis.valid:
+                if (at := self._solver_rows) is not None:
+                    basis.row_status = [basis.row_status[row] for row in at.tolist()]
                 _accepted(h, h.setBasis(basis), 'the basis it had')
+            self._solver_rows = None
             return
         for row, col, value in zip(
             numbers.coefficient_rows.tolist(), numbers.coefficient_cols.tolist(), values.tolist(), strict=True
@@ -138,6 +145,20 @@ class Highs(Solver):
             _accepted(h, h.changeRowsBounds(len(at), at.astype(np.int32), lower, upper), 'new constants')
         if numbers.quadratic_objective:
             _pass_hessian(h, tables)
+
+    def _append(self, tables: SinkTables, added: Bools) -> None:
+        """``addRows``, which leaves a basis standing with each new row basic; the warning of a dropped value goes first, as at a load."""
+        import highspy
+
+        h, inf = self.handle, highspy.kHighsInf
+        rows, starts, columns, values = tables.chosen_rows(added, inf)
+        _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
+        lower, upper = _row_bounds(rows, inf)
+        _accepted(
+            h,
+            h.addRows(len(lower), lower, upper, len(values), starts[:-1].astype(np.int32), columns, values),
+            'new rows',
+        )
 
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.
@@ -225,7 +246,7 @@ class Highs(Solver):
         _, has_ray, values = self.handle.getDualRay()
         return values if has_ray else None
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``getIis``, kept only where HiGHS proved it irreducible; 1.15.1 searches without integrality."""
         import highspy
 

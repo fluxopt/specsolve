@@ -222,7 +222,7 @@ class Metrics(NamedTuple):
     result, an archive and a sweep's slice, whose clocks are that solve's own
     share, from where the answer before it was handed back. There
     [`solver_instances`][] is ``1`` where the solve took a new solver and
-    ``0`` where its values were pushed onto the one loaded, and
+    ``0`` where its values, and any new rows, were pushed onto the one loaded, and
     [`load_seconds`][] is on the row of the answer that built the model. A
     slice's [`write_seconds`][] and [`archive_seconds`][] are zero: a sweep
     writes no model file, and cutting, stitching and archiving the sweep are

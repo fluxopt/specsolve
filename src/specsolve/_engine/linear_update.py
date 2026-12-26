@@ -20,6 +20,7 @@ from mathspec import program
 
 from specsolve._engine.attaching import specialized_on
 from specsolve._names import InternalColumn, PublicColumn
+from specsolve._sinks.tables import as_index
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -274,11 +275,6 @@ class LinearUpdate:
             for name, first, stop in self.coefficient_ranges:
                 measured.coefficients[name] = magnitude_range(values[starts[first] : starts[stop]])
         return replace(tables, **changed)  # pyrefly: ignore[bad-argument-type] each field keeps its type
-
-
-def as_index(integers: Ints) -> np.ndarray[tuple[int, ...], np.dtype[np.intp]]:
-    """*integers* in numpy's own index type, which ``bincount`` and ``repeat`` cast to safely: a 32-bit numpy, the browser's, refuses 64-bit integers there."""
-    return integers.astype(np.intp, copy=False)
 
 
 def with_column(table: pl.DataFrame, column: str, values: pl.Series) -> pl.DataFrame:

@@ -32,7 +32,7 @@ from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
     from specsolve._sinks.solver import Numbers
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.tables import Bools, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -138,6 +138,19 @@ class Xpress(Solver):
         if len(numbers.rows):
             p.chgRHS(numbers.rows, numbers.constant)
 
+    def _append(self, tables: SinkTables, added: Bools) -> None:
+        """``addRows``, as the load calls it."""
+        import xpress
+
+        rows, starts, columns, values = tables.chosen_rows(added, xpress.infinity)
+        self.handle.addRows(
+            rowtype=np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense].tolist(),
+            rhs=rows.constant,
+            start=starts,
+            colind=columns,
+            rowcoef=values,
+        )
+
     def _start(self, given: Any) -> None:
         """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.
 
@@ -213,7 +226,7 @@ class Xpress(Solver):
         """``getDualRay``, which is ``None`` where presolve found the infeasibility."""
         return self.handle.getDualRay()
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``firstIIS``, emphasising a small subsystem over a quick one; a fixed column is both of its bounds."""
         if self.handle.firstIIS(1) != 0:
             return None

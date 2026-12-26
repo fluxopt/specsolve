@@ -5,14 +5,14 @@ from __future__ import annotations
 import importlib.util
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.tables import SENSE_CODES, as_index
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import Floats, Ints, SinkTables
+    from specsolve._sinks.tables import Bools, Floats, Ints, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -214,6 +214,9 @@ class Solver(ABC):
         ].to_numpy()
         self._column_count = tables.column_count
         self._row_count = tables.row_count
+        #: The solver's index of each row of the tables, once rows were added: [`grows`][] puts a new
+        #: row last in the solver, wherever the tables hold it. ``None`` while the two agree.
+        self._solver_rows: Ints | None = None
         #: Every rule that depends on it reads this, never the solver's own attribute.
         self._is_discrete = tables.is_discrete
 
@@ -278,7 +281,39 @@ class Solver(ABC):
                 self._coefficients = np.where(unchanged, self._coefficients, new)
         elif len(numbers.coefficients):
             self._coefficients = None
+        if (at := self._solver_rows) is not None:
+            numbers = replace(numbers, rows=at[numbers.rows], coefficient_rows=at[numbers.coefficient_rows])
         self._push(tables, numbers)
+
+    def grows(self, tables: SinkTables, solver_options: Mapping[str, Any] | None, added: Bools) -> bool:
+        """Take *tables* where they are the loaded model with linear rows added, and say whether they were taken.
+
+        The new rows are added after the loaded ones, and every number that
+        can have moved is then pushed, as [`push`][] does. Where *tables* are
+        anything else, nothing is changed.
+
+        Args:
+            tables: The model to take.
+            solver_options: The options to solve it with.
+            added: Which rows of *tables* are new. It is a claim, checked
+                here: *tables* without them have to have the loaded
+                [`structure`][], which a model with a quadratic row never
+                has.
+        """
+        if self._coefficients is None or self._options != dict(solver_options or {}):
+            return False
+        if self.structure() != tables.structure_over(~added):
+            return False
+        self._append(tables, added)
+        coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy().copy()
+        coefficients[np.repeat(~added, as_index(np.diff(tables.row_starts)))] = self._coefficients
+        at = np.empty(tables.row_count, dtype=np.int64)
+        at[~added] = np.arange(self._row_count) if self._solver_rows is None else self._solver_rows
+        at[added] = np.arange(self._row_count, tables.row_count)
+        self._structure, self._coefficients, self._solver_rows = tables, coefficients, at
+        self._row_count = tables.row_count
+        self.push(tables)
+        return True
 
     @classmethod
     def is_available(cls) -> bool:
@@ -302,6 +337,10 @@ class Solver(ABC):
         if isinstance(given, Basis):
             self._spans('column basis', given.columns, self._column_count)
             self._spans('row basis', given.rows, self._row_count)
+            if (at := self._solver_rows) is not None:
+                rows = np.empty_like(given.rows)
+                rows[at] = given.rows
+                given = Basis(given.columns, rows)
         else:
             self._spans('start', given, self._column_count)
         self._start(given)
@@ -327,17 +366,35 @@ class Solver(ABC):
             ('row basis', read.row_basis, tables.row_count),
         ):
             self._spans(what, values, expected)
-        columns, rows = read.column_basis, read.row_basis
+        dual, activity, ray, rows = (self._by_table_row(v) for v in (read.dual, read.activity, ray, read.row_basis))
+        columns = read.column_basis
         return SolveAnswer(
             status,
             read.objective,
             _solver_vector(read.primal),
-            _solver_vector(read.dual),
-            _solver_vector(read.activity),
+            _solver_vector(dual),
+            _solver_vector(activity),
             dual_ray=_solver_vector(ray),
             basis=None if columns is None or rows is None else seated(tables, columns, rows),
             dual_bound=_finite(bound),
         )
+
+    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+        """The rows and bounds that cannot hold together, after an infeasible solve, or ``None`` where none was proved.
+
+        Integrality, and any constraint that is neither a row nor a bound, is
+        left out.
+        """
+        found = self._infeasible_subsystem()
+        if found is None or self._solver_rows is None:
+            return found
+        return replace(found, rows=np.argsort(self._solver_rows)[found.rows])
+
+    def _by_table_row(self, values: Any) -> Any:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
+        """A vector the solver gave per row, in the order of the tables' rows; ``None`` stays ``None``."""
+        if values is None or self._solver_rows is None:
+            return values
+        return np.asarray(values)[self._solver_rows]
 
     def _solution_if_readable(self, tables: SinkTables, status: SolveStatus, *, basis: bool) -> SolutionVectors:
         """What [`_solution`][] reads, asked only where the solve left a primal: a ``nan`` objective and nothing else where not.
@@ -393,6 +450,10 @@ class Solver(ABC):
         """
 
     @abstractmethod
+    def _append(self, tables: SinkTables, added: Bools) -> None:
+        """The rows of *tables* that *added* says yes to, each one linear, onto the loaded model after its own rows."""
+
+    @abstractmethod
     def _start(self, given: Basis | np.ndarray[tuple[int], np.dtype[np.float64]] | None) -> None:
         """Hand *given*, whose span is checked, to the solver: a basis in its own statuses, or the values given; ``None`` discards the last solve's work and keeps the model."""
 
@@ -420,12 +481,8 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
-        """The rows and bounds that cannot hold together, after an infeasible solve, or ``None`` where none was proved.
-
-        Integrality, and any constraint that is neither a row nor a bound, is
-        left out.
-        """
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+        """What [`infeasible_subsystem`][] answers, each row by the solver's own index."""
 
 
 def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
