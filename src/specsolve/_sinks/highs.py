@@ -28,13 +28,14 @@ from specsolve._sinks.solver import (
     Solver,
     recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.tables import SENSE_CODES, RowVectors
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from specsolve._sinks.tables import ColumnVectors, Ints, RowVectors, SinkTables
+    from specsolve._sinks.solver import Numbers
+    from specsolve._sinks.tables import SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -68,10 +69,6 @@ _SMALLEST_MATRIX_VALUE = 1e-12
 class Highs(Solver):
     """HiGHS, holding one model at ``.handle``, a `highspy.Highs`."""
 
-    #: The column and row vectors the loaded model holds now, so [`_push`][] sends only what moved.
-    _columns: ColumnVectors
-    _rows: RowVectors
-
     name = 'highs'
     requires = ('highspy',)
     recorded_options = frozenset(
@@ -99,81 +96,48 @@ class Highs(Solver):
     )
 
     def _load(self, tables: SinkTables) -> Loaded:
-        """``passModel``, then ``passHessian``, keeping the vectors loaded so [`_push`][] sends only what moved.
-
-        The integrality vector spans every column even where none is integer:
-        HiGHS reads an empty one as whatever the memory contained (1.15.1).
-        """
-        import highspy
-
+        """``passModel``, then ``passHessian``."""
         _refuse_quadratic_rows(tables)
-        inf = highspy.kHighsInf
         h = _configured(self._options)
-        _warn_dropped(
-            h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint'
-        )
-
-        self._columns, self._rows = tables.dense_columns(inf), tables.dense_rows(inf)
-        lower, upper = _row_bounds(self._rows, inf)
-        sense = highspy.ObjSense.kMaximize if tables.objective_sense == 'maximize' else highspy.ObjSense.kMinimize
-        empty_i, empty_f = np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64)
-        _accepted(
-            h,
-            h.passModel(
-                tables.column_count,
-                tables.row_count,
-                tables.matrix.height,
-                0,
-                int(highspy.MatrixFormat.kRowwise),
-                int(highspy.HessianFormat.kTriangular),
-                int(sense),
-                0.0,
-                self._columns.cost,
-                self._columns.lb,
-                self._columns.ub,
-                lower,
-                upper,
-                tables.row_starts.astype(np.int32),
-                tables.matrix[InternalColumn.COL].to_numpy(),
-                tables.matrix[InternalColumn.COEFFICIENT].to_numpy(),
-                empty_i,
-                empty_i,
-                empty_f,
-                self._columns.integral.astype(np.int32),
-            ),
-            'the model',
-        )
-        _pass_hessian(h, tables)
+        coefficients = tables.matrix[InternalColumn.COEFFICIENT]
+        _warn_dropped(h, coefficients, coefficients, 'constraint')
+        _pass_model(h, tables)
         return Loaded(h, h.clear)
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """Only the elements that moved: HiGHS spends its time per element sent, moved or not.
+    def _push(self, tables: SinkTables, numbers: Numbers) -> None:
+        """Each vector by index, and ``changeCoeff`` per coefficient; or the whole model, with the basis put back.
 
-        ``changeCoeff`` drops a value at or below ``small_matrix_value`` as a
-        load does, silently, so the same warning goes first.
+        ``changeCoeff`` moves every entry after one that enters the matrix or
+        leaves it. The whole model is quicker to pass from 45 to 150 of those,
+        by size (#2515). Either way drops a value at or below
+        ``small_matrix_value``, silently, so the same warning goes first.
         """
         import highspy
 
-        h = self.handle
+        h, inf = self.handle, highspy.kHighsInf
+        values = numbers.coefficients
         if len(values):
             _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
-        for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
+        if numbers.pattern_changes > 100:
+            basis = h.getBasis()
+            _pass_model(h, tables)
+            if basis.valid:
+                _accepted(h, h.setBasis(basis), 'the basis it had')
+            return
+        for row, col, value in zip(
+            numbers.coefficient_rows.tolist(), numbers.coefficient_cols.tolist(), values.tolist(), strict=True
+        ):
             _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
-
-        inf = highspy.kHighsInf
-        columns, was = tables.dense_columns(inf), self._columns
-        row_vectors, had = tables.dense_rows(inf), self._rows
-        at = np.flatnonzero(columns.cost != was.cost).astype(np.int32)
-        _accepted(h, h.changeColsCost(len(at), at, columns.cost[at]), 'new costs')
-        at = np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)).astype(np.int32)
-        _accepted(h, h.changeColsBounds(len(at), at, columns.lb[at], columns.ub[at]), 'new bounds')
-        at = np.flatnonzero((row_vectors.sense != had.sense) | (row_vectors.constant != had.constant)).astype(np.int32)
-        lower, upper = _row_bounds(row_vectors, inf)
-        _accepted(h, h.changeRowsBounds(len(at), at, lower[at], upper[at]), 'new constants')
-        self._columns, self._rows = columns, row_vectors
-        _pass_hessian(h, tables)
+        if len(at := numbers.priced):
+            _accepted(h, h.changeColsCost(len(at), at.astype(np.int32), numbers.cost), 'new costs')
+        if len(at := numbers.bounded):
+            lower, upper = np.clip(numbers.lower, -inf, inf), np.clip(numbers.upper, -inf, inf)
+            _accepted(h, h.changeColsBounds(len(at), at.astype(np.int32), lower, upper), 'new bounds')
+        if len(at := numbers.rows):
+            lower, upper = _row_bounds(RowVectors(numbers.sense, numbers.constant), inf)
+            _accepted(h, h.changeRowsBounds(len(at), at.astype(np.int32), lower, upper), 'new constants')
+        if numbers.quadratic_objective:
+            _pass_hessian(h, tables)
 
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.
@@ -337,6 +301,48 @@ def _pass_hessian(h: Any, tables: SinkTables) -> None:
         ),
         'the quadratic objective',
     )
+
+
+def _pass_model(h: Any, tables: SinkTables) -> None:
+    """The whole model of *tables* to *h* by ``passModel`` and ``passHessian``, in place of the one it holds.
+
+    The integrality vector spans every column even where none is integer:
+    HiGHS reads an empty one as whatever the memory contained (1.15.1).
+    """
+    import highspy
+
+    inf = highspy.kHighsInf
+    columns = tables.dense_columns(inf)
+    lower, upper = _row_bounds(tables.dense_rows(inf), inf)
+    sense = highspy.ObjSense.kMaximize if tables.objective_sense == 'maximize' else highspy.ObjSense.kMinimize
+    empty_i, empty_f = np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64)
+    _accepted(
+        h,
+        h.passModel(
+            tables.column_count,
+            tables.row_count,
+            tables.matrix.height,
+            0,
+            int(highspy.MatrixFormat.kRowwise),
+            int(highspy.HessianFormat.kTriangular),
+            int(sense),
+            0.0,
+            columns.cost,
+            columns.lb,
+            columns.ub,
+            lower,
+            upper,
+            tables.row_starts.astype(np.int32),
+            tables.matrix[InternalColumn.COL].to_numpy(),
+            tables.matrix[InternalColumn.COEFFICIENT].to_numpy(),
+            empty_i,
+            empty_i,
+            empty_f,
+            columns.integral.astype(np.int32),
+        ),
+        'the model',
+    )
+    _pass_hessian(h, tables)
 
 
 def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: str) -> None:

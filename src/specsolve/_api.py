@@ -33,13 +33,14 @@ from specsolve._archive_layout import carried_sources, check_the_target, write_a
 from specsolve._clock import Clock, untimed
 from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
-from specsolve._engine.assembly import Assembly, Measured, numbers_only
+from specsolve._engine.assembly import Assembly, Measured, linear_update
 from specsolve._engine.attaching import attach
-from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
+from specsolve._engine.linear_update import is_linear, with_values
+from specsolve._inputs import as_program, as_spec, expression_node, mapping_source, rereads
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, tidy_sources
-from specsolve.errors import SpecsolveError, SpecsolveWarning
+from specsolve._sources import as_sources, in_order_of, new_values, tidy_sources
+from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
@@ -255,6 +256,9 @@ class Model:
         self._solver: sinks.Solver | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
         self._solved: SolveStatus | None = None
+        #: Whether the loaded solver holds the standing build, but for the numbers linear updates gave it since ``_sent``.
+        self._handed = False
+        self._sent: sinks.Numbers | None = None
         self._build()
 
     def _standing(self, doing: str) -> BuiltModel:
@@ -271,13 +275,12 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive, since a path may be
-        rewritten by then. A change of numbers alone is spliced into the
-        standing build ([`Assembly.splice`][specsolve._engine.assembly.Assembly.splice]).
-        The loaded solver reads its [`structure`][specsolve._sinks.solver.Solver.structure]
-        before the previous build is released, since that read lets go of its tables.
+        rewritten by then. The loaded solver reads its
+        [`structure`][specsolve._sinks.solver.Solver.structure] before the
+        previous build is released, since that read lets go of its tables.
         """
         lap = self._clock.lap
-        standing, measured = self._built, self._measured
+        standing = self._built
         last = None if standing is None else (self._tidied, standing.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
@@ -286,9 +289,7 @@ class Model:
                 lap('handoff', 'digest')
             self._built = None
             self._solved = None
-            if standing is not None and changed and numbers_only(self._program, standing, measured, attached, changed):
-                self._built = Assembly(attached, measured, lap).splice(standing, changed)
-                return
+            self._handed, self._sent = False, None
             self._measured = Measured()
             self._built = Assembly(attached, self._measured, lap).run()
         except BaseException:
@@ -318,6 +319,11 @@ class Model:
         leaves alone is not read or checked again: a file rewritten in place at
         a path it was built from is read once its name is passed again.
 
+        A [linear update](../howto/faster.md#which-updates-are-fast) builds
+        nothing: it gives parameters new values at the rows they had, and the
+        model is linear in those parameters together. Its new numbers agree
+        with a build's to rounding, not to the last bit.
+
         Args:
             sources: Only what changed; the rest keeps what [`build`][]
                 attached. A dimension's labels count too, which is how a
@@ -332,9 +338,111 @@ class Model:
                 a build that raises does.
         """
         self._clock.start()
-        self._sources |= as_sources(self._program, sources)
-        self._build(sources.keys())
+        read = as_sources(self._program, sources)
+        values = self._new_values(read)
+        self._sources |= read
+        try:
+            linear = values is not None and self._update_linearly(values)
+        except BaseException:
+            self.close()
+            raise
+        if not linear:
+            self._build(sources.keys())
         return self
+
+    def _new_values(self, read: dict[str, ReadSource]) -> dict[str, pl.Series] | None:
+        """The values of *read*, where it gives parameters of the standing build new ones at the rows they were attached at, else ``None``.
+
+        A table in memory with those rows in another order is put into *read*
+        in the standing order, which every table here is compared in. A source
+        [`new_values`][] cannot compare with the one before it, as a file or
+        a query, is read as a build reads it and compared with the tidy table
+        the standing build read. So is every dimension and mapping where one
+        of them is a file or a query: a build reads those on every update,
+        since a file rewritten in place says nothing. A column the standing
+        build holds in another order than its own is a build's, since the
+        column after it is compared with it place by place. A read that
+        raises is the build's to raise, which releases the model as it does.
+        """
+        standing, parameters = self._built, self._program.parameters
+        if standing is None or not read or not read.keys() <= parameters.keys():
+            return None
+        rows = standing.attached.parameter_rows
+        found: dict[str, pl.Series | None] = {}
+        for name, source in read.items():
+            last = self._sources.get(name)
+            if isinstance(source, pl.DataFrame) and isinstance(last, pl.DataFrame):
+                read[name] = source = in_order_of(source, last)
+            found[name] = new_values(parameters[name], source, last, rows.get(name, 0))
+        self._clock.lap('tidy', 'shape')
+        unread = {name for name, values in found.items() if values is None}
+        if unread or any(rereads(source) for name, source in self._sources.items() if name not in parameters):
+            sources, kept = {**self._sources, **read}, parameters.keys() - unread
+            try:
+                again = tidy_sources(self._program, sources, self._clock.lap, self._tidied, kept)
+            except Exception:  # the build that follows reads them again, raises this and closes the model
+                return None
+            for name in unread:
+                ordered = in_order_of(again[name], self._tidied[name])
+                if ordered is again[name] or not isinstance(read[name], pl.Series):
+                    found[name] = new_values(parameters[name], ordered, self._tidied[name], rows.get(name, 0))
+                if ordered is not again[name] and isinstance(read[name], pl.DataFrame):
+                    read[name] = ordered
+            if not all(again[name].equals(self._tidied[name]) for name in again.keys() - parameters.keys()):
+                return None
+        values = {name: series for name, series in found.items() if series is not None}
+        return values if len(values) == len(found) else None
+
+    def _update_linearly(self, values: Mapping[str, pl.Series]) -> bool:
+        """Put the numbers *values* give on the standing build, and say whether the update is linear.
+
+        A [`LinearUpdate`][specsolve._engine.linear_update.LinearUpdate] that
+        lacks a parameter of *values* is read again for its own and those
+        together, so parameters updated in turn share one. The next handoff
+        then sends every number it lists, which holds whatever the one before
+        moved and the solver was not yet sent. Where the model is not linear
+        in them together, it is read for those of *values* alone, and a solver
+        with a number still to be sent is compared with the build whole. A
+        factor that is not finite is refused as it is read, where a build
+        that multiplies in the order written may hold a finite number, so the
+        update is the build's. The sources hold *values* by now, so
+        [`update`][specsolve._api.Model.update] releases the model where this
+        raises.
+        """
+        standing, lap = self._standing('to update'), self._clock.lap
+        linear = standing.linear_update
+        if linear is None or not values.keys() <= set(linear.names):
+            together = values.keys() | set(() if linear is None else linear.names)
+            names = next((n for n in (together, values.keys()) if is_linear(self._program, n)), None)
+            if names is None:
+                return False
+            if self._solver is not None:
+                self._solver.structure()
+                lap('handoff', 'digest')
+            try:
+                linear = linear_update(standing, names)
+            except DataError:
+                return False
+            if linear is None:
+                return False
+            if names != together:
+                self._handed = self._handed and self._sent is standing.numbers
+            self._sent = None
+        tidied = self._tidied | {name: with_values(self._tidied[name], series) for name, series in values.items()}
+        numbers = linear.numbers(tidied)
+        if numbers is None:
+            return False
+        self._built = replace(
+            standing,
+            attached=linear.attached(standing.attached, values),
+            tables=linear.put_on(standing.tables, numbers, self._measured),
+            linear_update=linear,
+            numbers=numbers,
+        )
+        self._tidied = tidied
+        self._solved = None
+        lap('build', 'linear_update')
+        return True
 
     def solve(
         self,
@@ -498,9 +606,11 @@ class Model:
     ) -> tuple[sinks.Solver, bool]:
         """[`solve`][] up to the run, lapped as ``handoff``: the solver, and whether it was loaded again.
 
-        A load or push that raises leaves no solver loaded, so the next handoff
-        loads one. Counts no solve, so a benchmark that times this alone leaves
-        the counters true.
+        A solver handed the standing build is sent only the numbers that
+        moved since; any other is compared with the build whole. A load or
+        push that raises leaves no solver loaded, so the next handoff loads
+        one. Counts no solve, so a benchmark that times this alone leaves the
+        counters true.
         """
         lap = self._clock.lap
         model = self._standing('to hand over')
@@ -510,7 +620,10 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options)
+        numbers = model.numbers
+        moved = numbers.since(self._sent) if self._handed and numbers is not None else None
+        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, moved)
+        self._handed, self._sent = True, numbers
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
@@ -737,17 +850,17 @@ class Model:
         ``objective``, which has no name; ``matrix``, every constraint's share
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
-        entries build in another order. An update that gives only new numbers
-        logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
-        path read at once, and ``shape``, one row per dimension, mapping and
-        parameter, each shaped to its columns and their types, the first
-        parameter's also holding every parameter's shaping, and a last row
-        with no entry for the refusal that needs every source read. The
-        attach's steps are ``encode``, one row per table and parameter,
-        its labels turned into its dimensions' own type; ``content``, one row
-        per table and parameter, checked to hold only its dimensions'
-        labels, no coordinate twice, and a row wherever it refuses to lack
-        one; ``fill``, the missing rows a divisor reads written in;
+        entries build in another order. A linear update logs ``linear_update``
+        in place of them, the new numbers computed. The tidy's steps are
+        ``read``, every path read at once, and ``shape``, one row per
+        dimension, mapping and parameter, each shaped to its columns and
+        their types, the first parameter's also holding every parameter's
+        shaping, and a last row with no entry for the refusal that needs
+        every source read. The attach's steps are ``encode``, one row per
+        table and parameter, its labels turned into its dimensions' own type;
+        ``content``, one row per table and parameter, checked to hold only its
+        dimensions' labels, no coordinate twice, and a row wherever it refuses
+        to lack one; ``fill``, the missing rows a divisor reads written in;
         ``specialize``, each condition the data decides read once and the
         program rewritten with them; and ``assumptions``, the spec's
         assumptions checked. An update logs a ``shape``, ``encode`` and
@@ -781,6 +894,7 @@ class Model:
             self._solver = None
         self._built = None
         self._solved = None
+        self._handed, self._sent = False, None
 
     def __enter__(self) -> Model:
         return self

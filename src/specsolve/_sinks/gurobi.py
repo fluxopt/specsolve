@@ -30,7 +30,8 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.solver import Numbers
+    from specsolve._sinks.tables import SinkTables
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
@@ -145,29 +146,32 @@ class Gurobi(Solver):
             release = started.pop_all()
         return Loaded(m, weakref.finalize(self, release.close))
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """Whole vectors, one call each, and ``chgCoeff`` per coefficient, applied by one ``update``.
+    def _push(self, tables: SinkTables, numbers: Numbers) -> None:
+        """Each number as its object's attribute, and ``chgCoeff`` per coefficient, applied by one ``update``.
 
         A row here is linear, so its index is its ``Constr``'s. A quadratic
         objective goes through ``setMObjective``, which sets the whole
-        objective, so the costs go again.
+        objective, so every cost goes again.
         """
         import gurobipy
         import scipy.sparse
 
         m, infinity = self.handle, gurobipy.GRB.INFINITY
-        if len(rows):
-            constraints, variables = m.getConstrs(), m.getVars()
-            for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
-                m.chgCoeff(constraints[row], variables[col], value)
-        vectors = tables.dense_columns(infinity)
-        for attribute, vector in (('LB', vectors.lb), ('UB', vectors.ub), ('Obj', vectors.cost)):
-            m.setAttr(attribute, vector)
-        m.setAttr('RHS', tables.dense_rows(infinity).constant[: m.NumConstrs])
+        variables, constraints = m.getVars(), m.getConstrs()
+        for row, col, value in zip(
+            numbers.coefficient_rows.tolist(),
+            numbers.coefficient_cols.tolist(),
+            numbers.coefficients.tolist(),
+            strict=True,
+        ):
+            m.chgCoeff(constraints[row], variables[col], value)
+        bounded = [variables[col] for col in numbers.bounded.tolist()]
+        m.setAttr('LB', bounded, np.clip(numbers.lower, -infinity, infinity).tolist())
+        m.setAttr('UB', bounded, np.clip(numbers.upper, -infinity, infinity).tolist())
+        m.setAttr('Obj', [variables[col] for col in numbers.priced.tolist()], numbers.cost.tolist())
+        m.setAttr('RHS', [constraints[row] for row in numbers.rows.tolist()], numbers.constant.tolist())
         m.ObjCon = tables.objective_constant
-        if (quad := tables.quad).height:
+        if numbers.quadratic_objective and (quad := tables.quad).height:
             pairs = scipy.sparse.csr_matrix(
                 (
                     quad[InternalColumn.COEFFICIENT].to_numpy(),
@@ -175,7 +179,7 @@ class Gurobi(Solver):
                 ),
                 shape=(tables.column_count, tables.column_count),
             )
-            m.setMObjective(pairs, vectors.cost, tables.objective_constant)
+            m.setMObjective(pairs, tables.dense_columns(infinity).cost, tables.objective_constant)
         m.update()
 
     def _start(self, given: Any) -> None:

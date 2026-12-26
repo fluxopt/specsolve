@@ -44,8 +44,8 @@ TIMINGS_GROUPED_DATA = {
 }
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 
-#: What a numbers-only update logs in the build: the splice, the one entry the numbers feed, then the sink tables.
-SPLICED = [('splice', None), ('constraints', 'balance'), ('sink_tables', None)]
+#: What a linear update logs in the build.
+LINEAR_UPDATE = [('linear_update', None)]
 
 
 def _by_phase(laps: pl.DataFrame) -> dict[str, float]:
@@ -91,9 +91,9 @@ class TestContract:
                 results.append(model.solve())
                 timings, metrics = model.timings(), model.metrics()
 
-            assert set(pending.get_column('phase')) >= {'tidy', 'attach', 'build'}, 'an update opens the next run'
-            assert pending.filter(phase='build').select('step', 'entry').rows() == SPLICED, (
-                'balance again, and no matrix'
+            assert set(pending.get_column('phase')) >= {'tidy', 'build'}, 'an update opens the next run'
+            assert pending.filter(phase='build').select('step', 'entry').rows() == LINEAR_UPDATE, (
+                'no entry is built again, and no matrix'
             )
             assert timings.get_column('run').unique().sort().to_list() == [0, 1, 2], 'one run per result handed back'
             for run, result in enumerate(results):
@@ -143,58 +143,40 @@ class TestContract:
             assert took['cap'] >= 10.0, 'the slowed constraint carries its delay'
             assert max(s for entry, s in took.items() if entry != 'cap') < 10.0, 'and no other entry does'
 
-        def test_a_slow_entry_read_again_shows_in_its_own_row(self, monkeypatch):
-            """Ten seconds added to `balance`'s constant, read again on the old indices, land in its row alone."""
-            with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
-                added = [0.0]
-                monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly._constant_and_coefficients
-
-                def slow(self, name, *args):
-                    if name == 'balance':
-                        added[0] += 10.0
-                    return real(self, name, *args)
-
-                monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', slow)
-                model.update(NUMBERS)
-                took = model.timings().filter(phase='build', run=0).tail(3)
-            rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
-            assert rows['balance'] >= 10.0, 'the slowed constraint carries its delay'
-            assert max(s for entry, s in rows.items() if entry != 'balance') < 10.0, (
-                'and neither the splice nor the sink tables do'
-            )
-
-        def test_a_coefficient_read_again_lands_in_its_constraint_row(self, monkeypatch):
-            """Ten seconds added to re-reading `balance`'s coefficients land in its row, not in a `matrix` row of their own."""
-            spec = override(
-                TIMINGS_SPEC,
-                [
+        @pytest.mark.parametrize(
+            ('entries', 'data', 'change', 'slowed'),
+            [
+                pytest.param({}, {}, NUMBERS, '_constant_and_coefficients', id='a constant'),
+                pytest.param(
                     {
                         'parameters': {'eff': {'dims': ['t']}},
                         'constraints': {'balance': {'expression': 'eff * p + q == load'}},
-                    }
-                ],
-            )
-            eff = pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 0.9, 0.8]})
-            with sps.build(spec, TIMINGS_DATA | {'eff': eff}) as model:
+                    },
+                    {'eff': pl.DataFrame({'t': [0, 1, 2], 'value': [1.0, 0.9, 0.8]})},
+                    {'eff': pl.DataFrame({'t': [0, 1, 2], 'value': [0.5, 0.45, 0.4]})},
+                    '_quadratic_query',
+                    id='a coefficient',
+                ),
+            ],
+        )
+        def test_reading_an_entry_for_a_linear_update_shows_in_its_row(
+            self, monkeypatch, entries, data, change, slowed
+        ):
+            """Ten seconds added to reading `balance` for the first linear update of a parameter land in the `linear_update` row."""
+            with sps.build(override(TIMINGS_SPEC, [entries]), TIMINGS_DATA | data) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly._linear_query
+                real = getattr(assembly.Assembly, slowed)
 
                 def slow(self, *args, **kwargs):
                     added[0] += 10.0
                     return real(self, *args, **kwargs)
 
-                monkeypatch.setattr(assembly.Assembly, '_linear_query', slow)
-                model.update({'eff': eff.with_columns(pl.col('value') * 0.5)})
-                took = model.timings().filter(phase='build', run=0).tail(3)
-            assert took.select('step', 'entry').rows() == [
-                ('splice', None),
-                ('constraints', 'balance'),
-                ('sink_tables', None),
-            ], 'the coefficients are read again within the one constraint they scale'
-            rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
-            assert rows['balance'] >= 10.0, 'the slowed coefficients carry their delay in their constraint row'
+                monkeypatch.setattr(assembly.Assembly, slowed, slow)
+                model.update(change)
+                took = model.timings().filter(phase='build', run=0).tail(1)
+            assert took.select('step', 'entry').rows() == LINEAR_UPDATE, 'one row, with no entry of its own'
+            assert took.get_column('seconds').item() >= 10.0, 'the slowed read carries its delay in the row'
 
         @pytest.mark.parametrize(
             ('module', 'slowed', 'row'),
@@ -256,7 +238,7 @@ class TestContract:
                 tidy, attach = _steps(model, 'tidy'), _steps(model, 'attach')
                 sums = _by_phase(model.timings())
                 whole = _clocks(model.metrics())
-                model.update({'load': TIMINGS_GROUPED_DATA['load']})
+                model.update({name: TIMINGS_GROUPED_DATA[name] for name in ('load', 'bus')})
                 again = _steps(model, 'tidy')[len(tidy) :], _steps(model, 'attach')[len(attach) :]
                 stray = pl.DataFrame({'generator': ['g1', 'g3'], 'value': [10.0, 10.0]})
                 with pytest.raises(sps.errors.DataError):

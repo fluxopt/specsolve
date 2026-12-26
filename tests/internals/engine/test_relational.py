@@ -831,8 +831,8 @@ class TestEdgeCases:
             assert (odd / 'solution' / 'answer' / 'primal' / 'x.parquet').exists()
 
     class TestTheConstantSideOfAConstraint:
-        def test_a_rhs_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
-            """An update splices a constraint's rows over the ones it owns with no sort of its own, so they are handed over in row order."""
+        def test_a_rhs_read_out_of_order_for_an_update_lands_on_its_own_rows(self, monkeypatch):
+            """An update of numbers places each constant it reads by its row index, whatever order the read hands them over in."""
             t = [0, 1, 2]
             constant_query = assembly.constant_query
 

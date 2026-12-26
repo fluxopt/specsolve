@@ -121,10 +121,9 @@ the `objective`, then `matrix`, which stacks every constraint into one matrix,
 and `sink_tables`, the rest of what the solver is handed. An
 entry's seconds are its own: they hold when the entries build in another
 order.
-An update that gives only new numbers at the old coordinates reads again
-just the entries those numbers feed. Its build logs `splice`, those entries
-and `sink_tables`, with no `matrix` row: a coefficient read again is spliced
-into the matrix within its constraint's row.
+A [linear update](faster.md#which-updates-are-fast) logs one step in place of
+these, `linear_update`: the new numbers computed. The first one for a parameter
+takes longest. Any other update logs the steps of a build.
 
 ## The steps of a handoff
 
@@ -177,7 +176,7 @@ run holds the landing and the result does not.
 | Where the time goes | What to try |
 |---|---|
 | `solve` | [start from an earlier answer](faster.md#start-from-an-earlier-answer), [accept a gap](faster.md#accept-a-gap), and the ways after it |
-| `build` and `handoff`, again on every `update` | [keep the model loaded](faster.md#keep-the-model-loaded) |
+| `build` on every `update`, with no `linear_update` step | [make the update linear](faster.md#which-updates-are-fast) |
 | `handoff`, in `solver_instance` on every `update` | [keep the model loaded](faster.md#keep-the-model-loaded): only numbers may move |
 | `build` on many small models | [build many small models faster](faster.md#build-many-small-models-faster) |
 | `build` on a large model | the entry that holds the time, then [make the model smaller](faster.md#make-the-model-smaller) |

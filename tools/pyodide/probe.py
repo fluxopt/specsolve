@@ -1,8 +1,8 @@
 """specsolve in Pyodide, before pyarrow is loaded and after, each answer checked against its closed form.
 
 Run by ``run.mjs`` inside Pyodide, never by pytest. The polars there has no
-streaming engine and no parquet. Before pyarrow: a solve and a sweep from
-tables, the sweep over an axis read from JSON, and an archive refused by name.
+streaming engine and no parquet. Before pyarrow: a solve, an update of the
+loaded model and a sweep from tables, the sweep over an axis read from JSON, and an archive refused by name.
 After: the sweep archived as a zip and read back, and solved again from it.
 """
 
@@ -71,6 +71,19 @@ def without_pyarrow() -> str:
         f'gas covers the load above the wind: {result.objective} != {expected}'
     )
 
+    with sps.build(SPEC, sources) as model:
+        model.solve()
+        dearer = {
+            'load': pl.DataFrame({'t': range(len(LOAD)), 'value': [load + 10.0 for load in LOAD]}),
+            'cost': pl.DataFrame({'g': GENERATORS, 'value': [0.0, GAS_COST + 5.0]}),
+        }
+        updated = model.update(dearer).solve()
+        expected = (GAS_COST + 5.0) * sum(load + 10.0 - WIND for load in LOAD)
+        assert abs(updated.objective - expected) < 1e-6, (
+            f'new numbers on the loaded model, a higher load at a dearer gas: {updated.objective} != {expected}'
+        )
+        assert 'linear_update' in model.timings()['step'].to_list(), 'the linear update ran a build'
+
     axis = json.loads(json.dumps(sps.EachLabel('scenario').to_dict()))
     objectives = _objectives(sps.solve_over(SPEC, _by_scenario(), axis))
     assert objectives == EXPECTED, f'one solve per scenario, gas covering the flat load above the wind: {objectives}'
@@ -81,7 +94,7 @@ def without_pyarrow() -> str:
     else:
         raise AssertionError("Pyodide's polars has no parquet, and archive= went ahead regardless")
     return (
-        f'polars {pl.__version__}, specsolve {sps.__version__}: a solve, a sweep of {len(objectives)}, '
+        f'polars {pl.__version__}, specsolve {sps.__version__}: a solve, an update, a sweep of {len(objectives)}, '
         f'and an archive refused for want of parquet'
     )
 

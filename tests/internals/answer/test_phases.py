@@ -240,9 +240,9 @@ class TestContract:
 
             assert all(spent > 0 for spent in timed.kept.values()), f'this model entered every phase: {timed.kept}'
             entered = {phase for phase, spent in timed.recorded.items() if spent > 0}
-            assert entered == set(PHASES) - {'load', 'write'}, (
-                f"the second answer reads its update, its solve and its archive, and the load and the write are the first's: "
-                f'{timed.recorded}'
+            assert entered == set(PHASES) - {'load', 'attach', 'write'}, (
+                f"the second answer reads its update, its solve and its archive; the load and the write are the first's, "
+                f'and an update of numbers alone attaches nothing: {timed.recorded}'
             )
             timed.check()
 
