@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -188,19 +188,6 @@ class SinkTables:
     objective_sense: program.ObjectiveSense | None
     objective_constant: float
 
-    def with_coefficients(self, lo: int, hi: int, cells: Ints, coefficients: Floats) -> SinkTables:
-        """These tables with *coefficients* as those of the rows ``[lo, hi)``, each where its one of *cells* says, as [`cells`][] numbers them."""
-        row, column = np.divmod(cells, self.column_count)
-        share = pl.DataFrame([column, coefficients], self.matrix.schema)
-        first, last = self.row_starts[[lo, hi]].tolist()
-        sizes = np.diff(self.row_starts)
-        sizes[lo:hi] = np.bincount(row, minlength=hi - lo)
-        return replace(
-            self,
-            matrix=pl.concat([self.matrix.head(first), share, self.matrix.slice(last)]).rechunk(),
-            row_starts=np.concatenate([np.zeros(1, dtype=np.int64), sizes.cumsum()]),
-        )
-
     @cached_property
     def has_integral(self) -> bool:
         """Whether a column takes whole values ([`IS_INTEGRAL`][])."""
@@ -309,11 +296,11 @@ class SinkTables:
             at
         ].astype(np.int64)
 
-    def cells(self, lo: int, hi: int) -> Ints:
-        """Where each coefficient of the rows ``[lo, hi)`` stands, as one ascending number: its row, counted from *lo*, times the columns there are, plus its column."""
-        coefficients, starts = self.row_chunk(lo, hi)
-        rows = np.repeat(np.arange(hi - lo, dtype=np.int64), np.diff(starts))
-        return rows * self.column_count + coefficients.get_column(InternalColumn.COL).to_numpy()
+    @property
+    def cells(self) -> Ints:
+        """Where each coefficient of ``matrix`` stands, as one ascending number: its row times the columns there are, plus its column."""
+        rows = np.repeat(np.arange(self.row_count, dtype=np.int64), np.diff(self.row_starts))
+        return rows * self.column_count + self.matrix[InternalColumn.COL].to_numpy()
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.

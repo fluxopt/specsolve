@@ -50,6 +50,27 @@ class TestContract:
                     ran.append(len(queries))
             assert ran[2] < ran[0], f'the three updates ran {ran} queries'
 
+        def test_an_entry_built_at_no_coordinate_is_not_read(self, monkeypatch):
+            """`never` reads the price that changes and has no row, so it has no number to give."""
+            spec = named_spec(
+                'over_g',
+                {
+                    'parameters': {'price': {'dims': ['g']}, 'on': {'dims': ['g'], 'dtype': 'bool'}},
+                    'constraints': {
+                        'enough': {'dims': ['g'], 'expression': 'price * x >= 1'},
+                        'never': {'dims': ['g'], 'where': 'on', 'expression': 'price * x >= 2'},
+                    },
+                },
+            )
+            g, read, real = pl.DataFrame({'g': [*'abc']}), [], Assembly.entry_map
+            monkeypatch.setattr(
+                Assembly, 'entry_map', lambda self, key, *args: read.append(key) or real(self, key, *args)
+            )
+            price = g.with_columns(value=pl.lit(1.0))
+            with sps.build(spec, {'g': g, 'price': price, 'on': g.with_columns(value=pl.lit(False))}) as model:
+                model.update({'price': price.with_columns(value=pl.lit(2.0))})
+            assert read == [('constraint', 'enough')], 'the one entry with a number is read for its map'
+
 
 class TestEdgeCases:
     class TestAMapThatIsReadWrongly:

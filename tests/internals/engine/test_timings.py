@@ -11,7 +11,7 @@ from mathspec import override
 import specsolve as sps
 from specsolve import _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
-from specsolve._engine import assembly, attaching, readback, renewing
+from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
 from tests.helpers import named_spec
@@ -46,8 +46,16 @@ TIMINGS_GROUPED_DATA = {
 }
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 
-#: What an update of `load` logs in the build: the one entry that reads it.
-READ_AGAIN = [('renewed', 'balance')]
+#: What an update of `load`, which `balance` alone reads, logs in the build.
+READ_AGAIN = [
+    ('kept', 'p'),
+    ('kept', 'q'),
+    ('renewed', 'balance'),
+    ('kept', 'cap'),
+    ('kept', 'objective'),
+    ('matrix', None),
+    ('sink_tables', None),
+]
 
 
 def _by_phase(laps: pl.DataFrame) -> dict[str, float]:
@@ -150,18 +158,18 @@ class TestContract:
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = renewing._Numbers.new
+                real = assembly.Assembly.entry_map
 
                 def slow(self, *args):
                     added[0] += 10.0
                     return real(self, *args)
 
-                monkeypatch.setattr(renewing._Numbers, 'new', slow)
+                monkeypatch.setattr(assembly.Assembly, 'entry_map', slow)
                 model.update(NUMBERS)
-                took = model.timings().filter(phase='build', run=0).tail(1 + len(READ_AGAIN))
+                took = model.timings().filter(phase='build', run=0).tail(len(READ_AGAIN))
             rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
-            assert rows['balance'] >= 10.0, 'the slowed constraint carries its delay'
-            assert rows['sink_tables'] < 10.0, 'and the lap before it does not'
+            assert rows.pop('balance') >= 10.0, 'the slowed constraint carries its delay'
+            assert max(rows.values()) < 10.0, 'and no other lap does'
 
         def test_a_coefficient_read_again_lands_in_its_constraint_row(self, monkeypatch):
             """Ten seconds added to re-reading `balance`'s coefficients land in its row, not in a `matrix` row of their own."""

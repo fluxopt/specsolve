@@ -333,8 +333,7 @@ class Solver(ABC):
             return _CoefficientDiff(self._coefficients, nowhere, nowhere, 0)
         if tables.same_pattern(loaded):
             return _CoefficientDiff.at_one_pattern(tables, self._coefficients)
-        cells = [t.cells(0, t.row_count) for t in (tables, loaded)]
-        _, stay, stood = np.intersect1d(*cells, assume_unique=True, return_indices=True)
+        _, stay, stood = np.intersect1d(tables.cells, loaded.cells, assume_unique=True, return_indices=True)
         before, dropped = np.zeros(tables.matrix.height), np.delete(np.arange(self._coefficients.size), stood)
         before[stay] = self._coefficients[stood]
         added = before.size - stay.size
