@@ -111,8 +111,11 @@ class _SolverOrder:
 
     @cached_property
     def of_model(self) -> Ints | slice:
-        """The model's index of each, in the solver's order."""
-        return slice(None) if self.index is None else np.argsort(self.index)
+        """The model's index of each, in the solver's order.
+
+        A stable sort is the fast one here: added ones leave long runs ascending.
+        """
+        return slice(None) if self.index is None else np.argsort(self.index, kind='stable')
 
     def to_solver(self, index: Ints) -> Ints:
         """The solver's index of each *index* of the model."""
@@ -288,7 +291,8 @@ class Solver(ABC):
     def _push_changed(self, tables: SinkTables, loaded: SinkTables, diff: _CoefficientDiff) -> None:
         """Push the numbers of *tables* other than the ones the solver holds, which it was given with the *loaded* ones and since."""
         was, rows_were = self._columns, self._rows
-        columns, rows = self._columns_of(tables), self._rows_of(tables)
+        columns = was if tables.cols is loaded.cols and tables.obj is loaded.obj else self._columns_of(tables)
+        rows = rows_were if tables.rows is loaded.rows else self._rows_of(tables)
         first, first_rows = slice(was.cost.size), slice(rows_were.constant.size)
         new, dropped = self._coefficients_at(tables, diff.changed), self._coefficients_at(loaded, diff.dropped)
         changed = ChangedNumbers(
