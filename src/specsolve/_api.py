@@ -10,14 +10,13 @@ Example::
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import cache, cached_property, partial
+from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
@@ -36,16 +35,13 @@ from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
-from specsolve._engine.growing import growable_dimensions, grown
 from specsolve._engine.relabelling import relabelled
 from specsolve._engine.renewing import renewed
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import (
-    added_rows,
     as_sources,
-    in_own_memory,
     labels_of,
     mapping_columns,
     mapping_sources,
@@ -263,8 +259,6 @@ class Model:
         self._built: BuiltModel | None = None
         #: Outlives ``_built``.
         self._measured = Measured()
-        #: By dimension, the model of the labels added last alone, and what that was given.
-        self._added: dict[str, tuple[Model, Mapping[str, pl.DataFrame]]] = {}
         #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
         #: The build the solver was last given, which says where each of its columns and rows was.
@@ -290,12 +284,9 @@ class Model:
         rewritten by then. An update gives the standing build its new numbers
         ([`renewed`][specsolve._engine.renewing.renewed]), and an
         [`Assembly`][specsolve._engine.assembly.Assembly] builds what is left.
-        The labels a dimension gained are taken in first ([`_grow`][]).
         """
         lap = self._clock.lap
         try:
-            if self._built is not None and not (changed := self._grow(changed)):
-                return
             last = None if self._built is None else (self._tidied, self._built)
             self._tidied, attached, was = attach_sources(self._program, self._sources, lap, last, changed)
             at_new_numbers = None if was is None else renewed(was, attached, lap)
@@ -309,44 +300,6 @@ class Model:
             self.close()
             raise
 
-    @cached_property
-    def _growable(self) -> tuple[str, ...]:
-        """The dimensions [`_grow`][] looks at."""
-        return growable_dimensions(self._program)
-
-    def _grow(self, changed: Collection[str]) -> Collection[str]:
-        """Take in the labels each dimension in *changed* gained after the ones it had, and give the sources left to read.
-
-        The added labels are a model of the same spec, built over them alone
-        and updated to the next ones as a time window is to the next
-        ([`grown`][specsolve._engine.growing.grown]). Data that model refuses is left
-        to read, so it is refused in a fresh build's words.
-        """
-        for dimension in [d for d in self._growable if d in changed]:
-            added = added_rows(self._program, dimension, self._tidied, self._sources, changed)
-            if added is None:
-                continue
-            with contextlib.suppress(SpecsolveError):
-                more = self._model_of_added(dimension, {**self._tidied, **added})
-                build = grown(self._standing('to grow'), more._standing('to add'), dimension)
-                if build is None:
-                    continue
-                self._built, self._solved = build, None
-                self._tidied |= {n: in_own_memory(pl.concat([self._tidied[n], rows])) for n, rows in added.items()}
-                self._clock.lap('build', 'grown', dimension)
-                changed = set(changed).difference(added)
-        return changed
-
-    def _model_of_added(self, dimension: str, sources: Mapping[str, pl.DataFrame]) -> Model:
-        """The model of *sources*, which hold the labels *dimension* gained and no other: the one of the labels before, updated."""
-        if (last := self._added.pop(dimension, None)) is None:
-            model = build(self._spec, sources)
-        else:
-            model, given = last
-            model.update({name: table for name, table in sources.items() if table is not given[name]})
-        self._added[dimension] = model, sources
-        return model
-
     def update(self, sources: Mapping[str, Source]) -> Model:
         """Put new numbers on the same model, in place.
 
@@ -359,12 +312,6 @@ class Model:
         columns the model gains. One that loses any is loaded into a new
         solver, where an LP starts from the basis the last solve ended on;
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
-
-        A dimension may gain labels, as the cuts of a decomposition or the
-        priced columns of a column generation do. Where its tables list the
-        rows they had first and each entry reads one label or sums variables
-        over them all, the added labels alone are built. An ordered dimension,
-        one with members or one with an alias is built again.
 
         Results taken before the update keep reading their own tables, and
         keep their build's index tables alive until dropped or until
@@ -845,7 +792,6 @@ class Model:
             self._solver = None
         self._built = self._loaded = None
         self._solved = None
-        self._added.clear()
 
     def __enter__(self) -> Model:
         return self

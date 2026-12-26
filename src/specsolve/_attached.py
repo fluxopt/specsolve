@@ -309,14 +309,6 @@ class AttachedSources:
         """Whether *parameter* has a row at every coordinate: as tall as its product, as no coordinate repeats."""
         return self.parameter_rows[parameter] == self.product_size(self.program.parameters[parameter].dims)
 
-    def sparse_parameters(self) -> dict[str, tuple[int, int]]:
-        """``name -> (coordinates, rows)`` for each parameter over dimensions that has no row at some coordinate."""
-        return {
-            name: (self.product_size(p.dims), self.parameter_rows[name])
-            for name, p in self.program.parameters.items()
-            if p.dims and not self.is_dense(name)
-        }
-
     def dense_values(self, name: str) -> pl.Series:
         """Dense parameter *name*'s values as numbers in position order, scattered into it where they arrive in another.
 

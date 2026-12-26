@@ -212,7 +212,11 @@ class Assembly:
         built in another order, as its rows would then list their columns out
         of order.
         """
-        measured.sparse = attached.sparse_parameters()
+        measured.sparse = {
+            name: (attached.product_size(p.dims), attached.parameter_rows[name])
+            for name, p in attached.program.parameters.items()
+            if p.dims and not attached.is_dense(name)
+        }
         self.program = attached.program
         self.lap = lap
         self.attached = attached
@@ -324,7 +328,7 @@ class Assembly:
                 self.changed_coordinates.add(name)
             return share
         was = standing.variables[name]
-        placement = self.variables[name] = renumbered(was, InternalColumn.COL, self.n_cols)
+        placement = self.variables[name] = _renumbered(was, InternalColumn.COL, self.n_cols)
         self.n_cols += placement.height
         self._carry_over(key, 'bounds')
         self.lap('build', 'kept', name)
@@ -337,7 +341,7 @@ class Assembly:
             self.changed_tables |= {'rows', 'matrix'}
             return self._timed('constraints', name, self._build_constraint, name, c)
         was = standing.constraints[name]
-        placement = self.constraints[name] = renumbered(was, InternalColumn.ROW, self.n_rows)
+        placement = self.constraints[name] = _renumbered(was, InternalColumn.ROW, self.n_rows)
         self.n_rows += placement.height
         self._carry_over(key, 'omitted', 'coefficients', 'constant')
         self.lap('build', 'kept', name)
@@ -946,7 +950,7 @@ def _at_the_same_coordinates(placement: Placement, was: Placement) -> bool:
     return now.schema == before.schema and now.equals(before)
 
 
-def renumbered(was: Placement, index: str, start: int) -> Placement:
+def _renumbered(was: Placement, index: str, start: int) -> Placement:
     """*was* with its *index* running from *start*."""
     if was.start == start:
         return was
