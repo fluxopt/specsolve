@@ -30,16 +30,20 @@ for numbers in steps:
 ```
 
 An `update` builds again only the entries its data can place at other
-coordinates, and reads again those whose numbers changed. It takes every other
-entry from the build before.
+coordinates. It writes new numbers into the entries that stand where they did,
+and takes every other entry from the build before. An update is fastest where
+each table lists the coordinates of the one before, in the same order.
 
-New bounds, costs, constants and coefficients go onto the solver that
-holds the model. An `update` that changes which coordinates a `where:` keeps,
-which coefficients are zero, a coefficient of a quadratic constraint, or how
-many labels a dimension has, loads the solver again, and an LP starts from the
-basis the last solve ended on. A window that moves to as many other labels keeps
-it loaded, where the model has the same rows and columns there, with
-coefficients in the same places.
+New bounds, costs, constants and coefficients go onto the solver that holds the
+model, also where a coefficient becomes zero or stops being zero, as the
+availability of a solar plant does. An `update` that changes which coordinates a
+`where:` keeps, a coefficient of a quadratic constraint, or how many labels a
+dimension has, loads the solver again, unless a dimension only gains labels, as
+cuts do ([`Model.update`](../reference/api.md#specsolve.types.Model.update)). A
+coefficient that becomes zero in a model that gained labels loads it again too.
+An LP loaded again starts from the basis the last solve ended on. A window that
+moves to as many other labels keeps it loaded, where the model has the same rows
+and columns there.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 
@@ -161,7 +165,9 @@ investment choice, can be split into a small master and a large subproblem.
 The answer has a gap that you choose, so stop at 1% and the answer is within
 1%. specsolve gives no driver for it, so you write the loop.
 [The Benders example](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md)
-is one, checked against the whole model.
+is one, checked against the whole model. Append each cut's rows to the tables
+the master has: `update` then builds the new cut alone and adds it to the
+loaded solver.
 
 ## Make the model smaller
 

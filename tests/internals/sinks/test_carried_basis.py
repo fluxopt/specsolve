@@ -14,7 +14,7 @@ from mathspec import override
 import specsolve as sps
 from specsolve._engine import readback
 from specsolve._sinks.gurobi import Gurobi
-from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, SUPERBASIC, seated
+from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, SUPERBASIC, Solver, seated
 from tests.helpers import SIMPLEX_ITERATIONS, named_spec
 
 MASKED = named_spec('update_masked')
@@ -79,18 +79,16 @@ def _any_change(rng: np.random.Generator, now: dict[str, Any]) -> dict[str, Any]
 
 BASE = masked_sources()
 
-#: What an update changes, each of them the number of the columns or rows, or the places of the coefficients.
+#: What an update changes, each of them the number of the columns or rows, so the model is loaded again.
 CHANGES = [
     pytest.param(_flipped(BASE, 'on', 9), id='columns-lost-and-gained'),
     pytest.param(_flipped(BASE, 'need', 7), id='rows-lost-and-gained'),
     pytest.param(_flipped(BASE, 'on', 9) | _flipped(BASE, 'need', 7), id='columns-and-rows'),
-    pytest.param(_zeroed(BASE, 'eff', 11), id='coefficients-lost'),
     pytest.param(masked_sources(SNAPSHOTS[:-2]), id='labels-lost-at-the-end'),
     pytest.param(masked_sources(SNAPSHOTS[2:]), id='labels-lost-at-the-start'),
     pytest.param(masked_sources([*SNAPSHOTS, 30, 31]), id='labels-gained'),
     pytest.param(masked_sources([*SNAPSHOTS[3:], 30, 31, 32]), id='a-window-that-moves'),
     pytest.param(masked_sources(generators=['g7', *GENERATORS]), id='a-label-gained-at-the-start'),
-    pytest.param({'t': SNAPSHOTS[::-1]}, id='labels-in-another-order'),
     pytest.param(
         _flipped(BASE, 'on', 9) | {n: BASE[n].with_columns(pl.col('value') * 1.01) for n in ('cost', 'eff', 'cap')},
         id='columns-and-every-number',
@@ -156,6 +154,8 @@ class TestEdgeCases:
             'change',
             [
                 *CHANGES,
+                pytest.param(_zeroed(BASE, 'eff', 11), id='coefficients-lost'),
+                pytest.param({'t': SNAPSHOTS[::-1]}, id='labels-in-another-order'),
                 pytest.param(_flipped(BASE, 'on', 9) | _zeroed(BASE, 'cap', 4), id='columns-and-bounds-that-meet'),
             ],
         )
@@ -170,8 +170,9 @@ class TestEdgeCases:
             np.testing.assert_array_equal(got.rows, want.rows)
 
         @pytest.mark.parametrize('seed', range(4))
-        def test_a_change_undone_before_a_solve_leaves_the_optimal_basis(self, solver_name, seed):
+        def test_a_change_undone_before_a_solve_leaves_the_optimal_basis(self, solver_name, seed, monkeypatch):
             """Three random updates back to the sources solved last, so each status is on its own column or row again."""
+            monkeypatch.setattr(Solver, 'keeps', lambda self, tables: False)
             rng = np.random.default_rng(seed)
             with sps.build(MASKED, BASE) as model:
                 model.solve(solver_name=solver_name)
@@ -181,7 +182,26 @@ class TestEdgeCases:
                     now |= change
                     model.update(change)
                 model.update(BASE | {'t': SNAPSHOTS[::-1]}).solve(solver_name=solver_name)
-                assert model.metrics().solver_instances == 2, 'the labels in another order load a new solver'
+                assert model.metrics().solver_instances == 2, 'the model was loaded again'
+                assert _iterations(model) == 0, 'the basis given is the optimal one'
+
+        def test_a_solver_that_took_added_columns_hands_the_basis_on_in_the_models_order(
+            self, solver_name, monkeypatch
+        ):
+            """It holds the columns of `g5` after all others, and the model has those of `short` and `unit` after them."""
+            more = masked_sources(generators=[*GENERATORS, 'g5'])
+            grown = {
+                name: pl.concat([BASE[name], more[name].filter(pl.col('g') == 'g5')])
+                for name in ('on', 'cap', 'eff', 'cost', 'fuel')
+            }
+            with sps.build(MASKED, BASE) as model:
+                model.solve(solver_name=solver_name)
+                model.update(grown | {'g': more['g']}).solve(solver_name=solver_name)
+                assert model.metrics().solver_instances == 1, 'the loaded solver took the added columns'
+                monkeypatch.setattr(Solver, 'keeps', lambda self, tables: False)
+                model.update(_flipped(BASE | grown, 'on', 9))
+                model.update({'on': grown['on']}).solve(solver_name=solver_name)
+                assert model.metrics().solver_instances == 2, 'the model was loaded again'
                 assert _iterations(model) == 0, 'the basis given is the optimal one'
 
         @pytest.mark.parametrize(
@@ -194,10 +214,10 @@ class TestEdgeCases:
         def test_a_solve_told_otherwise_begins_from_nothing(self, solver_name, second, instances):
             """`start=None`, or options the last solve did not have, which a timing may be there to compare."""
             options = {'solver_options': NO_PRESOLVE[solver_name]}
-            order = {'t': SNAPSHOTS[::-1]}
-            with sps.build(MASKED, BASE) as model, sps.build(MASKED, BASE | order) as fresh:
+            change = _flipped(BASE, 'on', 9)
+            with sps.build(MASKED, BASE) as model, sps.build(MASKED, BASE | change) as fresh:
                 model.solve(solver_name=solver_name, **options)
-                model.update(order).solve(solver_name=solver_name, **options | second)
+                model.update(change).solve(solver_name=solver_name, **options | second)
                 fresh.solve(solver_name=solver_name, **options | second)
                 assert model.metrics().solver_instances == instances
                 assert _iterations(model) == _iterations(fresh), 'the solve takes the steps a fresh one takes'

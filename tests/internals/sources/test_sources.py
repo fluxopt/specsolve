@@ -255,6 +255,23 @@ class TestRefusals:
 
 class TestEdgeCases:
     class TestHowATableIsCollected:
+        def test_the_files_and_the_lazy_tables_are_read_in_one_pass(self, monkeypatch, tmp_path):
+            """A sweep hands each window its cuts as lazy tables, which were collected one after the other (#2512)."""
+            passes = []
+            original = pl.collect_all
+
+            def recording(tables, **kwargs):
+                passes.append(len(tables))
+                return original(tables, **kwargs)
+
+            sources = dispatch_table_inputs()
+            sources['cost'].write_parquet(path := tmp_path / 'cost.parquet')
+            sources |= {'cost': path, 'load': sources['load'].lazy(), 'p_max': sources['p_max'].lazy()}
+            monkeypatch.setattr(pl, 'collect_all', recording)
+            tidied = sps.tidy(DISPATCH_YAML, sources)
+            assert passes[0] == 3, 'the file and both lazy tables, collected together'
+            assert tidied['load'].equals(sps.tidy(DISPATCH_YAML, dispatch_table_inputs())['load'])
+
         def test_a_polars_without_streaming_is_probed_and_a_solve_falls_back_to_the_in_memory_engine(self, monkeypatch):
             """The browser build's polars has no streaming engine, and refuses it with a panic an ``except`` misses."""
             collect.collect_engine.cache_clear()
@@ -459,7 +476,7 @@ class TestEdgeCases:
             assert sorted(attachable(program)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
                 "the file's own parameters and dimensions, and nothing a block invented"
             )
-            assert sorted(tidy_sources(program, as_sources(program, _ONE_DIM_CURVE))) == [
+            assert sorted(tidy_sources(program, as_sources(program, _ONE_DIM_CURVE))[0]) == [
                 'bp',
                 'bp_x',
                 'bp_y',

@@ -37,7 +37,7 @@ from mathspec.program import Dimension as DeclaredDimension
 import specsolve as sps
 from specsolve._attached import AttachedSources, Dimension, Positions
 from specsolve._engine import assembly, conditions, queries, readback
-from specsolve._engine.assembly import Assembly, _collapsed, _magnitude_range, _share_facts, _sorted_query
+from specsolve._engine.assembly import Assembly, _collapsed, _share_facts, _sorted_query, magnitude_range
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term
@@ -677,8 +677,9 @@ class TestContract:
                 pytest.param('p_max', {'gg': ['w', 's'], 'value': [5.0, 5.0]}, 'is missing columns', id='a-parameter'),
             ],
         )
-        def test_a_parquet_path_short_of_a_column_is_refused_by_name(self, tmp_path, name, short, match):
-            """All parquet paths are read in one pass, and a file short of a column is left to the reader that names it."""
+        @pytest.mark.parametrize('given', [str, pl.scan_parquet], ids=['a-path', 'a-lazy-table'])
+        def test_a_parquet_path_short_of_a_column_is_refused_by_name(self, tmp_path, given, name, short, match):
+            """All parquet paths and lazy tables are read in one pass, and one short of a column is left to the reader that names it."""
             sources = {
                 'generator': pl.DataFrame({'generator': ['w', 's']}),
                 'bus': pl.DataFrame({'bus': ['n', 'e']}),
@@ -689,7 +690,7 @@ class TestContract:
             paths = {}
             for key, table in {**sources, name: pl.DataFrame(short)}.items():
                 table.write_parquet(path := tmp_path / f'{key}.parquet')
-                paths[key] = str(path)
+                paths[key] = given(path)
 
             with pytest.raises(DataError, match=match):
                 sps.tidy(TIMINGS_GROUPED, paths)
@@ -1689,7 +1690,7 @@ class TestEdgeCases:
             assert collapsed.table.equals(expected), (
                 'each cell once, in key order, at the sum of its coefficients, and no zero'
             )
-            assert collapsed.magnitude_range == _magnitude_range(expected[InternalColumn.COEFFICIENT].to_numpy()), (
+            assert collapsed.magnitude_range == magnitude_range(expected[InternalColumn.COEFFICIENT].to_numpy()), (
                 'the range the facts or the sum give is the range of the collapsed share'
             )
 

@@ -30,10 +30,11 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
+from specsolve._clock import untimed
 from specsolve._collect import IN_MEMORY_REACH, collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
-from specsolve._engine.linear_maps import EntryMap, LinearMap, ParametersAsVariables, is_linear_in, values_of
+from specsolve._engine.linear_maps import EntryMap, LinearMap, ParametersAsVariables, is_linear_in, positions_among
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
+    from specsolve._engine.renewing import Standing
     from specsolve._sinks.tables import Floats, Ints
 
 
@@ -90,7 +92,7 @@ class _CollapsedShare:
 type EntryKey = tuple[str, str]
 
 #: The bounds a variable has.
-_BOUNDS = (InternalColumn.LB, InternalColumn.UB)
+_BOUNDS: tuple[InternalColumn, InternalColumn] = (InternalColumn.LB, InternalColumn.UB)
 
 #: The columns of each table a sink reads.
 _SCHEMAS = {
@@ -174,7 +176,7 @@ class BuiltModel:
     variables: dict[str, Placement]
     constraints: dict[str, Placement]
     tables: sinks.SinkTables
-    #: What the build measured about itself.
+    #: What the build measured about itself, and about the new numbers it took since.
     measured: Measured
     #: Each entry, with what it reads.
     reads: Mapping[EntryKey, tuple[object, Reads]]
@@ -188,10 +190,9 @@ class Assembly:
     """One build in progress: the mutable half, discarded once [`run`][] has frozen it.
 
     The index tables fill as it goes, because an entry built later reads what
-    earlier ones produced. Given the *standing* build, each entry whose
-    structure stands is taken from it: kept, where none of its numbers changed,
-    or renewed, with the new ones written in. The structure of an entry is the
-    coordinates it is built at and the places of its coefficients.
+    earlier ones produced. Given what is *standing* of the build before, each
+    entry that stands there is kept, with the new numbers it was given, and
+    only the others are built.
     """
 
     def __init__(
@@ -199,7 +200,7 @@ class Assembly:
         attached: AttachedSources,
         measured: Measured,
         lap: Lap,
-        standing: BuiltModel | None = None,
+        standing: Standing | None = None,
     ) -> None:
         """Start a build of the program *attached* holds, the expressions it reads twice collected into memory.
 
@@ -207,15 +208,11 @@ class Assembly:
         and what the build measures as it goes; *lap* ends a lap of ``build``
         at each step. It collects in memory where the columns or the rows the
         model would have with no ``where``, whichever is more, stay within
-        [`IN_MEMORY_REACH`][]. *standing* is the build *attached* is a change
-        of, left out where its variables were built in another order, as its
-        rows would then list their columns out of order.
+        [`IN_MEMORY_REACH`][]. *standing* is left out where its variables were
+        built in another order, as its rows would then list their columns out
+        of order.
         """
-        measured.sparse = {
-            name: (attached.product_size(p.dims), attached.parameter_rows[name])
-            for name, p in attached.program.parameters.items()
-            if p.dims and not attached.is_dense(name)
-        }
+        measured.sparse = attached.sparse_parameters()
         self.program = attached.program
         self.lap = lap
         self.attached = attached
@@ -223,8 +220,9 @@ class Assembly:
         self.variables: dict[str, Placement] = {}
         self.constraints: dict[str, Placement] = {}
         self.scope = Scope(self.program, attached, self.variables)
-        if standing is not None and standing.attached.program is self.program:
-            self.shared, self.order = standing.shared, list(standing.variables)
+        build = None if standing is None else standing.build
+        if build is not None and build.attached.program is self.program:
+            self.shared, self.order = build.shared, list(build.variables)
         else:
             self.shared, self.order = _shared_expressions(self.program), _variable_order(self.program.variables)
         self.builder = QueryBuilder(self.scope, builds=True, shared=self.shared)
@@ -242,12 +240,20 @@ class Assembly:
         #: The sink tables with a share that is not the standing build's.
         self.changed_tables = set[str]()
         self.standing: BuiltModel | None = None
-        #: The sets of [`Change`][specsolve._attached.Change]. A variable built at other coordinates than it had joins the first two.
-        self.changed, self.changed_coordinates, self.reordered = set[str](), set[str](), frozenset[str]()
-        if standing is not None and (change := attached.change) and list(standing.variables) == self.order:
-            self.standing = standing
+        self.to_build = frozenset[EntryKey]()
+        #: The sets of [`Change`][specsolve._attached.Change]. A variable built at other coordinates than it had joins both.
+        self.changed, self.changed_coordinates = set[str](), set[str]()
+        if standing is not None and (change := attached.change) and list(standing.build.variables) == self.order:
+            self.standing, self.to_build = standing.build, standing.to_build
             self.changed, self.changed_coordinates = {*change.names}, {*change.coordinates}
-            self.reordered = change.order
+
+    @classmethod
+    def reading(cls, build: BuiltModel, attached: AttachedSources) -> Assembly:
+        """An assembly that numbers columns as *build* does, for reading its entries again over *attached*."""
+        made = cls(attached, Measured(), untimed)
+        made.variables |= build.variables
+        made.n_cols = build.tables.column_count
+        return made
 
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced; one that raises returns no model.
@@ -305,188 +311,37 @@ class Assembly:
         return _stack(shares, kind).rechunk()
 
     def _variable(self, name: str, v: program.Variable) -> pl.DataFrame:
-        """Variable *name*'s share of ``cols``: kept, renewed by reading its bounds again, or built.
+        """Variable *name*'s share of ``cols``: kept or built.
 
         One built again at the coordinates it had counts as unchanged for the entries that read it.
         """
-        standing, key = self.standing, ('variable', name)
-        if standing is None or not self._stands(key, v, standing.attached.program.variables[name]):
+        key = 'variable', name
+        if (standing := self._standing_with(key, v)) is None:
             self.changed_tables.add('cols')
             share = self._timed('variables', name, self._build_variable, name, v)
-            if standing is not None and not _at_the_same_coordinates(self.variables[name], standing.variables[name]):
+            if (before := self.standing) and not _at_the_same_coordinates(self.variables[name], before.variables[name]):
                 self.changed.add(name)
                 self.changed_coordinates.add(name)
             return share
         was = standing.variables[name]
-        placement = self.variables[name] = _renumbered(was, InternalColumn.COL, self.n_cols)
+        placement = self.variables[name] = renumbered(was, InternalColumn.COL, self.n_cols)
         self.n_cols += placement.height
-        if placement.height and self._changed_numbers(key):
-            self.changed_tables.add('cols')
-            return self._timed('variables', name, self._bounds, name, v, placement)
         self._carry_over(key, 'bounds')
         self.lap('build', 'kept', name)
         return standing.tables.cols.slice(was.start, was.height)
 
     def _constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
-        """Constraint *name*'s share: kept, renewed or built."""
-        standing, key = self.standing, ('constraint', name)
-        if standing is not None and self._stands(key, c, standing.attached.program.constraints[name]):
-            was = standing.constraints[name]
-            placement = _renumbered(was, InternalColumn.ROW, self.n_rows)
-            share, renews = self._kept_constraint(was, placement), bool(placement.height and self._changed_numbers(key))
-            if renews:
-                share = self._renewed_constraint(name, c, placement, share)
-            if share is not None:
-                self.constraints[name] = placement
-                self.n_rows += placement.height
-                self._carry_over(key, 'omitted', 'coefficients', 'constant')
-                self.lap('build', 'constraints' if renews else 'kept', name)
-                return share
-        self.changed_tables |= {'rows', 'matrix'}
-        return self._timed('constraints', name, self._build_constraint, name, c)
-
-    def _objective(self) -> _ObjectiveShare:
-        """The objective's share: kept, renewed or built."""
-        o = self.program.objective
-        if o is None:
-            return _ObjectiveShare.empty()
-        standing, key = self.standing, ('objective', '')
-        if standing is None or not self._stands(key, o, standing.attached.program.objective):
-            return self._timed('objective', None, self._build_objective, o)
-        self.measured.objective_range = standing.measured.objective_range
-        tables = standing.tables
-        kept = _ObjectiveShare(
-            self._at_new_columns(tables.obj), self._at_new_columns(tables.quad), tables.objective_constant
-        )
-        if self._changed_numbers(key):
-            return self._timed('objective', None, self._renewed_objective, o, kept)
-        self._carry_over(key)
-        self.lap('build', 'kept', 'objective')
-        return kept
-
-    def _renewed_constraint(
-        self, name: str, c: program.Constraint, placement: Placement, kept: _ConstraintShare
-    ) -> _ConstraintShare | None:
-        """The share *kept* with its new numbers written in; ``None`` where no map gives them, so it has to be built."""
-        rows, matrix = kept.rows, kept.matrix
-
-        def read(names: tuple[str, ...]) -> EntryMap | None:
-            if not is_linear_in(names, c.lhs, c.rhs):
-                return None
-            terms = self._lhs_minus_rhs(name, c, self._reading_as_variables(names))
-            constants = None
-            if terms.constant:
-                query, _ = constant_query(self.scope, placement.table, terms.constant, c)
-                constants = query.select(InternalColumn.ROW, -pl.col(InternalColumn.CONSTANT))
-            row_of = np.repeat(np.arange(placement.height, dtype=np.int64), kept.row_sizes.astype(np.intp))
-            places = row_of * self.n_cols + matrix.get_column(InternalColumn.COL).to_numpy()
-            return self._entry_map(names, placement, terms, constants, places)
-
-        had = -_numbers(rows, InternalColumn.CONSTANT), _numbers(matrix, InternalColumn.COEFFICIENT)
-        new = self._new_numbers(('constraint', name), read, *had)
-        if new is None:
-            return None
-        constants, coefficients = new
-        if constants is not None:
-            self.changed_tables.add('rows')
-            rows = rows.with_columns(pl.Series(InternalColumn.CONSTANT, 0.0 - constants))
-            self.measured.constant[name] = _magnitude_range(constants)
-        if coefficients is not None:
-            self.changed_tables.add('matrix')
-            matrix = matrix.with_columns(pl.Series(InternalColumn.COEFFICIENT, coefficients))
-            self.measured.coefficients[name] = _magnitude_range(coefficients)
-        return replace(kept, rows=rows, matrix=matrix)
-
-    def _renewed_objective(self, o: program.Objective, kept: _ObjectiveShare) -> _ObjectiveShare:
-        """The share *kept* with its new numbers written in, or the objective built where no map gives them."""
-
-        def read(names: tuple[str, ...]) -> EntryMap | None:
-            if not is_linear_in(names, o.expression):
-                return None
-            terms = self._reading_as_variables(names).expression(o.expression, 'objective', admits_quadratic=True)
-            constants = [
-                p.table.select(_ONLY_ROW, pl.col(InternalColumn.CONSTANT_TERM).fill_null(0.0)) for p in terms.constant
-            ]
-            places = kept.linear.get_column(InternalColumn.COL).cast(pl.Int64).to_numpy()
-            return self._entry_map(names, _ONE_ROW, terms, pl.concat(constants) if constants else None, places)
-
-        had = np.array([kept.constant]), _numbers(kept.linear, InternalColumn.COEFFICIENT)
-        new = self._new_numbers(('objective', ''), read, *had)
-        if new is None:
-            return self._build_objective(o)
-        constant, costs = new
-        if costs is not None:
-            linear = kept.linear.with_columns(pl.Series(InternalColumn.COEFFICIENT, costs))
-            self.measured.objective_range = _magnitude_range(costs)
-            kept = replace(kept, linear=linear)
-        return kept if constant is None else replace(kept, constant=float(constant[0]))
-
-    def _new_numbers(
-        self,
-        key: EntryKey,
-        read: Callable[[tuple[str, ...]], EntryMap | None],
-        constants: Floats,
-        coefficients: Floats,
-    ) -> tuple[Floats | None, Floats | None] | None:
-        """What the entry's map makes of its *constants* and *coefficients* at the values attached now ([`EntryMap.apply`][specsolve._engine.linear_maps.EntryMap.apply]).
-
-        The map is the standing build's where that is of the same parameters, each listing
-        its coordinates in the order it did, and else the one *read* gives,
-        ``None`` where the entry is not linear in them.
-        """
-        assert self.standing is not None, 'only an entry built before has numbers to renew'
-        names = tuple(sorted(self._changed_numbers(key)))
-        entry_map = self.standing.maps.get(key)
-        if entry_map is None or entry_map.parameters != names or not self.reordered.isdisjoint(names):
-            entry_map = read(names)
-        if entry_map is None:
-            return None
-        values = values_of(self.attached.parameters[name] for name in names)
-        new = entry_map.apply(values, constants, coefficients)
-        if new is not None:
-            self.maps[key] = entry_map
-        return new
-
-    def _reading_as_variables(self, names: tuple[str, ...]) -> ParametersAsVariables:
-        """This build's query builder, with the parameters *names* as variables after its own."""
-        return ParametersAsVariables.of(self.builder, names, self.n_cols)
-
-    def _entry_map(
-        self,
-        names: tuple[str, ...],
-        placement: Placement,
-        terms: ExpressionTerms,
-        constants: pl.LazyFrame | None,
-        places: Ints,
-    ) -> EntryMap:
-        """The map of *names* read off *terms*, which have them as variables, on the rows of *placement*.
-
-        *constants* is what else each row's constant has, as ``(ROW, constant)``.
-        A coefficient's place is its row in *placement* times the columns there
-        are, plus its column; *places* are those of the entry's, ascending.
-        """
-        n = self.n_cols
-        linear, pairs = (
-            self._linear_query(placement, terms.linear),
-            self._quadratic_query(placement, terms.quadratic),
-        )
-        column, smaller, larger = (
-            pl.col(c).cast(pl.Int64)
-            for c in (InternalColumn.COL, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
-        )
-        row, number = pl.col(InternalColumn.ROW) - placement.start, pl.col(InternalColumn.COEFFICIENT)
-        return EntryMap.read(
-            names,
-            LinearMap.read(
-                None if linear is None else linear.filter(column >= n).select(row, column - n, number),
-                None if constants is None else constants.with_columns(row),
-            ),
-            LinearMap.read(
-                None if pairs is None else pairs.filter(larger >= n).select(row * n + smaller, larger - n, number),
-                None if linear is None else linear.filter(column < n).select(row * n + column, number),
-            ),
-            places,
-        )
+        """Constraint *name*'s share: kept or built."""
+        key = 'constraint', name
+        if (standing := self._standing_with(key, c)) is None:
+            self.changed_tables |= {'rows', 'matrix'}
+            return self._timed('constraints', name, self._build_constraint, name, c)
+        was = standing.constraints[name]
+        placement = self.constraints[name] = renumbered(was, InternalColumn.ROW, self.n_rows)
+        self.n_rows += placement.height
+        self._carry_over(key, 'omitted', 'coefficients', 'constant')
+        self.lap('build', 'kept', name)
+        return self._kept_constraint(was, placement)
 
     def _kept_constraint(self, was: Placement, now: Placement) -> _ConstraintShare:
         """The standing share of the constraint built at *was*, its rows and columns numbered as this build has them."""
@@ -500,6 +355,22 @@ class Assembly:
             rows, quadratic = (t.with_columns(pl.col(InternalColumn.ROW) + move) for t in (rows, quadratic))
         return _ConstraintShare(rows, self._at_new_columns(matrix), np.diff(starts), self._at_new_columns(quadratic))
 
+    def _objective(self) -> _ObjectiveShare:
+        """The objective's share: kept or built."""
+        o = self.program.objective
+        if o is None:
+            return _ObjectiveShare.empty()
+        key = 'objective', ''
+        if (standing := self._standing_with(key, o)) is None:
+            return self._timed('objective', None, self._build_objective, o)
+        self.measured.objective_range = standing.measured.objective_range
+        tables = standing.tables
+        self._carry_over(key)
+        self.lap('build', 'kept', 'objective')
+        return _ObjectiveShare(
+            self._at_new_columns(tables.obj), self._at_new_columns(tables.quad), tables.objective_constant
+        )
+
     def _sos(self) -> pl.DataFrame:
         """Every set: the standing build's where no column moved, else built."""
         if self.standing is not None and self.column_moves is None and not self.changed_coordinates:
@@ -512,39 +383,36 @@ class Assembly:
             'sos',
         )
 
-    def _stands(self, key: EntryKey, entry: object, was: object) -> bool:
-        """Whether the structure *entry* has in the standing build, where it *was* defined, is the one it has now.
-
-        It is where the definition is the same, nothing that decides the
-        structure changed, and no parameter it does arithmetic with has a row at
-        other coordinates.
-        """
-        reads = self._reads(key, entry)
-        return (
-            (entry is was or entry == was)
-            and reads.structure.isdisjoint(self.changed)
-            and reads.arithmetic.isdisjoint(self.changed_coordinates)
-        )
-
-    def _changed_numbers(self, key: EntryKey) -> frozenset[str]:
-        """The changed parameters an entry whose structure stands does arithmetic with."""
-        return self.reads[key][1].arithmetic & self.changed
+    def _standing_with(self, key: EntryKey, entry: object) -> BuiltModel | None:
+        """The standing build where it holds *entry* as this one would build it: defined as it was, its structure as it was, with the numbers it has now."""
+        reads, standing = self._reads(key, entry), self.standing
+        if standing is None or key in self.to_build:
+            return None
+        if not reads.structure_stands(self.changed, self.changed_coordinates):
+            return None
+        was = entry_of(standing.attached.program, key)
+        return standing if entry is was or entry == was else None
 
     def _reads(self, key: EntryKey, entry: object) -> Reads:
         """What *entry* reads, worked out once for as long as it is the same object."""
-        had = None if self.standing is None else self.standing.reads.get(key)
-        self.reads[key] = had if had is not None and had[0] is entry else (entry, Reads.of(entry))
+        if key not in self.reads:
+            had = None if self.standing is None else self.standing.reads.get(key)
+            self.reads[key] = had if had is not None and had[0] is entry else (entry, Reads.of(entry))
         return self.reads[key][1]
 
     def _carry_over(self, key: EntryKey, *measured: str) -> None:
-        """What the standing build knew of an entry kept or renewed, less what this one found: each of *measured*, a field of [`Measured`][], and its map."""
+        """What the standing build knew of an entry kept: each of *measured*, a field of [`Measured`][], and its map.
+
+        The objective's map counts columns from the first, so it holds only where none moved.
+        """
         assert self.standing is not None, 'only an entry built before is kept'
-        name = key[1]
+        kind, name = key
         for known in measured:
             if name in (had := getattr(self.standing.measured, known)):
-                getattr(self.measured, known).setdefault(name, had[name])
-        if key in self.standing.maps:
-            self.maps.setdefault(key, self.standing.maps[key])
+                getattr(self.measured, known)[name] = had[name]
+        entry_map, moves = self.standing.maps.get(key), None if kind == 'variable' else self.column_moves
+        if entry_map is not None and not (kind == 'objective' and moves is not None):
+            self.maps[key] = entry_map if moves is None else entry_map.at_columns(lambda at: at + moves[at])
 
     def _column_moves(self) -> np.ndarray | None:
         """How far each column of the standing build moves in this one, or ``None`` where none does; read only at a variable that kept its coordinates."""
@@ -590,25 +458,18 @@ class Assembly:
 
         Collected in memory: polars 2.0's streaming engine runs that ordered
         join 4.6 to 5.5 times slower on the nodal benchmark at sizes m and l
-        (#1857). HiGHS answers a fractional bound on an integer column as
-        optimal with no feasible values, so such a bound is the nearest whole
-        number within 1e-6, HiGHS's ``mip_feasibility_tolerance``, and
-        otherwise rounded into the range.
+        (#1857). A bound on an integer column is a [`whole_bound`][].
         """
         if not placement.height:
             return _stack([], 'cols')
-        lb, ub = pl.col(InternalColumn.LB).cast(pl.Float64), pl.col(InternalColumn.UB).cast(pl.Float64)
-        if v.domain != 'continuous':
-            lb, ub = (
-                pl.when((bound - bound.round()).abs() <= 1e-6).then(bound.round()).otherwise(inward)
-                for bound, inward in ((lb, lb.ceil()), (ub, ub.floor()))
-            )
         with in_memory():
             bounds = self.builder.bounds(placement.table, name, v).select(
-                InternalColumn.COL, lb.alias(InternalColumn.LB), ub.alias(InternalColumn.UB)
+                InternalColumn.COL, *(pl.col(c).cast(pl.Float64) for c in _BOUNDS)
             )
             bounded = conditions.in_position_order(bounds.pipe(collected), InternalColumn.COL)
-        self.measured.bounds[name] = _magnitude_range(*(_numbers(bounded, c) for c in _BOUNDS))
+        if v.domain != 'continuous':
+            bounded = bounded.with_columns(pl.Series(c, whole_bound(c, _numbers(bounded, c))) for c in _BOUNDS)
+        self.measured.bounds[name] = magnitude_range(*(_numbers(bounded, c) for c in _BOUNDS))
         return bounded.select(
             InternalColumn.LB,
             InternalColumn.UB,
@@ -705,6 +566,73 @@ class Assembly:
         lhs = reader.expression(c.lhs, f"constraint '{name}' lhs", admits_quadratic=admits)
         rhs = reader.expression(c.rhs, f"constraint '{name}' rhs", admits_quadratic=admits)
         return lhs - rhs
+
+    def entry_map(self, key: EntryKey, names: tuple[str, ...], build: BuiltModel) -> EntryMap | None:
+        """The map of the parameters *names* to the numbers of an entry of *build*, read off the entry with each of them as a variable; ``None`` where it is not linear in them."""
+        kind, name = key
+        entry, builder = entry_of(self.program, key), ParametersAsVariables.of(self.builder, names, self.n_cols)
+        if isinstance(entry, program.Variable):
+            sides = zip(_BOUNDS, (entry.lower, entry.upper), strict=True)
+            return _entry_map(names, {column: self._bound_map(name, side, builder) for column, side in sides})
+        if isinstance(entry, program.Objective):
+            if not is_linear_in(names, entry.expression):
+                return None
+            terms = builder.expression(entry.expression, 'objective', admits_quadratic=True)
+            constants = [
+                p.table.select(_ONLY_ROW, pl.col(InternalColumn.CONSTANT_TERM).fill_null(0.0)) for p in terms.constant
+            ]
+            constant = self._constant_map(_ONE_ROW, terms.linear, constants)
+            costs = self._coefficient_map(_ONE_ROW, terms)
+            return _entry_map(names, {InternalColumn.CONSTANT: constant, InternalColumn.COEFFICIENT: costs})
+        assert isinstance(entry, program.Constraint), f'the {kind} {name!r} has no number that a value gives'
+        if not is_linear_in(names, entry.lhs, entry.rhs):
+            return None
+        rows, terms = build.constraints[name], self._lhs_minus_rhs(name, entry, builder)
+        query, _ = constant_query(self.scope, rows.table, terms.constant, entry)
+        beside = [query.select(InternalColumn.ROW, InternalColumn.CONSTANT)]
+        constants = self._constant_map(rows, terms.linear, beside, sign=-1.0)
+        if (coefficients := self._coefficient_map(rows, terms)) is None:
+            return _entry_map(names, {InternalColumn.CONSTANT: constants})
+        position, there = positions_among(build.tables.cells(rows.start, rows.start + rows.height), coefficients.at)
+        cells = np.divmod(coefficients.at, self.n_cols)
+        coefficients = replace(coefficients, at=position[there])
+        maps = {InternalColumn.CONSTANT: constants, InternalColumn.COEFFICIENT: coefficients}
+        return replace(_entry_map(names, maps), nonzero=np.flatnonzero(there), cells=cells)
+
+    def _bound_map(
+        self, name: str, side: program.Expression | None, builder: ParametersAsVariables
+    ) -> LinearMap | None:
+        """The map of the parameters *builder* reads as variables to one *side* of variable *name*'s bounds: a value is a bound as it stands, and a number a lookup is given for no row is no value's."""
+        if side is None:
+            return None
+        placement = self.variables[name]
+        rows = replace(placement, table=placement.table.rename({InternalColumn.COL: InternalColumn.ROW}))
+        read = replace(side, fill=None) if isinstance(side, program.Join) else side
+        return self._constant_map(rows, builder.expression(read, f"bounds of variable '{name}'").linear, [])
+
+    def _constant_map(
+        self, rows: Placement, linear: Sequence[Term], beside: Sequence[pl.LazyFrame], sign: float = 1.0
+    ) -> LinearMap | None:
+        """The map of the parameters read as variables to the number each of *rows* has with no variable, times *sign*, offset by *beside*, each as ``(ROW, number)``."""
+        query, n, row = self._linear_query(rows, linear), self.n_cols, pl.col(InternalColumn.ROW) - rows.start
+        column, number = pl.col(InternalColumn.COL).cast(pl.Int64), pl.col(InternalColumn.COEFFICIENT) * sign
+        return LinearMap.read(
+            None if query is None else query.filter(column >= n).select(row, column - n, number),
+            pl.concat(beside).with_columns(row) if beside else None,
+        )
+
+    def _coefficient_map(self, rows: Placement, terms: ExpressionTerms) -> LinearMap | None:
+        """The map of the parameters read as variables to the coefficients of the model's own, each at its row in *rows* times the columns there are, plus its column."""
+        linear, pairs = self._linear_query(rows, terms.linear), self._quadratic_query(rows, terms.quadratic)
+        n, row, number = self.n_cols, pl.col(InternalColumn.ROW) - rows.start, pl.col(InternalColumn.COEFFICIENT)
+        column, smaller, larger = (
+            pl.col(c).cast(pl.Int64)
+            for c in (InternalColumn.COL, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+        )
+        return LinearMap.read(
+            None if pairs is None else pairs.filter(larger >= n).select(row * n + smaller, larger - n, number),
+            None if linear is None else linear.filter(column < n).select(row * n + column, number),
+        )
 
     def _constant_and_coefficients(
         self, name: str, c: program.Constraint, placement: Placement, terms: ExpressionTerms
@@ -917,7 +845,7 @@ class Assembly:
 class Reads:
     """The names an entry of a program reads, by what a change of one does to it."""
 
-    #: Those that may decide its structure: everything but `arithmetic`.
+    #: Those that may decide its structure, the coordinates it is built at and the places of its coefficients: everything but `arithmetic`.
     structure: frozenset[str]
     #: The parameters it only does arithmetic with, so new values at the same coordinates change numbers alone.
     arithmetic: frozenset[str]
@@ -950,6 +878,20 @@ class Reads:
         visit(entry, False)
         return cls(frozenset(structure), frozenset(arithmetic))
 
+    def structure_stands(self, changed: Collection[str], changed_coordinates: Collection[str]) -> bool:
+        """Whether an entry with these reads has the structure it had, once those *changed* read otherwise, some with other labels or with rows at other coordinates."""
+        return self.structure.isdisjoint(changed) and self.arithmetic.isdisjoint(changed_coordinates)
+
+
+def entry_of(
+    compiled: program.Program, key: EntryKey
+) -> program.Variable | program.Constraint | program.Objective | None:
+    """The entry of *compiled* under *key*, or ``None`` without one."""
+    kind, name = key
+    if kind == 'objective':
+        return compiled.objective
+    return (compiled.variables if kind == 'variable' else compiled.constraints).get(name)
+
 
 def _shared_expressions(compiled: program.Program) -> frozenset[str]:
     """The named expressions the math of *compiled* reads more than once."""
@@ -966,7 +908,7 @@ def _at_the_same_coordinates(placement: Placement, was: Placement) -> bool:
     return now.schema == before.schema and now.equals(before)
 
 
-def _renumbered(was: Placement, index: str, start: int) -> Placement:
+def renumbered(was: Placement, index: str, start: int) -> Placement:
     """*was* with its *index* running from *start*."""
     if was.start == start:
         return was
@@ -1139,7 +1081,24 @@ def _numbers(table: pl.DataFrame, column: str) -> Floats:
     return table.get_column(column).to_numpy()
 
 
-def _magnitude_range(*numbers: Floats) -> tuple[float, float] | None:
+def whole_bound(side: str, bounds: Floats) -> Floats:
+    """Each of *bounds*, the lower or the upper ones by *side*, as a whole number.
+
+    HiGHS answers a fractional bound on an integer column as optimal with no
+    feasible values, so such a bound is the nearest whole number within 1e-6,
+    HiGHS's ``mip_feasibility_tolerance``, and otherwise rounded into the range.
+    """
+    nearest, inward = np.round(bounds), (np.ceil if side == InternalColumn.LB else np.floor)(bounds)
+    with np.errstate(invalid='ignore'):
+        return np.where(np.abs(bounds - nearest) <= 1e-6, nearest, inward)
+
+
+def _entry_map(names: tuple[str, ...], maps: Mapping[InternalColumn, LinearMap | None]) -> EntryMap:
+    """The map of *names* of those *maps* that give a number."""
+    return EntryMap(names, {column: m for column, m in maps.items() if m is not None})
+
+
+def magnitude_range(*numbers: Floats) -> tuple[float, float] | None:
     """The smallest and largest finite nonzero magnitude in *numbers*, as a solver prints them, or ``None``."""
     kept = [m[np.isfinite(m) & (m != 0)] for m in map(np.abs, numbers)]
     extremes = [(float(m.min()), float(m.max())) for m in kept if m.size]
@@ -1147,7 +1106,7 @@ def _magnitude_range(*numbers: Floats) -> tuple[float, float] | None:
 
 
 def _magnitude_extremes(column: str) -> list[pl.Expr]:
-    """[`InternalColumn.LOW`][] and [`InternalColumn.HIGH`][], what [`_magnitude_range`][] gives of *column*.
+    """[`InternalColumn.LOW`][] and [`InternalColumn.HIGH`][], what [`magnitude_range`][] gives of *column*.
 
     Expressions rather than a query, so they ride on whichever collect reads the table.
     """
@@ -1224,8 +1183,8 @@ def _collapsed(
     if repeated or facts.item(0, InternalColumn.HAS_ZERO):
         share = share.filter(coeff != 0)
     # a sum makes new magnitudes; dropping a zero alone changes none, since the extremes skip zeros
-    magnitude_range = _magnitude_range(_numbers(share, InternalColumn.COEFFICIENT)) if repeated else _read_range(facts)
-    return _CollapsedShare(share, magnitude_range)
+    extremes = magnitude_range(_numbers(share, InternalColumn.COEFFICIENT)) if repeated else _read_range(facts)
+    return _CollapsedShare(share, extremes)
 
 
 def _row_sizes(coefficients: pl.DataFrame, placement: Placement) -> Ints:

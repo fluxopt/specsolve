@@ -17,9 +17,10 @@ for numbers in steps:
     result = model.update(numbers).solve()
 ```
 
-Each solve carries on from the last. An `update` that changes numbers alone
-keeps the loaded solver. One that changes which coordinates a `where:` keeps, or
-which coordinates exist, loads the solver again
+Each solve carries on from the last. An `update` that changes numbers alone, or
+that only gives a dimension more labels, as cuts do, keeps the loaded solver.
+One that changes which coordinates a `where:` keeps, or which other coordinates
+exist, loads the solver again
 ([`Model.update`](../reference/api.md#specsolve.types.Model.update)), and an LP
 then starts from the basis the last solve ended on: each variable and
 constraint both models have keeps its status. `start=None` begins from nothing

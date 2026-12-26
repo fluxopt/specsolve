@@ -22,7 +22,7 @@ from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn, PublicColumn
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from specsolve._engine.terms import Term
     from specsolve._sinks.tables import Floats, Ints
@@ -56,7 +56,7 @@ class LinearMap:
         offset: Floats | float = 0.0
         if beside is not None:
             others, numbers = (beside.pipe(collected).to_series(i).to_numpy() for i in range(2))
-            position, there = _positions_among(at, others)
+            position, there = positions_among(at, others)
             offset = np.bincount(position[there], numbers[there], at.size)
         return cls(at, starts, source, scale, offset)
 
@@ -71,44 +71,16 @@ class EntryMap:
     """An entry's numbers as linear maps of the values of *parameters*, one's after the other's; true for as long as nothing else the entry reads changes."""
 
     parameters: tuple[str, ...]
-    #: Of the constants of a constraint, or the one of the objective; ``None`` where no parameter is in one.
-    constants: LinearMap | None
-    #: Of a constraint's coefficients, or the objective's costs; ``None`` where no parameter is in one.
-    coefficients: LinearMap | None
-    #: Which numbers ``coefficients`` gives are in the model, which has none for a zero.
+    #: The map of the numbers in each column of the sink tables that a parameter is in, each number at a position in the entry's share.
+    maps: Mapping[InternalColumn, LinearMap]
+    #: Which coefficients the map gives are in the model, as a constraint has none for a zero; ``None`` where all are.
     nonzero: Ints | None = None
+    #: The row in the share and the column of each coefficient the map gives, a zero one too; ``None`` where ``nonzero`` is.
+    cells: tuple[Ints, Ints] | None = None
 
-    @classmethod
-    def read(
-        cls, parameters: tuple[str, ...], constants: LinearMap | None, coefficients: LinearMap | None, places: Ints
-    ) -> EntryMap:
-        """The map of *parameters* whose *coefficients* are at places of their own, by where those stand among *places*, the ascending ones of the entry's."""
-        if coefficients is None:
-            return cls(parameters, constants, None)
-        position, there = _positions_among(places, coefficients.at)
-        return cls(parameters, constants, replace(coefficients, at=position[there]), np.flatnonzero(there))
-
-    def apply(
-        self, values: Floats, constants: Floats, coefficients: Floats
-    ) -> tuple[Floats | None, Floats | None] | None:
-        """*constants* and *coefficients* with the numbers *values* give written in, each ``None`` where the map gives none.
-
-        ``None`` for both together where the entry has to be built: another
-        coefficient is zero than was, or a number overflows, which a build refuses.
-        """
-        new_constants = new_coefficients = None
-        if self.coefficients is not None:
-            numbers = self.coefficients.apply(values)
-            present = numbers[self.nonzero]
-            if not present.all() or np.count_nonzero(numbers) != present.size or not np.isfinite(present).all():
-                return None
-            new_coefficients = _written(coefficients, self.coefficients.at, present)
-        if self.constants is not None:
-            numbers = self.constants.apply(values)
-            if not np.isfinite(numbers).all():
-                return None
-            new_constants = _written(constants, self.constants.at, numbers)
-        return new_constants, new_coefficients
+    def at_columns(self, renumbered: Callable[[Ints], Ints]) -> EntryMap:
+        """This map once each column has the index *renumbered* gives it."""
+        return self if self.cells is None else replace(self, cells=(self.cells[0], renumbered(self.cells[1])))
 
 
 class ParametersAsVariables(QueryBuilder):
@@ -168,16 +140,9 @@ def values_of(tables: Iterable[pl.LazyFrame]) -> Floats:
     return values[0] if len(values) == 1 else np.concatenate(values)
 
 
-def _positions_among(places: Ints, at: Ints) -> tuple[Ints, np.ndarray[tuple[int], np.dtype[np.bool_]]]:
+def positions_among(places: Ints, at: Ints) -> tuple[Ints, np.ndarray[tuple[int], np.dtype[np.bool_]]]:
     """The position of each of *at* among the ascending *places*, and whether it is one of them."""
     if not places.size:
         return np.zeros(at.size, dtype=np.int64), np.zeros(at.size, dtype=np.bool_)
     position = np.minimum(np.searchsorted(places, at), places.size - 1)
     return position, places[position] == at
-
-
-def _written(numbers: Floats, at: Ints, new: Floats) -> Floats:
-    """*numbers* with *new* at the places *at*."""
-    written = numbers.copy()
-    written[at] = new
-    return written

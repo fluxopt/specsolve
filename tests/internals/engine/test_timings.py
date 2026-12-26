@@ -11,7 +11,7 @@ from mathspec import override
 import specsolve as sps
 from specsolve import _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
-from specsolve._engine import assembly, attaching, readback
+from specsolve._engine import assembly, attaching, readback, renewing
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
 from tests.helpers import named_spec
@@ -44,16 +44,8 @@ TIMINGS_GROUPED_DATA = {
 }
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 
-#: What an update of `load` logs in the build: every entry, kept but for the one that reads it, then the stacking.
-READ_AGAIN = [
-    ('kept', 'p'),
-    ('kept', 'q'),
-    ('constraints', 'balance'),
-    ('kept', 'cap'),
-    ('kept', 'objective'),
-    ('matrix', None),
-    ('sink_tables', None),
-]
+#: What an update of `load` logs in the build: the one entry that reads it.
+READ_AGAIN = [('renewed', 'balance')]
 
 
 def _by_phase(laps: pl.DataFrame) -> dict[str, float]:
@@ -101,7 +93,7 @@ class TestContract:
 
             assert set(pending.get_column('phase')) >= {'tidy', 'attach', 'build'}, 'an update opens the next run'
             assert pending.filter(phase='build').select('step', 'entry').rows() == READ_AGAIN, (
-                'balance again, and every other entry kept'
+                'balance alone has new numbers'
             )
             assert timings.get_column('run').unique().sort().to_list() == [0, 1, 2], 'one run per result handed back'
             for run, result in enumerate(results):
@@ -109,7 +101,7 @@ class TestContract:
                     f'run {run}'
                 )
             assert _by_phase(timings) == pytest.approx(_clocks(metrics), rel=1e-12), 'the metrics are the log summed'
-            assert timings.filter(run=2, phase='build', step='matrix').height == 3, 'three builds, every one logged'
+            assert timings.filter(run=2, phase='build', entry='balance').height == 3, 'three updates, every one logged'
             assert timings.filter(step='solver_instance').height == metrics.solver_instances == 2, 'the load and reload'
             solve = timings.filter(phase='solve')
             assert solve.height == 3, 'one lap per solve'
@@ -156,21 +148,18 @@ class TestContract:
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly._renewed_constraint
+                real = renewing._Numbers.new
 
-                def slow(self, name, *args):
-                    if name == 'balance':
-                        added[0] += 10.0
-                    return real(self, name, *args)
+                def slow(self, *args):
+                    added[0] += 10.0
+                    return real(self, *args)
 
-                monkeypatch.setattr(assembly.Assembly, '_renewed_constraint', slow)
+                monkeypatch.setattr(renewing._Numbers, 'new', slow)
                 model.update(NUMBERS)
-                took = model.timings().filter(phase='build', run=0).tail(len(READ_AGAIN))
+                took = model.timings().filter(phase='build', run=0).tail(1 + len(READ_AGAIN))
             rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
             assert rows['balance'] >= 10.0, 'the slowed constraint carries its delay'
-            assert max(s for entry, s in rows.items() if entry != 'balance') < 10.0, (
-                'and neither a kept entry nor the sink tables do'
-            )
+            assert rows['sink_tables'] < 10.0, 'and the lap before it does not'
 
         def test_a_coefficient_read_again_lands_in_its_constraint_row(self, monkeypatch):
             """Ten seconds added to re-reading `balance`'s coefficients land in its row, not in a `matrix` row of their own."""
@@ -323,7 +312,7 @@ class TestContract:
         @pytest.mark.parametrize(
             ('owner', 'slowed', 'row'),
             [
-                pytest.param(_sources, '_read_paths_at_once', ('tidy', 'read', None), id='reading-the-paths'),
+                pytest.param(_sources, '_read_at_once', ('tidy', 'read', None), id='reading-the-paths'),
                 pytest.param(_sources, '_labels_table', ('tidy', 'shape', 'bus'), id='a-dimension-s-labels'),
                 pytest.param(_sources, '_read_rows', ('tidy', 'shape', 'generator.bus'), id='a-mapping'),
                 pytest.param(_sources, 'checked_parameter', ('tidy', 'shape', 'load'), id='a-parameter-s-shape'),

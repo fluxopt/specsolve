@@ -184,6 +184,48 @@ def lists_the_coordinates_of(table: pl.DataFrame, other: pl.DataFrame, dims: Ite
     )
 
 
+@dataclass(frozen=True, eq=False)
+class Relabelling:
+    """The labels a dimension had, and as many it has now, each in the place of its own."""
+
+    was: pl.Series
+    now: pl.Series
+
+    @cached_property
+    def _distance(self) -> int | None:
+        """How far each label moved, where all moved alike, as a time window's do, else ``None``."""
+        dtypes = (self.was.dtype, self.now.dtype)
+        if pl.UInt64 in dtypes or not (self.was.dtype.is_integer() or self.was.dtype.is_temporal()):
+            return None
+        moved = self.now.cast(pl.Int64) - self.was.cast(pl.Int64)
+        return int(moved[0]) if moved.min() == moved.max() else None
+
+    def of(self, column: pl.Series) -> pl.Series:
+        """*column*, all of whose values are labels a dimension had, with each as the one in its place now.
+
+        Labels that all moved by one distance are added to: a join costs ten
+        times that. A ``UInt64`` may not fit the ``Int64`` they are added in,
+        so its labels are joined.
+        """
+        if self.was.dtype == pl.Enum:
+            return self.now.gather(column.to_physical()).alias(column.name)
+        if self._distance is not None:
+            return (column.cast(pl.Int64) + self._distance).cast(self.now.dtype).alias(column.name)
+        places = pl.DataFrame({InternalColumn.LABEL: self.was, column.name: self.now})
+        listed = column.alias(InternalColumn.LABEL).to_frame()
+        found = listed.join(places, on=InternalColumn.LABEL, how='left', maintain_order='left')
+        return found.get_column(column.name)
+
+
+def at_labels(table: pl.DataFrame, changes: Mapping[str, Relabelling]) -> pl.DataFrame:
+    """*table* with each column in *changes*, by the relabelling of its dimension, at the labels that has now."""
+    table = table.clone()
+    for column, relabelling in changes.items():
+        if column in table.columns:
+            table.replace_column(table.get_column_index(column), relabelling.of(table.get_column(column)))
+    return table
+
+
 def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
     """The row-major product of *columns*' labels, one column per name."""
     tables = [
@@ -244,6 +286,14 @@ class AttachedSources:
     def is_dense(self, parameter: str) -> bool:
         """Whether *parameter* has a row at every coordinate: as tall as its product, as no coordinate repeats."""
         return self.parameter_rows[parameter] == self.product_size(self.program.parameters[parameter].dims)
+
+    def sparse_parameters(self) -> dict[str, tuple[int, int]]:
+        """``name -> (coordinates, rows)`` for each parameter over dimensions that has no row at some coordinate."""
+        return {
+            name: (self.product_size(p.dims), self.parameter_rows[name])
+            for name, p in self.program.parameters.items()
+            if p.dims and not self.is_dense(name)
+        }
 
     def dense_values(self, name: str) -> pl.Series:
         """Dense parameter *name*'s values as numbers in position order, scattered into it where they arrive in another.
