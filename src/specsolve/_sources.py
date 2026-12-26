@@ -445,10 +445,10 @@ def added_rows(
 ) -> dict[str, pl.DataFrame] | None:
     """The rows of each of *sources* over *dimension* after the ones it *had*, or ``None`` where that is not all that is new.
 
-    Of those *changed* only a table in memory is looked at, and *dimension*,
-    which has neither members nor an alias, has to have a label more. One it
-    had already is refused by a build of them all, and not by one of the added
-    labels alone. A source left as it was has no row for an added label, unless
+    Of those *changed* only a table in memory with the columns it had is looked
+    at, and *dimension*, which has neither members nor an alias, has to have a
+    label more. One it had already is refused by a build of them all, and not
+    by one of the added labels alone. A source left as it was has no row for an added label, unless
     it is one number or a column by position, which is read over the labels
     there are.
     """
@@ -464,7 +464,7 @@ def added_rows(
             continue
         if isinstance(now, pl.Series):
             now = now.rename(dimension).to_frame()
-        if not isinstance(now, pl.DataFrame) or not set(was.columns) <= set(now.columns):
+        if not isinstance(now, pl.DataFrame) or set(was.columns) != set(now.columns):
             return None
         now = now[was.columns]
         if now.schema != was.schema or not now.head(was.height).equals(was):

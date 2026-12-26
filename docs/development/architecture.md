@@ -290,9 +290,9 @@ flowchart TB
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
-        SAME{{"where a solver is loaded:<br/>the same structure or one that grew from it, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
+        SAME{{"where a solver is loaded:<br/>the same structure or one that grew from it, same options,<br/>every quadratic row's coefficient as it was loaded,<br/>and few numbers changed if the solver holds another order?"}}
         PUSHED["<b>push</b><br/>the added columns and rows, then the bounds, costs, constants<br/>and linear coefficients that changed, onto the loaded solver"]
-        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>started from the basis it ended on"]
+        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>an LP started from the basis it ended on, if any"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
     end
@@ -316,8 +316,9 @@ to the next. Its rows, columns and coefficients go into the standing build, each
 entry's after its own (`grown`). That holds where a label more changes nothing
 there was: `growing` reads from the program which dimensions those are. An
 ordered dimension is none, nor one with members or an alias, nor one a sum of
-numbers alone runs over. New labels the data refuses are left to the forks
-below, so a refusal speaks of the whole model.
+numbers alone runs over, and a model with a quadratic constraint is not grown.
+New labels the data refuses are left to the forks below, so a refusal speaks of
+the whole model.
 **A dimension with as many labels as before takes the new ones first**
 (`relabelled`, `_engine/relabelling.py`). The build reads a label by its
 place, so the standing build is put at the new labels, place by place, and what
@@ -372,8 +373,8 @@ has no place for, or one the model has no more, is a new number like any other.
 Any other update that adds or drops a row or a column loads the solver again. So
 does one that changes more than one coefficient in 16 of a model the solver has
 in another order, or gives it a coefficient in a new place. The engine then lays
-the basis the last solve ended on onto the new model by coordinate
-(`readback.carried_basis`).
+the basis the last solve ended on, if it left one and the solver and its options
+are the same, onto the new model by coordinate (`readback.carried_basis`).
 
 ## The public API
 

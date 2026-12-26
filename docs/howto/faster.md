@@ -61,17 +61,21 @@ To get a faster kind:
   another order build the entries that read the table.
 - **Add labels after the ones there were**, with their rows at the end of each
   table ([`Model.update`](../reference/api.md#specsolve.types.Model.update)).
+  Pass those tables in memory: a path or a `LazyFrame` is read whole.
   Only the added rows and columns are built where the dimension is not
-  `ordered:`, no other dimension refers to it, and each sum over it is of
-  variables over it. Otherwise the entries over it are built again, as they are
-  where a parameter over it was passed as one number.
+  `ordered:`, no other dimension refers to it, each sum over it is of variables
+  over it, and the model has no quadratic constraint. Otherwise the entries
+  over it are built again, as they are where a parameter over it was passed as
+  one number.
 
 A coefficient that becomes zero, as the availability of a solar plant does at
 night, is a new number like any other. A window that moves to as many other
 labels keeps the solver loaded where the model has the same rows and columns
 there. A new coefficient in a quadratic constraint loads the model again, and
-so does a coefficient that becomes zero in a model that gained labels. An LP
-that is loaded again starts from the basis the last solve ended on.
+so does an update of a model that gained labels where a coefficient becomes zero
+or stops being zero, or where more than one coefficient in 16 changes. An LP
+that is loaded again starts from the basis the last solve ended on, if the
+solver left one and the solve has the same solver and options.
 
 To see which kind an update was, read
 [the steps of its build](timings.md#the-entry-a-build-spends).

@@ -654,6 +654,18 @@ class TestContract:
                 with sps.build(MASTER, given | more) as fresh:
                     same_build(model, fresh)
 
+        def test_added_labels_that_carry_a_mapping_beside_them_are_refused(self):
+            """A mapping has a source of its own, and an update says so as a build does (#2507)."""
+
+            def given(count: int) -> dict[str, Any]:
+                g = pl.DataFrame({'g': ['a', 'b', 'c'][:count]})
+                return {'g': g, 'g.b': g.with_columns(b=pl.lit(1)), 'p_max': g.with_columns(value=pl.lit(8.0))}
+
+            model = sps.build(named_spec('data_parity_mapping_int'), given(2) | {'b': [1, 2]})
+            more = given(3)
+            with model, pytest.raises(DataError, match="carries a 'b' column"):
+                model.update(more | {'g': more['g.b']})
+
         def test_a_mapping_written_into_before_a_label_is_added_is_read_again(self):
             """One array holds a bus per generator, and a generator moves in the update that adds another."""
             spec, buses = named_spec('data_parity_mapping_int'), np.array([1, 1, 2])
