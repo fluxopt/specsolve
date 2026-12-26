@@ -258,7 +258,7 @@ flowchart TB
     subgraph READS["tidy and attach"]
         direction TB
         TOUCHED{{"for each parameter:<br/>was its own source replaced,<br/>or the labels of one of its dimensions?"}}
-        LISTS{{"does its table list<br/>the coordinates it had?"}}
+        LISTS{{"does its table list<br/>the coordinates it had,<br/>with finite numbers of the same type?"}}
         SWAPPED["its values put in place of the old<br/>a <b>shape</b> and an <b>encode</b> lap for it"]
         AGAIN["read and checked again<br/>a <b>shape</b>, an <b>encode</b> and a <b>content</b> lap for it"]
         KEPT["taken as the standing build read it<br/>no lap"]
@@ -305,7 +305,8 @@ flowchart TB
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed. One
 whose new table lists the coordinates of the table before, in the same order,
-passes every check that table passed, so its values alone are read
+with finite numbers of the same type, passes every check that table passed, so
+its values alone are read
 (`_at_new_values`, `_sources.py`).
 **A dimension that only gains labels is grown first** (`Model._grow`,
 `_engine/growing.py`), as the cuts of a decomposition and the columns of a

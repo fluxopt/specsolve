@@ -24,6 +24,7 @@ from specsolve._sinks.solver import (
     SolutionVectors,
     Solver,
 )
+from specsolve.errors import DataError
 from tests.helpers import EXAMPLES_DIR, named_spec, port_sources, same_build
 
 if TYPE_CHECKING:
@@ -192,6 +193,30 @@ class TestContract:
                     with sps.build(spec, given) as fresh:
                         same_build(model.update(step), fresh)
                 assert _grown(model) == ['g'], 'the added column was built alone'
+
+        @pytest.mark.parametrize(
+            ('cap', 'grows'),
+            [
+                pytest.param(5.0, False, id='one-number'),
+                pytest.param({'a': 5.0}, True, id='a-map'),
+                pytest.param(pl.DataFrame({'g': ['a'], 'value': [5.0]}), True, id='a-table'),
+            ],
+        )
+        def test_a_source_left_as_it_was_reads_the_added_label_as_a_fresh_build_does(self, cap, grows):
+            """One number is read at every label there is, and a table without the added one takes what `missing:` says (#2507)."""
+            spec = named_spec('missing_is_zero')
+            with (
+                sps.build(spec, {'g': ['a'], 'cap': cap}) as model,
+                sps.build(spec, {'g': ['a', 'b'], 'cap': cap}) as fresh,
+            ):
+                same_build(model.update({'g': ['a', 'b']}), fresh)
+                assert bool(_grown(model)) == grows, 'only a table says it has no row for the added label'
+
+        def test_a_column_by_position_that_is_short_of_the_added_label_is_refused(self):
+            """It has a value per label, so the added one is not read as missing (#2507)."""
+            model = sps.build(named_spec('missing_is_zero'), {'g': ['a'], 'cap': [5.0]})
+            with model, pytest.raises(DataError, match='1 values against 2'):
+                model.update({'g': ['a', 'b']})
 
         def test_a_label_that_brings_other_numbers_for_the_ones_before_is_built_with_them(self):
             """The rows a table had come first or the whole of it is read."""

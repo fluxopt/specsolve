@@ -61,6 +61,10 @@ To get a faster kind:
   another order build the entries that read the table.
 - **Add labels after the ones there were**, with their rows at the end of each
   table ([`Model.update`](../reference/api.md#specsolve.types.Model.update)).
+  Only the added rows and columns are built where the dimension is not
+  `ordered:`, no other dimension refers to it, and each sum over it is of
+  variables over it. Otherwise the entries over it are built again, as they are
+  where a parameter over it was passed as one number.
 
 A coefficient that becomes zero, as the availability of a solar plant does at
 night, is a new number like any other. A window that moves to as many other

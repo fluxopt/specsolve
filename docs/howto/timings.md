@@ -176,7 +176,7 @@ run holds the landing and the result does not.
 |---|---|
 | `solve` | [start from an earlier answer](faster.md#start-from-an-earlier-answer), [accept a gap](faster.md#accept-a-gap), and the ways after it |
 | `build` and `handoff`, again on every `update` | [which updates are fast](faster.md#which-updates-are-fast) |
-| `handoff`, in `solver_instance` on every `update` | [which updates are fast](faster.md#which-updates-are-fast): each of these changes rows or columns |
+| `handoff`, in `solver_instance` on every `update` | [which updates are fast](faster.md#which-updates-are-fast): each of these loads the model again |
 | `build` on many small models | [build many small models faster](faster.md#build-many-small-models-faster) |
 | `build` on a large model | the entry that holds the time, then [make the model smaller](faster.md#make-the-model-smaller) |
 

@@ -323,7 +323,7 @@ class Model:
         to read, so it is refused in a fresh build's words.
         """
         for dimension in [d for d in self._growing if d in changed]:
-            added = added_rows(self._program, dimension, self._tidied, {n: self._sources[n] for n in changed})
+            added = added_rows(self._program, dimension, self._tidied, self._sources, changed)
             if added is None:
                 continue
             with contextlib.suppress(SpecsolveError):

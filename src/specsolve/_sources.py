@@ -437,20 +437,29 @@ def _values_at(table: pl.DataFrame, was: pl.DataFrame) -> pl.Series | None:
 
 
 def added_rows(
-    program: Program, dimension: str, had: Mapping[str, pl.DataFrame], changed: Mapping[str, ReadSource]
+    program: Program,
+    dimension: str,
+    had: Mapping[str, pl.DataFrame],
+    sources: Mapping[str, ReadSource],
+    changed: Collection[str],
 ) -> dict[str, pl.DataFrame] | None:
-    """The rows of each source over *dimension* in *changed* after the ones it *had*, or ``None`` where that is not all that is new.
+    """The rows of each of *sources* over *dimension* after the ones it *had*, or ``None`` where that is not all that is new.
 
-    Only a table in memory is looked at, and *dimension*, which has neither
-    members nor an alias, has to have a label more. One it had already is
-    refused by a build of them all, and not by one of the added labels alone.
+    Of those *changed* only a table in memory is looked at, and *dimension*,
+    which has neither members nor an alias, has to have a label more. One it
+    had already is refused by a build of them all, and not by one of the added
+    labels alone. A source left as it was has no row for an added label, unless
+    it is one number or a column by position, which is read over the labels
+    there are.
     """
     mappings = [source for subject, source, _ in mapping_sources(program) if subject == dimension]
     parameters = [name for name, p in program.parameters.items() if dimension in p.dims]
     added: dict[str, pl.DataFrame] = {}
     for name in (dimension, *mappings, *parameters):
-        was, now = had[name], changed.get(name)
-        if now is None:
+        was, now = had[name], sources.get(name)
+        if name not in changed:
+            if isinstance(now, (bool, int, float, pl.Series)):
+                return None
             added[name] = was.clear()
             continue
         if isinstance(now, pl.Series):
