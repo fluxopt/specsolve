@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from specsolve._attached import Dimension, at_labels
+from specsolve._attached import Dimension, Relabelling, at_labels
 from specsolve._collect import collected, in_memory
 
 if TYPE_CHECKING:
@@ -38,7 +38,7 @@ def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltMo
     }
     if not dimensions:
         return standing
-    changes = {d: (was[d].labels, now.labels) for d, now in dimensions.items()}
+    changes = {d: Relabelling(was[d].labels, now.labels) for d, now in dimensions.items()}
 
     def table(old: pl.LazyFrame, columns: Mapping[str, str]) -> pl.LazyFrame:
         """*old*, each of its *columns* over the dimension beside it, at the new labels."""
