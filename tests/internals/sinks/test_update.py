@@ -153,7 +153,7 @@ RUNGS = [
     pytest.param('derated', _load(41.0, 81.0, 56.0, 96.0), True, id='a filled parameter keeps its coordinates'),
     pytest.param('reach', {'levy': pl.DataFrame({'value': [500.0]})}, True, id='objective constant'),
     pytest.param('reach', _reach('ab', 'cd', a=0.8), True, id='a coefficient moved'),
-    pytest.param('reach', _reach('cd', 'ab'), False, id='a coefficient changed column'),
+    pytest.param('reach', _reach('cd', 'ab'), True, id='a coefficient changed column'),
     pytest.param('knapsack', {'capacity': pl.DataFrame({'value': [9.0]})}, True, id='integer'),
 ]
 
@@ -304,7 +304,7 @@ ENTRY_RUNGS = [
                     ('north', 'c', 1.0), ('north', 'd', 1.0), ('south', 'a', 1.0), ('south', 'b', 1.0)
                 )
             },
-            False,
+            True,
         ),
         id='a coefficient changed column',
     ),
@@ -316,7 +316,7 @@ ENTRY_RUNGS = [
                     ('north', 'a', 1.0), ('south', 'b', 1.0), ('south', 'c', 1.0), ('south', 'd', 1.0)
                 )
             },
-            False,
+            True,
         ),
         id='a coefficient changed row',
     ),
@@ -885,8 +885,8 @@ class TestContract:
                         }
                     },
                     {'eff': [0.0, 2.0]},
-                    ['meet'],
-                    2,
+                    [],
+                    1,
                     id='a coefficient to zero before another constraint',
                 ),
                 pytest.param(
@@ -1776,6 +1776,45 @@ class TestEdgeCases:
                         want.dual('balance')['value'].to_list()
                     ), 'and the prices are its prices'
 
+        @pytest.mark.parametrize('zeros', [{3}, {0, 3, 4, 8}], ids=['one of 30', 'many of 30'])
+        def test_a_coefficient_that_reaches_and_leaves_zero_keeps_the_solver(self, solver_name, zeros):
+            """The night of a solar plant loaded the solver again and solved from nothing, in the evening and in the morning."""
+            night = pl.when((pl.col('g') == 'a') & pl.col('t').is_in(zeros)).then(0.0).otherwise(pl.col('value'))
+            steps = [LOSSES['eff'].with_columns(value=night), LOSSES['eff'].with_columns(pl.col('value') * 1.01)]
+            iterations, from_nothing = [], []
+            with sps.build(DISPATCH_WITH_LOSSES, LOSSES) as model:
+                model.solve(solver_name=solver_name)
+                for eff in [*steps, *steps]:
+                    got = model.update({'eff': eff}).solve(solver_name=solver_name)
+                    iterations.append(SIMPLEX_ITERATIONS[solver_name](model._solver))
+                    with sps.build(DISPATCH_WITH_LOSSES, LOSSES | {'eff': eff}) as fresh:
+                        want = fresh.solve(solver_name=solver_name)
+                        assert got.objective == pytest.approx(want.objective), 'a fresh build answers alike'
+                        from_nothing.append(SIMPLEX_ITERATIONS[solver_name](fresh._solver))
+                assert model.metrics().solver_instances == 1, 'the solver kept its load'
+            assert sum(iterations) < sum(from_nothing) / 2, 'each solve starts from the basis of the one before'
+
+        @pytest.mark.parametrize(('zeros', 'whole'), [(100, 0), (101, 1)], ids=['one by one', 'all at once'])
+        def test_highs_takes_the_model_whole_past_a_hundred_coefficients_that_reach_zero(
+            self, monkeypatch, zeros, whole
+        ):
+            """Each call that drops one moves every coefficient behind it, so many calls take longer than a load (#2515)."""
+            labels, passed, taken = list(range(2000)), [], SOLVERS['highs']._pass_model
+            monkeypatch.setattr(SOLVERS['highs'], '_pass_model', lambda self, *a: passed.append(1) or taken(self, *a))
+            spec = named_spec('update_at_least', {'constraints': {'atleast': {'expression': 'least * x <= 1'}}})
+            least = pl.DataFrame({'g': labels, 'value': np.linspace(1.0, 2.0, len(labels))})
+            dark = least.with_columns(value=pl.when(pl.col('g') < zeros).then(0.0).otherwise(pl.col('value')))
+            with sps.build(spec, {'g': labels, 'least': least}) as model:
+                model.solve()
+                for table in (dark, least):
+                    passed.clear()
+                    model.update({'least': table}).solve()
+                    assert len(passed) == whole, 'the ways a model goes to HiGHS after its load'
+                    values = table['value'].to_numpy()
+                    held = np.sort(np.asarray(model._solver.handle.getLp().a_matrix_.value_))
+                    assert np.array_equal(held, np.sort(values[values != 0])), 'HiGHS holds what a fresh load would'
+                assert model.metrics().solver_instances == 1, 'the solver was loaded once'
+
         def test_a_solve_from_nothing_after_every_coefficient_changed_answers_alike(self, solver_name):
             """`start=None` forgets the last solve of a mixed-integer model whose coefficients were all handed over again."""
             spec = override(
@@ -1918,6 +1957,7 @@ class TestEdgeCases:
             'changed',
             [
                 pytest.param({'eff': [0.5, 4.0]}, id='a coefficient of its linear part'),
+                pytest.param({'eff': [0.0, 1.0]}, id='a coefficient of its linear part that becomes zero'),
                 pytest.param({'demand': [12.0]}, id='its constant'),
             ],
         )

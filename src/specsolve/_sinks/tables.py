@@ -89,6 +89,14 @@ class Coefficients:
     columns: Ints
     values: Floats
 
+    def and_zeros_at(self, dropped: Coefficients) -> Coefficients:
+        """These, and a zero in the place of each of *dropped*."""
+        return Coefficients(
+            np.concatenate([self.rows, dropped.rows]),
+            np.concatenate([self.columns, dropped.columns]),
+            np.concatenate([self.values, np.zeros(dropped.values.size)]),
+        )
+
 
 @dataclass(frozen=True)
 class Compressed:
@@ -129,8 +137,10 @@ class MovedNumbers:
     bounds: Ints
     #: The rows with a new constant.
     constants: Ints
-    #: The coefficients that are new.
+    #: The coefficients that are new, zero for one the model has no more.
     coefficients: Coefficients
+    #: How many of them the solver had none for, or has none for after them.
+    pattern_changes: int
     #: Whether a coefficient of the quadratic objective is new.
     quadratic: bool
 
@@ -207,6 +217,21 @@ class SinkTables:
         vars(tables).update(structure=self.structure, _integral=self._integral, _senses=self._senses)
         return tables
 
+    def with_coefficients(self, lo: int, hi: int, cells: Ints, coefficients: Floats) -> SinkTables:
+        """These tables with *coefficients* as those of the rows ``[lo, hi)``, each where its one of *cells* says, as [`cells`][] numbers them."""
+        row, column = np.divmod(cells, self.column_count)
+        share = pl.DataFrame([column, coefficients], self.matrix.schema)
+        first, last = self.row_starts[[lo, hi]].tolist()
+        sizes = np.diff(self.row_starts)
+        sizes[lo:hi] = np.bincount(row, minlength=hi - lo)
+        tables = self.with_numbers(
+            matrix=pl.concat([self.matrix.head(first), share, self.matrix.slice(last)]).rechunk(),
+            row_starts=np.concatenate([np.zeros(1, dtype=np.int64), sizes.cumsum()]),
+            added=None,
+        )
+        vars(tables).update(structure=object())
+        return tables
+
     @cached_property
     def has_integral(self) -> bool:
         """Whether a column takes whole values ([`IS_INTEGRAL`][])."""
@@ -265,11 +290,12 @@ class SinkTables:
     def same_structure(self, other: SinkTables) -> bool:
         """Whether *other* differs in nothing but numbers a solver takes in place, so a solver loaded with it may keep its load.
 
-        Bounds, costs, a linear row's coefficients and constant and the
-        quadratic objective's coefficients may differ. The counts, the sparsity
-        pattern, each row's comparison, each column's type, every SOS member
-        and each quadratic constraint whole may not. Every vector compared has
-        an order contract, so two builds of one model agree.
+        Bounds, costs, a linear row's constant, its coefficients and which
+        columns it has one for, and the quadratic objective's coefficients may
+        differ. The counts, each row's comparison, each column's type, every SOS
+        member and the pairs and constant of each quadratic constraint may not.
+        Every vector compared has an order contract, so two builds of one model
+        agree.
         """
         if not _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT):
             return False
@@ -284,8 +310,12 @@ class SinkTables:
             and _same(self.quad, other.quad, *pairs)
             and _same(self.sos, other.sos, *self.sos.columns)
             and _same(self.qmatrix, other.qmatrix, *self.qmatrix.columns)
-            and np.array_equal(self.row_starts, other.row_starts)
-            and _same(self.matrix, other.matrix, InternalColumn.COL)
+        )
+
+    def same_pattern(self, other: SinkTables) -> bool:
+        """Whether ``matrix`` has a coefficient in the rows and columns where *other*'s has one, and nowhere else."""
+        return self.structure is other.structure or (
+            np.array_equal(self.row_starts, other.row_starts) and _same(self.matrix, other.matrix, InternalColumn.COL)
         )
 
     @property
@@ -298,6 +328,12 @@ class SinkTables:
         return np.searchsorted(self.row_starts, at, side='right') - 1, self.matrix[InternalColumn.COL].to_numpy()[
             at
         ].astype(np.int64)
+
+    def cells(self, lo: int, hi: int) -> Ints:
+        """Where each coefficient of the rows ``[lo, hi)`` stands, as one ascending number: its row, counted from *lo*, times the columns there are, plus its column."""
+        coefficients, starts = self.row_chunk(lo, hi)
+        rows = np.repeat(np.arange(hi - lo, dtype=np.int64), np.diff(starts))
+        return rows * self.column_count + coefficients.get_column(InternalColumn.COL).to_numpy()
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.

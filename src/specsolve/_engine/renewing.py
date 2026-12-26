@@ -73,6 +73,9 @@ def renewed(build: BuiltModel, measured: Measured, attached: AttachedSources, la
                 reader = reader or Assembly.reading(build, attached)
                 landing = _read(reader, numbers, key, names, () if landing is None else landing.parameters)
             landed = None if landing is None else numbers.landed(key, landing, attached)
+            if landing is not None and landed is None:
+                landing = numbers.fitted(key, landing, attached)
+                landed = numbers.landed(key, landing, attached)
         if landing is None or landed is None:
             to_build.add(key)
             continue
@@ -80,6 +83,7 @@ def renewed(build: BuiltModel, measured: Measured, attached: AttachedSources, la
         numbers.write(key, landed, measured)
         lap('build', 'renewed', key[1] or key[0])
     is_whole = is_whole and not to_build
+    measured.nonzeros = numbers.build.tables.matrix.height
     build = replace(build, attached=attached if is_whole else before, tables=numbers.tables(), landings=landings)
     return Standing(build, measured, frozenset(changed), frozenset(moved), frozenset(to_build), is_whole)
 
@@ -159,6 +163,25 @@ class _Numbers:
         if kind == 'variable' and self.build.attached.program.variables[name].domain != 'continuous':
             return {column: (at, whole_bound(column, numbers)) for column, (at, numbers) in landed.items()}
         return landed
+
+    def fitted(self, key: tuple[str, str], landing: Landing, attached: AttachedSources) -> Landing:
+        """*landing* once the constraint *key* has a coefficient at each place where the values in *attached* give one that is not zero, and at no other place of *landing*."""
+        if landing.cells is None:
+            return landing
+        at, tables, rows = landing.maps[InternalColumn.COEFFICIENT], self.tables(), self._placement(*key)
+        numbers = at.of(values_of(attached.parameters[parameter] for parameter in landing.parameters))
+        built, first, last = np.flatnonzero(numbers), rows.start, rows.start + rows.height
+        row, column = (of_each[built] for of_each in landing.cells)
+        given = row * tables.column_count + column
+        had = tables.row_chunk(first, last)[0].get_column(InternalColumn.COEFFICIENT).to_numpy()
+        others = np.delete(np.arange(had.size), at.at)
+        cells = np.concatenate([tables.cells(first, last)[others], given])
+        order = np.argsort(cells, kind='stable')
+        cells, coefficients = cells[order], np.concatenate([had[others], numbers[built]])[order]
+        self.build = replace(self.build, tables=tables.with_coefficients(first, last, cells, coefficients))
+        self._written = {}
+        at = replace(at, at=np.searchsorted(cells, given))
+        return replace(landing, built=built, maps={**landing.maps, InternalColumn.COEFFICIENT: at})
 
     def stand_as(self, key: tuple[str, str], landing: Landing) -> bool:
         """Whether *landing* gives the entry *key* the numbers it has, from the values the build read."""

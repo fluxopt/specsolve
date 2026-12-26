@@ -402,8 +402,9 @@ class Assembly:
         for known in measured:
             if name in (earlier := getattr(self.earlier, known)):
                 getattr(self.measured, known)[name] = earlier[name]
-        if (kind, name) in self.standing.landings and not (kind == 'objective' and self.column_moves is not None):
-            self.landings[kind, name] = self.standing.landings[kind, name]
+        landing, moves = self.standing.landings.get((kind, name)), None if kind == 'variable' else self.column_moves
+        if landing is not None and not (kind == 'objective' and moves is not None):
+            self.landings[kind, name] = landing if moves is None else landing.at_columns(lambda at: at + moves[at])
 
     def _column_moves(self) -> np.ndarray | None:
         """How far each column of the standing build moves in this one, or ``None`` where none does; read only at a variable that kept its coordinates."""
@@ -583,13 +584,11 @@ class Assembly:
         constants = self._landed_alone(rows, terms.linear, beside, sign=-1.0)
         if (coefficients := self._landed_on_columns(rows, terms)) is None:
             return _landing(names, {InternalColumn.CONSTANT: constants})
-        matrix, starts = build.tables.row_chunk(rows.start, rows.start + rows.height)
-        row_of = np.repeat(np.arange(rows.height, dtype=np.int64), np.diff(starts))
-        columns = _numbers(matrix, InternalColumn.COL).astype(np.int64)
-        place, there = found_among(row_of * self.n_cols + columns, coefficients.at)
+        place, there = found_among(build.tables.cells(rows.start, rows.start + rows.height), coefficients.at)
+        cells = np.divmod(coefficients.at, self.n_cols)
         coefficients = replace(coefficients, at=place[there])
         maps = {InternalColumn.CONSTANT: constants, InternalColumn.COEFFICIENT: coefficients}
-        return _landing(names, maps, np.flatnonzero(there))
+        return replace(_landing(names, maps), built=np.flatnonzero(there), cells=cells)
 
     def _landed_bounds(self, name: str, side: program.Expression | None, builder: LandingBuilder) -> LinearMap | None:
         """Where the parameters standing in as variables land in one *side* of variable *name*'s bounds: a value is a bound as it stands, and a number a lookup is given for no row is no value's."""
@@ -1106,11 +1105,9 @@ def whole_bound(side: str, bounds: Floats) -> Floats:
         return np.where(np.abs(bounds - nearest) <= 1e-6, nearest, inward)
 
 
-def _landing(
-    names: tuple[str, ...], maps: Mapping[InternalColumn, LinearMap | None], built: Ints | None = None
-) -> Landing:
+def _landing(names: tuple[str, ...], maps: Mapping[InternalColumn, LinearMap | None]) -> Landing:
     """The landing of *names* in those of *maps* that a value lands in."""
-    return Landing(names, {column: m for column, m in maps.items() if m is not None}, built)
+    return Landing(names, {column: m for column, m in maps.items() if m is not None})
 
 
 def magnitude_range(*numbers: Floats) -> tuple[float, float] | None:

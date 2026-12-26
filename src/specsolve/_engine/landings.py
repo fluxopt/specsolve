@@ -22,7 +22,7 @@ from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn, PublicColumn
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from specsolve._engine.terms import Term
     from specsolve._sinks.tables import Floats, Ints
@@ -72,6 +72,12 @@ class Landing:
     maps: Mapping[InternalColumn, LinearMap]
     #: Which coefficients of the map a constraint has, as it has none for a zero; ``None`` where every place is there.
     built: Ints | None = None
+    #: The row in the share and the column of each coefficient of the map, a zero one too; ``None`` where ``built`` is.
+    cells: tuple[Ints, Ints] | None = None
+
+    def at_columns(self, moved: Callable[[Ints], Ints]) -> Landing:
+        """This landing once each column has the index *moved* gives it."""
+        return self if self.cells is None else replace(self, cells=(self.cells[0], moved(self.cells[1])))
 
 
 class LandingBuilder(QueryBuilder):

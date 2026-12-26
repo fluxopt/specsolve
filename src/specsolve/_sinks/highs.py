@@ -146,17 +146,19 @@ class Highs(Solver):
         _pass_hessian(h, tables)
 
     def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
-        """Only the elements that moved, or the whole model with the basis put back where more than one coefficient in 16 did.
+        """Only the elements that moved, or the whole model with the basis put back where more than one coefficient in 16 did, or 100 reached or left zero.
 
         ``changeCoeff`` takes one coefficient a call, and on 1.2 million
-        coefficients 55,000 calls took as long as a load (#2493). It drops a value at
+        coefficients 55,000 calls took as long as a load (#2493). A call that
+        adds or drops one moves every coefficient behind it, so about 100 take
+        as long as a load whatever the size (#2515). It drops a value at
         or below ``small_matrix_value`` as a load does, silently, so the same
         warning goes first.
         """
         import highspy
 
         h, columns, rows = self.handle, moved.columns, moved.rows
-        if moved.coefficients.values.size * 16 > tables.matrix.height:
+        if moved.pattern_changes > 100 or moved.coefficients.values.size * 16 > tables.matrix.height:
             basis = h.getBasis()
             self._pass_model(h, tables, columns, rows)
             if basis.valid:

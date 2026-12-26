@@ -136,7 +136,7 @@ def grown(
         constraints=_placed(build.constraints, alone.constraints, InternalColumn.ROW, joined),
         tables=tables,
         landings={
-            key: landing
+            key: landing.at_columns(columns.of_old)
             for key, landing in build.landings.items()
             if build.reads[key][1].stands(over, over) and not (key[0] == 'objective' and columns.at.size)
         },

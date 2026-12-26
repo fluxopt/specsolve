@@ -336,11 +336,13 @@ from the values to the entry's numbers (`Landing`, `landings.py`). The map
 gives the numbers, and the next change follows it and runs no query. Parameters
 that take turns share one map where the entry is linear in all of them. Before
 a map is followed, it has to give the numbers that stand from the values behind
-them.
+them. A constraint has no coefficient that is zero, and the map knows the row
+and column of each one it gives. So where one becomes zero or stops being zero,
+the constraint's share of the matrix is written again from the map (`fitted`).
 **Everything else is built** (`Assembly`, `assembly.py`). An `Assembly` is given
-what stands and builds the rest: an entry that does not stand, one that is not
-linear in what changed, such as a product of two changed parameters, and one
-that gains or loses a coefficient. A variable built at the coordinates it had
+what stands and builds the rest: an entry that does not stand, and one that is
+not linear in what changed, such as a product of two changed parameters. A
+variable built at the coordinates it had
 counts as unchanged for the entries that read it. So a changed mask builds its
 variable and the entries that read that variable, and the rest are kept,
 whatever their new indices. A changed mapping counts under its own name, so an
@@ -353,10 +355,11 @@ only the numbers that moved. Tables with numbers written into them share the
 what it added to which structure (`SinkTables.added`), and the solver takes
 that after everything it holds. It then holds its rows and columns in another
 order than the model, so the base class keeps where each one went (`_Order`)
-and hands every vector on in the model's order. Any other update that adds or
-drops a row, a column or a coefficient loads the solver again, and so does one
-that moves more than one coefficient in 16 of a model the solver has in
-another order.
+and hands every vector on in the model's order. A linear coefficient the
+solver has no place for, or one the model has no more, is a new number as any
+other. Any other update that adds or drops a row or a column loads the solver
+again. So does one that moves more than one coefficient in 16 of a model the
+solver has in another order, or gives it a coefficient in a new place.
 
 ## The public API
 
@@ -643,7 +646,9 @@ The names the code uses for its own parts. The names a caller meets are in
   loaded solver takes the numbers that moved pushed, in place of a reload,
   where the two models have one structure, or one grew from the other's: everything a re-solve may not
   change (`SinkTables.same_structure`), and each quadratic constraint's linear
-  part within 1e-12 relative of the one it holds (`Solver.keeps`).
+  part within 1e-12 relative of the one it holds (`Solver.keeps`). Where a
+  linear row has its coefficients, the pattern, is no part of the structure
+  (`SinkTables.same_pattern`).
 
 **Grown build** and **append**
 : A build that took in the labels a dimension gained, from a model of them
@@ -654,7 +659,9 @@ The names the code uses for its own parts. The names a caller meets are in
 **Landing**
 : Where the values of the parameters an update changed stand in an entry's numbers, each beside its
   scale and what else adds to it (`Landing`, `LinearMap`, `landings.py`). A
-  bound, a constant, a coefficient and a cost each have their own map.
+  bound, a constant, a coefficient and a cost each have their own map. That of
+  a constraint's coefficients keeps the cell of each, its row and column, also
+  while it is zero.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the
