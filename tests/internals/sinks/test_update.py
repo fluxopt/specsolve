@@ -22,7 +22,7 @@ import specsolve as sps
 from specsolve import _api, _encoding, _sources
 from specsolve._engine import assembly
 from specsolve._sinks import SOLVERS
-from tests.helpers import SIMPLEX_ITERATIONS, named_spec, port_sources, same_tables
+from tests.helpers import SIMPLEX_ITERATIONS, named_spec, port_sources, same_build, same_tables
 from tests.models import (
     DISPATCH_YAML,
     KNAPSACK,
@@ -385,19 +385,6 @@ def _other(rng: np.random.Generator, value: Any) -> Any:
     return value
 
 
-def _same_placements(got: Any, want: Any) -> None:
-    """Two built models number every variable and every row alike."""
-    for kind in ('variables', 'constraints'):
-        ours, theirs = getattr(got, kind), getattr(want, kind)
-        assert list(ours) == list(theirs), f'the {kind} are in another order'
-        for name, placement in ours.items():
-            other = theirs[name]
-            assert (placement.start, placement.height, placement.dense) == (other.start, other.height, other.dense), (
-                f'{name} is placed elsewhere'
-            )
-            assert_frame_equal(placement.table.collect(), other.table.collect())
-
-
 COEFFICIENT = 'sum(eff * p, over=generator) >= demand'
 
 IDLE = named_spec('update_idle')
@@ -463,17 +450,6 @@ def _by_g(**values: Any) -> dict[str, Any]:
         name: pl.DataFrame({'g': ['a', 'b'], 'value': value if isinstance(value, list) else [value] * 2})
         for name, value in values.items()
     }
-
-
-def _same_diagnostics(model: Any, reference: Any, where: str) -> None:
-    """Two models report the same shape and the same ranges, an entry at a time in build order."""
-    shapes = [(m.columns, m.rows, m.nonzeros) for m in (model.metrics(), reference.metrics())]
-    assert shapes[0] == shapes[1], f'{where}: another shape'
-    got, want = model.diagnostics(), reference.diagnostics()
-    for table in ('omissions', 'sparse_parameters', 'coefficient_range', 'bound_range', 'constant_range'):
-        assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
-    ranges = [d.objective_range or () for d in (got, want)]
-    assert ranges[0] == pytest.approx(ranges[1], rel=1e-12), f'{where}: another objective range'
 
 
 def _no_variable_data(floor: float) -> dict[str, object]:
@@ -670,7 +646,7 @@ class TestContract:
             rng, spec = np.random.default_rng(seed), to_spec(port['spec']).expand()
             first = _declared(port_sources(port['name']), spec.program)
             given, model = dict(first), sps.build(spec, first)
-            for step in range(5):
+            for _ in range(5):
                 names = rng.choice(sorted(first), size=min(3, len(first)), replace=False)
                 change = {n: first[n] if rng.random() < 0.35 else _other(rng, given[n]) for n in names}
                 try:
@@ -683,9 +659,7 @@ class TestContract:
                 given |= change
                 model.update(change)
                 with fresh:
-                    same_tables(model._built.tables, fresh._built.tables)
-                    _same_placements(model._built, fresh._built)
-                    _same_diagnostics(model, fresh, f'{port["name"]} at step {step}')
+                    same_build(model, fresh)
             model.close()
 
         @pytest.mark.parametrize('rung', ENTRY_RUNGS)
@@ -844,7 +818,7 @@ class TestContract:
                     'the grown master answers as a fresh build'
                 )
                 assert grown.primal('cap').equals(reference.primal('cap'))
-                assert model.metrics().solver_instances == 2, 'more rows than the solver holds is a load, not a push'
+                assert model.metrics().solver_instances == 1, 'the new rows go into the model the solver holds'
 
         def test_new_numbers_on_a_row_the_build_dropped_are_refused_as_a_fresh_build_refuses_them(self):
             """`a` has no row at t=2, so `limit` drops that row, and a zero divisor there is still refused as a fresh build refuses it."""
@@ -1034,9 +1008,7 @@ class TestContract:
                         continue
                     with reference:
                         model.update(first).update(change)
-                        where = f'{port["name"]} {name}'
-                        same_tables(model._built.tables, reference._built.tables)
-                        _same_diagnostics(model, reference, where)
+                        same_build(model, reference)
                     model.update({name: value})
 
         @pytest.mark.parametrize(
@@ -1095,8 +1067,7 @@ class TestContract:
                 built.clear()
                 model.update(change)
                 assert built == rebuilt, '`b` and `over_b` read neither `on` nor `a`'
-                same_tables(model._built.tables, fresh._built.tables)
-                _same_placements(model._built, fresh._built)
+                same_build(model, fresh)
                 assert model.solve().objective == pytest.approx(fresh.solve().objective), 'a fresh build answers alike'
 
         @pytest.mark.parametrize(
@@ -1700,7 +1671,7 @@ class TestEdgeCases:
                 built.clear()
                 model.update({'floor': _no_variable_data(4.0)['floor']})
                 assert not built, 'the constant changed alone, so the row was read again where it stands'
-                _same_diagnostics(model, reference, 'a row with no variable')
+                same_build(model, reference)
                 assert reference.diagnostics().constant_range.to_dicts() == [
                     {'constraint': 'unmet', 'smallest': 4.0, 'largest': 4.0}
                 ], 'the row reaches the solver, so its constant is in the range'
@@ -1765,7 +1736,8 @@ class TestEdgeCases:
             push, close, closed = member._push, member.close, []
 
             def stop_after_one(self, tables, moved):
-                push(self, tables, replace(moved, coefficients=moved.coefficients[:1]))
+                one = replace(moved.coefficients, **{n: v[:1] for n, v in vars(moved.coefficients).items()})
+                push(self, tables, replace(moved, coefficients=one))
                 raise KeyboardInterrupt
 
             def counted(self):

@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): a cut or a column that an update adds to a model goes into the loaded solver, which keeps its basis, so a step of a decomposition whose master problem gains cuts takes half the time or less ([#2513](https://github.com/fluxopt/specsolve/pull/2513))
 - perf(sweep): a sweep reads again for each slice only the sources that differ from the slice before, so the next window of a rolling horizon updates the model in half the time ([#2512](https://github.com/fluxopt/specsolve/pull/2512))
 - perf(engine): an update that brings new numbers alone writes them into the model where they stand, so a bound, a cost, a constant or a coefficient that moves in a loop costs little more than handing it to the solver ([#2511](https://github.com/fluxopt/specsolve/pull/2511))
 - fix(engine): an update answers what a fresh build does where a caller reuses an array, or where the members of a label or a mapping that fills missing rows change ([#2514](https://github.com/fluxopt/specsolve/pull/2514))

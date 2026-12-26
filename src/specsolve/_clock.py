@@ -27,6 +27,7 @@ Step = Literal[
     'assumptions',
     'kept',
     'renewed',
+    'grown',
     'variables',
     'sos',
     'constraints',

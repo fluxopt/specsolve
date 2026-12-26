@@ -178,6 +178,7 @@ flowchart TB
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         KEPT["<b>kept</b> · in an update, one lap per entry it leaves alone<br/>its share of the standing build, its rows and columns renumbered"]
         RENEWED["<b>renewed</b> · in an update, one lap per entry with new numbers<br/>each from its map, written into the standing build<br/><i>renewing.py</i>"]
+        GROWNLAP["<b>grown</b> · in an update, one lap per dimension that gained labels<br/>their rows and columns put into the standing build<br/><i>growing.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -268,7 +269,9 @@ flowchart TB
         LISTS -->|no| AGAIN --> EVERY
         KEPT --> EVERY
     end
-    UPDATE --> TOUCHED
+    UPDATE --> GROWS{{"does a dimension only gain labels,<br/>after the ones it had, each of which stands alone?"}}
+    GROWS -->|yes| GROWN["the added labels built alone<br/>and put into the standing build, a <b>grown</b> lap"] --> TOUCHED
+    GROWS -->|no| TOUCHED
 
     subgraph BUILDS["build"]
         direction TB
@@ -287,15 +290,15 @@ flowchart TB
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
-        SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
-        PUSHED["<b>push</b><br/>the bounds, costs, constants and linear<br/>coefficients that changed, onto the loaded solver"]
+        SAME{{"where a solver is loaded:<br/>the same structure or one that grew from it, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
+        PUSHED["<b>push</b><br/>the added columns and rows, then the bounds, costs, constants<br/>and linear coefficients that changed, onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
     end
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,LISTS,STRUCTURE,LEFT,SAME fork
+    class GROWS,TOUCHED,LISTS,STRUCTURE,LEFT,SAME fork
 ```
 
 **What an update is passed decides the first forks** (`_api.attach_sources`): a
@@ -304,6 +307,16 @@ dimensions, so a parameter is kept only where none of them was passed. One
 whose new table lists the coordinates of the table before, in the same order,
 passes every check that table passed, so its values alone are read
 (`_at_new_values`, `_sources.py`).
+**A dimension that only gains labels is grown first** (`Model._grow`,
+`_engine/growing.py`), as the cuts of a decomposition and the columns of a
+column generation are. The added labels are a model of the same spec over them
+alone, and that model is itself updated to the next ones, as a time window is
+to the next. Its rows, columns and coefficients go into the standing build, each
+entry's after its own (`grown`). That holds where a label more changes nothing
+there was: `growing` reads from the program which dimensions those are. An
+ordered dimension is none, nor one with members or an alias, nor one a sum of
+numbers alone runs over. New labels the data refuses are left to the forks
+below, so a refusal speaks of the whole model.
 **A dimension with as many labels as before takes the new ones first**
 (`relabelled`, `_engine/relabelling.py`). The build reads a label by its
 place, so the standing build is put at the new labels, place by place, and what
@@ -341,8 +354,14 @@ not read it is kept. Where nothing is left to build, no `Assembly` runs.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
 holds the tables it was last given, compares the new ones with them, and takes
 only the numbers that changed. Tables with numbers written into them share the
-`structure` of the standing ones, which is then not compared. An update that adds or drops a row, a column or a
-coefficient loads the solver again.
+`structure` of the standing ones, which is then not compared. A grown build says
+what it added to which structure (`SinkTables.added`), and the solver takes
+that after everything it holds. It then holds its rows and columns in another
+order than the model, so the base class keeps where each one went (`_Order`)
+and hands every vector on in the model's order. Any other update that adds or
+drops a row, a column or a coefficient loads the solver again, and so does one
+that changes more than one coefficient in 16 of a model the solver has in
+another order.
 
 ## The public API
 
@@ -491,6 +510,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and which entries an update keeps or builds |
 | `_engine/renewing.py` | an update's new numbers, each entry's written into the standing build where its map gives them |
 | `_engine/relabelling.py` | the standing build at other labels, each in the place of an old one |
+| `_engine/growing.py` | the labels a dimension gained, built alone and put into the standing build |
 | `_engine/linear_maps.py` | the numbers of an entry as a linear map of parameter values, which an update applies |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
@@ -636,9 +656,15 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Push**
 : A loaded solver takes the numbers that changed pushed, in place of a reload,
-  where the two models have one structure: everything a re-solve may not
-  change (`SinkTables.same_structure`), and each quadratic constraint's linear
+  where the two models have one structure, or one grew from the other's:
+  everything a re-solve may not change (`SinkTables.same_structure`), and each quadratic constraint's linear
   part within 1e-12 relative of the one it holds (`Solver.keeps`).
+
+**Grown build** and **append**
+: A build that took in the labels a dimension gained, from a model of them
+  alone (`grown`, `growing.py`, the step `grown`). Its sink tables list what it
+  added (`Added`), and a loaded solver appends that, columns and then rows,
+  before it takes the numbers that changed (`Solver.push`).
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

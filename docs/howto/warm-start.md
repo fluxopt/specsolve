@@ -19,7 +19,7 @@ for numbers in steps:
 
 Each solve carries on from the last while `update` keeps the loaded solver. An
 `update` that changes which coordinates a `where:` keeps, or which coordinates
-exist, loads the solver again
+exist, loads the solver again, unless a dimension only gains labels, as cuts do
 ([`Model.update`](../reference/api.md#specsolve.types.Model.update)).
 `start=None` begins from nothing every time. The answer is the same either way.
 
