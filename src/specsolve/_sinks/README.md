@@ -82,7 +82,9 @@ loaded again. **After a linear update, the difference is sent**: the
 model keeps the numbers it last sent, which are the few a set of parameters
 feeds, and hands `push` a `Numbers` that lists the ones that differ.
 A solver sent coefficients that way drops its copy of the matrix's, so the next
-build loads it again.
+build loads it again. HiGHS moves its matrix along for each coefficient that
+reaches zero or leaves it, so past 100 of those (`Numbers.pattern_changes`) it is
+passed the whole model again and its basis back.
 
 Neither family imports the other and no member imports a sibling —
 `tests/test_architecture.py` reads all of that off the path, which is what
