@@ -5,14 +5,13 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-import polars as pl
-
-from specsolve._attached import Dimension
+from specsolve._attached import Dimension, at_labels
 from specsolve._collect import collected, in_memory
-from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    import polars as pl
 
     from specsolve._engine.assembly import BuiltModel
     from specsolve._engine.conditions import Placement
@@ -44,7 +43,7 @@ def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltMo
     def table(old: pl.LazyFrame, columns: Mapping[str, str]) -> pl.LazyFrame:
         """*old*, each of its *columns* over the dimension beside it, at the new labels."""
         over = {column: changes[d] for column, d in columns.items() if d in changes}
-        return _at_labels(old.pipe(collected), over).lazy() if over else old
+        return at_labels(old.pipe(collected), over).lazy() if over else old
 
     def placement(old: Placement) -> Placement:
         present = old.present
@@ -68,34 +67,3 @@ def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltMo
         variables={name: placement(old) for name, old in standing.variables.items()},
         constraints={name: placement(old) for name, old in standing.constraints.items()},
     )
-
-
-def _at_labels(table: pl.DataFrame, changes: Mapping[str, tuple[pl.Series, pl.Series]]) -> pl.DataFrame:
-    """*table* with each column in *changes*, all of whose values are among the first labels there, at the second, position by position."""
-    return table.with_columns(
-        _column_at_labels(table.get_column(column), *labels)
-        for column, labels in changes.items()
-        if column in table.columns
-    )
-
-
-def _column_at_labels(column: pl.Series, was: pl.Series, now: pl.Series) -> pl.Series:
-    """*column* with each label of *was* as the one of *now* in its place.
-
-    Labels all moved by one distance, as a time window's are, are added to:
-    a join costs ten times that. A ``UInt64`` may not fit the ``Int64`` they
-    are added in, so its labels are joined.
-    """
-    if was.dtype == pl.Enum:
-        return now.gather(column.to_physical()).alias(column.name)
-    if pl.UInt64 not in (was.dtype, now.dtype) and (was.dtype.is_integer() or was.dtype.is_temporal()):
-        distance = now.to_physical().cast(pl.Int64) - was.to_physical().cast(pl.Int64)
-        if distance.min() == distance.max():
-            return (column.to_physical().cast(pl.Int64) + distance[0]).cast(now.dtype).alias(column.name)
-    places = pl.DataFrame({InternalColumn.LABEL: was, column.name: now})
-    found = (
-        column.alias(InternalColumn.LABEL)
-        .to_frame()
-        .join(places, on=InternalColumn.LABEL, how='left', maintain_order='left')
-    )
-    return found.get_column(column.name)

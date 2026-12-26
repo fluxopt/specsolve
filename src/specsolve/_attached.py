@@ -184,6 +184,35 @@ def lists_the_coordinates_of(table: pl.DataFrame, other: pl.DataFrame, dims: Ite
     )
 
 
+def at_labels(table: pl.DataFrame, changes: Mapping[str, tuple[pl.Series, pl.Series]]) -> pl.DataFrame:
+    """*table* with each column in *changes*, all of whose values are among the first labels there, at the second, position by position."""
+    return table.with_columns(
+        _at_labels(table.get_column(column), *labels) for column, labels in changes.items() if column in table.columns
+    )
+
+
+def _at_labels(column: pl.Series, was: pl.Series, now: pl.Series) -> pl.Series:
+    """*column* with each label of *was* as the one of *now* in its place.
+
+    Labels all moved by one distance, as a time window's are, are added to:
+    a join costs ten times that. A ``UInt64`` may not fit the ``Int64`` they
+    are added in, so its labels are joined.
+    """
+    if was.dtype == pl.Enum:
+        return now.gather(column.to_physical()).alias(column.name)
+    if pl.UInt64 not in (was.dtype, now.dtype) and (was.dtype.is_integer() or was.dtype.is_temporal()):
+        distance = now.to_physical().cast(pl.Int64) - was.to_physical().cast(pl.Int64)
+        if distance.min() == distance.max():
+            return (column.to_physical().cast(pl.Int64) + distance[0]).cast(now.dtype).alias(column.name)
+    places = pl.DataFrame({InternalColumn.LABEL: was, column.name: now})
+    found = (
+        column.alias(InternalColumn.LABEL)
+        .to_frame()
+        .join(places, on=InternalColumn.LABEL, how='left', maintain_order='left')
+    )
+    return found.get_column(column.name)
+
+
 def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
     """The row-major product of *columns*' labels, one column per name."""
     tables = [

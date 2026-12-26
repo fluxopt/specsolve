@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): an update that brings new numbers alone writes them into the model where they stand, so a bound, a cost, a constant or a coefficient that moves in a loop costs little more than handing it to the solver ([#2511](https://github.com/fluxopt/specsolve/pull/2511))
 - fix(engine): an update answers what a fresh build does where a caller reuses an array, or where the members of a label or a mapping that fills missing rows change ([#2514](https://github.com/fluxopt/specsolve/pull/2514))
 - perf(engine): an update builds again only the parts of a model its data changes, and a sweep, a rolling horizon or a decomposition step that brings new numbers alone sends the solver only the numbers that changed ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(engine): an update of a small model, or of many small parameters, takes less time ([#2507](https://github.com/fluxopt/specsolve/pull/2507))

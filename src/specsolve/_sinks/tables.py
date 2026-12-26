@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -125,6 +125,14 @@ class SinkTables:
     #: picks one at its own edge: over an empty objective every direction agrees.
     objective_sense: program.ObjectiveSense | None
     objective_constant: float
+    #: One object for the tables of a build and for those [`with_numbers`][] made of them.
+    structure: object = field(default_factory=object, init=False, repr=False, compare=False)
+
+    def with_numbers(self, **new: Any) -> SinkTables:  # pyrefly: ignore[explicit-any] — each is the field's own type
+        """These tables with *new* ones in the place of some, which differ from them in numbers alone."""
+        tables = replace(self, **new)
+        vars(tables).update(structure=self.structure, _integral=self._integral, _senses=self._senses)
+        return tables
 
     @cached_property
     def has_integral(self) -> bool:
@@ -137,6 +145,17 @@ class SinkTables:
         return self.cols.select(IS_INTEGRAL).to_series().to_numpy()
 
     @cached_property
+    def _senses(self) -> np.ndarray[tuple[int, ...], np.dtype[np.uint8]]:
+        """The [`SENSE_CODES`][] byte of each row of ``rows``."""
+        return self.rows[InternalColumn.SENSE].to_physical().cast(pl.UInt8).to_numpy()
+
+    @cached_property
+    def costs(self) -> Floats:
+        """The linear cost of each column, zero where ``obj`` has none."""
+        at, numbers = (self.obj[c].to_numpy() for c in (InternalColumn.COL, InternalColumn.COEFFICIENT))
+        return _scattered(self.column_count, at, numbers, 0.0)
+
+    @cached_property
     def is_discrete(self) -> bool:
         """Whether the model is discrete: a column is integral, or a set restricts one."""
         return bool(self.sos.height) or self.has_integral
@@ -147,16 +166,11 @@ class SinkTables:
         return int(self.qmatrix[InternalColumn.ROW][0]) if self.qmatrix.height else self.row_count
 
     def dense_columns(self, infinity: float) -> ColumnVectors:
-        """The column vectors over the column index, each fresh; a bound beyond *infinity* is absent."""
+        """The column vectors over the column index; a bound beyond *infinity* is absent."""
         return ColumnVectors(
             lb=np.clip(self.cols[InternalColumn.LB].to_numpy(), -infinity, infinity),
             ub=np.clip(self.cols[InternalColumn.UB].to_numpy(), -infinity, infinity),
-            cost=_scattered(
-                self.column_count,
-                self.obj[InternalColumn.COL].to_numpy(),
-                self.obj[InternalColumn.COEFFICIENT].to_numpy(),
-                0.0,
-            ),
+            cost=self.costs,
             integral=self._integral,
         )
 
@@ -166,8 +180,7 @@ class SinkTables:
         A row absent from ``rows`` gets ``>=`` against ``-infinity``, which
         nothing can fail, rather than an ``== 0`` the model never stated.
         """
-        sense = self.rows[InternalColumn.SENSE].to_physical().cast(pl.UInt8).to_numpy()
-        constant = self.rows[InternalColumn.CONSTANT].to_numpy()
+        sense, constant = self._senses, self.rows[InternalColumn.CONSTANT].to_numpy()
         if self.rows.height == self.row_count:
             return RowVectors(sense=sense, constant=constant)
         at = self.rows[InternalColumn.ROW].to_numpy()
@@ -185,22 +198,21 @@ class SinkTables:
         and each quadratic constraint whole may not. Every vector compared has
         an order contract, so two builds of one model agree.
         """
-        if (self.column_count, self.row_count, self.objective_sense) != (
-            other.column_count,
-            other.row_count,
-            other.objective_sense,
-        ):
+        if not _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT):
             return False
+        if self.structure is other.structure:
+            return True
         pairs = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
         return (
-            _same(self.cols, other.cols, InternalColumn.DOMAIN)
+            (self.column_count, self.row_count) == (other.column_count, other.row_count)
+            and self.objective_sense == other.objective_sense
+            and _same(self.cols, other.cols, InternalColumn.DOMAIN)
             and _same(self.rows, other.rows, InternalColumn.SENSE)
             and _same(self.quad, other.quad, *pairs)
             and _same(self.sos, other.sos, *self.sos.columns)
             and _same(self.qmatrix, other.qmatrix, *self.qmatrix.columns)
             and np.array_equal(self.row_starts, other.row_starts)
             and _same(self.matrix, other.matrix, InternalColumn.COL)
-            and _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT)
         )
 
     @property

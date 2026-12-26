@@ -25,7 +25,7 @@ def _hours(day: int, *hours: int) -> list[dt.datetime]:
 
 
 def _built_again(spec: Any, before: dict[str, Any], change: dict[str, Any]) -> set[str]:
-    """The entries that an update from *before* by *change* does not keep, its tables and its answers checked against a fresh build's."""
+    """The entries that an update from *before* by *change* builds or gives new numbers, its tables and its answers checked against a fresh build's."""
     with sps.build(spec, before) as model, sps.build(spec, before | change) as fresh:
         model.solve()
         since = model.timings().height
@@ -38,7 +38,7 @@ def _built_again(spec: Any, before: dict[str, Any], change: dict[str, Any]) -> s
         for name in fresh._built.constraints:
             assert got.dual(name).equals(want.dual(name)), f'{name} is read at the new labels'
         entries = {*fresh._built.variables, *fresh._built.constraints}
-        return entries - {*laps.filter(step='kept').get_column('entry')}
+        return entries & {*laps.filter(pl.col('step') != 'kept').get_column('entry')}
 
 
 class TestContract:

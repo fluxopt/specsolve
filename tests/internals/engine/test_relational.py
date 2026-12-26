@@ -37,7 +37,7 @@ from mathspec.program import Dimension as DeclaredDimension
 import specsolve as sps
 from specsolve._attached import AttachedSources, Dimension, Positions
 from specsolve._engine import assembly, conditions, queries, readback
-from specsolve._engine.assembly import Assembly, _collapsed, _magnitude_range, _share_facts, _sorted_query
+from specsolve._engine.assembly import Assembly, _collapsed, _share_facts, _sorted_query, magnitude_range
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import Term
@@ -1689,7 +1689,7 @@ class TestEdgeCases:
             assert collapsed.table.equals(expected), (
                 'each cell once, in key order, at the sum of its coefficients, and no zero'
             )
-            assert collapsed.magnitude_range == _magnitude_range(expected[InternalColumn.COEFFICIENT].to_numpy()), (
+            assert collapsed.magnitude_range == magnitude_range(expected[InternalColumn.COEFFICIENT].to_numpy()), (
                 'the range the facts or the sum give is the range of the collapsed share'
             )
 
