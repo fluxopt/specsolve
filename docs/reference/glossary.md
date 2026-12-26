@@ -190,8 +190,9 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 
 **Linear update**
 : An `update` that gives parameters new values at the rows they had, where the
-  model's numbers are linear in those parameters together. Each new number is a
-  base plus a factor times the new value, so nothing is built
+  model's numbers are linear in those parameters together. An objective term
+  with no variable in it can multiply two of them. Each new number is a base
+  plus a factor times the new value, so nothing is built
   ([which updates are fast](../howto/faster.md#which-updates-are-fast)).
 
 **Sink**

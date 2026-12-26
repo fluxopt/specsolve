@@ -48,6 +48,12 @@ class TestContract:
                     id='whole numbers in another row order',
                 ),
                 pytest.param(
+                    [_units(fee=[3.0, 5.0], days=[2.0, 4.0])],
+                    'linear_update',
+                    1,
+                    id='two parameters multiplied together, and one by itself, in objective terms with no variable',
+                ),
+                pytest.param(
                     [_units(cap=[60.0, 70.0], avail=[0.6, 0.7])], 'sink_tables', 1, id='both factors of a product'
                 ),
                 pytest.param([_units(eff=[0.5, 0.8])], 'sink_tables', 1, id='a divisor'),
@@ -59,7 +65,7 @@ class TestContract:
             """A linear update computes its numbers with no build, any other builds, and only other rows or columns load the solver again."""
             sources = {'unit': UNITS} | _units(
                 cap=[50.0, 80.0], avail=[0.5, 0.9], limit=[30.0, 60.0], eff=[0.4, 0.9], per_eff=[2.0, 1.0],
-                on=[1.0, 1.0], floor=[1.0, 2.0],
+                on=[1.0, 1.0], floor=[1.0, 2.0], fee=[1.0, 2.0], days=[7.0, 8.0],
             )  # fmt: skip
             with sps.build(KINDS_OF_UPDATE, sources) as model:
                 model.solve()

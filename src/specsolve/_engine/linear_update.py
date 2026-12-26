@@ -2,7 +2,8 @@
 
 At fixed rows, a bound, a constant, a cost or a linear coefficient that is
 linear in some parameters ([`is_linear`][]) is a base plus a factor times
-each of their values. [`linear_update`][specsolve._engine.assembly.linear_update]
+each of their values. The objective's constant alone may also hold products
+of two of them. [`linear_update`][specsolve._engine.assembly.linear_update]
 reads a [`LinearUpdate`][] once, off a build with each parameter a variable
 ([`as_variables`][]), where a variable's coefficient is the factor. From
 then on new values give new numbers by arithmetic on arrays, with no query.
@@ -41,7 +42,9 @@ def is_linear(compiled: Program, names: Collection[str]) -> bool:
     read by an assumption, which only a build checks. Every term that reads
     one is of degree one in them and of degree two at most with its
     variables, which rules out a divisor, a power and a nonzero fill over
-    one. A quadratic constraint reads none, since a sink takes that row whole.
+    one. The objective may also multiply two of them where no variable stands
+    beside them, which moves its constant alone. A quadratic constraint reads
+    none, since a sink takes that row whole.
     """
     names = frozenset(names)
     if names & (specialized_on(compiled) | _amounts(compiled) | _assumed(compiled)):
@@ -49,11 +52,9 @@ def is_linear(compiled: Program, names: Collection[str]) -> bool:
     rows = [_degrees(c.lhs, names) | _degrees(c.rhs, names) for c in compiled.constraints.values()]
     o = compiled.objective
     objective = frozenset() if o is None else _degrees(o.expression, names)
-    if not all(
-        in_names <= 1 and in_variables + in_names <= 2
-        for terms in (*rows, objective)
-        for in_variables, in_names in terms
-    ):
+    if not all(in_names <= 1 for terms in rows for _, in_names in terms):
+        return False
+    if not all(in_variables + in_names <= 2 for in_variables, in_names in objective):
         return False
     return not any(
         any(in_names for _, in_names in terms) and any(in_variables == 2 for in_variables, _ in terms) for terms in rows
@@ -78,7 +79,7 @@ def _assumed(compiled: Program) -> frozenset[str]:
 def _degrees(e: program.Expression, names: frozenset[str]) -> frozenset[tuple[int, int]]:
     """The degree of each term of *e*, as ``(in its variables, in the parameters names)``.
 
-    ``(0, 2)`` stands for a term no factor describes: one of *names* under a
+    ``(0, 3)`` stands for a term no factor describes: one of *names* under a
     divisor, a power, or a lookup or a shift that writes a nonzero fill,
     which the program admits over no variable.
     """
@@ -99,7 +100,7 @@ def _degrees(e: program.Expression, names: frozenset[str]) -> frozenset[tuple[in
         else ()
     )
     if program.parameters_of(*closed) & names:
-        return frozenset({(0, 2)})
+        return frozenset({(0, 3)})
     open_children = [child for child in program.children(e) if all(child is not under for under in closed)]
     return frozenset({(0, 0)}).union(*(_degrees(child, names) for child in open_children))
 
@@ -151,6 +152,9 @@ class LinearUpdate:
     no name is not listed, and keeps what the build gave it.
 
     Attributes:
+        objective_products: The products of two values in the objective's
+            constant, as the place of each value and the factor of their
+            product.
         at_base: The solver index of each number, beside its base.
         rows_at: The place of each constant's row in the ``rows`` table.
         whole: Whether each column with a bound listed takes whole values.
@@ -170,6 +174,7 @@ class LinearUpdate:
     number_at: Ints
     value_at: Ints
     factor: Floats
+    objective_products: tuple[Ints, Ints, Floats]
     at_base: sinks.Numbers
     rows_at: Ints
     whole: np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
@@ -193,6 +198,8 @@ class LinearUpdate:
                 as_index(self.number_at), weights=self.factor * values[self.value_at], minlength=len(self.base)
             )
             numbers = self.base + moved
+            one, other, factor = self.objective_products
+            numbers[-1] += (factor * values[one] * values[other]).sum()
         at = self.at_base
         stops = np.cumsum([len(at.rows), len(at.bounded), len(at.bounded), len(at.priced), len(at.coefficient_rows)])
         constant, lower, upper, cost, coefficients, objective = np.split(numbers, stops)

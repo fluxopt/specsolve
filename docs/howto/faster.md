@@ -58,6 +58,10 @@ Every later one only multiplies and adds.
 one is a linear update. An update of both at once is not. The variables do not
 matter here: a model with integer variables has linear updates too.
 
+The one exception is an objective term with no variable in it. It can multiply
+two parameters you pass, or one by itself, as `rho * xbar * xbar` does. Write
+`xbar * xbar` there, since `xbar ** 2` is a power.
+
 Two rewrites make an update linear:
 
 - **Pass the inverse of a divisor.** Write `p * per_eff` for `p / eff`, and

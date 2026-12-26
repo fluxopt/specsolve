@@ -306,7 +306,8 @@ built from. Where a dimension or a mapping is a file or a query, each is read
 again too and holds what the standing build read. Each parameter holds numbers
 at every coordinate, is read by no `where`, region, assumption, shift or window
 amount, and stands under no divisor, power, nonzero fill or second parameter of
-the update, and no quadratic constraint reads one. Anything else builds.
+the update, and no quadratic constraint reads one. A second parameter may stand
+beside it in an objective term with no variable. Anything else builds.
 The first linear update of a parameter reads the bases and factors. One that
 names another parameter reads them again for both, or for its own alone where
 the model is not linear in both together. A computed number agrees with a built

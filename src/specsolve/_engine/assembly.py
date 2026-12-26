@@ -692,6 +692,7 @@ def linear_update(standing: BuiltModel, names: Collection[str]) -> LinearUpdate 
     coefficient_ranges: list[tuple[str, int, int]] = []
     none = np.empty(0, dtype=np.int64)
     objective_constant: _Linear = np.array([tables.objective_constant]), none, none, np.empty(0)
+    objective_products = none, none, np.empty(0)
     with in_memory(reader.collects_in_memory):
         value_of = reader._values_by_column(keys, spans)
         for name, c in reader.program.constraints.items():
@@ -730,10 +731,10 @@ def linear_update(standing: BuiltModel, names: Collection[str]) -> LinearUpdate 
                 factor[is_parameter],
             )
             bases['cost'].append((col[~is_parameter], factor[~is_parameter]))
-            real, of_name, factor = _columns(share.quadratic, *_SCHEMAS['quad'])
-            scaled = of_name >= columns
-            assert (real[scaled] < columns).all(), 'the objective multiplies two of the parameters updated'
-            factors['cost'].append((real[scaled], value_of[of_name[scaled] - columns], factor[scaled]))
+            smaller, larger, factor = _columns(share.quadratic, *_SCHEMAS['quad'])
+            scaled, both = (smaller < columns) & (larger >= columns), smaller >= columns
+            factors['cost'].append((smaller[scaled], value_of[larger[scaled] - columns], factor[scaled]))
+            objective_products = value_of[smaller[both] - columns], value_of[larger[both] - columns], factor[both]
 
     places = {
         name: keys[name]
@@ -798,6 +799,7 @@ def linear_update(standing: BuiltModel, names: Collection[str]) -> LinearUpdate 
         number_at=np.concatenate([number + first for (_, number, *_), first in zip(vectors, first_of, strict=False)]),
         value_at=np.concatenate([value for _, _, value, _ in vectors]),
         factor=np.concatenate([factor for *_, factor in vectors]),
+        objective_products=objective_products,
         at_base=sinks.Numbers(
             bounded=bounded,
             lower=lower[0],
