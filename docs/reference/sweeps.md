@@ -253,5 +253,5 @@ encoded once. `df.lazy()` pickles larger than the table.
 
 | | |
 |---|---|
-| **one model, updated per slice** | A serial sweep builds once and [updates](api.md#specsolve.types.Model.update); under `executor=` each slice builds its own. A [remote Gurobi](api.md#specsolve.types.Model.solve) opens one session per serial sweep, and a new one at each slice that loads again. |
+| **one model, updated per slice** | A serial sweep builds once and [updates](api.md#specsolve.types.Model.update) with the sources that differ from slice to slice, so one that no cut and no carry touches is read once; under `executor=` each slice builds its own. A [remote Gurobi](api.md#specsolve.types.Model.solve) opens one session per serial sweep, and a new one at each slice that loads again. |
 | **the model is asked before it is sliced** | `EachWindow` refuses a window the model's coupling cannot bear. `EachLabel` is not asked. |

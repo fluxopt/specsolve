@@ -677,8 +677,9 @@ class TestContract:
                 pytest.param('p_max', {'gg': ['w', 's'], 'value': [5.0, 5.0]}, 'is missing columns', id='a-parameter'),
             ],
         )
-        def test_a_parquet_path_short_of_a_column_is_refused_by_name(self, tmp_path, name, short, match):
-            """All parquet paths are read in one pass, and a file short of a column is left to the reader that names it."""
+        @pytest.mark.parametrize('given', [str, pl.scan_parquet], ids=['a-path', 'a-lazy-table'])
+        def test_a_parquet_path_short_of_a_column_is_refused_by_name(self, tmp_path, given, name, short, match):
+            """All parquet paths and lazy tables are read in one pass, and one short of a column is left to the reader that names it."""
             sources = {
                 'generator': pl.DataFrame({'generator': ['w', 's']}),
                 'bus': pl.DataFrame({'bus': ['n', 'e']}),
@@ -689,7 +690,7 @@ class TestContract:
             paths = {}
             for key, table in {**sources, name: pl.DataFrame(short)}.items():
                 table.write_parquet(path := tmp_path / f'{key}.parquet')
-                paths[key] = str(path)
+                paths[key] = given(path)
 
             with pytest.raises(DataError, match=match):
                 sps.tidy(TIMINGS_GROUPED, paths)

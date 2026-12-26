@@ -467,6 +467,17 @@ class TestContract:
                 'each window opens on the state the one before left'
             )
 
+        def test_a_window_reads_what_is_cut_for_it_and_builds_nothing(self, builds):
+            """Every window after the first read each source again, those no window cuts too, and checked each table."""
+            built = builds(driver)
+            sps.solve_over(WINDOW, span_sources(), replace(WINDOW_AXIS, carry={'soc_initial': 'soc'}))
+            later = built[0].timings().filter(pl.col('run') > 0)
+
+            read = later.filter(step='shape').get_column('entry').drop_nulls()
+            assert set(read) == {'snapshot', 'load', 'soc_initial'}, 'the labels, the load cut on them and the carry'
+            assert later.filter(step='content').is_empty(), 'each lists the coordinates of the window before'
+            assert set(later.filter(phase='build').get_column('step')) == {'renewed'}, 'new numbers alone'
+
         @pytest.mark.parametrize(
             'read',
             [

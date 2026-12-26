@@ -184,33 +184,46 @@ def lists_the_coordinates_of(table: pl.DataFrame, other: pl.DataFrame, dims: Ite
     )
 
 
-def at_labels(table: pl.DataFrame, changes: Mapping[str, tuple[pl.Series, pl.Series]]) -> pl.DataFrame:
-    """*table* with each column in *changes*, all of whose values are among the first labels there, at the second, position by position."""
-    return table.with_columns(
-        _at_labels(table.get_column(column), *labels) for column, labels in changes.items() if column in table.columns
-    )
+@dataclass(frozen=True, eq=False)
+class Relabelling:
+    """The labels a dimension had, and as many it has now, each in the place of its own."""
+
+    was: pl.Series
+    now: pl.Series
+
+    @cached_property
+    def _distance(self) -> int | None:
+        """How far each label moved, where all moved alike, as a time window's do, else ``None``."""
+        dtypes = (self.was.dtype, self.now.dtype)
+        if pl.UInt64 in dtypes or not (self.was.dtype.is_integer() or self.was.dtype.is_temporal()):
+            return None
+        moved = self.now.cast(pl.Int64) - self.was.cast(pl.Int64)
+        return int(moved[0]) if moved.min() == moved.max() else None
+
+    def of(self, column: pl.Series) -> pl.Series:
+        """*column*, all of whose values are labels a dimension had, with each as the one in its place now.
+
+        Labels that all moved by one distance are added to: a join costs ten
+        times that. A ``UInt64`` may not fit the ``Int64`` they are added in,
+        so its labels are joined.
+        """
+        if self.was.dtype == pl.Enum:
+            return self.now.gather(column.to_physical()).alias(column.name)
+        if self._distance is not None:
+            return (column.cast(pl.Int64) + self._distance).cast(self.now.dtype).alias(column.name)
+        places = pl.DataFrame({InternalColumn.LABEL: self.was, column.name: self.now})
+        listed = column.alias(InternalColumn.LABEL).to_frame()
+        found = listed.join(places, on=InternalColumn.LABEL, how='left', maintain_order='left')
+        return found.get_column(column.name)
 
 
-def _at_labels(column: pl.Series, was: pl.Series, now: pl.Series) -> pl.Series:
-    """*column* with each label of *was* as the one of *now* in its place.
-
-    Labels all moved by one distance, as a time window's are, are added to:
-    a join costs ten times that. A ``UInt64`` may not fit the ``Int64`` they
-    are added in, so its labels are joined.
-    """
-    if was.dtype == pl.Enum:
-        return now.gather(column.to_physical()).alias(column.name)
-    if pl.UInt64 not in (was.dtype, now.dtype) and (was.dtype.is_integer() or was.dtype.is_temporal()):
-        distance = now.to_physical().cast(pl.Int64) - was.to_physical().cast(pl.Int64)
-        if distance.min() == distance.max():
-            return (column.to_physical().cast(pl.Int64) + distance[0]).cast(now.dtype).alias(column.name)
-    places = pl.DataFrame({InternalColumn.LABEL: was, column.name: now})
-    found = (
-        column.alias(InternalColumn.LABEL)
-        .to_frame()
-        .join(places, on=InternalColumn.LABEL, how='left', maintain_order='left')
-    )
-    return found.get_column(column.name)
+def at_labels(table: pl.DataFrame, changes: Mapping[str, Relabelling]) -> pl.DataFrame:
+    """*table* with each column in *changes*, by the relabelling of its dimension, at the labels that has now."""
+    table = table.clone()
+    for column, relabelling in changes.items():
+        if column in table.columns:
+            table.replace_column(table.get_column_index(column), relabelling.of(table.get_column(column)))
+    return table
 
 
 def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
