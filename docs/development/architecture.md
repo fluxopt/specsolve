@@ -339,21 +339,24 @@ first has a row at other coordinates than before.
 parameter as a variable, one column a value. Its coefficients are then the map
 from the values to the entry's numbers (`EntryMap`, `linear_maps.py`). The map
 gives the new numbers, and the next change applies it again and runs no query.
-Parameters that take turns share one map where the entry is linear in all of
-them. Before a map is applied, it has to give the numbers that stand from the
-values behind them. A constraint has no coefficient that is zero, and the map
-has the row and column of each one it gives. So where one becomes zero or stops
-being zero, the constraint's share of the matrix is written again from the map
-(`fitted`).
+Parameters that take turns share one map where one gives the numbers of all of
+them. A map holds each term of degree two at most in variables and changed
+parameters together (`degree_in`), so two that change may be multiplied where no
+variable stands beside them: `p <= cap * avail`, or the square of progressive
+hedging. The product of their values then counts as one value more. Before a map
+is applied, it has to give the numbers that stand from the values behind them. A
+constraint has no coefficient that is zero, and the map has the row and column
+of each one it gives. So where one becomes zero or stops being zero, the
+constraint's share of the matrix is written again from the map (`fitted`).
 **Everything else is built** (`Assembly`, `assembly.py`). An `Assembly` is given
 the standing build at its new numbers and builds the rest: an entry whose
-structure may be another, and one that is not linear in what changed, such as a
-product of two changed parameters. A variable built at the coordinates it had
-counts as unchanged for the entries that read it. So a changed mask builds its
-variable and the entries that read that variable, and the rest are kept,
-whatever their new indices. A changed mapping counts under its own name, so an
-entry that is over its subject and does not read it is kept. Where nothing is
-left to build, no `Assembly` runs.
+structure may be another, and one whose numbers no map gives, as where a changed
+parameter divides. A variable built at the coordinates it had counts as
+unchanged for the entries that read it. So a changed mask builds its variable
+and the entries that read that variable, and the rest are kept, whatever their
+new indices. A changed mapping counts under its own name, so an entry that is
+over its subject and does not read it is kept. Where nothing is left to build,
+no `Assembly` runs.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
 holds the tables it was last given, compares the new ones with them, and takes
 only the numbers that changed. Tables with numbers written into them share the

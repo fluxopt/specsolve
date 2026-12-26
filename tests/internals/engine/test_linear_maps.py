@@ -256,6 +256,14 @@ class TestEdgeCases:
                 with pytest.raises(sps.errors.DataError, match=rf'{subject}: 1 value\(s\) are not finite'):
                     model.update({'eff': huge})
 
+        def test_a_product_of_two_new_values_that_overflows_is_what_a_fresh_build_makes_of_it(self):
+            """Each of the two is finite, and only their product in the constant is not."""
+            spec, huge = override(ONE_OF_EACH_ROLE, [_each('x >= eff * price')]), _over_t(1e200, 1.0, 1.0)
+            with sps.build(spec, DATA) as model, sps.build(spec, DATA | {'eff': huge, 'price': huge}) as fresh:
+                model.update({'eff': _over_t(2.0, 3.0, 0.5), 'price': _over_t(1.0, 5.0, 0.5)})
+                assert ('constraint', 'each') in model._built.maps, 'the entry was read for its map'
+                same_tables(model.update({'eff': huge, 'price': huge})._built.tables, fresh._built.tables)
+
         @pytest.mark.parametrize(
             'zeros',
             [
@@ -285,14 +293,67 @@ class TestEdgeCases:
                     id='three on both sides',
                 ),
                 pytest.param(
-                    _each('eff * price * x >= need'), ('eff', 'price'), ('constraint', 'each'), False, id='multiplied'
+                    {'objective': {'expression': 'sum(price * x) + sum(eff * price)'}},
+                    ('eff', 'price'),
+                    ('objective', ''),
+                    True,
+                    id='multiplied in the constant of the objective',
+                ),
+                pytest.param(
+                    {'objective': {'expression': 'sum(price * x) + sum(need / 2 * (x - eff) * (x - eff))'}},
+                    ('eff', 'price'),
+                    ('objective', ''),
+                    True,
+                    id='a square, as in progressive hedging',
+                ),
+                pytest.param(
+                    _each('x + eff <= 9 + sum(eff * price * need, over=t) - cap'),
+                    ('cap', 'eff', 'price'),
+                    ('constraint', 'each'),
+                    True,
+                    id='multiplied in the constant of a constraint',
+                ),
+                pytest.param(
+                    _each('(x - eff) * (x - eff) + price * x <= need'),
+                    ('eff', 'need', 'price'),
+                    ('constraint', 'each'),
+                    True,
+                    id='a square in a constraint',
+                ),
+                pytest.param(
+                    _each('eff * price * x >= need'),
+                    ('eff', 'price'),
+                    ('constraint', 'each'),
+                    False,
+                    id='two and a variable multiplied',
+                ),
+                pytest.param(
+                    {'objective': {'expression': 'sum(x) + sum(eff * price * need)'}},
+                    ('eff', 'need', 'price'),
+                    ('objective', ''),
+                    False,
+                    id='three multiplied',
+                ),
+                pytest.param(
+                    {'objective': {'expression': 'sum(x) + sum(eff ** 2)'}},
+                    ('eff',),
+                    ('objective', ''),
+                    False,
+                    id='a power',
+                ),
+                pytest.param(
+                    {'objective': {'expression': 'sum(x) + sum(price / eff)'}},
+                    ('eff', 'price'),
+                    ('objective', ''),
+                    False,
+                    id='divided by one another',
                 ),
             ],
         )
-        def test_parameters_that_change_together_share_a_map_unless_they_are_multiplied(
+        def test_parameters_that_change_together_share_a_map_where_no_term_has_more_than_two_factors(
             self, patch, names, entry, mapped
         ):
-            """Each of them is read as a variable, so a product of two is no map, and one that stops changing keeps its place in it."""
+            """Each of them is read as a variable, so a term holds two of them, or one beside a variable, and one that stops changing keeps its place."""
             spec = override(ONE_OF_EACH_ROLE, [patch])
             with sps.build(spec, DATA) as model:
                 given = dict(DATA)
@@ -310,8 +371,8 @@ class TestEdgeCases:
                     if mapped:
                         assert known is not None, 'the entry was read for its map'
                         assert known.parameters == tuple(sorted(names)), 'all that ever changed, in one map'
-                    elif len(change) > 1:
-                        assert known is None, 'a product of two that change is read again'
+                    elif len(change) == len(names):
+                        assert known is None, 'the entry is built again'
 
         @pytest.mark.parametrize(
             ('expression', 'reads'),

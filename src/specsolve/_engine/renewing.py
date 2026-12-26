@@ -16,7 +16,6 @@ import polars as pl
 
 from specsolve._collect import in_memory
 from specsolve._engine.assembly import Assembly, EntryKey, magnitude_range, whole_bound
-from specsolve._engine.linear_maps import values_of
 from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
@@ -86,10 +85,10 @@ def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Standing:
 def _read(
     reader: Assembly, numbers: _Numbers, key: EntryKey, names: frozenset[str], known: tuple[str, ...]
 ) -> EntryMap | None:
-    """The map of *names* to the numbers of the entry *key*, or ``None`` where it is not linear in them.
+    """The map of *names* to the numbers of the entry *key*, or ``None`` where none gives them.
 
-    The parameters *known* from its last map join them where the entry is
-    linear in all, so parameters that take turns share one map. A map that does
+    The parameters *known* from its last map join them where one map gives the
+    numbers of all, so parameters that take turns share one map. A map that does
     not give the numbers that stand from the values behind them is none either.
     """
     for together in dict.fromkeys((tuple(sorted(names.union(known))), tuple(sorted(names)))):
@@ -145,7 +144,7 @@ class _Numbers:
         that was not or stops being it, as a constraint has none for a zero.
         """
         kind, name = key
-        values = values_of(attached.parameters[parameter] for parameter in entry_map.parameters)
+        values = entry_map.values(attached.parameters)
         new = {column: (m.at, m.apply(values)) for column, m in entry_map.maps.items()}
         if entry_map.nonzero is not None:
             at, numbers = new[InternalColumn.COEFFICIENT]
@@ -164,7 +163,7 @@ class _Numbers:
         if entry_map.cells is None:
             return entry_map
         coefficient_map, tables = entry_map.maps[InternalColumn.COEFFICIENT], self.tables()
-        numbers = coefficient_map.apply(values_of(attached.parameters[name] for name in entry_map.parameters))
+        numbers = coefficient_map.apply(entry_map.values(attached.parameters))
         nonzero, rows = np.flatnonzero(numbers), self._placement(*key)
         first, last = rows.start, rows.start + rows.height
         row, column = (of_each[nonzero] for of_each in entry_map.cells)

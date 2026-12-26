@@ -34,7 +34,7 @@ from specsolve._clock import untimed
 from specsolve._collect import IN_MEMORY_REACH, collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
-from specsolve._engine.linear_maps import EntryMap, LinearMap, ParametersAsVariables, is_linear_in, positions_among
+from specsolve._engine.linear_maps import EntryMap, LinearMap, ParametersAsVariables, degree_in, positions_among
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
@@ -568,36 +568,38 @@ class Assembly:
         return lhs - rhs
 
     def entry_map(self, key: EntryKey, names: tuple[str, ...], build: BuiltModel) -> EntryMap | None:
-        """The map of the parameters *names* to the numbers of an entry of *build*, read off the entry with each of them as a variable; ``None`` where it is not linear in them."""
+        """The map of the parameters *names* to the numbers of an entry of *build*, read off the entry with each of them as a variable; ``None`` where that makes a term of a higher degree than two."""
         kind, name = key
         entry, builder = entry_of(self.program, key), ParametersAsVariables.of(self.builder, names, self.n_cols)
         if isinstance(entry, program.Variable):
             sides = zip(_BOUNDS, (entry.lower, entry.upper), strict=True)
-            return _entry_map(names, {column: self._bound_map(name, side, builder) for column, side in sides})
+            return EntryMap(names, _given({column: self._bound_map(name, side, builder) for column, side in sides}))
         if isinstance(entry, program.Objective):
-            if not is_linear_in(names, entry.expression):
+            if degree_in(names, entry.expression) > 2:
                 return None
             terms = builder.expression(entry.expression, 'objective', admits_quadratic=True)
             constants = [
                 p.table.select(_ONLY_ROW, pl.col(InternalColumn.CONSTANT_TERM).fill_null(0.0)) for p in terms.constant
             ]
-            constant = self._constant_map(_ONE_ROW, terms.linear, constants)
-            costs = self._coefficient_map(_ONE_ROW, terms)
-            return _entry_map(names, {InternalColumn.CONSTANT: constant, InternalColumn.COEFFICIENT: costs})
+            linear, pairs, products = self._terms_for_a_map(_ONE_ROW, terms, names)
+            constant, costs = self._constant_map(_ONE_ROW, linear, constants), self._coefficient_map(0, linear, pairs)
+            maps = {InternalColumn.CONSTANT: constant, InternalColumn.COEFFICIENT: costs}
+            return EntryMap(names, _given(maps), products=products)
         assert isinstance(entry, program.Constraint), f'the {kind} {name!r} has no number that a value gives'
-        if not is_linear_in(names, entry.lhs, entry.rhs):
+        if max(degree_in(names, side) for side in (entry.lhs, entry.rhs)) > 2:
             return None
         rows, terms = build.constraints[name], self._lhs_minus_rhs(name, entry, builder)
         query, _ = constant_query(self.scope, rows.table, terms.constant, entry)
         beside = [query.select(InternalColumn.ROW, InternalColumn.CONSTANT)]
-        constants = self._constant_map(rows, terms.linear, beside, sign=-1.0)
-        if (coefficients := self._coefficient_map(rows, terms)) is None:
-            return _entry_map(names, {InternalColumn.CONSTANT: constants})
+        linear, pairs, products = self._terms_for_a_map(rows, terms, names)
+        constants = self._constant_map(rows, linear, beside, sign=-1.0)
+        if (coefficients := self._coefficient_map(rows.start, linear, pairs)) is None:
+            return EntryMap(names, _given({InternalColumn.CONSTANT: constants}), products=products)
         position, there = positions_among(build.tables.cells(rows.start, rows.start + rows.height), coefficients.at)
         cells = np.divmod(coefficients.at, self.n_cols)
         coefficients = replace(coefficients, at=position[there])
         maps = {InternalColumn.CONSTANT: constants, InternalColumn.COEFFICIENT: coefficients}
-        return replace(_entry_map(names, maps), nonzero=np.flatnonzero(there), cells=cells)
+        return EntryMap(names, _given(maps), np.flatnonzero(there), cells, products)
 
     def _bound_map(
         self, name: str, side: program.Expression | None, builder: ParametersAsVariables
@@ -608,29 +610,56 @@ class Assembly:
         placement = self.variables[name]
         rows = replace(placement, table=placement.table.rename({InternalColumn.COL: InternalColumn.ROW}))
         read = replace(side, fill=None) if isinstance(side, program.Join) else side
-        return self._constant_map(rows, builder.expression(read, f"bounds of variable '{name}'").linear, [])
+        terms = builder.expression(read, f"bounds of variable '{name}'")
+        return self._constant_map(rows, self._linear_query(rows, terms.linear), [])
+
+    def _terms_for_a_map(
+        self, rows: Placement, terms: ExpressionTerms, names: tuple[str, ...]
+    ) -> tuple[pl.LazyFrame | None, pl.LazyFrame | None, tuple[Ints, Ints] | None]:
+        """What *terms*, read with the parameters *names* as variables, give at each of *rows*, for [`_constant_map`][] and [`_coefficient_map`][].
+
+        The linear terms, a product of two values among them as one column more
+        after those of *names*; the products of a value and a variable of the
+        model; and the positions of the two values in each of the first.
+        """
+        linear, quadratic = self._linear_query(rows, terms.linear), self._quadratic_query(rows, terms.quadratic)
+        if quadratic is None:
+            return linear, None, None
+        n, smaller = self.n_cols, pl.col(InternalColumn.SMALLER_COL)
+        pairs = collected(quadratic.filter(pl.col(InternalColumn.LARGER_COL) >= n))
+        products = pairs.filter(smaller >= n)
+        if not products.height:
+            return linear, pairs.lazy(), None
+        first = n + sum(self.attached.parameter_rows[name] for name in names)
+        columns = pl.Series(InternalColumn.COL, np.arange(first, first + products.height), _DTYPES[InternalColumn.COL])
+        placed = products.lazy().select(InternalColumn.ROW, columns, InternalColumn.COEFFICIENT)
+        one, other = (
+            products.get_column(column).cast(pl.Int64).to_numpy() - n
+            for column in (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+        )
+        linear = placed if linear is None else pl.concat([linear, placed])
+        return linear, pairs.lazy().filter(smaller < n), (one, other)
 
     def _constant_map(
-        self, rows: Placement, linear: Sequence[Term], beside: Sequence[pl.LazyFrame], sign: float = 1.0
+        self, rows: Placement, linear: pl.LazyFrame | None, beside: Sequence[pl.LazyFrame], sign: float = 1.0
     ) -> LinearMap | None:
-        """The map of the parameters read as variables to the number each of *rows* has with no variable, times *sign*, offset by *beside*, each as ``(ROW, number)``."""
-        query, n, row = self._linear_query(rows, linear), self.n_cols, pl.col(InternalColumn.ROW) - rows.start
+        """The map of the values in *linear* to the number each of *rows* has with no variable, times *sign*, offset by *beside*, each as ``(ROW, number)``."""
+        n, row = self.n_cols, pl.col(InternalColumn.ROW) - rows.start
         column, number = pl.col(InternalColumn.COL).cast(pl.Int64), pl.col(InternalColumn.COEFFICIENT) * sign
         return LinearMap.read(
-            None if query is None else query.filter(column >= n).select(row, column - n, number),
+            None if linear is None else linear.filter(column >= n).select(row, column - n, number),
             pl.concat(beside).with_columns(row) if beside else None,
         )
 
-    def _coefficient_map(self, rows: Placement, terms: ExpressionTerms) -> LinearMap | None:
-        """The map of the parameters read as variables to the coefficients of the model's own, each at its row in *rows* times the columns there are, plus its column."""
-        linear, pairs = self._linear_query(rows, terms.linear), self._quadratic_query(rows, terms.quadratic)
-        n, row, number = self.n_cols, pl.col(InternalColumn.ROW) - rows.start, pl.col(InternalColumn.COEFFICIENT)
+    def _coefficient_map(self, start: int, linear: pl.LazyFrame | None, pairs: pl.LazyFrame | None) -> LinearMap | None:
+        """The map of the values in *pairs* to the coefficients of the model's own columns, offset by *linear*, each at its row, counted from *start*, times the columns there are, plus its column."""
+        n, row, number = self.n_cols, pl.col(InternalColumn.ROW) - start, pl.col(InternalColumn.COEFFICIENT)
         column, smaller, larger = (
             pl.col(c).cast(pl.Int64)
             for c in (InternalColumn.COL, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
         )
         return LinearMap.read(
-            None if pairs is None else pairs.filter(larger >= n).select(row * n + smaller, larger - n, number),
+            None if pairs is None else pairs.select(row * n + smaller, larger - n, number),
             None if linear is None else linear.filter(column < n).select(row * n + column, number),
         )
 
@@ -1093,9 +1122,9 @@ def whole_bound(side: str, bounds: Floats) -> Floats:
         return np.where(np.abs(bounds - nearest) <= 1e-6, nearest, inward)
 
 
-def _entry_map(names: tuple[str, ...], maps: Mapping[InternalColumn, LinearMap | None]) -> EntryMap:
-    """The map of *names* of those *maps* that give a number."""
-    return EntryMap(names, {column: m for column, m in maps.items() if m is not None})
+def _given(maps: Mapping[InternalColumn, LinearMap | None]) -> dict[InternalColumn, LinearMap]:
+    """Those of *maps* that give a number."""
+    return {column: m for column, m in maps.items() if m is not None}
 
 
 def magnitude_range(*numbers: Floats) -> tuple[float, float] | None:

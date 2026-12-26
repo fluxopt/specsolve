@@ -3,8 +3,9 @@
 An entry that is linear in a parameter reads it as it reads a variable. So an
 update reads the entry once with each changed parameter as a variable of one
 column per value: its coefficients are then the map from the values to the
-entry's numbers, sums and lookups and all. A later update of those parameters
-alone applies the map and runs no query.
+entry's numbers, sums and lookups and all. A product of two such variables is
+the product of two values, which the map takes as one value more. A later
+update of those parameters alone applies the map and runs no query.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn, PublicColumn
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from specsolve._engine.terms import Term
     from specsolve._sinks.tables import Floats, Ints
@@ -68,7 +69,7 @@ class LinearMap:
 
 @dataclass(frozen=True)
 class EntryMap:
-    """An entry's numbers as linear maps of the values of *parameters*, one's after the other's; true for as long as nothing else the entry reads changes."""
+    """An entry's numbers as linear maps of the [`values`][] of *parameters*; true for as long as nothing else the entry reads changes."""
 
     parameters: tuple[str, ...]
     #: The map of the numbers in each column of the sink tables that a parameter is in, each number at a position in the entry's share.
@@ -77,6 +78,18 @@ class EntryMap:
     nonzero: Ints | None = None
     #: The row in the share and the column of each coefficient the map gives, a zero one too; ``None`` where ``nonzero`` is.
     cells: tuple[Ints, Ints] | None = None
+    #: The positions of the two values in each product the maps take as a value.
+    products: tuple[Ints, Ints] | None = None
+
+    def values(self, tables: Mapping[str, pl.LazyFrame]) -> Floats:
+        """What the maps read: the values of ``parameters`` in *tables*, attached and so finite, one's after the other's, and then each of ``products``."""
+        columns = [collected(tables[name]).get_column(PublicColumn.VALUE) for name in self.parameters]
+        values = np.concatenate([column.cast(pl.Float64).to_numpy() for column in columns])
+        if self.products is None:
+            return values
+        one, other = self.products
+        with np.errstate(over='ignore'):
+            return np.concatenate([values, values[one] * values[other]])
 
     def at_columns(self, renumbered: Callable[[Ints], Ints]) -> EntryMap:
         """This map once each column has the index *renumbered* gives it."""
@@ -110,34 +123,25 @@ class ParametersAsVariables(QueryBuilder):
         return replace(term, table=table.lazy(), kind='linear', parameters=frozenset())
 
 
-def is_linear_in(names: Collection[str], *expressions: program.Expression) -> bool:
-    """Whether each of *expressions* is linear in the parameters *names* together, of degree two at most with them as variables, and fills no gap of them with a number."""
-
-    def reads(node: program.Expression) -> bool:
-        return not program.parameters_of(node).isdisjoint(names)
-
-    for node in program.walk(*expressions):
-        if isinstance(node, program.Power) and reads(node):
-            return False
-        if isinstance(node, program.Divide) and reads(node.divisor):
-            return False
-        if isinstance(node, program.Join | program.Translate) and node.fill and reads(node.operand):
-            return False
-        if isinstance(node, program.Multiply):
-            for side, other in ((node.left, node.right), (node.right, node.left)):
-                if reads(side) and (
-                    reads(other)
-                    or program.is_quadratic(other)
-                    or (program.carries_variable(side) and program.carries_variable(other))
-                ):
-                    return False
-    return True
-
-
-def values_of(tables: Iterable[pl.LazyFrame]) -> Floats:
-    """The values in *tables*, attached and so finite, one table's after the other's."""
-    values = [collected(table).get_column(PublicColumn.VALUE).cast(pl.Float64).to_numpy() for table in tables]
-    return values[0] if len(values) == 1 else np.concatenate(values)
+def degree_in(names: Collection[str], expression: program.Expression) -> int:
+    """The highest degree of a term of *expression* in its variables and the parameters *names* together; three, which no map gives, where one of *names* is under a divisor or a power, or has a gap filled with a number."""
+    closed: tuple[program.Expression, ...] = ()
+    match expression:
+        case program.VariableReference():
+            return 1
+        case program.ParameterReference():
+            return int(expression.name in names)
+        case program.Multiply():
+            return degree_in(names, expression.left) + degree_in(names, expression.right)
+        case program.Divide():
+            closed = (expression.divisor,)
+        case program.Power():
+            closed = program.children(expression)
+        case program.Join() | program.Translate() if expression.fill:
+            closed = (expression.operand,)
+    if not program.parameters_of(*closed).isdisjoint(names):
+        return 3
+    return max((degree_in(names, child) for child in program.children(expression)), default=0)
 
 
 def positions_among(places: Ints, at: Ints) -> tuple[Ints, np.ndarray[tuple[int], np.dtype[np.bool_]]]:
