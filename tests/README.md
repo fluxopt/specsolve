@@ -130,7 +130,9 @@ data, and states no answer of its own. It is lists, and loops over them:
   own. Find the line that is missing, add it, and watch the loop fail.
 - **Work an update should not do is a row of the table** in
   `TestWhichUpdatesAreFast`, which is the one of `docs/howto/faster.md`. The
-  fresh build cannot see it, as a slow update has the same answer.
+  fresh build cannot see it, as a slow update has the same answer. That a later
+  update of a kind does less than the first is in `internals/engine/`, by the
+  number of queries each runs.
 - **What neither shows** is in `internals/sinks/` and `internals/engine/`: how
   long an old solver and an old build live, what an interrupt leaves, where a
   solver starts from, and which dimensions can grow.
