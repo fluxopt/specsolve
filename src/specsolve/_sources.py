@@ -18,7 +18,6 @@ import polars as pl
 import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
-from specsolve._attached import at_labels
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import (
@@ -309,16 +308,13 @@ def tidy_sources(
     program: Program,
     data: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: dict[str, pl.DataFrame] | None = None,
+    last: Mapping[str, pl.DataFrame] | None = None,
     kept: Collection[str] = (),
-    compared: Collection[str] = (),
 ) -> dict[str, pl.DataFrame]:
     """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-    A source in *kept* is taken from *last* unread, with no lap. Where a
-    dimension not in *compared* has other labels than in *last*, and as many,
-    *last* is left with the new ones, position by position. The
+    A source in *kept* is taken from *last* unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap.
     """
@@ -356,8 +352,6 @@ def tidy_sources(
         rows = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
         sources[source] = in_own_memory(rows)
         lap('tidy', 'shape', source)
-    if last is not None:
-        _relabel(program, last, sources, labels_by_dimension, compared)
     shaped = _shaped_parameters(program, data, labels_by_dimension, kept)
     for name, p in program.parameters.items():
         if name in kept:
@@ -369,26 +363,6 @@ def tidy_sources(
     _refuse_a_dimension_without_labels(program, sources)
     lap('tidy', 'shape', None)
     return sources
-
-
-def _relabel(
-    program: Program,
-    last: dict[str, pl.DataFrame],
-    sources: Mapping[str, pl.DataFrame],
-    labels: Mapping[str, pl.Series],
-    compared: Collection[str],
-) -> None:
-    """Put *last* at the new *labels* of each dimension not in *compared* that has as many as it had, position by position."""
-    changes = {
-        d: (was, labels[d])
-        for d, declared in program.dimensions.items()
-        if d in labels
-        and (declared.alias or d) not in compared
-        and (was := labels_of(program, last, d)).len() == labels[d].len()
-        and not was.equals(labels[d])
-    }
-    last |= {d: sources[d] for d in changes if d in sources}
-    last |= {name: at_labels(last[name], changes) for name, p in program.parameters.items() if {*p.dims} & {*changes}}
 
 
 def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:

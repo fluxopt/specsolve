@@ -186,7 +186,7 @@ def window(model: Any, sink: str, sources: dict[str, str], cold: bool) -> Counts
 
     ``update`` rebuilds, and ``handoff`` is what ``solve`` does before the run: it
     compares the new build with the one the solver holds, then pushes the numbers
-    that moved onto it, or loads it from scratch where more than numbers did. A *cold* window closes the held solver first, so the model
+    that changed onto it, or loads it from scratch where more than numbers did. A *cold* window closes the held solver first, so the model
     is loaded from scratch.
     """
     before, lapped = _clocks(model), len(_laps(model))
