@@ -45,6 +45,9 @@ def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltMo
         over = {column: changes[d] for column, d in columns.items() if d in changes}
         return at_labels(old.pipe(collected), over).lazy() if over else old
 
+    def parameter(name: str, old: pl.LazyFrame) -> pl.LazyFrame:
+        return table(old, {d: d for d in program.parameters[name].dims})
+
     def placement(old: Placement) -> Placement:
         present = old.present
         if present is not None:
@@ -56,10 +59,8 @@ def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltMo
         attached=replace(
             attached,
             dimensions={**was, **dimensions},
-            parameters={
-                name: table(old, {d: d for d in program.parameters[name].dims})
-                for name, old in attached.parameters.items()
-            },
+            parameters={name: parameter(name, old) for name, old in attached.parameters.items()},
+            given={name: parameter(name, old) for name, old in attached.given.items()},
             tables={
                 name: table(old, dict(program.dimension_tables[name].columns)) for name, old in attached.tables.items()
             },

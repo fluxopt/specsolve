@@ -9,6 +9,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
+from specsolve.errors import DataError
 from tests.helpers import named_spec, same_tables
 
 
@@ -139,6 +140,18 @@ class TestContract:
             assert _built_again(named_spec(f'api_labels_{dtype}'), _labelled(was), given | {'d': now}) <= {'c'}, (
                 'x is kept'
             )
+
+        @pytest.mark.parametrize('passed', [False, True], ids=['left as it was', 'passed again'])
+        def test_a_filled_parameter_at_the_labels_before_is_refused_as_a_fresh_build_refuses_it(self, passed):
+            """The rows it had were taken as checked, so one at a label the window left was dropped without a word (#2507)."""
+            spec = named_spec('api_labels_int', {'parameters': {'p': {'missing': 5}}})
+            before = {'d': [0, 1, 2], 'p': _over('d', [0, 1], [4.0, 5.0])}
+            change = {'d': [1, 2, 3]} | ({'p': _over('d', [0, 1], [4.0, 5.0])} if passed else {})
+            with pytest.raises(DataError) as fresh:
+                sps.build(spec, before | change)
+            with sps.build(spec, before) as model, pytest.raises(DataError) as updated:
+                model.update(change)
+            assert str(updated.value) == str(fresh.value), 'an update refuses it in the words of a fresh build'
 
     class TestLabelsAConditionCompares:
         def test_a_label_read_through_a_member_is_compared_at_the_new_ones(self):
