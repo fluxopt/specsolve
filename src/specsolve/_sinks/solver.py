@@ -64,6 +64,9 @@ class Numbers:
             ``constant`` beside them.
         coefficient_rows: The row of each coefficient given, with its column
             and ``coefficients`` beside it.
+        pattern_changes: How many of those coefficients enter the matrix or
+            leave it, being zero on one side of the change, or a number no
+            lower where what the solver holds is not known.
         quadratic_objective: Whether the objective's quadratic part is given
             too, in the tables handed over with this.
     """
@@ -80,6 +83,7 @@ class Numbers:
     coefficient_cols: Ints
     coefficients: Floats
     objective_constant: float
+    pattern_changes: int
     quadratic_objective: bool = False
 
     def since(self, sent: Numbers | None) -> Numbers:
@@ -102,6 +106,7 @@ class Numbers:
             coefficient_cols=self.coefficient_cols[coefficient],
             coefficients=self.coefficients[coefficient],
             objective_constant=self.objective_constant,
+            pattern_changes=int(np.count_nonzero((self.coefficients == 0) != (sent.coefficients == 0))),
         )
 
 
@@ -269,6 +274,7 @@ class Solver(ABC):
                 coefficient_cols=tables.matrix[InternalColumn.COL].to_numpy()[changed],
                 coefficients=new[changed],
                 objective_constant=tables.objective_constant,
+                pattern_changes=0,
                 quadratic_objective=True,
             )
             if changed.size:

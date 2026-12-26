@@ -813,6 +813,7 @@ def linear_update(standing: BuiltModel, names: Collection[str]) -> LinearUpdate 
             coefficient_cols=entries % max(columns, 1),
             coefficients=coefficient[0],
             objective_constant=tables.objective_constant,
+            pattern_changes=len(entries),
         ),
         rows_at=rows_at,
         whole=tables.cols.select(sinks.tables.IS_INTEGRAL).to_series().to_numpy()[bounded],
