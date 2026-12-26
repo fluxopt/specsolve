@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from specsolve._sinks.tables import Ints, SinkTables
 
 
-def growing(compiled: program.Program) -> tuple[str, ...]:
+def growable_dimensions(compiled: program.Program) -> tuple[str, ...]:
     """The dimensions of *compiled* a label more of which leaves every row and column there was as it was ([`_stands_alone`][])."""
     return tuple(d for d in compiled.dimensions if _stands_alone(compiled, d))
 
@@ -91,17 +91,17 @@ def _stands_alone(compiled: program.Program, dimension: str) -> bool:
 
 
 @in_memory()
-def grown(standing: BuiltModel, alone: BuiltModel, dimension: str) -> BuiltModel | None:
-    """*standing* with the labels of *dimension* in *alone*, which is the same spec over them and nothing else over it.
+def grown(standing: BuiltModel, added: BuiltModel, dimension: str) -> BuiltModel | None:
+    """*standing* with the labels of *dimension* in *added*, which is the same spec over them and nothing else over it.
 
-    What *standing* measured takes what *alone* did. ``None``, with that as it
+    What *standing* measured takes what *added* did. ``None``, with that as it
     was, where a condition the data settled in *standing* is another one in
-    *alone*, or where a table of pairs would have to be renumbered.
+    *added*, or where a table of pairs would have to be renumbered.
     """
-    was, new, checks = standing.tables, alone.tables, alone.attached.checks
-    assert checks is not None, 'the data of a built model says what it is checked for'
-    atoms = {atom for condition, _ in checks.conditions for atom in condition.atoms}
-    settled = alone.attached.settled
+    was, new, plan = standing.tables, added.tables, added.attached.plan
+    assert plan is not None, 'the data of a built model is attached'
+    atoms = {atom for condition, _ in plan.conditions for atom in condition.atoms}
+    settled = added.attached.settled
     if any(settled.get(atom) != holds for atom, holds in standing.attached.settled.items() if atom in atoms):
         return None
     if was.qmatrix.height or new.qmatrix.height:
@@ -112,30 +112,30 @@ def grown(standing: BuiltModel, alone: BuiltModel, dimension: str) -> BuiltModel
         for name, entry in named.items()
         if dimension in entry.dims
     }
-    columns = _Merged.of(standing.variables, alone.variables, dimension)
-    rows = _Merged.of(standing.constraints, alone.constraints, dimension)
+    columns = _MergedIndices.of(standing.variables, added.variables, dimension)
+    rows = _MergedIndices.of(standing.constraints, added.constraints, dimension)
     if columns.at.size and (was.quad.height or new.quad.height):
         return None
     tables = _tables(was, new, columns, rows)
-    joined = _Joined.of(standing.attached.dimensions[dimension], alone.attached.dimensions[dimension])
-    attached = _attached(standing.attached, alone.attached, joined)
-    _measure(standing.measured, alone.measured, tables, attached, dimension)
+    joined = _JoinedLabels.of(standing.attached.dimensions[dimension], added.attached.dimensions[dimension])
+    attached = _attached(standing.attached, added.attached, joined)
+    _measure(standing.measured, added.measured, tables, attached, dimension)
     return replace(
         standing,
         attached=attached,
-        variables=_placed(standing.variables, alone.variables, InternalColumn.COL, joined),
-        constraints=_placed(standing.constraints, alone.constraints, InternalColumn.ROW, joined),
+        variables=_placed(standing.variables, added.variables, InternalColumn.COL, joined),
+        constraints=_placed(standing.constraints, added.constraints, InternalColumn.ROW, joined),
         tables=tables,
         maps={
-            key: entry_map.at_columns(columns.of_old)
+            key: entry_map.at_columns(columns.of_standing)
             for key, entry_map in standing.maps.items()
-            if standing.reads[key][1].structure_stands(over, over) and not (key[0] == 'objective' and columns.at.size)
+            if standing.reads[key].structure_stands(over, over) and not (key[0] == 'objective' and columns.at.size)
         },
     )
 
 
 @dataclass(frozen=True)
-class _Merged:
+class _MergedIndices:
     """The indices there were and the added ones, in one order: each entry's added ones follow its own."""
 
     #: How many there were.
@@ -143,12 +143,12 @@ class _Merged:
     #: For each added index, the one there was that it comes before.
     at: Ints
     #: The merged index of each index of the added labels' own build, whether it is new or was there.
-    merged: Ints
+    of_added: Ints
     #: Whether each of those is new.
     is_new: np.ndarray[tuple[int], np.dtype[np.bool_]]
 
     @classmethod
-    def of(cls, was: Mapping[str, Placement], added: Mapping[str, Placement], dimension: str) -> _Merged:
+    def of(cls, was: Mapping[str, Placement], added: Mapping[str, Placement], dimension: str) -> _MergedIndices:
         """The merge of two builds' entries, where one that is not over *dimension* has the same coordinates in both."""
         total = sum(p.height for p in added.values())
         places, is_new = np.empty(total, dtype=np.int64), np.empty(total, dtype=np.bool_)
@@ -170,7 +170,7 @@ class _Merged:
         """How many there are now."""
         return self.size + self.at.size
 
-    def of_old(self, index: Ints) -> Ints:
+    def of_standing(self, index: Ints) -> Ints:
         """The merged index of each *index* there was."""
         return index + np.searchsorted(self.at, index, side='right') if self.at.size else index
 
@@ -202,17 +202,17 @@ def _numbered(table: pl.DataFrame, index: InternalColumn, numbers: Ints) -> pl.D
     return table.clone().replace_column(at, pl.Series(index, numbers).cast(table.dtypes[at]))
 
 
-def _tables(was: SinkTables, new: SinkTables, columns: _Merged, rows: _Merged) -> SinkTables:
+def _tables(was: SinkTables, new: SinkTables, columns: _MergedIndices, rows: _MergedIndices) -> SinkTables:
     """The sink tables of both builds in the merged orders of their *columns* and *rows*."""
 
     def entries(tables: SinkTables) -> tuple[Ints, Ints]:
         height = np.diff(tables.row_starts)
         return np.repeat(np.arange(height.size), height), tables.matrix[InternalColumn.COL].to_numpy().astype(np.int64)
 
-    old_row, old_col = (merge.of_old(index) for merge, index in zip((rows, columns), entries(was), strict=True))
+    old_row, old_col = (merge.of_standing(index) for merge, index in zip((rows, columns), entries(was), strict=True))
     row, col = entries(new)
     kept = np.flatnonzero(rows.is_new[row] | columns.is_new[col])
-    row, col = rows.merged[row[kept]], columns.merged[col[kept]]
+    row, col = rows.of_added[row[kept]], columns.of_added[col[kept]]
     at = np.searchsorted(old_row * columns.height + old_col, row * columns.height + col)
     matrix = _inserted(
         _numbered(was.matrix, InternalColumn.COL, old_col) if columns.at.size else was.matrix,
@@ -232,19 +232,19 @@ def _tables(was: SinkTables, new: SinkTables, columns: _Merged, rows: _Merged) -
     )
 
 
-def _costs(was: SinkTables, new: SinkTables, columns: _Merged) -> pl.DataFrame:
+def _costs(was: SinkTables, new: SinkTables, columns: _MergedIndices) -> pl.DataFrame:
     """``obj`` of both builds in the merged order of their *columns*."""
     if not columns.at.size:
         return was.obj
     index = InternalColumn.COL
-    there = columns.of_old(was.obj[index].to_numpy().astype(np.int64))
+    there = columns.of_standing(was.obj[index].to_numpy().astype(np.int64))
     col = new.obj[index].to_numpy()
     kept = np.flatnonzero(columns.is_new[col])
-    return _numbered(was.obj, index, there).extend(_numbered(_taken(new.obj, kept), index, columns.merged[col[kept]]))
+    return _numbered(was.obj, index, there).extend(_numbered(_taken(new.obj, kept), index, columns.of_added[col[kept]]))
 
 
 @dataclass(frozen=True)
-class _Joined:
+class _JoinedLabels:
     """The labels a dimension had and the added ones after them."""
 
     now: Dimension
@@ -252,7 +252,7 @@ class _Joined:
     moves: tuple[Relabelling, Relabelling]
 
     @classmethod
-    def of(cls, was: Dimension, added: Dimension) -> _Joined:
+    def of(cls, was: Dimension, added: Dimension) -> _JoinedLabels:
         """The dimension *was* with the labels of *added*."""
         had, more = (d.labels if d.encoding is None else d.labels.cast(pl.String) for d in (was, added))
         now = Dimension.of(was.name, had.clone().extend(more))
@@ -272,7 +272,7 @@ class _Joined:
         return tables[0].clone().extend(tables[1])
 
 
-def _attached(was: AttachedSources, added: AttachedSources, joined: _Joined) -> AttachedSources:
+def _attached(was: AttachedSources, added: AttachedSources, joined: _JoinedLabels) -> AttachedSources:
     """The data of both builds, which differ in the labels of one dimension and in what is over it."""
     dimension = joined.now.name
     over = [name for name, p in was.program.parameters.items() if dimension in p.dims]
@@ -303,7 +303,7 @@ def _given(attached: AttachedSources, name: str) -> pl.LazyFrame:
 
 
 def _placed(
-    was: Mapping[str, Placement], added: Mapping[str, Placement], index: InternalColumn, joined: _Joined
+    was: Mapping[str, Placement], added: Mapping[str, Placement], index: InternalColumn, joined: _JoinedLabels
 ) -> dict[str, Placement]:
     """Each entry where the merged order has it, one over the joined dimension with its added coordinates after its own."""
     placed: dict[str, Placement] = {}

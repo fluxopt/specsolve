@@ -314,7 +314,7 @@ column generation are. The added labels are a model of the same spec over them
 alone, and that model is itself updated to the next ones, as a time window is
 to the next. Its rows, columns and coefficients go into the standing build, each
 entry's after its own (`grown`). That holds where a label more changes nothing
-there was: `growing` reads from the program which dimensions those are. An
+there was: `growable_dimensions` reads from the program which dimensions those are. An
 ordered dimension is none, nor one with members or an alias, nor one a sum of
 numbers alone runs over, and a model with a quadratic constraint is not grown.
 New labels the data refuses are left to the forks below, so a refusal speaks of
@@ -646,6 +646,12 @@ The names the code uses for its own parts. The names a caller meets are in
 : A build turns the attached sources into the sink tables (`Assembly`,
   `assembly.py`), and a `BuiltModel` freezes it. The standing build is the
   `BuiltModel` an update starts from.
+
+**Attach plan**
+: What attaching data to a program takes, worked out from the program once: its
+  conditions and assumptions with the names in each, the parameters whose gaps
+  are filled with a zero, and the dimensions whose labels are compared
+  (`AttachPlan`, `_attached.py`).
 
 **Share**
 : What one entry adds to the sink tables: a constraint's rows, its part of

@@ -27,8 +27,8 @@ def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltMo
     and *standing* itself comes back where no label differs.
     """
     attached = standing.attached
-    program, checks, was = attached.program, attached.checks, attached.dimensions
-    compared = frozenset[str]() if checks is None else checks.compared
+    program, plan, was = attached.program, attached.plan, attached.dimensions
+    compared = frozenset[str]() if plan is None else plan.compared
     dimensions = {
         d: now
         for d, series in labels.items()

@@ -31,8 +31,8 @@ type _NewNumbers = dict[InternalColumn, tuple[Ints, Floats]]
 
 
 @dataclass(frozen=True)
-class Standing:
-    """The standing build of an update, at the numbers the data attached now gives it, and what is left to build."""
+class Renewed:
+    """The standing build of an update at the numbers the data attached now gives it, and what is left to build."""
 
     build: BuiltModel
     #: The entries with the structure they had whose new numbers no map gives.
@@ -42,7 +42,7 @@ class Standing:
 
 
 @in_memory()
-def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Standing:
+def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Renewed:
     """*build* at the values in *attached*, which is a change of its data, for each entry whose new numbers a map gives.
 
     An entry is read for its map the first time a parameter in it changes, and
@@ -53,12 +53,12 @@ def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Standing:
     """
     before, change = build.attached, attached.change
     assert change is not None, 'only data attached as a change of a build renews it'
-    is_whole = attached.program is before.program and not change.coordinates
+    is_whole = attached.program is before.program and not change.at_other_coordinates
     numbers, maps, to_build = _Numbers(build), dict(build.maps), set[EntryKey]()
     reader: Assembly | None = None
     rebuilt, moved = set[str](), set[str]()
-    for key, (_, reads) in build.reads.items():
-        if not reads.structure_stands(change.names, change.coordinates):
+    for key, reads in build.reads.items():
+        if not reads.structure_stands(change.names, change.at_other_coordinates):
             is_whole = False
             if key[0] == 'variable':
                 rebuilt.add(key[1])
@@ -66,7 +66,7 @@ def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Standing:
         if not (names := reads.arithmetic & change.names) or numbers.is_empty(key):
             continue
         entry_map = new = None
-        if names.isdisjoint(change.order):
+        if names.isdisjoint(change.in_other_order):
             entry_map = maps.get(key)
             if entry_map is None or not names <= {*entry_map.parameters}:
                 reader = reader or Assembly.reading(build, attached)
@@ -88,7 +88,7 @@ def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Standing:
     is_whole = is_whole and not to_build
     build.measured.nonzeros = numbers.build.tables.matrix.height
     build = replace(build, attached=attached if is_whole else before, tables=numbers.tables(), maps=maps)
-    return Standing(build, frozenset(to_build), is_whole)
+    return Renewed(build, frozenset(to_build), is_whole)
 
 
 def _read(
