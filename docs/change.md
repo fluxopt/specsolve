@@ -73,15 +73,26 @@ and the capacity goes back to the data:
 two_days = pl.DataFrame({'snapshot': range(8), 'value': 2 * load['value'].to_list()})
 
 longer = model.update({'snapshot': two_days['snapshot'], 'load': two_days, 'p_max': sources['p_max']}).solve()
-after_rows = model.metrics()
+after_more = model.metrics()
 
 print(longer.objective)
-print(f'{after_rows.solver_instances} solver instances, {after_rows.solves} solves')
+print(f'{after_more.solver_instances} solver instance, {after_more.solves} solves')
 ```
 
-Two days cost twice one day. New snapshots add new columns, so the solver
-loaded the model a second time.
-[Starting from an earlier answer](howto/warm-start.md#start-from-an-earlier-answer) starts the new solve from an earlier answer.
+Two days cost twice one day. New snapshots add rows and columns, and the
+solver takes them into the model it has loaded.
+
+Going back to one day takes rows and columns away, so the solver loads the
+model a second time:
+
+```python exec="true" source="material-block" result="text" session="change" workdir="examples"
+model.update({'snapshot': load['snapshot'], 'load': load}).solve()
+after_fewer = model.metrics()
+
+print(f'{after_fewer.solver_instances} solver instances, {after_fewer.solves} solves')
+```
+
+The solve still [carries on from the last](howto/warm-start.md#carry-on-from-the-solve-before).
 
 ## Next
 

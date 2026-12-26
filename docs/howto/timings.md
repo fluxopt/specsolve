@@ -121,10 +121,10 @@ the `objective`, then `matrix`, which stacks every constraint into one matrix,
 and `sink_tables`, the rest of what the solver is handed. An
 entry's seconds are its own: they hold when the entries build in another
 order.
-An update that gives only new numbers at the old coordinates reads again
-just the entries those numbers feed. Its build logs `splice`, those entries
-and `sink_tables`, with no `matrix` row: a coefficient read again is spliced
-into the matrix within its constraint's row.
+An update logs an entry that takes new numbers at the coordinates it had as
+`renewed`, the objective under the name `objective`. If that is all the update
+does, no other entry has a row. If not, an entry it leaves alone is logged as
+`kept`, and an entry with a row of its own step was built again.
 
 ## The steps of a handoff
 
@@ -141,12 +141,9 @@ can take the model, `solver_instance` is a new solver instance taking it, and
 also imports the solver's package. There are as many `solver_instance` rows as
 `metrics().solver_instances` counts.
 
-A later solve keeps the solver it holds where only numbers moved, and `push`es
-them onto it; otherwise it closes it and takes a new `solver_instance`. A
-`digest`
-row comes only from an `update` that rebuilds the model while a solver is loaded:
-the loaded solver reads its fingerprint of its model before the rebuild. Two
-solves with no `update` between them log no `digest`.
+A later solve keeps the solver where the model has new numbers or more rows and
+columns, and `push`es them onto it; otherwise it closes it and takes a new
+`solver_instance`.
 
 ## Each solve of a loop
 
@@ -177,8 +174,8 @@ run holds the landing and the result does not.
 | Where the time goes | What to try |
 |---|---|
 | `solve` | [start from an earlier answer](faster.md#start-from-an-earlier-answer), [accept a gap](faster.md#accept-a-gap), and the ways after it |
-| `build` and `handoff`, again on every `update` | [keep the model loaded](faster.md#keep-the-model-loaded) |
-| `handoff`, in `solver_instance` on every `update` | [keep the model loaded](faster.md#keep-the-model-loaded): only numbers may move |
+| `build` and `handoff`, again on every `update` | [which updates are fast](faster.md#which-updates-are-fast) |
+| `handoff`, in `solver_instance` on every `update` | [which updates are fast](faster.md#which-updates-are-fast): each of these loads the model again |
 | `build` on many small models | [build many small models faster](faster.md#build-many-small-models-faster) |
 | `build` on a large model | the entry that holds the time, then [make the model smaller](faster.md#make-the-model-smaller) |
 

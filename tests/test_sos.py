@@ -109,6 +109,17 @@ class TestContract:
             with sps.solve(sos_spec(sos_type), SOS_DATA, solver_name='gurobi') as result:
                 assert result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), 'the enumerated optimum'
 
+        @pytest.mark.parametrize('solver_name', SET_SOLVERS)
+        def test_an_update_that_adds_a_set_answers_as_a_fresh_build(self, solver_name: str) -> None:
+            """The columns of a site more come with a set of their own, which a solver given the columns alone would not have."""
+            _installed(solver_name)
+            one = SOS_DATA | {'site': SOS_SITES[:1]}
+            one |= {name: SOS_DATA[name].filter(pl.col('site') == SOS_SITES[0]) for name in ('value', 'cap')}
+            with sps.build(sos_spec(1), one) as model:
+                model.solve(solver_name=solver_name)
+                got = model.update(SOS_DATA).solve(solver_name=solver_name)
+                assert got.objective == pytest.approx(14.0, rel=1e-9, abs=1e-9), 'the enumerated optimum'
+
         def test_a_set_on_a_sink_with_no_concept_is_refused_naming_the_expansion(self) -> None:
             """Nothing is rewritten at the handoff; the way past is the expansion, which the sos1 case above solves, or another sink."""
             with pytest.raises(sps.errors.SpecsolveError, match='special-ordered sets') as refused:

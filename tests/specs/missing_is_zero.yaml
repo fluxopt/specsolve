@@ -1,0 +1,5 @@
+# A cap that is zero where no row gives it.
+dimensions: {g: {dtype: str}}
+parameters: {cap: {dims: [g], missing: 0}}
+variables: {x: {dims: [g], bounds: {lower: 0, upper: cap}}}
+objective: {sense: maximize, expression: sum(x)}

@@ -18,6 +18,7 @@ import polars as pl
 import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
+from specsolve._attached import Relabelling, at_labels
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import (
@@ -209,8 +210,8 @@ def _series_as_table(
 
 
 def _with_members_packed(
-    table: pl.LazyFrame | str | Path, members: Mapping[str, Sequence[str]]
-) -> pl.LazyFrame | str | Path:
+    table: pl.LazyFrame | pl.DataFrame | str | Path, members: Mapping[str, Sequence[str]]
+) -> pl.LazyFrame | pl.DataFrame | str | Path:
     """*table* with one struct column per dimension of *members* it carries as a column per member.
 
     The dimension's own column is read where the table has one, so its members
@@ -263,8 +264,8 @@ def _as_table_source(owner: str, obj: Source, columns: Sequence[str]) -> ReadSou
 
 def _as_table_or_path(
     owner: str, obj: Source, columns: Sequence[str], members: Mapping[str, Sequence[str]] = MappingProxyType({})
-) -> pl.LazyFrame | str | Path | None:
-    """*obj* as a lazy table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`read_table`][specsolve._inputs.read_table] takes them.
+) -> pl.LazyFrame | pl.DataFrame | str | Path | None:
+    """*obj* as a table, a path as itself, or ``None`` for a shape that is no table; *columns* are its entry's, *members* as [`read_table`][specsolve._inputs.read_table] takes them.
 
     An xarray array is refused here, and so is a pandas Series over two levels
     where [`as_parameter_source`][] has not read it.
@@ -310,22 +311,35 @@ def tidy_sources(
     lap: Lap = untimed,
     last: Mapping[str, pl.DataFrame] | None = None,
     kept: Collection[str] = (),
-) -> dict[str, pl.DataFrame]:
+) -> tuple[dict[str, pl.DataFrame], frozenset[str]]:
     """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-    A parameter in *kept* is taken from *last* unread, with no lap. The
+    A source in *kept* is taken from *last* unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
-    its lap.
+    its lap. A parameter read off a path is in no memory a caller can write
+    into, so it is not copied, and keeps the chunks its encoding runs in parallel over.
+
+    Returns:
+        The tables, and the names of the parameters among them that list the
+        coordinates they do in *last*, each new label in the place of an old
+        one, so that their values alone were read.
     """
-    _refuse_unsupplied_or_misplaced_mappings(program, data)
-    data = _read_paths_at_once(program, {name: source for name, source in data.items() if name not in kept})
+    data = {name: source for name, source in data.items() if name not in kept} if kept else data
+    _refuse_unsupplied_or_misplaced_mappings(program, data, kept)
+    paths = {name for name, source in data.items() if isinstance(source, (str, Path))}
+    data = _read_at_once(program, data)
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
+    if last is not None:
+        sources |= {name: last[name] for name in kept if name not in program.parameters}
+        labels_by_dimension |= {
+            dim: labels_of(program, last, dim) for dim, d in program.dimensions.items() if (d.alias or dim) in kept
+        }
     for dim, declared in program.dimensions.items():
         if dim in data and not declared.over:
-            sources[dim] = _labels_table(data[dim], dim, declared.dtype)
+            sources[dim] = _in_own_memory(_labels_table(data[dim], dim, declared.dtype))
             labels_by_dimension[dim] = sources[dim][dim]
             lap('tidy', 'shape', dim)
     for dim, declared in program.dimensions.items():
@@ -334,34 +348,106 @@ def tidy_sources(
     for dim, declared in program.dimensions.items():
         if dim in data and declared.over:
             columns = member_columns(program, dim)
-            sources[dim] = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+            rows = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
+            sources[dim] = _in_own_memory(rows)
             if set(declared.over) <= labels_by_dimension.keys():
                 labels_by_dimension[dim] = labels_of(program, sources, dim)
             lap('tidy', 'shape', dim)
     for subject, source, mapping in mapping_sources(program):
+        if source in kept:
+            continue
         columns = mapping_columns(program, subject, mapping)
         key = subject_key(program, subject)
-        sources[source] = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
+        rows = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
+        sources[source] = _in_own_memory(rows)
         lap('tidy', 'shape', source)
-    shaped = _shaped_parameters(program, data, labels_by_dimension, kept)
+    revalued = (
+        dict[str, pl.DataFrame]() if last is None else _at_new_values(program, last, data, labels_by_dimension, kept)
+    )
+    shaped = _shaped_parameters(program, data, labels_by_dimension, {*kept, *revalued})
     for name, p in program.parameters.items():
         if name in kept:
             sources[name] = (last or {})[name]
             continue
-        sources[name] = checked_parameter(name, p, shaped[name], labels_by_dimension)
+        if name in revalued:
+            sources[name] = revalued[name]
+        else:
+            checked = checked_parameter(name, p, shaped[name], labels_by_dimension)
+            sources[name] = checked if name in paths else _in_own_memory(checked)
         lap('tidy', 'shape', name)
 
     _refuse_a_dimension_without_labels(program, sources)
     lap('tidy', 'shape', None)
-    return sources
+    return sources, frozenset(revalued)
 
 
-def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
-    """*data* with every parquet path read in one concurrent pass, since a file costs a fixed time however small.
+def _at_new_values(
+    program: Program,
+    last: Mapping[str, pl.DataFrame],
+    data: Mapping[str, ReadSource],
+    labels: Mapping[str, pl.Series],
+    kept: Collection[str],
+) -> dict[str, pl.DataFrame]:
+    """The parameters in *data* that bring new finite values alone, each as its table in *last* at those: that passed every check the new one would.
 
-    A file short of a column its entry reads stays a path, so the reader that
-    names the missing column refuses it.
+    A dimension with as many labels as it had counts as having them, each new
+    one in the place of an old one.
     """
+    changes: dict[str, Relabelling] = {}
+    stands = set[str]()
+    for d, now in labels.items():
+        was = labels_of(program, last, d)
+        if (program.dimensions[d].alias or d) in kept or was.equals(now, check_dtypes=True):
+            stands.add(d)
+        elif was.len() == now.len():
+            changes[d] = Relabelling(was, now)
+    revalued: dict[str, pl.DataFrame] = {}
+    for name, source in data.items():
+        if name in program.parameters and {*program.parameters[name].dims} <= stands | {*changes}:
+            table = _revalued(source, last[name], changes)
+            if table is not None:
+                revalued[name] = table
+    return revalued
+
+
+def _revalued(source: ReadSource, was: pl.DataFrame, changes: Mapping[str, Relabelling]) -> pl.DataFrame | None:
+    """*was*, its labels at *changes*, at the values in *source*, or ``None`` where that may differ from it in more than finite numbers.
+
+    A table in memory differs in them alone where it lists the coordinates of
+    *was* in the same order and types. Any other shape is not looked at, but
+    for the number of a parameter over no dimension.
+    """
+    values = None
+    if isinstance(source, pl.DataFrame):
+        was = at_labels(was, changes)
+        values = _values_at(source, was)
+    elif isinstance(source, int | float) and was.width == 1:
+        values = pl.Series(PublicColumn.VALUE, [source])
+    if values is None or values.dtype != was.schema[PublicColumn.VALUE]:
+        return None
+    numbers = values.to_numpy().copy()
+    if numbers.dtype.kind not in 'iuf' or not np.isfinite(numbers).all():
+        return None
+    return was.clone().replace_column(was.width - 1, pl.Series(PublicColumn.VALUE, numbers))
+
+
+def _values_at(table: pl.DataFrame, was: pl.DataFrame) -> pl.Series | None:
+    """The values of *table* where it lists the coordinates *was* does, in the same order and types, else ``None``."""
+    if table.height != was.height or not set(was.columns) <= set(table.columns):
+        return None
+    listed = all(table.get_column(d).equals(was.get_column(d), check_dtypes=True) for d in was.columns[:-1])
+    return table.get_column(PublicColumn.VALUE) if listed else None
+
+
+def _read_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
+    """*data* with every parquet path and lazy table read in one concurrent pass, since a file costs a fixed time however small.
+
+    A table short of a column its entry reads stays as it is, so the reader
+    that names the missing column refuses it.
+    """
+    unread = {name: source for name, source in data.items() if isinstance(source, (str, Path, pl.LazyFrame))}
+    if not unread:
+        return dict(data)
     wanted = (
         {name: list(subject_key(program, name)) for name in program.dimensions}
         | {
@@ -371,20 +457,19 @@ def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dic
         | {name: [*p.dims, PublicColumn.VALUE] for name, p in program.parameters.items()}
     )
     scans: dict[str, pl.LazyFrame] = {}
-    for name, source in data.items():
-        if (
-            isinstance(source, (str, Path))
-            and (table := as_table(source)) is not None
-            and set(wanted[name]) <= set(table.collect_schema().names())
-        ):
+    for name, source in unread.items():
+        table = as_table(source)
+        if table is not None and set(wanted[name]) <= set(table.collect_schema().names()):
             scans[name] = table.select(wanted[name])
     return {**data, **dict(zip(scans, collected_all(scans.values()), strict=True))}
 
 
-def _refuse_unsupplied_or_misplaced_mappings(program: Program, data: Mapping[str, ReadSource]) -> None:
+def _refuse_unsupplied_or_misplaced_mappings(
+    program: Program, data: Mapping[str, ReadSource], kept: Collection[str]
+) -> None:
     """Refuse a mapping nothing supplies, a source for an alias, and a mapping carried beside its subject's labels."""
     for subject, source, mapping in mapping_sources(program):
-        if source not in data:
+        if source not in data and source not in kept:
             columns = [c for c, _ in mapping_columns(program, subject, mapping)]
             raise DataError(
                 f"no data provided for mapping '{source}'. Pass it under key '{source}' as a table with columns "
@@ -451,6 +536,19 @@ def _dtype_holding(column: pl.DataType) -> str | None:
     return next((name for name, holds in _HOLDS.items() if holds(column)), None)
 
 
+def _in_own_memory(table: pl.DataFrame) -> pl.DataFrame:
+    """*table* in memory of its own, so a caller who writes into an array and passes it again is seen to have changed it.
+
+    Rows appended to a table are written into new memory with it. On a small
+    table that takes a sixtieth of the time of gathering every row (#2511).
+    A struct column so appended still shares its fields with the caller, and
+    gathering its rows copies them (#2507).
+    """
+    if any(dtype.is_nested() for dtype in table.dtypes):
+        return table.select(pl.all().gather(pl.int_range(pl.len())))
+    return table.head(1).extend(table).slice(1)
+
+
 def _labels_table(source: ReadSource, dim: str, dtype: str) -> pl.DataFrame:
     """One dimension as ``(dim)``: its labels in the order they arrived, a label's row its position."""
     given = as_table(source)
@@ -503,8 +601,9 @@ def _of_declared_dtype(dim: str, labels: pl.DataFrame, dtype: str) -> pl.DataFra
 
 def _refuse_repeated_labels(dim: str, labels: pl.Series, *, given_as_table: bool) -> None:
     """Refuse labels that hold one twice: a label's position is the row it is on."""
-    if not (twice := labels.filter(labels.is_duplicated()).unique(maintain_order=True).to_list()):
+    if labels.n_unique() == labels.len():
         return
+    twice = labels.filter(labels.is_duplicated()).unique(maintain_order=True).to_list()
     shown = ', '.join(repr(label) for label in twice[:5]) + (' …' if len(twice) > 5 else '')
     rewrite = (
         f'Pass the label column alone, each label once: table.select({dim!r}).unique(maintain_order=True)'
@@ -775,9 +874,9 @@ def _members_typed(
     """
     for dim in dims:
         listed = labels_by_dimension.get(dim)
-        if listed is None or not isinstance(listed.dtype, pl.Struct):
-            continue
         given = table.schema[dim]
+        if listed is None or not isinstance(listed.dtype, pl.Struct) or given == listed.dtype:
+            continue
         if table.height == 0 or given == pl.Null:
             table = table.with_columns(pl.col(dim).cast(listed.dtype))
             continue

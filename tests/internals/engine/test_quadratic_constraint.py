@@ -96,12 +96,12 @@ class TestEdgeCases:
             )
 
         def test_the_pair_a_row_holds_is_structure_even_at_the_same_coefficient(self):
-            """No data change reaches this, so the tables are edited: a coefficient at another column changes the digest."""
+            """No data change reaches this, so the tables are edited: a coefficient at another column is another structure."""
             with sps.build(*QUADRATIC_ROW.inputs) as model:
                 tables = model._built.tables
                 assert tables.qmatrix.height, 'the model under test carries a quadratic row'
                 moved = replace(tables, qmatrix=tables.qmatrix.with_columns(pl.col(InternalColumn.LARGER_COL) + 1))
-                assert moved.structure != tables.structure, (
-                    'the same coefficient on a different pair is a different row, and a digest that '
+                assert not moved.same_structure(tables), (
+                    'the same coefficient on a different pair is a different row, and a comparison that '
                     'missed it would push new numbers onto a solver holding the old constraint'
                 )

@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.tables import Appended, ChangedNumbers, RowVectors, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -102,7 +102,7 @@ class Xpress(Solver):
         linear = tables.linear_row_count
         coefficients, starts = tables.row_chunk(0, linear)
         p.addRows(
-            rowtype=np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense[:linear]].tolist(),
+            rowtype=_row_types(rows)[:linear],
             rhs=rows.constant[:linear],
             start=starts,
             colind=coefficients[InternalColumn.COL].to_numpy(),
@@ -120,24 +120,39 @@ class Xpress(Solver):
             p.chgObj([-1], [-tables.objective_constant])
         return Loaded(p, p.reset)
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """``chgMCoef`` for every coefficient in one call, then whole vectors by index."""
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """One call per vector, by index; column ``-1`` of the objective is minus its constant."""
+        p, columns = self.handle, changed.columns
+        if (new := changed.coefficients).values.size:
+            p.chgMCoef(new.rows, new.columns, new.values)
+        if (at := changed.bounds).size:
+            p.chgBounds(
+                np.concatenate([at, at]),
+                ['L'] * at.size + ['U'] * at.size,
+                np.concatenate([columns.lb[at], columns.ub[at]]),
+            )
+        p.chgObj(np.append(changed.costs, -1), np.append(columns.cost[changed.costs], -tables.objective_constant))
+        if (at := changed.constants).size:
+            p.chgRHS(at, changed.rows.constant[at])
+
+    def _append(self, added: Appended) -> None:
+        """``addCols``, ``chgColType`` for the integral ones, and ``addRows``."""
+        p, columns = self.handle, added.columns
+        if columns.cost.size:
+            had, of = int(p.attributes.cols), added.in_columns
+            p.addCols(columns.cost, of.starts, of.index, of.values, columns.lb, columns.ub)
+            if (at := np.flatnonzero(columns.integral)).size:
+                p.chgColType(had + at, ['I'] * at.size)
+        if added.rows.constant.size:
+            of = added.in_rows
+            p.addRows(_row_types(added.rows), added.rows.constant, start=of.starts, colind=of.index, rowcoef=of.values)
+
+    @classmethod
+    def _infinity(cls) -> float:
+        """``xpress.infinity``."""
         import xpress
 
-        p = self.handle
-        if len(rows):
-            p.chgMCoef(rows, cols, values)
-        vectors = tables.dense_columns(xpress.infinity)
-        every = np.arange(tables.column_count, dtype=np.int64)
-        p.chgBounds(
-            np.concatenate([every, every]),
-            ['L'] * tables.column_count + ['U'] * tables.column_count,
-            np.concatenate([vectors.lb, vectors.ub]),
-        )
-        p.chgObj(np.append(every, -1), np.append(vectors.cost, -tables.objective_constant))
-        p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).constant)
+        return xpress.infinity
 
     def _start(self, given: Any) -> None:
         """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.
@@ -177,14 +192,12 @@ class Xpress(Solver):
             has_primal=solution in (xpress.SolStatus.OPTIMAL, xpress.SolStatus.FEASIBLE),
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
-        """``objval``, the solution, ``constant - slack`` per row, ``getDuals`` and ``getBasis``.
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+        """``objval``, the solution, ``constant - slack`` per row, and ``getDuals``.
 
         ``getSlacks`` and ``getDuals`` raise on a problem with no rows rather
         than return an empty array. ``getDuals`` raises where Xpress has none,
-        and ``getBasis`` after a barrier run without crossover, which read as
-        ``None``. ``getBasis`` returns rows first, each status ``0`` at lower,
-        ``1`` basic, ``2`` at upper, ``3`` superbasic.
+        which reads as ``None``.
         """
         import xpress
 
@@ -195,12 +208,18 @@ class Xpress(Solver):
         if dual:
             with contextlib.suppress(xpress.SolverError, xpress.ModelError):
                 read = replace(read, dual=p.getDuals() if some else np.empty(0))
-        if basis:
-            with contextlib.suppress(xpress.SolverError):
-                rows, columns = p.getBasis()
-                codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC)
-                read = replace(read, column_basis=recoded(columns, codes), row_basis=recoded(rows, codes))
         return read
+
+    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """``getBasis``, rows first, each status ``0`` at lower, ``1`` basic, ``2`` at upper, ``3`` superbasic; it raises after a barrier run without crossover."""
+        import xpress
+
+        try:
+            rows, columns = self.handle.getBasis()
+        except xpress.SolverError:
+            return None
+        codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC)
+        return recoded(columns, codes), recoded(rows, codes)
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``bestbound``, where ``mipstatus`` from ``NO_SOL_FOUND`` up says a search ran; an LP's is its objective."""
@@ -214,7 +233,7 @@ class Xpress(Solver):
         """``getDualRay``, which is ``None`` where presolve found the infeasibility."""
         return self.handle.getDualRay()
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``firstIIS``, emphasising a small subsystem over a quick one; a fixed column is both of its bounds."""
         if self.handle.firstIIS(1) != 0:
             return None
@@ -226,3 +245,8 @@ class Xpress(Solver):
             lower=columns[np.isin(sides, ['L', 'F'])],
             upper=columns[np.isin(sides, ['U', 'F'])],
         )
+
+
+def _row_types(rows: RowVectors) -> list[str]:
+    """The letter Xpress spells each row's comparison with."""
+    return np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense].tolist()

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import warnings
-from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -26,15 +25,14 @@ from specsolve._sinks.solver import (
     Loaded,
     SolutionVectors,
     Solver,
-    recoded,
 )
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.tables import SENSE_CODES, RowVectors
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from specsolve._sinks.tables import ColumnVectors, Ints, RowVectors, SinkTables
+    from specsolve._sinks.tables import Appended, ChangedNumbers, ColumnVectors, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -68,10 +66,6 @@ _SMALLEST_MATRIX_VALUE = 1e-12
 class Highs(Solver):
     """HiGHS, holding one model at ``.handle``, a `highspy.Highs`."""
 
-    #: The column and row vectors the loaded model holds now, so [`_push`][] sends only what moved.
-    _columns: ColumnVectors
-    _rows: RowVectors
-
     name = 'highs'
     requires = ('highspy',)
     recorded_options = frozenset(
@@ -99,22 +93,26 @@ class Highs(Solver):
     )
 
     def _load(self, tables: SinkTables) -> Loaded:
-        """``passModel``, then ``passHessian``, keeping the vectors loaded so [`_push`][] sends only what moved.
+        """``passModel``, then ``passHessian``."""
+        import highspy
+
+        _refuse_quadratic_rows(tables)
+        h = _configured(self._options)
+        inf = highspy.kHighsInf
+        self._pass_model(h, tables, tables.dense_columns(inf), tables.dense_rows(inf))
+        return Loaded(h, h.clear)
+
+    def _pass_model(self, h: Any, tables: SinkTables, columns: ColumnVectors, rows: RowVectors) -> None:
+        """*tables* as the model of *h*, in place of the one it holds.
 
         The integrality vector spans every column even where none is integer:
         HiGHS reads an empty one as whatever the memory contained (1.15.1).
         """
         import highspy
 
-        _refuse_quadratic_rows(tables)
-        inf = highspy.kHighsInf
-        h = _configured(self._options)
-        _warn_dropped(
-            h, tables.matrix[InternalColumn.COEFFICIENT], tables.matrix[InternalColumn.COEFFICIENT], 'constraint'
-        )
-
-        self._columns, self._rows = tables.dense_columns(inf), tables.dense_rows(inf)
-        lower, upper = _row_bounds(self._rows, inf)
+        coefficients = tables.matrix[InternalColumn.COEFFICIENT]
+        _warn_dropped(h, coefficients, coefficients, 'constraint')
+        lower, upper = _row_bounds(rows, highspy.kHighsInf)
         sense = highspy.ObjSense.kMaximize if tables.objective_sense == 'maximize' else highspy.ObjSense.kMinimize
         empty_i, empty_f = np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64)
         _accepted(
@@ -128,57 +126,97 @@ class Highs(Solver):
                 int(highspy.HessianFormat.kTriangular),
                 int(sense),
                 0.0,
-                self._columns.cost,
-                self._columns.lb,
-                self._columns.ub,
+                columns.cost,
+                columns.lb,
+                columns.ub,
                 lower,
                 upper,
                 tables.row_starts.astype(np.int32),
                 tables.matrix[InternalColumn.COL].to_numpy(),
-                tables.matrix[InternalColumn.COEFFICIENT].to_numpy(),
+                coefficients.to_numpy(),
                 empty_i,
                 empty_i,
                 empty_f,
-                self._columns.integral.astype(np.int32),
+                columns.integral.astype(np.int32),
             ),
             'the model',
         )
         _pass_hessian(h, tables)
-        return Loaded(h, h.clear)
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """Only the elements that moved: HiGHS spends its time per element sent, moved or not.
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """Only the elements that changed, or the whole model with the basis put back where more than one coefficient in 16 did, or 100 became zero or stopped being zero.
 
-        ``changeCoeff`` drops a value at or below ``small_matrix_value`` as a
-        load does, silently, so the same warning goes first.
+        ``changeCoeff`` takes one coefficient a call, and on 1.2 million
+        coefficients 55,000 calls took as long as a load (#2493). A call that
+        adds or drops one moves every coefficient behind it, so about 100 take
+        as long as a load whatever the size (#2515). It drops a value at
+        or below ``small_matrix_value`` as a load does, silently, so the same
+        warning goes first.
         """
         import highspy
 
-        h = self.handle
-        if len(values):
-            _warn_dropped(h, pl.Series(values), pl.Series(values), 'constraint')
-        for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
-            _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
+        h, columns, rows = self.handle, changed.columns, changed.rows
+        if changed.pattern_changes > 100 or changed.coefficients.values.size * 16 > tables.matrix.height:
+            basis = h.getBasis()
+            self._pass_model(h, tables, columns, rows)
+            if basis.valid:
+                _accepted(h, h.setBasis(basis), 'the basis it had')
+            return
+        at = changed.coefficients
+        if at.values.size:
+            values = pl.Series(at.values)
+            _warn_dropped(h, values, values, 'constraint')
+            for row, col, value in zip(at.rows.tolist(), at.columns.tolist(), at.values.tolist(), strict=True):
+                _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
+        if (at := changed.costs.astype(np.int32)).size:
+            _accepted(h, h.changeColsCost(at.size, at, columns.cost[at]), 'new costs')
+        if (at := changed.bounds.astype(np.int32)).size:
+            _accepted(h, h.changeColsBounds(at.size, at, columns.lb[at], columns.ub[at]), 'new bounds')
+        if (at := changed.constants.astype(np.int32)).size:
+            lower, upper = _row_bounds(RowVectors(rows.sense[at], rows.constant[at]), highspy.kHighsInf)
+            _accepted(h, h.changeRowsBounds(at.size, at, lower, upper), 'new constants')
+        if changed.quadratic:
+            _pass_hessian(h, tables)
 
-        inf = highspy.kHighsInf
-        columns, was = tables.dense_columns(inf), self._columns
-        row_vectors, had = tables.dense_rows(inf), self._rows
-        at = np.flatnonzero(columns.cost != was.cost).astype(np.int32)
-        _accepted(h, h.changeColsCost(len(at), at, columns.cost[at]), 'new costs')
-        at = np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)).astype(np.int32)
-        _accepted(h, h.changeColsBounds(len(at), at, columns.lb[at], columns.ub[at]), 'new bounds')
-        at = np.flatnonzero((row_vectors.sense != had.sense) | (row_vectors.constant != had.constant)).astype(np.int32)
-        lower, upper = _row_bounds(row_vectors, inf)
-        _accepted(h, h.changeRowsBounds(len(at), at, lower[at], upper[at]), 'new constants')
-        self._columns, self._rows = columns, row_vectors
-        _pass_hessian(h, tables)
+    def _append(self, added: Appended) -> None:
+        """``addCols``, ``changeColsIntegrality`` for the integral ones, since a column added is continuous, and ``addRows``."""
+        import highspy
+
+        h, columns = self.handle, added.columns
+        for part in (added.in_columns, added.in_rows):
+            values = pl.Series(part.values)
+            _warn_dropped(h, values, values, 'constraint')
+        if count := columns.cost.size:
+            had, of = h.getNumCol(), added.in_columns
+            starts, index = of.starts.astype(np.int32), of.index.astype(np.int32)
+            _accepted(
+                h,
+                h.addCols(count, columns.cost, columns.lb, columns.ub, index.size, starts, index, of.values),
+                'new columns',
+            )
+            if columns.integral.any():
+                at = np.arange(had, had + count, dtype=np.int32)
+                _accepted(h, h.changeColsIntegrality(count, at, columns.integral.astype(np.uint8)), 'their types')
+        if count := added.rows.constant.size:
+            of = added.in_rows
+            lower, upper = _row_bounds(added.rows, highspy.kHighsInf)
+            starts, index = of.starts.astype(np.int32), of.index.astype(np.int32)
+            _accepted(h, h.addRows(count, lower, upper, index.size, starts, index, of.values), 'new rows')
+
+    @classmethod
+    def _infinity(cls) -> float:
+        """``kHighsInf``."""
+        import highspy
+
+        return highspy.kHighsInf
 
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.
 
-        highspy takes a basis only as a list of ``HighsBasisStatus`` members.
+        highspy takes a basis only as a list of ``HighsBasisStatus`` members. A
+        basis marked ``alien``, as one is by default, is factorized to check it
+        and again by ``run``. Unmarked, only ``run`` factorizes it, and repairs a
+        singular one (#2504).
         """
         import highspy
 
@@ -195,7 +233,7 @@ class Highs(Solver):
         hint = highspy.HighsBasis()
         hint.col_status = members[given.columns].tolist()
         hint.row_status = members[given.rows].tolist()
-        hint.valid = True
+        hint.valid, hint.alien = True, False
         _accepted(h, h.setBasis(hint), 'the basis')
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
@@ -232,24 +270,30 @@ class Highs(Solver):
             has_primal=h.getInfo().primal_solution_status == int(highspy.SolutionStatus.kSolutionStatusFeasible),
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
-        """``getSolution``, its objective plus the constant HiGHS never stores, and ``getBasis``, each part where HiGHS says it is valid.
-
-        A basis status is ``kLower``, ``kBasic``, ``kUpper``, ``kZero`` or ``kNonbasic``.
-        """
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+        """``getSolution``, the duals where HiGHS says they are valid, and its objective plus the constant HiGHS never stores."""
         h = self.handle
-        solution, read = h.getSolution(), h.getBasis() if basis else None
+        solution = h.getSolution()
         objective = h.getInfo().objective_function_value + tables.objective_constant
         prices = solution.row_dual if dual and solution.dual_valid else None
-        read_back = SolutionVectors(objective, solution.col_value, solution.row_value, prices)
-        if read is None or not read.valid:
-            return read_back
-        codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC)
-        return replace(
-            read_back,
-            column_basis=recoded([s.value for s in read.col_status], codes),
-            row_basis=recoded([s.value for s in read.row_status], codes),
-        )
+        return SolutionVectors(objective, solution.col_value, solution.row_value, prices)
+
+    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """``getBasicVariables``, a row as ``-1 - index``, and each other column at the bound its value is nearer.
+
+        ``getBasis`` makes a Python object per status, 35 ms on 200,000 columns
+        against 5 ms (#2497).
+        """
+        h, lb, ub = self.handle, self._columns.lb, self._columns.ub
+        if not h.getBasis().valid:
+            return None
+        _, basic = h.getBasicVariables()
+        values = np.asarray(h.getSolution().col_value)
+        columns = np.where(np.abs(values - ub) < np.abs(values - lb), AT_UPPER, AT_LOWER)
+        rows = np.full(self._rows.constant.size, AT_LOWER)
+        columns[basic[basic >= 0]] = BASIC
+        rows[-1 - basic[basic < 0]] = BASIC
+        return columns, rows
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``mip_dual_bound`` plus the constant, where a MIP search ran: ``solve_relaxation`` leaves the field at 0."""
@@ -261,7 +305,7 @@ class Highs(Solver):
         _, has_ray, values = self.handle.getDualRay()
         return values if has_ray else None
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``getIis``, kept only where HiGHS proved it irreducible; 1.15.1 searches without integrality."""
         import highspy
 
@@ -344,9 +388,14 @@ def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: st
 
     The message shows *coefficients*, the model's own: a Hessian holds a
     diagonal twice. One lazy query, so a matrix of tens of millions of entries
-    is read in parallel and without a copy.
+    is read in parallel and without a copy; but a few entries are looked at
+    first, as a query takes longer than HiGHS does to take them (#2513).
     """
     _, cut = h.getOptionValue('small_matrix_value')
+    if compared.len() < 1 << 16:
+        sizes = np.abs(compared.to_numpy())
+        if not ((sizes > 0) & (sizes <= cut)).any():
+            return
     shown = pl.col(InternalColumn.COEFFICIENT).abs()
     count, low, high = (
         pl.LazyFrame({InternalColumn.SOLVER_COEFFICIENT: compared, InternalColumn.COEFFICIENT: coefficients})

@@ -30,7 +30,7 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.tables import Appended, ChangedNumbers, SinkTables
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
@@ -99,26 +99,15 @@ class Gurobi(Solver):
         as bytes, which it would otherwise convert one character at a time.
         """
         import gurobipy
-        import scipy.sparse
 
         grb = gurobipy.GRB
         with contextlib.ExitStack() as started:
             environment = gurobipy.Env(params={'OutputFlag': 0, **self._options})
             started.callback(environment.dispose)
             cols, rows = tables.dense_columns(grb.INFINITY), tables.dense_rows(grb.INFINITY)
-            spelling = np.array(
-                [{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES]
-            )
+            spelling = _senses()
             linear = tables.linear_row_count
-            coefficients, starts = tables.row_chunk(0, linear)
-            matrix = scipy.sparse.csr_matrix(
-                (
-                    coefficients[InternalColumn.COEFFICIENT].to_numpy(),
-                    coefficients[InternalColumn.COL].to_numpy(),
-                    starts,
-                ),
-                shape=(linear, tables.column_count),
-            ).tocsc()
+            matrix = _linear_rows(tables).tocsc()
             quad = tables.quad
             m = gurobipy.loadModel(
                 env=environment,
@@ -145,29 +134,32 @@ class Gurobi(Solver):
             release = started.pop_all()
         return Loaded(m, weakref.finalize(self, release.close))
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """Whole vectors, one call each, and ``chgCoeff`` per coefficient, applied by one ``update``.
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """Only what changed, applied by one ``update``.
 
-        A row here is linear, so its index is its ``Constr``'s. A quadratic
-        objective goes through ``setMObjective``, which sets the whole
-        objective, so the costs go again.
+        A row here is linear, so its index is its ``Constr``'s. New
+        coefficients on pairs go through ``setMObjective``, which sets the whole
+        objective, so the costs go again; new costs alone leave the pairs.
         """
-        import gurobipy
         import scipy.sparse
 
-        m, infinity = self.handle, gurobipy.GRB.INFINITY
-        if len(rows):
-            constraints, variables = m.getConstrs(), m.getVars()
-            for row, col, value in zip(rows.tolist(), cols.tolist(), values.tolist(), strict=True):
-                m.chgCoeff(constraints[row], variables[col], value)
-        vectors = tables.dense_columns(infinity)
-        for attribute, vector in (('LB', vectors.lb), ('UB', vectors.ub), ('Obj', vectors.cost)):
-            m.setAttr(attribute, vector)
-        m.setAttr('RHS', tables.dense_rows(infinity).constant[: m.NumConstrs])
+        m, columns = self.handle, changed.columns
+        if changed.coefficients.values.size:
+            self._push_coefficients(tables, changed)
+        for attribute, vector, at in (
+            ('LB', columns.lb, changed.bounds),
+            ('UB', columns.ub, changed.bounds),
+            ('Obj', columns.cost, changed.costs),
+            ('RHS', changed.rows.constant[: tables.linear_row_count], changed.constants),
+        ):
+            if at.size * 4 > vector.size:
+                m.setAttr(attribute, vector.tolist())
+            elif at.size:
+                listed = m.getConstrs() if attribute == 'RHS' else m.getVars()
+                m.setAttr(attribute, [listed[i] for i in at.tolist()], vector[at].tolist())
         m.ObjCon = tables.objective_constant
-        if (quad := tables.quad).height:
+        if changed.quadratic:
+            quad = tables.quad
             pairs = scipy.sparse.csr_matrix(
                 (
                     quad[InternalColumn.COEFFICIENT].to_numpy(),
@@ -175,8 +167,61 @@ class Gurobi(Solver):
                 ),
                 shape=(tables.column_count, tables.column_count),
             )
-            m.setMObjective(pairs, vectors.cost, tables.objective_constant)
+            m.setMObjective(pairs, columns.cost, tables.objective_constant)
         m.update()
+
+    def _push_coefficients(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """``chgCoeff`` per coefficient, or every linear row replaced with the basis put back where more than one in 8 changed.
+
+        On 1.2 million coefficients, a call per coefficient took eight times
+        as long as replacing the rows (#2493).
+        """
+        import gurobipy
+
+        m = self.handle
+        at = changed.coefficients
+        if at.values.size * 8 <= tables.matrix.height:
+            constraints, variables = m.getConstrs(), m.getVars()
+            for row, col, value in zip(at.rows.tolist(), at.columns.tolist(), at.values.tolist(), strict=True):
+                m.chgCoeff(constraints[row], variables[col], value)
+            return
+        basis: dict[str, list[int]] = {}
+        with contextlib.suppress(gurobipy.GurobiError, AttributeError):
+            basis = {'VBasis': m.getAttr('VBasis'), 'CBasis': m.getAttr('CBasis')}
+        linear = tables.linear_row_count
+        m.remove(m.getConstrs())
+        m.addMConstr(_linear_rows(tables), None, _senses()[changed.rows.sense[:linear]], changed.rows.constant[:linear])
+        m.update()
+        for attribute, statuses in basis.items():
+            m.setAttr(attribute, statuses)
+
+    def _append(self, added: Appended) -> None:
+        """``addVar`` per column with its coefficients, which no bulk call takes, and ``addMConstr``, each applied by an ``update``."""
+        import gurobipy
+        import scipy.sparse
+
+        m, columns, part = self.handle, added.columns, added.in_columns
+        if columns.cost.size:
+            constraints = m.getConstrs()
+            vectors = (columns.lb, columns.ub, columns.cost, np.where(columns.integral, 'I', 'C'))
+            for i, (lb, ub, cost, kind) in enumerate(zip(*(v.tolist() for v in vectors), strict=True)):
+                own = slice(part.starts[i], part.starts[i + 1])
+                of = gurobipy.Column(part.values[own].tolist(), [constraints[row] for row in part.index[own].tolist()])
+                m.addVar(lb, ub, cost, kind, column=of)
+            m.update()
+        if added.rows.constant.size:
+            part = added.in_rows
+            shape = (added.rows.constant.size, m.NumVars)
+            matrix = scipy.sparse.csr_matrix((part.values, part.index, part.starts), shape=shape)
+            m.addMConstr(matrix, None, _senses()[added.rows.sense], added.rows.constant)
+            m.update()
+
+    @classmethod
+    def _infinity(cls) -> float:
+        """``GRB.INFINITY``."""
+        import gurobipy
+
+        return gurobipy.GRB.INFINITY
 
     def _start(self, given: Any) -> None:
         """``Model.reset``, which keeps the model and its parameters; ``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""
@@ -226,14 +271,12 @@ class Gurobi(Solver):
             has_primal=m.SolCount > 0,
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
         r"""``ObjVal``, holding the constant through ``ObjCon``, ``X``, ``constant - Slack`` per row, ``Pi`` and ``QCPi``, ``VBasis`` and ``CBasis``.
 
         ``QCSlack`` covers all of a quadratic row's terms,
         :math:`x^\top Q x + a^\top x`. Gurobi refuses ``QCPi`` unless
-        ``solver_options={'QCPDual': 1}``, and a basis where it holds none,
-        which reads as ``None``. A basis status is ``0`` or below, so negated
-        it indexes.
+        ``solver_options={'QCPDual': 1}``, which reads as ``None``.
         """
         import gurobipy
 
@@ -244,16 +287,17 @@ class Gurobi(Solver):
         if dual:
             with contextlib.suppress(*refused):
                 read = replace(read, dual=m.getAttr('Pi') + m.getAttr('QCPi'))
-        if basis:
-            with contextlib.suppress(*refused):
-                columns = -np.asarray(m.getAttr('VBasis'), dtype=np.int64)
-                rows = -np.asarray(m.getAttr('CBasis'), dtype=np.int64)
-                read = replace(
-                    read,
-                    column_basis=recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)),
-                    row_basis=recoded(rows, (BASIC, AT_LOWER)),
-                )
         return read
+
+    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """``VBasis`` and ``CBasis``, or ``None`` where Gurobi refuses them, having none. A status is ``0`` or below, so negated it indexes."""
+        import gurobipy
+
+        try:
+            columns, rows = (-np.asarray(self.handle.getAttr(name), dtype=np.int64) for name in ('VBasis', 'CBasis'))
+        except (AttributeError, gurobipy.GurobiError):
+            return None
+        return recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)), recoded(rows, (BASIC, AT_LOWER))
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``ObjBound``, holding the constant through ``ObjCon``, where branch-and-bound ran.
@@ -279,7 +323,7 @@ class Gurobi(Solver):
         except (AttributeError, gurobipy.GurobiError):
             return None
 
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``computeIIS``, kept only where Gurobi reports it minimal, which a search a limit stops is not."""
         import gurobipy
 
@@ -295,6 +339,26 @@ class Gurobi(Solver):
             lower=np.flatnonzero(m.getAttr('IISLB')),
             upper=np.flatnonzero(m.getAttr('IISUB')),
         )
+
+
+def _senses() -> np.ndarray:
+    """Each [`SENSE_CODES`][] comparison as the byte Gurobi spells it with, at its code."""
+    import gurobipy
+
+    grb = gurobipy.GRB
+    return np.array([{'<=': grb.LESS_EQUAL, '>=': grb.GREATER_EQUAL, '==': grb.EQUAL}[s] for s in SENSE_CODES])
+
+
+def _linear_rows(tables: SinkTables) -> Any:
+    """The coefficients of the linear rows, by row."""
+    import scipy.sparse
+
+    linear = tables.linear_row_count
+    coefficients, starts = tables.row_chunk(0, linear)
+    return scipy.sparse.csr_matrix(
+        (coefficients[InternalColumn.COEFFICIENT].to_numpy(), coefficients[InternalColumn.COL].to_numpy(), starts),
+        shape=(linear, tables.column_count),
+    )
 
 
 def _completed(m: Any, tables: SinkTables, senses: Any, constant: Any, grb: Any) -> None:

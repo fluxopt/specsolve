@@ -16,9 +16,9 @@ import polars as pl
 from mathspec.program import Parameter, Program
 
 from specsolve._answer import ENTRIES
-from specsolve._attached import AttachedSources, Dimension, Positions, label_product
+from specsolve._attached import AttachedSources, Dimension, Positions, label_product, lists_the_coordinates_of
 from specsolve._clock import untimed
-from specsolve._collect import collected
+from specsolve._collect import collected, in_memory
 from specsolve._inputs import mapping_source
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
 from specsolve._names import InternalColumn, PublicColumn
@@ -41,22 +41,41 @@ if TYPE_CHECKING:
     from specsolve._inputs import Source
 
 
+@in_memory()
 def encoded(
     program: Program,
     tidy: Mapping[str, pl.DataFrame],
     lap: Lap = untimed,
     last: AttachedSources | None = None,
     kept: Collection[str] = (),
+    revalued: Collection[str] = (),
 ) -> AttachedSources:
     """The tidy tables of *program* in its dimensions' own types, refused where they do not fit what it declares.
 
-    A parameter in *kept* is taken from *last* as it left it, filled, and is
-    neither encoded nor checked again; its dimensions must hold the labels
-    they had in *last*.
+    A source in *kept* is taken from *last* as it left it, a parameter filled,
+    and is neither encoded nor checked again; its dimensions must hold the labels
+    they had in *last*. A dimension read again with the labels it had is the
+    one in *last*, and a parameter read again at the coordinates it had passes the
+    checks it passed there. One in *revalued* lists those it had in the same
+    order, so it is the table in *last* at its new values, unless that one was
+    filled. Every table it collects is whole in memory already, so it runs on
+    polars' in-memory engine.
     """
-    dimensions = {d: Dimension.of(d, labels_of(program, tidy, d)) for d in program.dimensions}
+
+    def dimension(d: str) -> Dimension:
+        if last is not None and (program.dimensions[d].alias or d) in kept:
+            return last.dimensions[d]
+        now = Dimension.of(d, labels_of(program, tidy, d))
+        return last.dimensions[d] if last is not None and now.has_labels_of(last.dimensions[d]) else now
+
+    dimensions = {d: dimension(d) for d in program.dimensions}
     tables: dict[str, pl.LazyFrame] = {}
     for name in program.dimension_tables:
+        subject = program.dimensions[name].alias or name
+        read = {subject, *(mapping_source(subject, m) for m in program.mappings_of(subject))}
+        if last is not None and read <= {*kept}:
+            tables[name] = last.tables[name]
+            continue
         tables[name] = _table(program, name, tidy, dimensions).lazy()
         lap('attach', 'encode', name)
         lap('attach', 'content', name)
@@ -69,7 +88,14 @@ def encoded(
             if name in last.given:
                 given[name] = last.given[name]
             continue
-        table = _encoded_parameter(name, p, tidy[name], dimensions, lap)
+        passed = None
+        if last is not None and all(dimensions[d] is last.dimensions[d] for d in p.dims):
+            passed = last.given.get(name, last.parameters[name]).pipe(collected)
+        if last is not None and passed is not None and name in revalued and name not in last.given:
+            table = _at_values(passed, tidy[name])
+            lap('attach', 'encode', name)
+        else:
+            table = _encoded_parameter(name, p, tidy[name], dimensions, lap, passed)
         parameters[name], rows_of[name] = table.lazy(), table.height
     return AttachedSources(
         parameters=parameters,
@@ -81,13 +107,29 @@ def encoded(
     )
 
 
+def _at_values(table: pl.DataFrame, tidy: pl.DataFrame) -> pl.DataFrame:
+    """A parameter's encoded *table* at the values in *tidy*, which lists the same coordinates in the same order."""
+    values = tidy.get_column(PublicColumn.VALUE).cast(table.schema[PublicColumn.VALUE])
+    return table.clone().replace_column(table.width - 1, values)
+
+
 def _encoded_parameter(
-    name: str, p: Parameter, tidy: pl.DataFrame, dimensions: Mapping[str, Dimension], lap: Lap
+    name: str,
+    p: Parameter,
+    tidy: pl.DataFrame,
+    dimensions: Mapping[str, Dimension],
+    lap: Lap,
+    passed: pl.DataFrame | None = None,
 ) -> pl.DataFrame:
-    """One parameter's tidy table in its dimensions' types, a ``float``'s values as ``Float64``, refused where it does not fit."""
+    """One parameter's tidy table in its dimensions' types, a ``float``'s values as ``Float64``, refused where it does not fit.
+
+    One at the coordinates of *passed*, which passed the checks over the same labels, is not checked again.
+    """
     table = _in_dimension_types(tidy, [(d, d) for d in p.dims], dimensions)
     table = table.with_columns(pl.col(PublicColumn.VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
     lap('attach', 'encode', name)
+    if passed is not None and lists_the_coordinates_of(table, passed, p.dims):
+        return table
     _refuse_unknown_or_repeated_coordinates(name, 'parameter', p.dims, tidy, table, dimensions)
     if p.missing == 'refused':
         _refuse_a_missing_row('parameter', name, table, {d: dimensions[d] for d in p.dims})

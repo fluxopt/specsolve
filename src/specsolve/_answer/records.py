@@ -262,9 +262,7 @@ class Metrics(NamedTuple):
     build_seconds: float
     #: A ``start=`` read and matched to this build, the solver checked to take
     #: the model, the model loaded into a new solver or its new numbers pushed
-    #: onto the one loaded, and the start given. After an update it also holds
-    #: the loaded solver's digest of its last model, which decides between the
-    #: two.
+    #: onto the one loaded, and the start given.
     handoff_seconds: float
     #: The solver's own run, up to the vectors it returns.
     solve_seconds: float

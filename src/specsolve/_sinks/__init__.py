@@ -9,7 +9,7 @@ from specsolve._messages import unknown_name_message
 from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Refusal, required
 from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.solver import Solver
+from specsolve._sinks.solver import Solver, carried
 from specsolve._sinks.tables import SinkTables
 from specsolve._sinks.writers import write_lp_file, write_mps_file
 from specsolve._sinks.xpress import Xpress
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from specsolve._sinks.capabilities import Capability
+    from specsolve._sinks.tables import EarlierIndices
     from specsolve._sinks.writers import Names
 
 __all__ = ['SOLVERS', 'WRITERS', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
@@ -73,23 +74,33 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
+    earlier: Callable[[], EarlierIndices] | None = None,
+    *,
+    warm: bool = True,
 ) -> Solver:
-    """The solver to run *tables* on: *current*, with the new numbers pushed, where it [`keeps`][specsolve._sinks.solver.Solver.keeps] its load.
+    """The solver to run *tables* on: *current*, where it can [`take`][specsolve._sinks.solver.Solver.take] them, or a new one.
 
-    Otherwise *current* is closed, after *name* is resolved, and it is closed
-    too when the push raises.
+    *earlier* gives the index each column and row had in the model *current*
+    holds. A new solver of the same class and options starts from the basis
+    *current* had, [`carried`][specsolve._sinks.solver.carried] over by them,
+    unless not *warm*. *current* is closed, after *name* is resolved, where it
+    is not the one returned.
     """
-    wanted = solver(name)
+    wanted, basis = solver(name), None
     if current is not None:
-        if type(current) is wanted and current.keeps(tables, solver_options):
-            try:
-                current.push(tables)
-            except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
-                current.close()
-                raise
-            return current
+        try:
+            if type(current) is wanted and current.has_options(solver_options):
+                if current.take(tables, earlier):
+                    return current
+                basis = current.basis() if warm else None
+        except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
+            current.close()
+            raise
         current.close()
-    return wanted(tables, solver_options)
+    new = wanted(tables, solver_options)
+    if basis is not None and earlier is not None:
+        new.start(carried(basis, earlier(), tables))
+    return new
 
 
 def writer(suffix: str) -> Writer:

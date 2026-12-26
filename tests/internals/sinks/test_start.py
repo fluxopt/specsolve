@@ -13,16 +13,27 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve import _sinks as sinks
-from specsolve._engine.readback import _counted
+from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, Basis, seated
+from specsolve._sinks.solver import (
+    AT_LOWER,
+    AT_UPPER,
+    BASIC,
+    BASIS_STATUSES,
+    FIXED,
+    SUPERBASIC,
+    Basis,
+    counted,
+    seated,
+)
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import NoSolutionError, SpecsolveError, SpecsolveWarning
-from tests.helpers import named_spec
+from tests.helpers import SIMPLEX_ITERATIONS, named_spec
 from tests.models import (
     BASIS_ONLY,
     BUSY_DISPATCH,
@@ -47,14 +58,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from specsolve.types import Result
-
-
-#: Each member's own iteration counter — the noise-free observable of warmth.
-SIMPLEX_ITERATIONS = {
-    'highs': lambda solver: int(solver.handle.getInfo().simplex_iteration_count),
-    'gurobi': lambda solver: int(solver.handle.IterCount),
-    'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
-}
 
 
 def start_snapshots(n: int) -> dict[str, Any]:
@@ -367,11 +370,19 @@ class TestContract:
             assert taken.to_list() == pytest.approx([1.0, 1.0]), 'the items the start names stay in'
             assert answer.objective >= 10.0, 'the solver fills in the items the start leaves out'
 
-        def test_an_answer_of_another_model_places_nothing_and_is_refused(self) -> None:
+        @pytest.mark.parametrize(
+            ('outputs', 'patches'),
+            [
+                pytest.param((), [], id='values'),
+                pytest.param(BASIS_ONLY, [{'variables': {'take': {'domain': 'continuous'}}}], id='a-basis'),
+            ],
+        )
+        def test_an_answer_of_another_model_places_nothing_and_is_refused(self, outputs, patches) -> None:
             """Its names match no variable here, so it would start nothing; that is a mistake, not a hint."""
-            before = sps.solve(BUSY_DISPATCH.spec, start_snapshots(40))
+            before = sps.solve(*DISPATCH_OVER_FORTY_SNAPSHOTS, outputs=outputs)
+            spec, sources = KNAPSACK.inputs
             with pytest.raises(SpecsolveError, match='no value at any coordinate'):
-                sps.solve(*KNAPSACK.inputs, start=before)
+                sps.solve(override(spec, patches), sources, start=before)
 
     class TestAStartThatIsRefusedOrWarnedOf:
         @pytest.mark.parametrize(
@@ -548,6 +559,35 @@ class TestContract:
             finally:
                 fresh.close()
 
+        def test_highs_is_not_asked_to_check_a_basis_it_factorizes_again(self, monkeypatch):
+            """A basis is alien by default, which HiGHS factorizes when it is set and once more when it runs (#2504)."""
+            import highspy
+
+            tables, given = _tables(*BUSY_DISPATCH.inputs), []
+            basis = _carried('highs', *BUSY_DISPATCH.inputs)
+            taken = highspy.Highs.setBasis
+            monkeypatch.setattr(highspy.Highs, 'setBasis', lambda h, hint: given.append(hint.alien) or taken(h, hint))
+            with SOLVERS['highs'](tables) as fresh:
+                fresh.start(basis)
+            assert given == [False], 'one basis is set, and not as an alien one'
+
+        def test_a_singular_basis_reaches_the_optimum(self, solver_name):
+            """Two columns of one row are basic and none of another, so the basis has no inverse, and the solver repairs it."""
+            tables = _tables(*BUSY_DISPATCH.inputs)
+            of_row = np.split(tables.matrix[InternalColumn.COL].to_numpy(), tables.row_starts[1:-1])
+            columns = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
+            columns[[of_row[0][1], *(own[0] for own in of_row[:-1])]] = BASIC
+            assert (columns == BASIC).sum() == tables.row_count, (
+                'as many are basic as there are rows, so only the inverse is missing'
+            )
+            with SOLVERS[solver_name](tables) as cold:
+                want = cold.run(tables).objective
+            with SOLVERS[solver_name](tables) as started:
+                started.start(Basis(columns, np.full(tables.row_count, AT_LOWER, dtype=np.int8)))
+                assert started.run(tables).objective == pytest.approx(want), (
+                    'a start moves the route, never the optimum'
+                )
+
     class TestWhatAReSolveBeginsFrom:
         """Nothing, or the answer before it."""
 
@@ -579,15 +619,15 @@ class TestContract:
                 model.solve(start=given)
             assert matched == ['matched_basis'], 'the answer starts the solve from its basis'
 
-        def test_the_default_begins_from_nothing_once_an_update_loads_the_solver_again(self, monkeypatch):
-            """A snapshot fewer changes the structure, so the solver to carry on in is gone, and nothing is matched."""
+        def test_the_default_reads_no_answer_when_an_update_loads_the_solver_again(self, monkeypatch):
+            """A snapshot fewer loads a new solver, which starts from the old one's basis; the answer is not matched."""
             with sps.build(*BUSY_DISPATCH.inputs) as model:
                 model.solve()
                 model.update(busy_sources(BUSY_SNAPSHOTS[:-1]))
                 matched = _matched(monkeypatch)
                 again = model.solve()
                 assert model.metrics().solver_instances == 2, 'the update loaded the solver again'
-            assert not matched, 'the default reads and matches nothing'
+            assert not matched, 'the basis comes from the old solver, by the indices its columns and rows had'
             assert again.has_primal
 
     class TestTheMixedIntegerArm:
@@ -996,7 +1036,5 @@ class TestEdgeCases:
             ],
         )
         def test_a_carried_basis_has_as_many_basic_statuses_as_rows(self, columns, rows, expected) -> None:
-            counted = _counted(np.asarray(columns, dtype=np.int8), np.asarray(rows, dtype=np.int8))
-            assert ([*counted.columns], [*counted.rows]) == expected, (
-                'a surplus leaves from the columns, a shortfall enters as rows'
-            )
+            now, then = counted(np.asarray(columns, dtype=np.int8), np.asarray(rows, dtype=np.int8))
+            assert ([*now], [*then]) == expected, 'a surplus leaves from the columns, a shortfall enters as rows'

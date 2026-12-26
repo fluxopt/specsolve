@@ -24,13 +24,14 @@ from specsolve._engine.assembly import (
     refuse_undefined,
     undefined_constant_counts,
 )
+from specsolve._engine.linear_maps import positions_among
 from specsolve._engine.queries import QueryBuilder, Solution
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, seated
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, counted, seated
+from specsolve._sinks.tables import SENSE_CODES, EarlierIndices
 from specsolve._sinks.writers import Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
@@ -432,23 +433,6 @@ def _place(attached: AttachedSources, value: pl.Expr, *targets: _StartTarget) ->
         )
 
 
-def _counted(columns: np.ndarray, rows: np.ndarray) -> Basis:
-    """*columns* and *rows* with exactly as many basic statuses as rows, the count every solver's simplex needs.
-
-    The surplus leaves from the last basic columns, the shortfall from the
-    last nonbasic rows; a basis that makes singular, each solver repairs.
-    """
-    columns, rows = columns.copy(), rows.copy()
-    surplus = int((columns == BASIC).sum() + (rows == BASIC).sum()) - len(rows)
-    if surplus > 0:
-        leaving = np.flatnonzero(columns == BASIC)[-surplus:]
-        columns[leaving] = AT_LOWER
-    elif surplus < 0:
-        entering = np.flatnonzero(rows != BASIC)[surplus:]
-        rows[entering] = BASIC
-    return Basis(columns, rows)
-
-
 def result(
     model: BuiltModel,
     answer: SolveAnswer,
@@ -657,7 +641,7 @@ def matched_start(
 def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]) -> Basis:
     """A basis given by coordinate laid onto *model*: a column only this build holds starts at a bound, a row basic.
 
-    A row gained enters without moving the vertex; the basis is [`_counted`][]
+    A row gained enters without moving the vertex; the basis is [`counted`][specsolve._sinks.solver.counted]
     and [`seated`][specsolve._sinks.solver.seated].
     """
     tables = model.tables
@@ -669,8 +653,7 @@ def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows:
         _StartTarget(column_statuses, model.variables, columns),
         _StartTarget(row_statuses, model.constraints, rows),
     )
-    counted = _counted(column_statuses, row_statuses)
-    return seated(tables, counted.columns, counted.rows)
+    return seated(tables, *counted(column_statuses, row_statuses))
 
 
 def _nothing_to_start_message(discrete: bool) -> str:
@@ -706,3 +689,37 @@ def _refuse_an_lp_start_the_solver_cannot_take(solver_name: str, values: np.ndar
                 SpecsolveWarning,
                 skip_file_prefixes=(str(Path(__file__).parents[1]),),
             )
+
+
+def earlier_indices(earlier: BuiltModel, model: BuiltModel) -> EarlierIndices:
+    """The index each column and row of *model* has in *earlier*, a build of the same spec, by its coordinate.
+
+    An entry that is the same one, or at every coordinate of dimensions that are
+    as they were, is counted off, and any other is matched on the positions its
+    labels had.
+    """
+    was, now = earlier.attached.dimensions, model.attached.dimensions
+    places = {d: dimension.positions_in(was[d]) for d, dimension in now.items()}
+
+    def index_in_earlier(entry: conditions.Placement, had: conditions.Placement) -> Ints:
+        dims = entry.dims
+        if not had.height:
+            return np.full(entry.height, -1)
+        if entry is had or not dims or (entry.dense and had.dense and all(now[d] is was[d] for d in dims)):
+            return np.arange(had.start, had.start + entry.height)
+        sizes = tuple(was[d].size for d in dims)
+        at = [places[d][position] for d, position in zip(dims, entry.label_positions(now), strict=True)]
+        is_new, position = np.any([place < 0 for place in at], axis=0), np.ravel_multi_index(at, sizes, mode='wrap')
+        if not had.dense:
+            position, found = positions_among(np.ravel_multi_index(had.label_positions(was), sizes), position)
+            is_new |= ~found
+        return np.where(is_new, -1, had.start + position)
+
+    def of_every(entries: Mapping[str, conditions.Placement], had: Mapping[str, conditions.Placement]) -> Ints:
+        return np.concatenate(
+            [np.empty(0, dtype=np.int64), *(index_in_earlier(entry, had[name]) for name, entry in entries.items())]
+        )
+
+    return EarlierIndices(
+        of_every(model.variables, earlier.variables), of_every(model.constraints, earlier.constraints)
+    )

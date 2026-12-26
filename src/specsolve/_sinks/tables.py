@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -50,6 +50,10 @@ class ColumnVectors:
     cost: Floats
     integral: np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
 
+    def at(self, index: Ints | slice) -> ColumnVectors:
+        """The columns at *index* alone, in its order."""
+        return ColumnVectors(self.lb[index], self.ub[index], self.cost[index], self.integral[index])
+
 
 @dataclass(frozen=True)
 class RowVectors:
@@ -57,6 +61,82 @@ class RowVectors:
 
     sense: np.ndarray[tuple[int, ...], np.dtype[np.uint8]]
     constant: Floats
+
+    def at(self, index: Ints | slice) -> RowVectors:
+        """The rows at *index* alone, in its order."""
+        return RowVectors(self.sense[index], self.constant[index])
+
+
+@dataclass(frozen=True)
+class Coefficients:
+    """Coefficients of a matrix, each with the solver's index of its row and of its column."""
+
+    rows: Ints
+    columns: Ints
+    values: Floats
+
+    def and_zeros_at(self, dropped: Coefficients) -> Coefficients:
+        """These, and a zero in the place of each of *dropped*."""
+        return Coefficients(
+            np.concatenate([self.rows, dropped.rows]),
+            np.concatenate([self.columns, dropped.columns]),
+            np.concatenate([self.values, np.zeros(dropped.values.size)]),
+        )
+
+
+@dataclass(frozen=True)
+class Compressed:
+    """Coefficients by row or by column: number ``i`` owns ``starts[i] : starts[i + 1]`` of *index*, the other side's, and of *values*."""
+
+    starts: Ints
+    index: Ints
+    values: Floats
+
+    @classmethod
+    def by(cls, owner: Ints, index: Ints, values: Floats, first: int, end: int) -> Compressed:
+        """Each coefficient at the *owner* it has, one of those from *first* and before *end*, in the order there within one."""
+        order = np.argsort(owner, kind='stable')
+        return cls(np.searchsorted(owner[order], np.arange(first, end + 1)), index[order], values[order])
+
+
+@dataclass(frozen=True)
+class Appended:
+    """The columns, then the rows, a solver is to take after the ones it holds, in its own indices."""
+
+    columns: ColumnVectors
+    #: The coefficients of the columns in the rows it holds.
+    in_columns: Compressed
+    rows: RowVectors
+    #: The coefficients of the rows, in the added columns too.
+    in_rows: Compressed
+
+
+@dataclass(frozen=True)
+class ChangedNumbers:
+    """Where a model's numbers differ from the ones a solver holds, each an index vector in the solver's order, and the vectors to read the new ones from."""
+
+    columns: ColumnVectors
+    rows: RowVectors
+    #: The columns with a new cost.
+    costs: Ints
+    #: The columns with a new lower or upper bound.
+    bounds: Ints
+    #: The rows with a new constant.
+    constants: Ints
+    #: The coefficients that are new, zero for one the model has no more.
+    coefficients: Coefficients
+    #: How many of them the solver had none for, or has none for after them.
+    pattern_changes: int
+    #: Whether a coefficient of the quadratic objective is new.
+    quadratic: bool
+
+
+@dataclass(frozen=True)
+class EarlierIndices:
+    """The index each column and each row of a model had in an earlier one, ``-1`` for one that is new."""
+
+    columns: Ints
+    rows: Ints
 
 
 @dataclass(frozen=True)
@@ -108,10 +188,39 @@ class SinkTables:
     objective_sense: program.ObjectiveSense | None
     objective_constant: float
 
+    def with_coefficients(self, lo: int, hi: int, cells: Ints, coefficients: Floats) -> SinkTables:
+        """These tables with *coefficients* as those of the rows ``[lo, hi)``, each where its one of *cells* says, as [`cells`][] numbers them."""
+        row, column = np.divmod(cells, self.column_count)
+        share = pl.DataFrame([column, coefficients], self.matrix.schema)
+        first, last = self.row_starts[[lo, hi]].tolist()
+        sizes = np.diff(self.row_starts)
+        sizes[lo:hi] = np.bincount(row, minlength=hi - lo)
+        return replace(
+            self,
+            matrix=pl.concat([self.matrix.head(first), share, self.matrix.slice(last)]).rechunk(),
+            row_starts=np.concatenate([np.zeros(1, dtype=np.int64), sizes.cumsum()]),
+        )
+
     @cached_property
     def has_integral(self) -> bool:
         """Whether a column takes whole values ([`IS_INTEGRAL`][])."""
-        return bool(self.cols.select(IS_INTEGRAL.any()).item())
+        return bool(self._integral.any())
+
+    @cached_property
+    def _integral(self) -> np.ndarray[tuple[int, ...], np.dtype[np.bool_]]:
+        """Whether each column takes whole values ([`IS_INTEGRAL`][])."""
+        return self.cols.select(IS_INTEGRAL).to_series().to_numpy()
+
+    @cached_property
+    def _senses(self) -> np.ndarray[tuple[int, ...], np.dtype[np.uint8]]:
+        """The [`SENSE_CODES`][] byte of each row of ``rows``."""
+        return self.rows[InternalColumn.SENSE].to_physical().cast(pl.UInt8).to_numpy()
+
+    @cached_property
+    def costs(self) -> Floats:
+        """The linear cost of each column, zero where ``obj`` has none."""
+        at, numbers = (self.obj[c].to_numpy() for c in (InternalColumn.COL, InternalColumn.COEFFICIENT))
+        return _scattered(self.column_count, at, numbers, 0.0)
 
     @cached_property
     def is_discrete(self) -> bool:
@@ -124,17 +233,12 @@ class SinkTables:
         return int(self.qmatrix[InternalColumn.ROW][0]) if self.qmatrix.height else self.row_count
 
     def dense_columns(self, infinity: float) -> ColumnVectors:
-        """The column vectors over the column index, each fresh; a bound beyond *infinity* is absent."""
+        """The column vectors over the column index; a bound beyond *infinity* is absent."""
         return ColumnVectors(
             lb=np.clip(self.cols[InternalColumn.LB].to_numpy(), -infinity, infinity),
             ub=np.clip(self.cols[InternalColumn.UB].to_numpy(), -infinity, infinity),
-            cost=_scattered(
-                self.column_count,
-                self.obj[InternalColumn.COL].to_numpy(),
-                self.obj[InternalColumn.COEFFICIENT].to_numpy(),
-                0.0,
-            ),
-            integral=self.cols.select(IS_INTEGRAL).to_series().to_numpy(),
+            cost=self.costs,
+            integral=self._integral,
         )
 
     def dense_rows(self, infinity: float) -> RowVectors:
@@ -143,8 +247,7 @@ class SinkTables:
         A row absent from ``rows`` gets ``>=`` against ``-infinity``, which
         nothing can fail, rather than an ``== 0`` the model never stated.
         """
-        sense = self.rows[InternalColumn.SENSE].to_physical().cast(pl.UInt8).to_numpy()
-        constant = self.rows[InternalColumn.CONSTANT].to_numpy()
+        sense, constant = self._senses, self.rows[InternalColumn.CONSTANT].to_numpy()
         if self.rows.height == self.row_count:
             return RowVectors(sense=sense, constant=constant)
         at = self.rows[InternalColumn.ROW].to_numpy()
@@ -153,40 +256,64 @@ class SinkTables:
             constant=_scattered(self.row_count, at, constant, -infinity),
         )
 
-    @cached_property
-    def structure(self) -> bytes:
-        """A 16-byte digest of everything a re-solve may **not** change, so a model whose digest moved is loaded again.
+    def same_structure(self, other: SinkTables) -> bool:
+        """Whether *other* differs in nothing but numbers a solver takes in place, so a solver loaded with it may keep its load.
 
-        Bounds, costs, constants, a linear row's coefficients and the quadratic
-        objective's coefficients are pushed
-        ([`push`][specsolve._sinks.solver.Solver.push]); a quadratic
-        constraint's linear part is the solver's question
-        ([`keeps`][specsolve._sinks.solver.Solver.keeps]). The counts, the
-        sparsity pattern, each row's comparison, each column's type, every SOS
-        member and each quadratic constraint whole are digested. Every vector
-        read has an order contract, so two builds of one model agree.
+        Bounds, costs, a linear row's constant, its coefficients and which
+        columns it has one for, and the quadratic objective's coefficients may
+        differ. The counts, each row's comparison, each column's type, every SOS
+        member and the pairs and constant of each quadratic constraint may not.
+        Every vector compared has an order contract, so two builds of one model
+        agree.
         """
-        import hashlib
-
-        digest = hashlib.blake2b(
-            f'{self.column_count} {self.row_count} {self.objective_sense}'.encode(), digest_size=16
+        pairs = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+        return (
+            (self.column_count, self.row_count) == (other.column_count, other.row_count)
+            and self.objective_sense == other.objective_sense
+            and _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT)
+            and _same(self.cols, other.cols, InternalColumn.DOMAIN)
+            and _same(self.rows, other.rows, InternalColumn.SENSE)
+            and _same(self.quad, other.quad, *pairs)
+            and _same(self.sos, other.sos, *self.sos.columns)
+            and _same(self.qmatrix, other.qmatrix, *self.qmatrix.columns)
         )
-        for vector in (
-            self.cols[InternalColumn.DOMAIN].to_physical().to_numpy(),
-            self.quad[InternalColumn.SMALLER_COL].to_numpy(),
-            self.quad[InternalColumn.LARGER_COL].to_numpy(),
-            self.qmatrix[InternalColumn.ROW].to_numpy(),
-            self.qmatrix[InternalColumn.SMALLER_COL].to_numpy(),
-            self.qmatrix[InternalColumn.LARGER_COL].to_numpy(),
-            self.qmatrix[InternalColumn.COEFFICIENT].to_numpy(),
-            self.rows.filter(pl.col(InternalColumn.ROW) >= self.linear_row_count)[InternalColumn.CONSTANT].to_numpy(),
-            self.rows[InternalColumn.SENSE].to_physical().to_numpy(),
-            self.matrix[InternalColumn.COL].to_numpy(),
-            self.row_starts,
-            *(self.sos[column].to_numpy() for column in self.sos.columns),
-        ):
-            digest.update(np.ascontiguousarray(vector).data)
-        return digest.digest()
+
+    def extends(self, other: SinkTables, earlier: EarlierIndices) -> bool:
+        """Whether these are *other*, of the same spec, with columns and rows added: all it has, in its order, by the *earlier* indices they had there.
+
+        A set, a quadratic constraint, and a column beside a quadratic objective are not added to.
+        """
+        columns, rows = (had[had >= 0] for had in (earlier.columns, earlier.rows))
+        return (
+            not any(table.height for tables in (self, other) for table in (tables.sos, tables.qmatrix))
+            and np.array_equal(columns, np.arange(other.column_count))
+            and np.array_equal(rows, np.arange(other.row_count))
+            and _same(self.quad, other.quad, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+            and (columns.size == self.column_count or not self.quad.height)
+        )
+
+    def same_pattern(self, other: SinkTables) -> bool:
+        """Whether ``matrix`` has a coefficient in the rows and columns where *other*'s has one, and nowhere else."""
+        return np.array_equal(self.row_starts, other.row_starts) and _same(
+            self.matrix, other.matrix, InternalColumn.COL
+        )
+
+    @property
+    def _quadratic_rows(self) -> pl.DataFrame:
+        """The part of ``rows`` a sink may not load as linear constraints."""
+        return self.rows.slice(self.linear_row_count)
+
+    def coordinates(self, at: Ints) -> tuple[Ints, Ints]:
+        """The row and the column of the coefficients at positions *at* of ``matrix``."""
+        return np.searchsorted(self.row_starts, at, side='right') - 1, self.matrix[InternalColumn.COL].to_numpy()[
+            at
+        ].astype(np.int64)
+
+    def cells(self, lo: int, hi: int) -> Ints:
+        """Where each coefficient of the rows ``[lo, hi)`` stands, as one ascending number: its row, counted from *lo*, times the columns there are, plus its column."""
+        coefficients, starts = self.row_chunk(lo, hi)
+        rows = np.repeat(np.arange(hi - lo, dtype=np.int64), np.diff(starts))
+        return rows * self.column_count + coefficients.get_column(InternalColumn.COL).to_numpy()
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.
@@ -205,6 +332,11 @@ class SinkTables:
         coefficients, starts = self.row_chunk(lo, hi)
         rows = np.repeat(np.arange(lo, hi, dtype=np.int64), np.diff(starts))
         return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
+
+
+def _same(table: pl.DataFrame, other: pl.DataFrame, *columns: str) -> bool:
+    """Whether *columns* hold the same in both tables; a table an update left alone is one object."""
+    return table is other or all(table[column].equals(other[column]) for column in columns)
 
 
 def _scattered(count: int, at: Ints, values: Any, absent: Any) -> Any:  # pyrefly: ignore[explicit-any] — the dtype is the model's

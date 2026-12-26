@@ -8,7 +8,7 @@ of the table below: the first ones keep the answer, the later ones change it.
 
 | Way | Keeps the optimum | What it costs |
 |---|---|---|
-| [Keep the model loaded](#keep-the-model-loaded) | yes | only data that leaves every `where:` and label as it was |
+| [Keep the model loaded](#keep-the-model-loaded) | yes | [some updates](#which-updates-are-fast) build or load again |
 | [Start from an earlier answer](#start-from-an-earlier-answer) | yes | can make a solve slower |
 | [Build many small models faster](#build-many-small-models-faster) | yes | only below 250,000 columns and rows |
 | [Build on one polars thread](#build-on-one-polars-thread) | yes | slows a large model |
@@ -29,14 +29,54 @@ for numbers in steps:
     result = model.update(numbers).solve()
 ```
 
-An `update` that changes which coordinates a `where:` keeps, or adds a label,
-builds and loads again. An `update` that gives a parameter new numbers at the
-coordinates it already has, where the parameter is only a bound, a right-hand
-side, a cost or a coefficient of a linear constraint, also skips most of the
-build: only the entries it feeds are read again. A new coefficient keeps the
-solver loaded: it takes the new numbers in place.
 [Change it and solve again](../change.md) shows the loop and how to check
-that it stays loaded.
+that the model stays loaded.
+
+### Which updates are fast
+
+An `update` does only the work its change asks for, one variable, constraint or
+objective at a time. The kinds, fastest first:
+
+| The update changes | For example | The build | The solver |
+|---|---|---|---|
+| **Numbers** | `cap` in `p <= cap * avail` | writes the new numbers in | stays loaded, and takes the numbers that changed |
+| **A divisor or a power** | `eff` in `p / eff` | builds the entry again | stays loaded, and takes the numbers that changed |
+| **More rows or columns** | a new cut, or `on` in `where: on > 0`, now true at more units | builds the entries it changes | stays loaded, and takes what was added |
+| **Fewer or other rows or columns** | `on` in `where: on > 0`, now false at some units | builds the entries it changes | loads the model again |
+
+The first update of a parameter works out how the model's numbers follow from
+its values. Every later one only multiplies and adds.
+
+**Two parameters of one update can be multiplied together** where no variable
+stands beside them, as in `p <= cap * avail` or `rho * xbar * xbar`. In
+`cap * avail * p`, an update of either one is fast and an update of both
+builds.
+
+To get a faster kind:
+
+- **Pass the inverse of a divisor.** Write `p * per_eff` for `p / eff`, and
+  pass `1 / eff` as `per_eff`.
+- **Write a square as a product**, `xbar * xbar` for `xbar ** 2`.
+- **List the rows of a table in the order you passed them before.** Rows in
+  another order build the entries that read the table.
+- **Keep the labels a dimension had in their order** when you add some before,
+  between or after them. The loaded solver then takes the added rows and
+  columns.
+
+A coefficient that becomes zero, as the availability of a solar plant does at
+night, is a new number like any other. A window that moves to as many other
+labels keeps the solver loaded where the model has the same rows and columns
+there. A new coefficient in a quadratic constraint loads the model again, and
+so does an added row or column in a model with sets or a quadratic constraint,
+and an added column in one with a quadratic objective. An update that adds rows
+or columns also loads the model again where a coefficient that was there becomes
+zero or stops being zero, or where more than one in 16 changes, and so can the
+updates after it. An LP
+that is loaded again starts from the basis the last solve ended on, if the
+solver left one and the solve has the same solver and options.
+
+To see which kind an update was, read
+[the steps of its build](timings.md#the-entry-a-build-spends).
 
 ## Start from an earlier answer
 
@@ -156,7 +196,8 @@ investment choice, can be split into a small master and a large subproblem.
 The answer has a gap that you choose, so stop at 1% and the answer is within
 1%. specsolve gives no driver for it, so you write the loop.
 [The Benders example](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md)
-is one, checked against the whole model.
+is one, checked against the whole model. Append each cut's rows to the tables
+the master has: `update` then adds the new cut to the loaded solver.
 
 ## Make the model smaller
 

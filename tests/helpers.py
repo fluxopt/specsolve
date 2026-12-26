@@ -28,8 +28,10 @@ import polars as pl
 import pytest
 import yaml as pyyaml
 from mathspec import override, to_spec
+from polars.testing import assert_frame_equal
 
 import specsolve as sps
+from specsolve._names import InternalColumn
 from specsolve._sources import attachable, table_sources
 from tools import constructs
 
@@ -49,6 +51,13 @@ if TYPE_CHECKING:
 
 #: Every spec a test reads, one model to a file: ``<topic>_<name>.yaml``, or a bare name for a skeleton many topics vary.
 SPECS = Path(__file__).parent / 'specs'
+
+#: Each member's own iteration counter — the noise-free observable of warmth.
+SIMPLEX_ITERATIONS = {
+    'highs': lambda solver: int(solver.handle.getInfo().simplex_iteration_count),
+    'gurobi': lambda solver: int(solver.handle.IterCount),
+    'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
+}
 
 
 def named_spec(name: str, *patches: Mapping[str, Any]) -> Spec:
@@ -243,7 +252,6 @@ def recomputed_row_values(built, result) -> Any:
     purely quadratic row owns no linear coefficients, and ``reduceat`` repeats the
     previous row on an empty span.
     """
-    from specsolve._names import InternalColumn
 
     tables = built.tables
     x = np.zeros(tables.column_count)
@@ -397,3 +405,34 @@ SWEEP_SHAPES = {
 def sweep_shapes(*names: str) -> list:
     """The named `SWEEP_SHAPES` as parameters, or every one of them."""
     return [pytest.param(SWEEP_SHAPES[name], id=name) for name in names or SWEEP_SHAPES]
+
+
+def same_build(got: Any, want: Any) -> None:
+    """Two models hold the same tables, number every variable and every row alike, and report the same diagnostics."""
+    same_tables(got._built.tables, want._built.tables)
+    for kind in ('variables', 'constraints'):
+        ours, theirs = getattr(got._built, kind), getattr(want._built, kind)
+        assert list(ours) == list(theirs), f'the {kind} are in another order'
+        for name, placement in ours.items():
+            other = theirs[name]
+            assert (placement.start, placement.height, placement.dense) == (other.start, other.height, other.dense), (
+                f'{name} is placed elsewhere'
+            )
+            assert_frame_equal(placement.table.collect(), other.table.collect())
+    shapes = [(m.columns, m.rows, m.nonzeros) for m in (got.metrics(), want.metrics())]
+    assert shapes[0] == shapes[1], 'another shape'
+    said, reference = got.diagnostics(), want.diagnostics()
+    for table in ('omissions', 'sparse_parameters', 'coefficient_range', 'bound_range', 'constant_range'):
+        assert_frame_equal(getattr(said, table), getattr(reference, table), rel_tol=1e-12, abs_tol=0.0)
+    ranges = [d.objective_range or () for d in (said, reference)]
+    assert ranges[0] == pytest.approx(ranges[1], rel=1e-12), 'another objective range'
+
+
+def same_tables(got: Any, want: Any) -> None:
+    """Two sets of sink tables hold the same model: every table alike, a sum in another order alike to its last bits."""
+    for table in ('cols', 'rows', 'matrix', 'qmatrix', 'quad', 'sos'):
+        assert_frame_equal(getattr(got, table), getattr(want, table), rel_tol=1e-12, abs_tol=0.0)
+    assert_frame_equal(got.obj.sort(InternalColumn.COL), want.obj.sort(InternalColumn.COL), rel_tol=1e-12, abs_tol=0.0)
+    assert (got.row_starts == want.row_starts).all(), 'the matrix rows start elsewhere'
+    assert (got.column_count, got.row_count) == (want.column_count, want.row_count), 'another shape'
+    assert got.objective_constant == pytest.approx(want.objective_constant, rel=1e-12), 'another constant'
