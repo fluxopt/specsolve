@@ -36,7 +36,7 @@ from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
-from specsolve._engine.growing import growing, grown
+from specsolve._engine.growing import growable_dimensions, grown
 from specsolve._engine.relabelling import relabelled
 from specsolve._engine.renewing import renewed
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
@@ -263,8 +263,8 @@ class Model:
         self._built: BuiltModel | None = None
         #: Outlives ``_built``.
         self._measured = Measured()
-        #: By dimension, a model of the labels it gained last alone and what that was given.
-        self._gained: dict[str, tuple[Model, Mapping[str, pl.DataFrame]]] = {}
+        #: By dimension, the model of the labels added last alone, and what that was given.
+        self._added: dict[str, tuple[Model, Mapping[str, pl.DataFrame]]] = {}
         #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
         #: The build the solver was last given, which says where each of its columns and rows was.
@@ -298,21 +298,21 @@ class Model:
                 return
             last = None if self._built is None else (self._tidied, self._built)
             self._tidied, attached, was = attach_sources(self._program, self._sources, lap, last, changed)
-            standing = None if was is None else renewed(was, attached, lap)
+            at_new_numbers = None if was is None else renewed(was, attached, lap)
             self._built = self._solved = None
-            if standing is not None and standing.is_whole:
-                self._built = standing.build
+            if at_new_numbers is not None and at_new_numbers.is_whole:
+                self._built = at_new_numbers.build
                 return
             self._measured = Measured()
-            self._built = Assembly(attached, self._measured, lap, standing).run()
+            self._built = Assembly(attached, self._measured, lap, at_new_numbers).run()
         except BaseException:
             self.close()
             raise
 
     @cached_property
-    def _growing(self) -> tuple[str, ...]:
+    def _growable(self) -> tuple[str, ...]:
         """The dimensions [`_grow`][] looks at."""
-        return growing(self._program)
+        return growable_dimensions(self._program)
 
     def _grow(self, changed: Collection[str]) -> Collection[str]:
         """Take in the labels each dimension in *changed* gained after the ones it had, and give the sources left to read.
@@ -322,14 +322,13 @@ class Model:
         ([`grown`][specsolve._engine.growing.grown]). Data that model refuses is left
         to read, so it is refused in a fresh build's words.
         """
-        for dimension in [d for d in self._growing if d in changed]:
+        for dimension in [d for d in self._growable if d in changed]:
             added = added_rows(self._program, dimension, self._tidied, self._sources, changed)
             if added is None:
                 continue
             with contextlib.suppress(SpecsolveError):
-                gained = self._labels_alone(dimension, {**self._tidied, **added})
-                standing, alone = self._standing('to grow'), gained._standing('to add')
-                build = grown(standing, alone, dimension)
+                more = self._model_of_added(dimension, {**self._tidied, **added})
+                build = grown(self._standing('to grow'), more._standing('to add'), dimension)
                 if build is None:
                     continue
                 self._built, self._solved = build, None
@@ -338,14 +337,14 @@ class Model:
                 changed = set(changed).difference(added)
         return changed
 
-    def _labels_alone(self, dimension: str, sources: Mapping[str, pl.DataFrame]) -> Model:
+    def _model_of_added(self, dimension: str, sources: Mapping[str, pl.DataFrame]) -> Model:
         """The model of *sources*, which hold the labels *dimension* gained and no other: the one of the labels before, updated."""
-        if (last := self._gained.pop(dimension, None)) is None:
+        if (last := self._added.pop(dimension, None)) is None:
             model = build(self._spec, sources)
         else:
             model, given = last
             model.update({name: table for name, table in sources.items() if table is not given[name]})
-        self._gained[dimension] = model, sources
+        self._added[dimension] = model, sources
         return model
 
     def update(self, sources: Mapping[str, Source]) -> Model:
@@ -846,7 +845,7 @@ class Model:
             self._solver = None
         self._built = self._loaded = None
         self._solved = None
-        self._gained.clear()
+        self._added.clear()
 
     def __enter__(self) -> Model:
         return self

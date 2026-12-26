@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
-    from specsolve._engine.renewing import Standing
+    from specsolve._engine.renewing import Renewed
     from specsolve._sinks.tables import Floats, Ints
 
 
@@ -178,8 +178,8 @@ class BuiltModel:
     tables: sinks.SinkTables
     #: What the build measured about itself, and about the new numbers it took since.
     measured: Measured
-    #: Each entry, with what it reads.
-    reads: Mapping[EntryKey, tuple[object, Reads]]
+    #: What each entry reads.
+    reads: Mapping[EntryKey, Reads]
     #: The map each entry's last new numbers came from, for the next update of the same parameters.
     maps: Mapping[EntryKey, EntryMap]
     #: The named expressions read more than once.
@@ -190,9 +190,9 @@ class Assembly:
     """One build in progress: the mutable half, discarded once [`run`][] has frozen it.
 
     The index tables fill as it goes, because an entry built later reads what
-    earlier ones produced. Given what is *standing* of the build before, each
-    entry that stands there is kept, with the new numbers it was given, and
-    only the others are built.
+    earlier ones produced. Given the standing build *renewed*, each entry that
+    stands there is kept, with the new numbers it was given, and only the
+    others are built.
     """
 
     def __init__(
@@ -200,7 +200,7 @@ class Assembly:
         attached: AttachedSources,
         measured: Measured,
         lap: Lap,
-        standing: Standing | None = None,
+        renewed: Renewed | None = None,
     ) -> None:
         """Start a build of the program *attached* holds, the expressions it reads twice collected into memory.
 
@@ -208,7 +208,7 @@ class Assembly:
         and what the build measures as it goes; *lap* ends a lap of ``build``
         at each step. It collects in memory where the columns or the rows the
         model would have with no ``where``, whichever is more, stay within
-        [`IN_MEMORY_REACH`][]. *standing* is left out where its variables were
+        [`IN_MEMORY_REACH`][]. *renewed* is left out where its variables were
         built in another order, as its rows would then list their columns out
         of order.
         """
@@ -220,7 +220,7 @@ class Assembly:
         self.variables: dict[str, Placement] = {}
         self.constraints: dict[str, Placement] = {}
         self.scope = Scope(self.program, attached, self.variables)
-        build = None if standing is None else standing.build
+        build = None if renewed is None else renewed.build
         if build is not None and build.attached.program is self.program:
             self.shared, self.order = build.shared, list(build.variables)
         else:
@@ -235,7 +235,7 @@ class Assembly:
             for entries in (self.program.variables, self.program.constraints)
         )
         self.collects_in_memory = reach <= IN_MEMORY_REACH
-        self.reads: dict[EntryKey, tuple[object, Reads]] = {}
+        self.reads: dict[EntryKey, Reads] = {}
         self.maps: dict[EntryKey, EntryMap] = {}
         #: The sink tables with a share that is not the standing build's.
         self.changed_tables = set[str]()
@@ -243,9 +243,9 @@ class Assembly:
         self.to_build = frozenset[EntryKey]()
         #: The sets of [`Change`][specsolve._attached.Change]. A variable built at other coordinates than it had joins both.
         self.changed, self.changed_coordinates = set[str](), set[str]()
-        if standing is not None and (change := attached.change) and list(standing.build.variables) == self.order:
-            self.standing, self.to_build = standing.build, standing.to_build
-            self.changed, self.changed_coordinates = {*change.names}, {*change.coordinates}
+        if renewed is not None and (change := attached.change) and list(renewed.build.variables) == self.order:
+            self.standing, self.to_build = renewed.build, renewed.to_build
+            self.changed, self.changed_coordinates = {*change.names}, {*change.at_other_coordinates}
 
     @classmethod
     def reading(cls, build: BuiltModel, attached: AttachedSources) -> Assembly:
@@ -262,7 +262,7 @@ class Assembly:
         last, so their rows are a contiguous tail a sink takes as a slice. The
         matrix and ``rows`` leave in ``(ROW, COL)`` order, as ``SinkTables``
         promises: each constraint's share is in that order, over the rows after
-        the last one's. The result is what a build with no *standing* gives.
+        the last one's. The result is what a build of the same data from the start gives.
         """
         variables = self.program.variables
         with in_memory(self.collects_in_memory):
@@ -397,8 +397,8 @@ class Assembly:
         """What *entry* reads, worked out once for as long as it is the same object."""
         if key not in self.reads:
             had = None if self.standing is None else self.standing.reads.get(key)
-            self.reads[key] = had if had is not None and had[0] is entry else (entry, Reads.of(entry))
-        return self.reads[key][1]
+            self.reads[key] = had if had is not None and had.entry is entry else Reads.of(entry)
+        return self.reads[key]
 
     def _carry_over(self, key: EntryKey, *measured: str) -> None:
         """What the standing build knew of an entry kept: each of *measured*, a field of [`Measured`][], and its map.
@@ -880,8 +880,9 @@ class Assembly:
 
 @dataclass(frozen=True)
 class Reads:
-    """The names an entry of a program reads, by what a change of one does to it."""
+    """The names an *entry* of a program reads, by what a change of one does to it."""
 
+    entry: object
     #: Those that may decide its structure, the coordinates it is built at and the places of its coefficients: everything but `arithmetic`.
     structure: frozenset[str]
     #: The parameters it only does arithmetic with, so new values at the same coordinates change numbers alone.
@@ -913,7 +914,7 @@ class Reads:
                     visit(part, in_condition or isinstance(node, program.Mask))
 
         visit(entry, False)
-        return cls(frozenset(structure), frozenset(arithmetic))
+        return cls(entry, frozenset(structure), frozenset(arithmetic))
 
     def structure_stands(self, changed: Collection[str], changed_coordinates: Collection[str]) -> bool:
         """Whether an entry with these reads has the structure it had, once those *changed* read otherwise, some with other labels or with rows at other coordinates."""

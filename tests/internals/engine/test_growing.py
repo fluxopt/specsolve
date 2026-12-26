@@ -14,7 +14,7 @@ from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve._answer import SolveStatus
-from specsolve._engine.growing import growing
+from specsolve._engine.growing import growable_dimensions
 from specsolve._engine.readback import earlier_indices
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
@@ -241,7 +241,7 @@ class TestContract:
                 return {name: table.filter(kept) for name, table in whole.items() if dimension in table.columns}
 
             tried = 0
-            for dimension in growing(spec.program):
+            for dimension in growable_dimensions(spec.program):
                 size = whole[dimension].height
                 given = whole | first(dimension, size - 2)
                 try:
@@ -527,7 +527,9 @@ class TestContract:
         )
         def test_a_dimension_can_grow_where_a_label_more_changes_nothing_there_was(self, spec, can):
             """The dimensions of a spec whose added labels are built alone, in the order it declares them."""
-            assert growing(spec.program) == can, 'a label more of any other changes a number or a row there was'
+            assert growable_dimensions(spec.program) == can, (
+                'a label more of any other changes a number or a row there was'
+            )
 
         @pytest.mark.parametrize(
             ('change', 'why'),

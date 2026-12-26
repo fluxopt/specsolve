@@ -15,7 +15,7 @@ import polars as pl
 from mathspec import program
 from mathspec.program import MissingBy, assumption_message
 
-from specsolve._attached import Change, Checks, label_product, lists_the_coordinates_of
+from specsolve._attached import AttachPlan, Change, label_product, lists_the_coordinates_of
 from specsolve._clock import untimed
 from specsolve._collect import collected, in_memory
 from specsolve._engine.conditions import narrowed, settle
@@ -52,9 +52,9 @@ def attach(
             missing row that a ``missing: {by: ...}`` reads as ``refused``.
     """
     parameters, rows, given = dict(data.parameters), dict(data.parameter_rows), dict(data.given)
-    checks = _checks(program) if last is None or last.checks is None else last.checks
+    plan = _plan(program) if last is None or last.plan is None else last.plan
     for name, p in program.parameters.items():
-        if name in given or not _written_in(p, name in checks.filled) or rows[name] >= data.product_size(p.dims):
+        if name in given or not _written_in(p, name in plan.filled) or rows[name] >= data.product_size(p.dims):
             continue
         table = parameters[name].pipe(collected)
         given[name] = table.select(*p.dims).lazy()
@@ -64,29 +64,29 @@ def attach(
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
     change = None if last is None else _change(last, attached)
 
-    conditions = [c for c, names in checks.conditions if change is None or not change.names.isdisjoint(names)]
+    conditions = [c for c, names in plan.conditions if change is None or not change.names.isdisjoint(names)]
     settled = settle(conditions, Scope(program, attached, {}))
     if last is not None:
         again = {atom for condition in conditions for atom in condition.atoms}
         settled |= {atom: holds for atom, holds in last.settled.items() if atom not in again}
-    attached = replace(attached, settled=settled, checks=checks, change=change)
+    attached = replace(attached, settled=settled, plan=plan, change=change)
     same = last is not None and settled == last.settled
     attached = replace(attached, program=last.program if same else specialized(program, attached))
     lap('attach', 'specialize', None)
     check_assumptions(
         program,
         attached,
-        [name for name, names in checks.assumptions if change is None or not change.names.isdisjoint(names)],
+        [name for name, names in plan.assumptions if change is None or not change.names.isdisjoint(names)],
     )
     lap('attach', 'assumptions', None)
     return attached
 
 
-def _checks(compiled: program.Program) -> Checks:
-    """The checks of *compiled*, as written."""
+def _plan(compiled: program.Program) -> AttachPlan:
+    """What attaching data to *compiled*, as written, takes."""
     conditions = [(c, _names_in(c)) for c in _conditions(compiled)]
     assumptions = [(name, _names_in(a)) for name, a in compiled.assumptions.items()]
-    return Checks(conditions, assumptions, filled_parameters(compiled), compared_dimensions(compiled))
+    return AttachPlan(conditions, assumptions, filled_parameters(compiled), compared_dimensions(compiled))
 
 
 def compared_dimensions(compiled: program.Program) -> frozenset[str]:

@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class Checks:
-    """What attaching asks of a program, worked out once, as no data changes it: its conditions and assumptions, each with every name in it."""
+class AttachPlan:
+    """What attaching data to a program takes, worked out once, as no data changes it: its conditions and assumptions, each with every name in it."""
 
     conditions: list[tuple[program.Mask, frozenset[str]]]
     assumptions: list[tuple[str, frozenset[str]]]
@@ -266,9 +266,9 @@ class Change:
     #: Every one read otherwise than it was.
     names: frozenset[str]
     #: Those of them with other labels, or with rows at other coordinates. The rest have new values alone.
-    coordinates: frozenset[str]
+    at_other_coordinates: frozenset[str]
     #: The parameters with rows at the coordinates they had, in another order.
-    order: frozenset[str]
+    in_other_order: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -292,8 +292,8 @@ class AttachedSources:
     program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
-    #: What the data is checked for, by what each check reads; `None` before `attach`.
-    checks: Checks | None = None
+    #: What attaching data to the program takes; `None` before `attach`.
+    plan: AttachPlan | None = None
     #: What an update changes; `None` in a first build.
     change: Change | None = None
 
