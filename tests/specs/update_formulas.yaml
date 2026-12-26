@@ -1,0 +1,19 @@
+# Each way a formula combines parameters, in a row of its own: beside a variable, beside each other, summed, shifted, multiplied and cancelled.
+dimensions: {t: {dtype: int, ordered: true}}
+parameters:
+  cap: {dims: [t]}
+  need: {dims: [t], missing: 6}
+  price: {dims: [t]}
+  eff: {dims: [t]}
+  levy: {dims: []}
+variables:
+  x: {dims: [t], bounds: {lower: 0, upper: cap}}
+  y: {dims: [t], bounds: {lower: 0}}
+constraints:
+  scaled: {dims: [t], expression: eff * x + y >= need}
+  cancelled: {dims: [t], expression: eff * x - price * x + y >= need * eff + price}
+  multiplied: {dims: [t], expression: eff * price * x + y >= need}
+  squared: {dims: [t], expression: eff * eff * x + y >= need}
+  shifted: {dims: [t], expression: 'x + y >= shift(need, along=t, offset=1, edge=3)'}
+  summed: {dims: [t], expression: 'y >= sum(need, over=t) - 3 * cap'}
+objective: {sense: minimize, expression: sum(price * x) + sum(levy * y) + sum(eff * price * need) + levy}

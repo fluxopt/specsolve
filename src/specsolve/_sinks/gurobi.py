@@ -224,7 +224,10 @@ class Gurobi(Solver):
         return gurobipy.GRB.INFINITY
 
     def _start(self, given: Any) -> None:
-        """``Model.reset``, which keeps the model and its parameters; ``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given."""
+        """``Model.reset``, which keeps the model and its parameters; ``VBasis`` and ``CBasis``, a row ``0`` basic or ``-1`` not; or ``Start`` for a mixed-integer model and ``PStart`` for an LP, ``GRB.UNDEFINED`` where no value is given.
+
+        Gurobi has a ``CBasis`` for linear rows alone, and the quadratic ones come after them.
+        """
         import gurobipy
 
         m = self.handle
@@ -234,7 +237,8 @@ class Gurobi(Solver):
             m.setAttr(
                 'VBasis', recoded(given.columns, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -2, FIXED: -1, SUPERBASIC: -3})
             )
-            m.setAttr('CBasis', recoded(given.rows, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -1, FIXED: -1, SUPERBASIC: -1}))
+            linear = given.rows[: m.NumConstrs]
+            m.setAttr('CBasis', recoded(linear, {BASIC: 0, AT_LOWER: -1, AT_UPPER: -1, FIXED: -1, SUPERBASIC: -1}))
         else:
             values = np.where(np.isnan(given), gurobipy.GRB.UNDEFINED, given)
             m.setAttr('Start' if self._is_discrete else 'PStart', values)

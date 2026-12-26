@@ -1,0 +1,21 @@
+# Each way a formula reads every label of a dimension at once, over a dimension of its own, so a label more moves a number, a coefficient, a column or a row there was.
+dimensions: {a: {dtype: str}, b: {dtype: str}, c: {dtype: str}, d: {dtype: str}, e: {dtype: str}, f: {dtype: str}, same: {alias: f}}
+parameters:
+  most: {dims: [a]}
+  'on': {dims: [c], dtype: bool}
+  more: {dims: [d], dtype: bool}
+  cap: {dims: [a], where: 'count(more, over=d) > 2', missing: 3}
+  share: {dims: [e]}
+variables:
+  total: {dims: [], bounds: {lower: 0}}
+  part: {dims: [b], bounds: {lower: 0, upper: 9}}
+  extra: {dims: [b], where: 'count(on, over=c) > 2', bounds: {lower: 0, upper: 7}}
+  held: {dims: [a], bounds: {lower: 0, upper: cap}}
+  pair: {dims: [f, same], bounds: {lower: 0, upper: 1}}
+constraints:
+  summed: {dims: [], expression: 'total <= sum(most, over=a)'}
+  half: {dims: [b], expression: 'part <= 0.6 * sum(part, over=b)'}
+  rated: {dims: [e], expression: share * total <= 1000}
+  budget: {dims: [], expression: 'sum(part, over=b) <= 12'}
+assumptions: {shared: {holds: 'sum(share, over=e) <= 100'}}
+objective: {sense: maximize, expression: total + sum(part) + sum(extra) + sum(held) + sum(pair)}

@@ -1,8 +1,0 @@
-# `cap` never exceeds 100, so `idle` holds no column and `unmet` no row; `floor` and `ceiling` feed only them.
-dimensions: {g: {}}
-parameters: {cap: {dims: [g]}, floor: {dims: [g]}, ceiling: {dims: [g]}}
-variables:
-  x: {dims: [g], bounds: {lower: 0, upper: cap}}
-  idle: {dims: [g], where: cap > 100, bounds: {lower: 0, upper: ceiling}}
-constraints: {unmet: {dims: [g], where: cap > 100, expression: x >= floor}}
-objective: {sense: maximize, expression: sum(x)}

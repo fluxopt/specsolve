@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import polars as pl
+import polars.selectors as cs
 import pytest
 from mathspec import override, to_spec
 
@@ -30,7 +31,7 @@ import specsolve as sps
 from tests.helpers import EXAMPLES_DIR, SPECS, named_spec, patched_file
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Mapping
+    from collections.abc import Collection, Mapping, Sequence
     from pathlib import Path
 
     from mathspec import Spec
@@ -667,6 +668,310 @@ SPENDING = named_spec(
 )
 
 
+# ---------------------------------------------------------------------------
+# update: what tests/test_update.py changes beside the models above
+# ---------------------------------------------------------------------------
+
+
+def _tables(dim: str, labels: Sequence[Any], **values: Sequence[Any]) -> dict[str, pl.DataFrame]:
+    """One table over the *labels* of *dim* for each of *values*."""
+    return {name: pl.DataFrame({dim: labels, 'value': column}) for name, column in values.items()}
+
+
+#: Two families of cuts over the capacity of each generator: a cut more is a row more, a generator a column more, each before others.
+BENDERS_MASTER = Model(
+    'benders_master',
+    to_spec(EXAMPLES_DIR / 'benders' / 'master.yaml'),
+    {'generator': ['g0', 'g1', 'g2'], 'cut': [0, 1, 2], 'fcut': [0, 1]}
+    | _tables('generator', ['g0', 'g1', 'g2'], invest=[6.3, 6.16, 6.02])
+    | _tables('cut', [0, 1, 2], cut_const=[500.0, 590.0, 627.0])
+    | _tables('fcut', [0, 1], fcut_const=[-40.0, -43.0])
+    | {
+        'cut_slope': pl.DataFrame(
+            [(c, f'g{g}', -(4 + g) * (1 + c) ** 0.5) for c in range(3) for g in range(3)],
+            schema=['cut', 'generator', 'value'],
+            orient='row',
+        ),
+        'fcut_slope': pl.DataFrame(
+            [(f, f'g{g}', -1 - 0.1 * f * g) for f in range(2) for g in range(3)],
+            schema=['fcut', 'generator', 'value'],
+            orient='row',
+        ),
+    },
+)
+
+#: Whole units of each size packed into a room, and what is left of it: a size more is a column before the last one, and `size` is given by position.
+PACKED = Model(
+    'packed',
+    named_spec(
+        'over_g',
+        {
+            'parameters': {name: {'dims': ['g'], 'missing': 0} for name in ('size', 'worth')},
+            'variables': {'x': {'domain': 'integer'}, 'z': {'dims': [], 'bounds': {'lower': 0, 'upper': 1}}},
+            'constraints': {'room': {'dims': [], 'expression': 'sum(size * x) + z <= 7'}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(worth * x) + 0.1 * z'},
+        },
+    ),
+    {'g': ['a', 'b'], 'size': [5.0, 3.0]} | _tables('g', ['a', 'b'], worth=[1.0, 1.0]),
+    determined=False,
+)
+
+MASKED_GENERATORS = [f'g{i}' for i in range(5)]
+MASKED_SNAPSHOTS = list(range(30))
+
+
+def masked_sources(
+    snapshots: Sequence[int] = MASKED_SNAPSHOTS, generators: Sequence[str] = MASKED_GENERATORS
+) -> dict[str, Any]:
+    """Data for `update_masked` in which a coordinate has the same numbers whichever others there are, so an optimum is unique and labels may go and come."""
+    rng = np.random.default_rng(0)
+    whole = [(t, f'g{g}') for t in range(60) for g in range(8)]
+
+    def by_both(low: float, high: float) -> pl.DataFrame:
+        table = pl.DataFrame(whole, schema=['t', 'g'], orient='row')
+        table = table.with_columns(pl.Series('value', rng.uniform(low, high, len(whole))))
+        return table.filter(pl.col('t').is_in(snapshots) & pl.col('g').is_in(generators))
+
+    on = by_both(-0.3, 1.0)
+    need = pl.DataFrame({'t': range(60), 'value': rng.uniform(-3.0, 20.0, 60)}).filter(pl.col('t').is_in(snapshots))
+    return {
+        't': snapshots,
+        'g': generators,
+        'on': on,
+        'cap': by_both(1.0, 5.0),
+        'eff': by_both(0.5, 1.0),
+        'cost': by_both(1.0, 30.0),
+        'need': need,
+        'fuel': pl.DataFrame({'g': generators, 'value': [25.0 + int(g[1:]) for g in generators]}),
+    }
+
+
+#: Every column, row and coefficient is there or not by the data.
+MASKED = Model(
+    'masked_dispatch', named_spec('update_masked'), masked_sources(MASKED_SNAPSHOTS[:8], MASKED_GENERATORS[:3])
+)
+
+KINDS_OF_UPDATE = Model(
+    'kinds_of_update',
+    named_spec('kinds_of_update'),
+    {'unit': ['a', 'b'], 'cut': [1, 2]}
+    | _tables(
+        'unit', ['a', 'b'], cap=[50.0, 80.0], avail=[0.5, 0.9], eff=[0.4, 0.9], per_eff=[2.0, 1.0], xbar=[1.0, 2.0],
+        dev=[1.0, 2.0], on=[1.0, 1.0],
+    )
+    | _tables('cut', [1, 2], most=[90.0, 80.0]),
+)  # fmt: skip
+
+UPDATE_FORMULAS = Model(
+    'update_formulas',
+    named_spec('update_formulas'),
+    {'t': [3, 5, 7], 'levy': 5.0}
+    | _tables('t', [3, 5, 7], cap=[4.0, 5.0, 6.0], price=[1.0, 2.0, 4.0], eff=[1.0, 0.7, 0.8])
+    | _tables('t', [3, 7], need=[1.0, 3.0]),
+)
+
+#: A cost that is a product of two parameters, and no other entry that reads them and could be refused first.
+ONE_PRODUCT = Model(
+    'one_product',
+    named_spec(
+        'over_t',
+        {
+            'parameters': {'eff': {'dims': ['t']}, 'price': {'dims': ['t']}},
+            'objective': {'sense': 'maximize', 'expression': 'sum(eff * price * x)'},
+        },
+    ),
+    {'t': [0, 1, 2]} | _tables('t', [0, 1, 2], eff=[1.0, 0.5, 2.0], price=[1.0, 2.0, 4.0]),
+)
+
+UPDATE_CONDITIONS = Model(
+    'update_conditions',
+    named_spec('update_conditions'),
+    {'g': ['a', 'b', 'c'], 'cap': 7.0}
+    | _tables(
+        'g', ['a', 'b', 'c'], on=[1.0, 2.0, 1.0], price=[1.0, 2.0, 3.0], idle=[4.0, 5.0, 6.0], flag=[True, False, True]
+    ),
+)
+
+UPDATE_WHOLE_LABELS = Model(
+    'update_whole_labels',
+    named_spec('update_whole_labels'),
+    {dim: ['u', 'v'] for dim in 'abcdef'}
+    | _tables('a', ['u', 'v'], most=[3.0, 4.0], cap=[5.0, 6.0])
+    | _tables('c', ['u', 'v'], on=[True, True])
+    | _tables('d', ['u', 'v'], more=[True, True])
+    | _tables('e', ['u', 'v'], share=[30.0, 40.0]),
+    determined=False,
+)
+
+#: Whole numbers of a variable between bounds that are not.
+WHOLE_BOUNDS = Model(
+    'whole_bounds',
+    named_spec(
+        'over_t',
+        {
+            'parameters': {'least': {'dims': ['t']}, 'most': {'dims': ['t']}},
+            'variables': {'x': {'domain': 'integer', 'bounds': {'lower': 'least', 'upper': 'most'}}},
+            'objective': {'sense': 'maximize'},
+        },
+    ),
+    {'t': [0, 1, 2]} | _tables('t', [0, 1, 2], least=[0.5, 1.0, 1.5], most=[4.5, 5.0, 6.5]),
+)
+
+#: The square of a distance from a parameter, as progressive hedging adds it to each scenario. One parameter is values by position, one a value by label and one a number.
+HEDGED = Model(
+    'hedged',
+    named_spec(
+        'over_t',
+        {
+            'parameters': {'price': {'dims': ['t']}, 'mean': {'dims': ['t']}, 'rho': {'dims': ['t']}},
+            'objective': {'expression': 'sum(price * x) + sum(rho / 2 * (x - mean) * (x - mean))'},
+        },
+    ),
+    {'t': [0, 1, 2], 'price': [1.0, 2.0, 3.0], 'mean': {0: 4.0, 1: 5.0, 2: 6.0}, 'rho': 1.5},
+)
+
+#: A dimension with a mapping, a bound given by position, and a cost whose column a generator more moves.
+GENERATORS_AT_BUSES = Model(
+    'generators_at_buses',
+    named_spec(
+        'data_parity_mapping',
+        {
+            'parameters': {'price': {'dims': ['b']}},
+            'variables': {'y': {'dims': ['b'], 'bounds': {'lower': 0, 'upper': 12}}},
+            'constraints': {'k': {'expression': 'y <= sum(x, over=g, by=g[b])'}},
+            'objective': {'expression': 'sum(price * y)'},
+        },
+    ),
+    {
+        'g': ['a', 'b', 'c'],
+        'b': ['n', 's'],
+        'g.b': pl.DataFrame({'g': ['a', 'b', 'c'], 'b': ['n', 's', 's']}),
+        'p_max': [4.0, 6.0, 7.0],
+    }
+    | _tables('b', ['n', 's'], price=[0.5, 0.25]),
+    determined=False,
+)
+
+#: The generators of a bus under a limit: a generator that moves to another bus moves a coefficient to another row.
+GENERATORS_UNDER_A_LIMIT = Model(
+    'generators_under_a_limit',
+    named_spec('data_parity_mapping'),
+    {
+        'g': ['a', 'b', 'c', 'd'],
+        'b': ['n', 's'],
+        'g.b': pl.DataFrame({'g': ['a', 'b', 'c', 'd'], 'b': ['n', 'n', 's', 's']}),
+    }
+    | _tables('g', ['a', 'b', 'c', 'd'], p_max=[9.0, 9.0, 4.0, 4.0]),
+    determined=False,
+)
+
+#: A row with a square and a linear term, each with a parameter beside it.
+SCALED_SQUARE = Model(
+    'scaled_square',
+    named_spec(
+        'over_t',
+        {
+            'parameters': {'eff': {'dims': ['t']}, 'bend': {'dims': ['t']}, 'most': {'dims': ['t']}},
+            'constraints': {'curved': {'dims': ['t'], 'expression': 'eff * x + bend * x * x <= most'}},
+            'objective': {'sense': 'maximize'},
+        },
+    ),
+    {'t': [0, 1]} | _tables('t', [0, 1], eff=[1.0, 2.0], bend=[1.0, 0.5], most=[6.0, 9.0]),
+)
+
+#: A dimension with members, whose units a label of either may take away.
+UNITS_WITH_MEMBERS = Model(
+    'units_with_members',
+    named_spec(
+        'dimension_tables_units',
+        {'constraints': {'late': {'dims': ['unit'], 'where': 'unit[period] > 1', 'expression': 'x <= 2'}}},
+    ),
+    {
+        'plant': ['a', 'b'],
+        'period': [0, 1],
+        'unit': pl.DataFrame({'plant': ['a', 'a', 'b'], 'period': [0, 1, 1]}),
+        'cap': pl.DataFrame({'plant': ['a', 'a', 'b'], 'period': [0, 1, 1], 'value': [1.0, 2.0, 3.0]}),
+    },
+)
+
+#: An alias, and a window over it that a dimension with members lists.
+WINDOW_OVER_AN_ALIAS = Model(
+    'window_over_an_alias',
+    named_spec('dimension_tables_two_roles'),
+    {
+        'snapshot': [0, 1, 2],
+        'cover': pl.DataFrame({'start': [0, 0, 1], 'snapshot': [0, 1, 2]}),
+        'cost': pl.DataFrame({'snapshot': [0, 1, 2], 'value': [1.0, 2.0, 4.0]}),
+    },
+)
+
+#: A missing row that reads the kind its connection has.
+MISSING_BY_KIND = Model(
+    'missing_by_kind',
+    named_spec('missing_over_the_members'),
+    {
+        'generator': ['g'],
+        'bus': ['n', 's', 'w'],
+        'kind': ['main', 'spare'],
+        'connection': pl.DataFrame({'bus': ['n', 's'], 'generator': ['g', 'g']}),
+        'connection.kind': pl.DataFrame({'bus': ['n', 's'], 'generator': ['g', 'g'], 'kind': ['main', 'spare']}),
+        'cap': pl.DataFrame({'bus': ['w'], 'generator': ['g'], 'value': [4.0]}),
+    },
+)
+
+#: A dimension with members over an alias alone, never over the dimension it aliases.
+MEMBERS_OVER_AN_ALIAS = Model(
+    'members_over_an_alias',
+    named_spec('update_members_over_an_alias'),
+    {
+        'snapshot': [0, 1],
+        'plant': ['a', 'b'],
+        'cover': pl.DataFrame({'start': [0, 1], 'plant': ['a', 'b']}),
+    },
+)
+
+#: Conditions on a label itself, under its own name and an alias that alone a parameter is over, where one label has no place among the signed integers.
+LABELS_COMPARED = Model(
+    'labels_compared',
+    named_spec(
+        'api_labels_int',
+        {
+            'dimensions': {'late': {'alias': 'd'}},
+            'parameters': {'least': {'dims': ['late']}},
+            'variables': {
+                'y': {'dims': ['d'], 'where': 'd > 1', 'bounds': {'lower': 1}},
+                'z': {'dims': ['late'], 'where': 'late > 1', 'bounds': {'lower': 'least'}},
+            },
+        },
+    ),
+    {
+        name: table.cast({cs.by_index(0): pl.UInt64})
+        for name, table in {
+            'd': pl.DataFrame({'d': [0, 1, 2**63]}),
+            **_tables('d', [0, 1, 2**63], p=[4.0, 5.0, 6.0]),
+            **_tables('late', [0, 1, 2**63], least=[1.0, 2.0, 3.0]),
+        }.items()
+    },
+)
+
+#: A shift by a parameter, which picks the column each row reads.
+SHIFTED_BY_A_PARAMETER = Model(
+    'shifted_by_a_parameter',
+    named_spec(
+        'over_g_t',
+        {
+            'parameters': {'lead': {'dims': ['g'], 'dtype': 'int'}},
+            'variables': {'take': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 10}}},
+            'constraints': {
+                'link': {'dims': ['g', 't'], 'expression': 'take <= shift(x, along=t, offset=lead, edge=0)'}
+            },
+            'objective': {'sense': 'maximize', 'expression': 'sum(take) - sum(0.5 * x)'},
+        },
+    ),
+    {'g': ['a', 'b'], 't': [0, 1, 2]} | _tables('g', ['a', 'b'], lead=[1, 0]),
+)
+
+
 #: Every model above, so a model a test shares is one every solver has answered.
 MODELS = tuple(model for model in list(globals().values()) if isinstance(model, Model))
 
@@ -1047,25 +1352,6 @@ def update_sources() -> dict[str, pl.DataFrame]:
     }
 
 
-#: Which plants may serve which zone, and how well. Every coefficient of
-#: `examples/dispatch.yaml` is a 1 and its objective has no constant, so this
-#: model moves what that one cannot: a coefficient, a coefficient's column, a
-#: coefficient's row, and the objective constant.
-UPDATE_ZONES = ['north', 'south']
-UPDATE_PLANTS = ['a', 'b', 'c', 'd']
-
-
-def update_reaching(*served: tuple[str, str, float]) -> pl.DataFrame:
-    """A `reach` table. An absent row is a zero coefficient (the data-attachment rules), so it drops the coefficient."""
-    return pl.DataFrame(
-        {'zone': [z for z, _, _ in served], 'plant': [p for _, p, _ in served], 'value': [v for _, _, v in served]},
-        schema={'zone': pl.String, 'plant': pl.String, 'value': pl.Float64},
-    )
-
-
-UPDATE_ROLE_GENERATORS = ['a', 'b']
-
-
 DISPATCHED = named_spec('update_dispatched')
 
 
@@ -1286,17 +1572,3 @@ MULTI_STORE = named_spec('multi_store')
 SCALAR_ROW = named_spec('scalar_row')
 DIVISOR = named_spec('divisor')
 CAPPED_COST = named_spec('capped_cost')
-
-#: `cap` a bound, `need` a constant, `price` a cost and `eff` a coefficient, each over integer labels.
-ONE_OF_EACH_ROLE = named_spec(
-    'over_t',
-    {
-        'parameters': {name: {'dims': ['t']} for name in ('cap', 'need', 'price', 'eff')},
-        'variables': {'x': {'bounds': {'upper': 'cap'}}},
-        'constraints': {
-            'each': {'dims': ['t'], 'expression': 'eff * x >= need'},
-            'together': {'dims': [], 'expression': 'sum(x, over=t) >= 12'},
-        },
-        'objective': {'expression': 'sum(x * price)'},
-    },
-)

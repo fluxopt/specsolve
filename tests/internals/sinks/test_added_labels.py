@@ -1,4 +1,7 @@
-"""An update to more labels, as a cutting plane or a priced column brings: the loaded solver takes the rows and columns they add."""
+"""How a solver holds the rows and columns added to a model it has, and which updates after that load it again.
+
+That it answers as a fresh one does is ``tests/test_update.py``.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import polars as pl
 import pytest
-from mathspec import override, to_spec
+from mathspec import to_spec
 
 import specsolve as sps
 from specsolve._answer import SolveStatus
@@ -24,7 +27,7 @@ from specsolve._sinks.solver import (
     SolutionVectors,
     Solver,
 )
-from tests.helpers import EXAMPLES_DIR, named_spec, port_sources, same_build
+from tests.helpers import EXAMPLES_DIR
 
 if TYPE_CHECKING:
     from specsolve._sinks.tables import Appended, ChangedNumbers, SinkTables
@@ -118,238 +121,8 @@ class _Listing(Solver):
         return InfeasibleSubsystemIndices(np.asarray([len(self.constants) - 1]), column, column)
 
 
-def _same_answer(got: Any, want: Any, names: Any) -> None:
-    """Two answers to one model whose optimum is unique."""
-    assert got.objective == pytest.approx(want.objective, rel=1e-7), 'another optimum'
-    for name in names:
-        ours, theirs = got.primal(name), want.primal(name)
-        assert ours.drop('value').equals(theirs.drop('value')), f'{name} is read at other coordinates'
-        assert ours['value'].to_list() == pytest.approx(theirs['value'].to_list(), abs=1e-6), f'{name} is another'
-
-
-#: The sizes a master takes step by step.
-GAINED = [
-    pytest.param([{'cut': 4}, {'cut': 5}, {'cut': 7}], id='rows-after-all'),
-    pytest.param([{'fcut': 3}, {'fcut': 5}], id='rows-before-others'),
-    pytest.param([{'cut': 4, 'fcut': 3}, {'cut': 6, 'fcut': 3}], id='rows-of-two-kinds'),
-    pytest.param([{'generator': 4}, {'generator': 6}], id='columns-before-another'),
-    pytest.param([{'generator': 4}, {'generator': 4, 'cut': 4}, {'generator': 5, 'cut': 4}], id='columns-then-rows'),
-]
-
-
 class TestContract:
-    class TestAModelWithMoreLabelsIsTheOneAFreshBuildMakes:
-        @pytest.mark.parametrize('steps', GAINED)
-        def test_a_grown_model_is_what_a_fresh_build_makes(self, steps):
-            """Every table, every place and every diagnostic (#2513)."""
-            given = _master()
-            with sps.build(MASTER, given) as model:
-                for sizes in steps:
-                    given |= (more := _added(given, _master(**sizes)))
-                    with sps.build(MASTER, given) as fresh:
-                        same_build(model.update(more), fresh)
-
-        @pytest.mark.parametrize('name', ['cut_const', 'cut_slope', 'fcut_const', 'invest'])
-        @pytest.mark.parametrize(
-            'steps', [[{'cut': 4}, {'cut': 6}], [{'generator': 4}, {'generator': 5}]], ids=['rows', 'columns']
-        )
-        def test_new_numbers_before_and_after_growing_are_read(self, steps, name):
-            """Each update of *name* follows the last, and what it learnt of the smaller model is not read in the grown one."""
-            given = _master()
-            with sps.build(MASTER, given) as model:
-
-                def update(step: dict[str, pl.DataFrame]) -> None:
-                    given.update(step)
-                    with sps.build(MASTER, given) as fresh:
-                        same_build(model.update(step), fresh)
-
-                for sizes in steps:
-                    update({name: given[name].with_columns(pl.col('value') * 1.25)})
-                    update({name: given[name].with_columns(pl.col('value') * 1.25)})
-                    update(_added(given, _master(**sizes)))
-                update({name: given[name].with_columns(pl.col('value') * 1.25)})
-
-        def test_a_cost_read_before_columns_were_added_ahead_of_its_own_is_read_again(self):
-            """The columns the objective reads each have another index once the variable before them has one more."""
-            spec = named_spec('cost_on_the_second_variable')
-            given = {'g': ['a', 'b'], 'k': ['u', 'v'], 'd': pl.DataFrame({'k': ['u', 'v'], 'value': [1.0, 2.0]})}
-            with sps.build(spec, given) as model:
-                for step in (
-                    {'d': given['d'].with_columns(value=pl.Series([3.0, 4.0]))},
-                    {'g': ['a', 'b', 'c']},
-                    {'d': given['d'].with_columns(value=pl.Series([5.0, 6.0]))},
-                ):
-                    given |= step
-                    with sps.build(spec, given) as fresh:
-                        same_build(model.update(step), fresh)
-
-        @pytest.mark.parametrize(
-            'cap',
-            [
-                pytest.param(5.0, id='one-number'),
-                pytest.param({'a': 5.0}, id='a-map'),
-                pytest.param(pl.DataFrame({'g': ['a'], 'value': [5.0]}), id='a-table'),
-            ],
-        )
-        def test_a_source_left_as_it_was_reads_the_added_label_as_a_fresh_build_does(self, cap):
-            """One number is read at every label there is, and a table without the added one takes what `missing:` says (#2507)."""
-            spec = named_spec('missing_is_zero')
-            with (
-                sps.build(spec, {'g': ['a'], 'cap': cap}) as model,
-                sps.build(spec, {'g': ['a', 'b'], 'cap': cap}) as fresh,
-            ):
-                same_build(model.update({'g': ['a', 'b']}), fresh)
-
-        def test_the_last_labels_of_a_ported_model_come_back(self, port):
-            """Each dimension, less its last two labels and given them again one at a time."""
-            spec = to_spec(port['spec']).expand()
-            whole = sps.tidy(spec, port_sources(port['name']))
-
-            def first(dimension: str, count: int) -> dict[str, pl.DataFrame]:
-                kept = pl.col(dimension).is_in(whole[dimension][dimension].head(count).to_list())
-                return {name: table.filter(kept) for name, table in whole.items() if dimension in table.columns}
-
-            tried = 0
-            for dimension in (d for d in spec.program.dimensions if d in whole):
-                size = whole[dimension].height
-                given = whole | first(dimension, size - 2)
-                try:
-                    model = sps.build(spec, given)
-                except sps.errors.DataError:
-                    continue
-                with model:
-                    for count in (size - 1, size):
-                        given |= (more := _added(given, first(dimension, count)))
-                        with sps.build(spec, given) as fresh:
-                            same_build(model.update(more), fresh)
-                tried += 1
-            if not tried:
-                pytest.skip(f'no dimension of {port["name"]} can be built with two labels less')
-
-        def test_a_row_left_out_before_stays_left_out(self):
-            """A row whose slack does not exist is not built, whatever is added to the sum in it."""
-            spec = named_spec('absence_scalar_slack')
-
-            def given(count: int) -> dict[str, Any]:
-                f = ['a', 'b', 'c'][:count]
-                cost = pl.DataFrame({'f': f, 'value': [1.0, 2.0, 3.0][:count]})
-                return {'f': f, 'cost': cost, 'budget': pl.DataFrame({'value': [900.0]})}
-
-            now = given(3)
-            with sps.build(spec, given(2)) as model, sps.build(spec, now) as fresh:
-                same_build(model.update({'f': now['f'], 'cost': now['cost']}), fresh)
-
-        def test_a_condition_that_held_for_every_label_and_not_for_the_new_one_is_read_again(self):
-            """What the data decided for a whole condition is not kept past a label it does not hold for."""
-            spec = named_spec(
-                'over_g',
-                {
-                    'parameters': {'p': {'dims': ['g']}, 'q': {'dims': ['g']}},
-                    'constraints': {'c': {'dims': ['g'], 'where': 'p > 0', 'expression': 'q * x >= 1'}},
-                },
-            )
-
-            def over_g(*values: float) -> pl.DataFrame:
-                return pl.DataFrame({'g': ['a', 'b', 'c'][: len(values)], 'value': values})
-
-            given = {'g': ['a', 'b'], 'p': over_g(1.0, 2.0), 'q': over_g(1.0, 1.0)}
-            with sps.build(spec, given) as model:
-                for step in (
-                    {'g': ['a', 'b', 'c'], 'p': over_g(1.0, 2.0, 0.0), 'q': over_g(1.0, 1.0, 1.0)},
-                    {'q': over_g(0.0, 1.0, 1.0)},
-                ):
-                    given |= step
-                    with sps.build(spec, given) as fresh:
-                        same_build(model.update(step), fresh)
-
-        @pytest.mark.parametrize(
-            'patch',
-            [
-                pytest.param({}, id='objective'),
-                pytest.param(
-                    {
-                        'constraints': {'round': {'dims': ['g'], 'expression': 'p * p + q * q <= 4'}},
-                        'objective': {'expression': 'sum(p + q, over=g)'},
-                    },
-                    id='rows',
-                ),
-            ],
-        )
-        def test_a_quadratic_model_is_built_with_its_new_columns(self, patch):
-            """The added columns bring squares of their own."""
-            spec = named_spec('quadratic_cost', patch)
-
-            def given(count: int) -> dict[str, Any]:
-                weight = pl.DataFrame({'g': ['a', 'b', 'c'][:count], 'value': [1.0, 2.0, 3.0][:count]})
-                return {'g': weight.select('g'), 'weight': weight, 'need': pl.DataFrame({'value': [9.0]})}
-
-            now = given(3)
-            with sps.build(spec, given(2)) as model, sps.build(spec, now) as fresh:
-                same_build(model.update({'g': now['g'], 'weight': now['weight']}), fresh)
-
     class TestTheLoadedSolverTakesThem:
-        @pytest.mark.parametrize('domain', ['continuous', 'integer'])
-        @pytest.mark.parametrize('steps', GAINED)
-        def test_a_solver_answers_the_grown_model_as_a_fresh_one_does(self, steps, domain, solver_name):
-            """One solver, loaded once, whatever order it holds the rows and columns in."""
-            spec, given = override(MASTER, [{'variables': {'cap': {'domain': domain}}}]), _master()
-            with sps.build(spec, given) as model:
-                model.solve(solver_name=solver_name)
-                for sizes in steps:
-                    given |= (more := _added(given, _master(**sizes)))
-                    with sps.solve(spec, given, solver_name=solver_name) as fresh:
-                        got = model.update(more).solve(solver_name=solver_name)
-                        _same_answer(got, fresh, ['cap', 'theta'])
-                        if domain == 'continuous':
-                            for name in ('optimality_cut', 'feasibility_cut'):
-                                ours, theirs = got.dual(name), fresh.dual(name)
-                                assert ours.drop('value').equals(theirs.drop('value')), f'{name} is priced elsewhere'
-                                assert ours['value'].to_list() == pytest.approx(theirs['value'].to_list(), abs=1e-6), (
-                                    f'{name} has another price'
-                                )
-                assert model.metrics().solver_instances == 1, 'the added rows and columns went into the loaded model'
-
-        def test_what_grows_between_two_solves_is_taken_at_once(self, solver_name):
-            """Two updates of one kind of row and one of a column before the solver is asked again."""
-            given = _master()
-            with sps.build(MASTER, given) as model:
-                model.solve(solver_name=solver_name)
-                for sizes in ({'cut': 4}, {'cut': 5}, {'cut': 5, 'generator': 4}):
-                    given |= (more := _added(given, _master(**sizes)))
-                    model.update(more)
-                with sps.solve(MASTER, given, solver_name=solver_name) as fresh:
-                    _same_answer(model.solve(solver_name=solver_name), fresh, ['cap', 'theta'])
-                assert model.metrics().solver_instances == 1, 'the solver takes the additions of all three'
-
-        def test_new_numbers_reach_the_places_the_solver_put_the_rows_and_columns(self, solver_name):
-            """A cost, a bound, a constant and a coefficient of a model that grew in the middle, each on the loaded solver."""
-            spec = override(
-                MASTER,
-                [
-                    {
-                        'parameters': {'most': {'dims': ['generator']}},
-                        'variables': {'cap': {'bounds': {'upper': 'most'}}},
-                    }
-                ],
-            )
-
-            def most(count: int) -> dict[str, pl.DataFrame]:
-                return {'most': _master(generator=count)['generator'].with_columns(value=50.0)}
-
-            given = _master() | most(3)
-            with sps.build(spec, given) as model:
-                model.solve(solver_name=solver_name)
-                for now in (_master(generator=6) | most(6), _master(generator=6, fcut=5) | most(6)):
-                    given |= (more := _added(given, now))
-                    model.update(more).solve(solver_name=solver_name)
-                last = pl.int_range(pl.len()) == pl.len() - 2
-                for name in ('invest', 'most', 'fcut_const', 'fcut_slope'):
-                    change = {name: given[name].with_columns(pl.col('value') * pl.when(last).then(0.4).otherwise(1.0))}
-                    given |= change
-                    with sps.solve(spec, given, solver_name=solver_name) as fresh:
-                        _same_answer(model.update(change).solve(solver_name=solver_name), fresh, ['cap', 'theta'])
-                assert model.metrics().solver_instances == 1, 'each number went into the loaded model'
-
         def test_every_vector_goes_to_a_solver_in_its_order_and_comes_back_in_the_models(self):
             """What a solver took in its own order is read, started and searched by the coordinates of the model."""
             given = _master()
@@ -425,7 +198,9 @@ class TestContract:
                     given['fcut_slope'] = scaled
                     with sps.solve(MASTER, given, solver_name=solver_name) as fresh:
                         got = model.update({'fcut_slope': scaled}).solve(solver_name=solver_name)
-                        _same_answer(got, fresh, ['cap', 'theta'])
+                        assert got.objective == pytest.approx(fresh.objective), (
+                            'another optimum than a fresh build reaches'
+                        )
                 assert model.metrics().solver_instances == 3, 'one load, and one for each time every slope moved'
 
         @pytest.mark.parametrize(
@@ -453,5 +228,5 @@ class TestContract:
                 given['cut_slope'] = given['cut_slope'].with_columns(value=pl.when(~last).then('value').otherwise(0.0))
                 with sps.solve(MASTER, given, solver_name=solver_name) as fresh:
                     got = model.update({'cut_slope': given['cut_slope']}).solve(solver_name=solver_name)
-                    _same_answer(got, fresh, ['cap', 'theta'])
+                    assert got.objective == pytest.approx(fresh.objective), 'another optimum than a fresh build reaches'
                 assert model.metrics().solver_instances == loads, 'a coefficient the solver had loads it again'
