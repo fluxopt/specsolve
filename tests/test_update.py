@@ -1,14 +1,80 @@
-"""The shape a build hands the solver, which a condition narrows."""
+"""What an update builds and loads again, and the shape a build hands the solver, which a condition narrows."""
 
 from __future__ import annotations
 
 import polars as pl
+import pytest
 
 import specsolve as sps
+from tests.helpers import named_spec
 from tests.models import DISPATCH_YAML
+
+#: The formulas `docs/howto/faster.md` names, a rewrite beside each it says is built again.
+KINDS_OF_UPDATE = named_spec('kinds_of_update')
+UNITS = ['a', 'b']
+
+
+def _units(**values: list[float]) -> dict[str, pl.DataFrame]:
+    """Each parameter's *values* over the two units."""
+    return {name: pl.DataFrame({'unit': UNITS, 'value': column}) for name, column in values.items()}
 
 
 class TestContract:
+    class TestWhichUpdatesAreFast:
+        """`docs/howto/faster.md` says what each kind of update builds, and which loads the solver again."""
+
+        @pytest.mark.parametrize(
+            ('change', 'does', 'loads'),
+            [
+                pytest.param(_units(cap=[60.0, 70.0]), {'renewed': ['product']}, 1, id='one factor of a product'),
+                pytest.param(
+                    _units(cap=[60.0, 70.0], avail=[0.6, 0.7]), {'renewed': ['product']}, 1, id='both of a product'
+                ),
+                pytest.param(_units(xbar=[3.0, 4.0]), {'renewed': ['objective']}, 1, id='a parameter times itself'),
+                pytest.param(_units(per_eff=[1.5, 3.0]), {'renewed': ['inverse']}, 1, id='the inverse of a divisor'),
+                pytest.param(_units(per_eff=[0.0, 3.0]), {'renewed': ['inverse']}, 1, id='a coefficient at zero'),
+                pytest.param(_units(eff=[0.5, 0.8]), {'constraints': ['divided']}, 1, id='a divisor'),
+                pytest.param(_units(dev=[3.0, 4.0]), {'objective': ['']}, 1, id='a power'),
+                pytest.param(
+                    {'cap': pl.DataFrame({'unit': ['b', 'a'], 'value': [70.0, 60.0]})},
+                    {'constraints': ['product']},
+                    1,
+                    id='rows in another order',
+                ),
+                pytest.param(
+                    {'cut': [1, 2, 3], 'most': pl.DataFrame({'cut': [1, 2, 3], 'value': [90.0, 80.0, 70.0]})},
+                    {'grown': ['cut']},
+                    1,
+                    id='a label more',
+                ),
+                pytest.param(
+                    {'cut': [1], 'most': pl.DataFrame({'cut': [1], 'value': [90.0]})},
+                    {'constraints': ['cuts']},
+                    2,
+                    id='a label less',
+                ),
+                pytest.param(
+                    _units(on=[0.0, 1.0]), {'variables': ['q'], 'objective': ['']}, 2, id='a parameter a where reads'
+                ),
+            ],
+        )
+        def test_each_kind_of_update_does_the_work_the_page_says(self, change, does, loads) -> None:
+            """New numbers are written into the entries that hold them, and only what may have others of its rows, columns or terms is built."""
+            sources = _units(
+                cap=[50.0, 80.0], avail=[0.5, 0.9], eff=[0.4, 0.9], per_eff=[2.0, 1.0], xbar=[1.0, 2.0],
+                dev=[1.0, 2.0], on=[1.0, 1.0],
+            ) | {'unit': UNITS, 'cut': [1, 2], 'most': pl.DataFrame({'cut': [1, 2], 'value': [90.0, 80.0]})}  # fmt: skip
+            with sps.build(KINDS_OF_UPDATE, sources) as model:
+                model.solve()
+                since = model.timings().height
+                model.update(change)
+                rows = model.timings().slice(since).filter(phase='build').select('step', 'entry').rows()
+                done = {step: [entry or '' for s, entry in rows if s == step] for step, _ in rows}
+                with sps.solve(KINDS_OF_UPDATE, sources | change) as fresh:
+                    assert model.solve().objective == pytest.approx(fresh.objective), 'a fresh build answers alike'
+                assert model.metrics().solver_instances == loads, 'only other rows or columns load the solver again'
+            assert {step: done[step] for step in done if step not in ('kept', 'matrix', 'sink_tables')} == does
+
     class TestTheShapeIsReadOffTheBuiltModel:
         def test_a_condition_that_removes_a_column_removes_it_from_the_shape(self) -> None:
             """The shape is read off the built model, so a condition that admits other coordinates changes the counts with it."""

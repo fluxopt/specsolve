@@ -8,7 +8,7 @@ of the table below: the first ones keep the answer, the later ones change it.
 
 | Way | Keeps the optimum | What it costs |
 |---|---|---|
-| [Keep the model loaded](#keep-the-model-loaded) | yes | only data that leaves every `where:` and label as it was |
+| [Keep the model loaded](#keep-the-model-loaded) | yes | [some updates](#which-updates-are-fast) build or load again |
 | [Start from an earlier answer](#start-from-an-earlier-answer) | yes | can make a solve slower |
 | [Build many small models faster](#build-many-small-models-faster) | yes | only below 250,000 columns and rows |
 | [Build on one polars thread](#build-on-one-polars-thread) | yes | slows a large model |
@@ -29,23 +29,48 @@ for numbers in steps:
     result = model.update(numbers).solve()
 ```
 
-An `update` builds again only the entries its data can place at other
-coordinates. It writes new numbers into the entries that stand where they did,
-and takes every other entry from the build before. An update is fastest where
-each table lists the coordinates of the one before, in the same order.
-
-New bounds, costs, constants and coefficients go onto the solver that holds the
-model, also where a coefficient becomes zero or stops being zero, as the
-availability of a solar plant does. An `update` that changes which coordinates a
-`where:` keeps, a coefficient of a quadratic constraint, or how many labels a
-dimension has, loads the solver again, unless a dimension only gains labels, as
-cuts do ([`Model.update`](../reference/api.md#specsolve.types.Model.update)). A
-coefficient that becomes zero in a model that gained labels loads it again too.
-An LP loaded again starts from the basis the last solve ended on. A window that
-moves to as many other labels keeps it loaded, where the model has the same rows
-and columns there.
 [Change it and solve again](../change.md) shows the loop and how to check
-that it stays loaded.
+that the model stays loaded.
+
+### Which updates are fast
+
+An `update` does only the work its change asks for, one variable, constraint or
+objective at a time. The kinds, fastest first:
+
+| The update changes | For example | The build | The solver |
+|---|---|---|---|
+| **Numbers** | `cap` in `p <= cap * avail` | writes the new numbers in | stays loaded, and takes the numbers that changed |
+| **A divisor or a power** | `eff` in `p / eff` | builds the entry again | stays loaded, and takes the numbers that changed |
+| **A dimension that gains labels** | a new cut | builds the added rows and columns | stays loaded, and takes what was added |
+| **Other rows or columns** | `on` in `where: on > 0` | builds the entries it changes | loads the model again |
+
+The first update of a parameter works out how the model's numbers follow from
+its values. Every later one only multiplies and adds.
+
+**Two parameters of one update can be multiplied together** where no variable
+stands beside them, as in `p <= cap * avail` or `rho * xbar * xbar`. In
+`cap * avail * p`, an update of either one is fast and an update of both
+builds.
+
+To get a faster kind:
+
+- **Pass the inverse of a divisor.** Write `p * per_eff` for `p / eff`, and
+  pass `1 / eff` as `per_eff`.
+- **Write a square as a product**, `xbar * xbar` for `xbar ** 2`.
+- **List the rows of a table in the order you passed them before.** Rows in
+  another order build the entries that read the table.
+- **Add labels after the ones there were**, with their rows at the end of each
+  table ([`Model.update`](../reference/api.md#specsolve.types.Model.update)).
+
+A coefficient that becomes zero, as the availability of a solar plant does at
+night, is a new number like any other. A window that moves to as many other
+labels keeps the solver loaded where the model has the same rows and columns
+there. A new coefficient in a quadratic constraint loads the model again, and
+so does a coefficient that becomes zero in a model that gained labels. An LP
+that is loaded again starts from the basis the last solve ended on.
+
+To see which kind an update was, read
+[the steps of its build](timings.md#the-entry-a-build-spends).
 
 ## Start from an earlier answer
 
