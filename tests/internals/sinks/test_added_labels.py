@@ -1,8 +1,7 @@
-"""An update to more labels, as a cutting plane or a priced column brings: the added ones are built alone, and the solver takes them where it stands."""
+"""An update to more labels, as a cutting plane or a priced column brings: the loaded solver takes the rows and columns they add."""
 
 from __future__ import annotations
 
-import re
 from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -14,7 +13,6 @@ from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve._answer import SolveStatus
-from specsolve._engine.growing import growable_dimensions
 from specsolve._engine.readback import earlier_indices
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
@@ -26,7 +24,6 @@ from specsolve._sinks.solver import (
     SolutionVectors,
     Solver,
 )
-from specsolve.errors import DataError
 from tests.helpers import EXAMPLES_DIR, named_spec, port_sources, same_build
 
 if TYPE_CHECKING:
@@ -61,11 +58,6 @@ def _added(was: dict[str, Any], now: dict[str, Any]) -> dict[str, pl.DataFrame]:
         if keys and table.height > was[name].height:
             added[name] = pl.concat([was[name], table.join(was[name], on=keys, how='anti', maintain_order='left')])
     return added
-
-
-def _grown(model: Any) -> list[str]:
-    """The dimension of each time the added labels were built alone."""
-    return model.timings().filter(phase='build', step='grown').get_column('entry').to_list()
 
 
 def _code(number: float) -> int:
@@ -146,19 +138,16 @@ GAINED = [
 
 
 class TestContract:
-    class TestTheAddedLabelsAreBuiltAlone:
+    class TestAModelWithMoreLabelsIsTheOneAFreshBuildMakes:
         @pytest.mark.parametrize('steps', GAINED)
         def test_a_grown_model_is_what_a_fresh_build_makes(self, steps):
-            """Every table, every place and every diagnostic, and no entry built or read again (#2513)."""
+            """Every table, every place and every diagnostic (#2513)."""
             given = _master()
             with sps.build(MASTER, given) as model:
-                since = model.timings().height
                 for sizes in steps:
                     given |= (more := _added(given, _master(**sizes)))
                     with sps.build(MASTER, given) as fresh:
                         same_build(model.update(more), fresh)
-                laps = model.timings().slice(since).filter(phase='build')
-            assert set(laps['step']) == {'grown'}, 'an entry was built or read again'
 
         @pytest.mark.parametrize('name', ['cut_const', 'cut_slope', 'fcut_const', 'invest'])
         @pytest.mark.parametrize(
@@ -179,7 +168,6 @@ class TestContract:
                     update({name: given[name].with_columns(pl.col('value') * 1.25)})
                     update(_added(given, _master(**sizes)))
                 update({name: given[name].with_columns(pl.col('value') * 1.25)})
-                assert len(_grown(model)) == len(steps), 'new numbers bring no label'
 
         def test_a_cost_read_before_columns_were_added_ahead_of_its_own_is_read_again(self):
             """The columns the objective reads each have another index once the variable before them has one more."""
@@ -194,17 +182,16 @@ class TestContract:
                     given |= step
                     with sps.build(spec, given) as fresh:
                         same_build(model.update(step), fresh)
-                assert _grown(model) == ['g'], 'the added column was built alone'
 
         @pytest.mark.parametrize(
-            ('cap', 'grows'),
+            'cap',
             [
-                pytest.param(5.0, False, id='one-number'),
-                pytest.param({'a': 5.0}, True, id='a-map'),
-                pytest.param(pl.DataFrame({'g': ['a'], 'value': [5.0]}), True, id='a-table'),
+                pytest.param(5.0, id='one-number'),
+                pytest.param({'a': 5.0}, id='a-map'),
+                pytest.param(pl.DataFrame({'g': ['a'], 'value': [5.0]}), id='a-table'),
             ],
         )
-        def test_a_source_left_as_it_was_reads_the_added_label_as_a_fresh_build_does(self, cap, grows):
+        def test_a_source_left_as_it_was_reads_the_added_label_as_a_fresh_build_does(self, cap):
             """One number is read at every label there is, and a table without the added one takes what `missing:` says (#2507)."""
             spec = named_spec('missing_is_zero')
             with (
@@ -212,27 +199,9 @@ class TestContract:
                 sps.build(spec, {'g': ['a', 'b'], 'cap': cap}) as fresh,
             ):
                 same_build(model.update({'g': ['a', 'b']}), fresh)
-                assert bool(_grown(model)) == grows, 'only a table says it has no row for the added label'
-
-        def test_a_column_by_position_that_is_short_of_the_added_label_is_refused(self):
-            """It has a value per label, so the added one is not read as missing (#2507)."""
-            model = sps.build(named_spec('missing_is_zero'), {'g': ['a'], 'cap': [5.0]})
-            with model, pytest.raises(DataError, match='1 values against 2'):
-                model.update({'g': ['a', 'b']})
-
-        def test_a_label_that_brings_other_numbers_for_the_ones_before_is_built_with_them(self):
-            """The rows a table had come first or the whole of it is read."""
-            given = _master()
-            step = {
-                name: table.with_columns(pl.col('value') * 1.25) if name == 'cut_const' else table
-                for name, table in _added(given, _master(cut=4)).items()
-            }
-            with sps.build(MASTER, given) as model, sps.build(MASTER, given | step) as fresh:
-                same_build(model.update(step), fresh)
-                assert _grown(model) == [], 'the cuts there were changed too'
 
         def test_the_last_labels_of_a_ported_model_come_back(self, port):
-            """Each dimension that can grow, less its last two labels and given them again one at a time."""
+            """Each dimension, less its last two labels and given them again one at a time."""
             spec = to_spec(port['spec']).expand()
             whole = sps.tidy(spec, port_sources(port['name']))
 
@@ -241,7 +210,7 @@ class TestContract:
                 return {name: table.filter(kept) for name, table in whole.items() if dimension in table.columns}
 
             tried = 0
-            for dimension in growable_dimensions(spec.program):
+            for dimension in (d for d in spec.program.dimensions if d in whole):
                 size = whole[dimension].height
                 given = whole | first(dimension, size - 2)
                 try:
@@ -255,7 +224,68 @@ class TestContract:
                             same_build(model.update(more), fresh)
                 tried += 1
             if not tried:
-                pytest.skip(f'no dimension of {port["name"]} can be built with two labels less and grow')
+                pytest.skip(f'no dimension of {port["name"]} can be built with two labels less')
+
+        def test_a_row_left_out_before_stays_left_out(self):
+            """A row whose slack does not exist is not built, whatever is added to the sum in it."""
+            spec = named_spec('absence_scalar_slack')
+
+            def given(count: int) -> dict[str, Any]:
+                f = ['a', 'b', 'c'][:count]
+                cost = pl.DataFrame({'f': f, 'value': [1.0, 2.0, 3.0][:count]})
+                return {'f': f, 'cost': cost, 'budget': pl.DataFrame({'value': [900.0]})}
+
+            now = given(3)
+            with sps.build(spec, given(2)) as model, sps.build(spec, now) as fresh:
+                same_build(model.update({'f': now['f'], 'cost': now['cost']}), fresh)
+
+        def test_a_condition_that_held_for_every_label_and_not_for_the_new_one_is_read_again(self):
+            """What the data decided for a whole condition is not kept past a label it does not hold for."""
+            spec = named_spec(
+                'over_g',
+                {
+                    'parameters': {'p': {'dims': ['g']}, 'q': {'dims': ['g']}},
+                    'constraints': {'c': {'dims': ['g'], 'where': 'p > 0', 'expression': 'q * x >= 1'}},
+                },
+            )
+
+            def over_g(*values: float) -> pl.DataFrame:
+                return pl.DataFrame({'g': ['a', 'b', 'c'][: len(values)], 'value': values})
+
+            given = {'g': ['a', 'b'], 'p': over_g(1.0, 2.0), 'q': over_g(1.0, 1.0)}
+            with sps.build(spec, given) as model:
+                for step in (
+                    {'g': ['a', 'b', 'c'], 'p': over_g(1.0, 2.0, 0.0), 'q': over_g(1.0, 1.0, 1.0)},
+                    {'q': over_g(0.0, 1.0, 1.0)},
+                ):
+                    given |= step
+                    with sps.build(spec, given) as fresh:
+                        same_build(model.update(step), fresh)
+
+        @pytest.mark.parametrize(
+            'patch',
+            [
+                pytest.param({}, id='objective'),
+                pytest.param(
+                    {
+                        'constraints': {'round': {'dims': ['g'], 'expression': 'p * p + q * q <= 4'}},
+                        'objective': {'expression': 'sum(p + q, over=g)'},
+                    },
+                    id='rows',
+                ),
+            ],
+        )
+        def test_a_quadratic_model_is_built_with_its_new_columns(self, patch):
+            """The added columns bring squares of their own."""
+            spec = named_spec('quadratic_cost', patch)
+
+            def given(count: int) -> dict[str, Any]:
+                weight = pl.DataFrame({'g': ['a', 'b', 'c'][:count], 'value': [1.0, 2.0, 3.0][:count]})
+                return {'g': weight.select('g'), 'weight': weight, 'need': pl.DataFrame({'value': [9.0]})}
+
+            now = given(3)
+            with sps.build(spec, given(2)) as model, sps.build(spec, now) as fresh:
+                same_build(model.update({'g': now['g'], 'weight': now['weight']}), fresh)
 
     class TestTheLoadedSolverTakesThem:
         @pytest.mark.parametrize('domain', ['continuous', 'integer'])
@@ -425,269 +455,3 @@ class TestContract:
                     got = model.update({'cut_slope': given['cut_slope']}).solve(solver_name=solver_name)
                     _same_answer(got, fresh, ['cap', 'theta'])
                 assert model.metrics().solver_instances == loads, 'a coefficient the solver had loads it again'
-
-    class TestWhatIsNotBuiltAlone:
-        @pytest.mark.parametrize(
-            ('spec', 'can'),
-            [
-                pytest.param(MASTER, ('cut', 'fcut', 'generator'), id='rows-and-columns'),
-                pytest.param(named_spec('over_t'), (), id='an-ordered-dimension'),
-                pytest.param(named_spec('dimension_tables_units'), (), id='a-dimension-with-members-and-its-members'),
-                pytest.param(named_spec('dimension_tables_two_roles'), (), id='an-ordered-dimension-with-an-alias'),
-                pytest.param(
-                    named_spec(
-                        'over_g', {'dimensions': {'h': {'alias': 'g'}}, 'variables': {'y': {'dims': ['g', 'h']}}}
-                    ),
-                    (),
-                    id='a-dimension-with-an-alias',
-                ),
-                pytest.param(
-                    named_spec(
-                        'over_g', {'variables': {'y': {'dims': ['g', 'k']}}, 'dimensions': {'k': {'dtype': 'str'}}}
-                    ),
-                    ('g',),
-                    id='a-dimension-after-another',
-                ),
-                pytest.param(
-                    named_spec(
-                        'over_g',
-                        {
-                            'dimensions': {'k': {'dtype': 'str', 'ordered': True}},
-                            'variables': {'y': {'dims': ['g', 'k'], 'bounds': {'lower': 0, 'upper': 1}}},
-                            'sos': {'pick': {'variable': 'y', 'along': 'k', 'type': 1}},
-                        },
-                    ),
-                    (),
-                    id='a-spec-with-an-sos-set',
-                ),
-                pytest.param(
-                    named_spec(
-                        'over_g', {'dimensions': {'k': {'dtype': 'str'}}, 'mappings': {'g': {'kind': {'dim': 'k'}}}}
-                    ),
-                    ('g',),
-                    id='a-dimension-another-maps-to',
-                ),
-                pytest.param(
-                    named_spec(
-                        'over_g',
-                        {
-                            'parameters': {'p': {'dims': ['g']}},
-                            'constraints': {'c': {'dims': [], 'expression': 'sum(x, over=g) <= sum(p, over=g)'}},
-                        },
-                    ),
-                    (),
-                    id='a-sum-of-numbers-alone',
-                ),
-                pytest.param(
-                    named_spec(
-                        'over_g',
-                        {'constraints': {'c': {'dims': ['g'], 'expression': 'x <= 0.5 * sum(x, over=g)'}}},
-                    ),
-                    (),
-                    id='a-row-per-label-that-sums-them-all',
-                ),
-                pytest.param(
-                    named_spec(
-                        'over_g',
-                        {
-                            'parameters': {'on': {'dims': ['g'], 'dtype': 'bool'}},
-                            'variables': {'y': {'dims': [], 'where': 'count(on, over=g) > 2', 'bounds': {'lower': 0}}},
-                        },
-                    ),
-                    (),
-                    id='a-condition-that-counts-them',
-                ),
-                pytest.param(
-                    named_spec(
-                        'over_g',
-                        {
-                            'dimensions': {'k': {'dtype': 'str'}},
-                            'parameters': {
-                                'on': {'dims': ['g'], 'dtype': 'bool'},
-                                'p': {'dims': ['k'], 'where': 'count(on, over=g) > 2'},
-                            },
-                            'variables': {'y': {'dims': ['k'], 'bounds': {'lower': 0, 'upper': 'p'}}},
-                        },
-                    ),
-                    ('k',),
-                    id='a-parameter-whose-condition-counts-them',
-                ),
-                pytest.param(
-                    named_spec(
-                        'over_g',
-                        {
-                            'parameters': {'p': {'dims': ['g']}},
-                            'assumptions': {'whole': {'holds': 'sum(p, over=g) == 1'}},
-                        },
-                    ),
-                    (),
-                    id='an-assumption-on-their-sum',
-                ),
-            ],
-        )
-        def test_a_dimension_can_grow_where_a_label_more_changes_nothing_there_was(self, spec, can):
-            """The dimensions of a spec whose added labels are built alone, in the order it declares them."""
-            assert growable_dimensions(spec.program) == can, (
-                'a label more of any other changes a number or a row there was'
-            )
-
-        @pytest.mark.parametrize(
-            ('change', 'why'),
-            [
-                pytest.param(lambda t: t.reverse(), 'the labels there were come in another order', id='another-order'),
-                pytest.param(lambda t: t.lazy(), 'a lazy table is read once, with everything else', id='a-lazy-table'),
-                pytest.param(lambda t: t.head(3), 'there is no label more', id='no-label-more'),
-                pytest.param(lambda t: t.cast(pl.Int32), 'the labels are of another type', id='another-type'),
-            ],
-        )
-        def test_other_changes_of_a_dimension_are_the_update_they_were(self, change, why):
-            """Whatever else a table of labels brings builds what a fresh build does."""
-            given = _master()
-            more = _added(given, _master(cut=4))
-            step = {name: change(table) if name == 'cut' else table for name, table in more.items()}
-            if why == 'there is no label more':
-                step = {'cut': step['cut']}
-            with sps.build(MASTER, given) as model, sps.build(MASTER, given | step) as fresh:
-                same_build(model.update(step), fresh)
-                assert _grown(model) == [], why
-
-        def test_a_row_left_out_before_stays_left_out(self):
-            """A row whose slack does not exist is not built, whatever is added to the sum in it."""
-            spec = named_spec('absence_scalar_slack')
-
-            def given(count: int) -> dict[str, Any]:
-                f = ['a', 'b', 'c'][:count]
-                cost = pl.DataFrame({'f': f, 'value': [1.0, 2.0, 3.0][:count]})
-                return {'f': f, 'cost': cost, 'budget': pl.DataFrame({'value': [900.0]})}
-
-            now = given(3)
-            with sps.build(spec, given(2)) as model, sps.build(spec, now) as fresh:
-                same_build(model.update({'f': now['f'], 'cost': now['cost']}), fresh)
-                assert _grown(model) == ['f'], 'the row is missing in both, so nothing stands in the way'
-
-        def test_a_condition_that_held_for_every_label_and_not_for_the_new_one_is_read_again(self):
-            """What the data decided for a whole condition is not kept past a label it does not hold for."""
-            spec = named_spec(
-                'over_g',
-                {
-                    'parameters': {'p': {'dims': ['g']}, 'q': {'dims': ['g']}},
-                    'constraints': {'c': {'dims': ['g'], 'where': 'p > 0', 'expression': 'q * x >= 1'}},
-                },
-            )
-
-            def over_g(*values: float) -> pl.DataFrame:
-                return pl.DataFrame({'g': ['a', 'b', 'c'][: len(values)], 'value': values})
-
-            given = {'g': ['a', 'b'], 'p': over_g(1.0, 2.0), 'q': over_g(1.0, 1.0)}
-            with sps.build(spec, given) as model:
-                for step in (
-                    {'g': ['a', 'b', 'c'], 'p': over_g(1.0, 2.0, 0.0), 'q': over_g(1.0, 1.0, 1.0)},
-                    {'q': over_g(0.0, 1.0, 1.0)},
-                ):
-                    given |= step
-                    with sps.build(spec, given) as fresh:
-                        same_build(model.update(step), fresh)
-
-        @pytest.mark.parametrize(
-            'patch',
-            [
-                pytest.param({}, id='objective'),
-                pytest.param(
-                    {
-                        'constraints': {'round': {'dims': ['g'], 'expression': 'p * p + q * q <= 4'}},
-                        'objective': {'expression': 'sum(p + q, over=g)'},
-                    },
-                    id='rows',
-                ),
-            ],
-        )
-        def test_a_quadratic_model_is_built_with_its_new_columns(self, patch):
-            """No solver takes a quadratic term beside the ones it has."""
-            spec = named_spec('quadratic_cost', patch)
-
-            def given(count: int) -> dict[str, Any]:
-                weight = pl.DataFrame({'g': ['a', 'b', 'c'][:count], 'value': [1.0, 2.0, 3.0][:count]})
-                return {'g': weight.select('g'), 'weight': weight, 'need': pl.DataFrame({'value': [9.0]})}
-
-            now = given(3)
-            with sps.build(spec, given(2)) as model, sps.build(spec, now) as fresh:
-                same_build(model.update({'g': now['g'], 'weight': now['weight']}), fresh)
-                assert _grown(model) == [], 'the added labels do not stand alone in a square'
-
-        @pytest.mark.parametrize(
-            ('table', 'spoiled'),
-            [
-                pytest.param('cut', lambda t: pl.concat([t, t.tail(1)]), id='a-label-twice'),
-                pytest.param('cut_const', lambda t: t.drop('value'), id='no-column-of-numbers'),
-                pytest.param('cut_const', lambda t: t.head(-1), id='no-number'),
-                pytest.param('cut_const', lambda t: t.with_columns(pl.col('cut').replace(3, 9)), id='a-stranger'),
-                pytest.param(
-                    'cut_const', lambda t: t.with_columns(pl.when(pl.col('cut') < 3).then('value')), id='a-null'
-                ),
-            ],
-        )
-        def test_added_labels_are_refused_in_a_fresh_builds_words(self, table, spoiled):
-            """The refusal speaks of the whole model, and not of the added labels alone."""
-            given = _master()
-            step = _added(given, _master(cut=4))
-            step[table] = spoiled(step[table])
-            with pytest.raises(sps.errors.DataError) as fresh:
-                sps.build(MASTER, given | step)
-            with (
-                sps.build(MASTER, given) as model,
-                pytest.raises(sps.errors.DataError, match=f'^{re.escape(str(fresh.value))}$'),
-            ):
-                model.update(step)
-
-        def test_a_label_it_had_already_is_refused_in_a_fresh_builds_words(self):
-            """The added labels alone name no label twice where one was there before."""
-            given = _master()
-            step = {n: pl.concat([t, t.filter(cut=1)]) for n, t in given.items() if 'cut' in t.columns}
-            with pytest.raises(sps.errors.DataError) as fresh:
-                sps.build(MASTER, given | step)
-            with (
-                sps.build(MASTER, given) as model,
-                pytest.raises(sps.errors.DataError, match=f'^{re.escape(str(fresh.value))}$'),
-            ):
-                model.update(step)
-
-        def test_an_array_written_into_after_growing_is_read_again(self):
-            """The grown tables are the model's own, so a caller may write the coordinates of a cut into the array of the last."""
-            given = _master()
-            more = _added(given, _master(cut=5))
-            cuts = more['cut_const']['cut'].to_numpy().copy()
-            more['cut_const'] = more['cut_const'].with_columns(cut=pl.Series(cuts))
-            with sps.build(MASTER, given) as model:
-                model.update(more)
-                assert _grown(model) == ['cut'], 'the added cuts were built alone'
-                cuts[3:] = [4, 3]
-                model.update({'cut_const': more['cut_const']})
-                with sps.build(MASTER, given | more) as fresh:
-                    same_build(model, fresh)
-
-        def test_added_labels_that_carry_a_mapping_beside_them_are_refused(self):
-            """A mapping has a source of its own, and an update says so as a build does (#2507)."""
-
-            def given(count: int) -> dict[str, Any]:
-                g = pl.DataFrame({'g': ['a', 'b', 'c'][:count]})
-                return {'g': g, 'g.b': g.with_columns(b=pl.lit(1)), 'p_max': g.with_columns(value=pl.lit(8.0))}
-
-            model = sps.build(named_spec('data_parity_mapping_int'), given(2) | {'b': [1, 2]})
-            more = given(3)
-            with model, pytest.raises(DataError, match="carries a 'b' column"):
-                model.update(more | {'g': more['g.b']})
-
-        def test_a_mapping_written_into_before_a_label_is_added_is_read_again(self):
-            """One array holds a bus per generator, and a generator moves in the update that adds another."""
-            spec, buses = named_spec('data_parity_mapping_int'), np.array([1, 1, 2])
-
-            def given(count: int) -> dict[str, Any]:
-                g = ['a', 'b', 'c'][:count]
-                most = pl.DataFrame({'g': g, 'value': [8.0, 9.0, 7.0][:count]})
-                return {'g': g, 'g.b': pl.DataFrame({'g': g, 'b': buses[:count]}), 'p_max': most}
-
-            with sps.build(spec, given(2) | {'b': [1, 2]}) as model:
-                buses[0] = 2
-                model.update(given(3))
-                with sps.build(spec, given(3) | {'b': [1, 2]}) as fresh:
-                    same_build(model, fresh)

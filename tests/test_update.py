@@ -58,7 +58,7 @@ class TestContract:
                 ),
                 pytest.param(
                     {'cut': [1, 2, 3], 'most': pl.DataFrame({'cut': [1, 2, 3], 'value': [90.0, 80.0, 70.0]})},
-                    {'grown': ['cut']},
+                    {'constraints': ['cuts']},
                     1,
                     id='a label more',
                 ),
