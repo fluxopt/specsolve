@@ -37,9 +37,10 @@ each table lists the coordinates of the one before, in the same order.
 New bounds, costs, constants and coefficients go onto the solver that
 holds the model. An `update` that changes which coordinates a `where:` keeps,
 which coefficients are zero, a coefficient of a quadratic constraint, or how
-many labels a dimension has, loads the solver again. A window that moves to as
-many other labels keeps it loaded, where the model has the same rows and columns
-there, with coefficients in the same places.
+many labels a dimension has, loads the solver again, unless a dimension only
+gains labels, as cuts do ([`Model.update`](../reference/api.md#specsolve.types.Model.update)).
+A window that moves to as many other labels keeps it loaded, where the model has
+the same rows and columns there, with coefficients in the same places.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 
@@ -161,7 +162,9 @@ investment choice, can be split into a small master and a large subproblem.
 The answer has a gap that you choose, so stop at 1% and the answer is within
 1%. specsolve gives no driver for it, so you write the loop.
 [The Benders example](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md)
-is one, checked against the whole model.
+is one, checked against the whole model. Append each cut's rows to the tables
+the master has: `update` then builds the new cut alone and adds it to the
+loaded solver.
 
 ## Make the model smaller
 

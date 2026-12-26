@@ -96,7 +96,7 @@ def compared_dimensions(compiled: program.Program) -> frozenset[str]:
     give the same model.
     """
     compared = set[str]()
-    for node in _nodes_in(compiled):
+    for node in nodes_in(compiled):
         if isinstance(node, program.DimensionComparison):
             compared.add(node.name)
         elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
@@ -106,10 +106,10 @@ def compared_dimensions(compiled: program.Program) -> frozenset[str]:
 
 def _names_in(node: object) -> frozenset[str]:
     """Every string anywhere in *node*, so no name it reads is missed."""
-    return frozenset(part for part in _nodes_in(node) if isinstance(part, str))
+    return frozenset(part for part in nodes_in(node) if isinstance(part, str))
 
 
-def _nodes_in(node: object) -> Iterator[object]:
+def nodes_in(node: object) -> Iterator[object]:
     """*node*, a part of a program, and every part of it."""
     yield node
     if isinstance(node, Mapping):
@@ -119,7 +119,7 @@ def _nodes_in(node: object) -> Iterator[object]:
     else:
         parts = vars(node).values() if is_dataclass(node) else ()
     for part in parts:
-        yield from _nodes_in(part)
+        yield from nodes_in(part)
 
 
 @in_memory()
