@@ -36,6 +36,7 @@ from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
 from specsolve._engine.relabelling import relabelled
+from specsolve._engine.renewing import renewed
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
@@ -139,13 +140,13 @@ def attach_sources(
     [`relabelled`][specsolve._engine.relabelling.relabelled] with the labels the data has now.
     """
     if last is None:
-        tables = tidy_sources(program, sources, lap)
+        tables, _ = tidy_sources(program, sources, lap)
         return tables, attach(program, encoded(program, tables, lap), lap), None
     (read, standing), kept = last, _unchanged(program, changed)
-    tables = tidy_sources(program, sources, lap, read, kept)
+    tables, revalued = tidy_sources(program, sources, lap, read, kept)
     labels = {d: labels_of(program, tables, d) for d, v in program.dimensions.items() if (v.alias or d) not in kept}
     standing = relabelled(standing, labels)
-    attached = encoded(program, tables, lap, standing.attached, kept)
+    attached = encoded(program, tables, lap, standing.attached, kept, revalued)
     return tables, attach(program, attached, lap, standing.attached), standing
 
 
@@ -274,15 +275,19 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive, since a path may be
-        rewritten by then. An entry that reads nothing the new data changed is
-        taken from the build before ([`Assembly`][specsolve._engine.assembly.Assembly]).
+        rewritten by then. An update gives the standing build its new numbers
+        ([`renewed`][specsolve._engine.renewing.renewed]), and an
+        [`Assembly`][specsolve._engine.assembly.Assembly] builds what is left.
         """
         lap = self._clock.lap
         last = None if self._built is None else (self._tidied, self._built)
         try:
-            self._tidied, attached, standing = attach_sources(self._program, self._sources, lap, last, changed)
-            self._built = None
-            self._solved = None
+            self._tidied, attached, was = attach_sources(self._program, self._sources, lap, last, changed)
+            standing = None if was is None else renewed(was, attached, lap)
+            self._built = self._solved = None
+            if standing is not None and standing.is_whole:
+                self._built = standing.build
+                return
             self._measured = Measured()
             self._built = Assembly(attached, self._measured, lap, standing).run()
         except BaseException:
@@ -735,10 +740,12 @@ class Model:
         ``objective``, which has no name; ``matrix``, every constraint's share
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
-        entries build in another order. An update logs an entry it takes from
-        the build before as ``kept``, the objective under the name
-        ``objective``. The tidy's steps are ``read``, every path read at once, and ``shape``, one row per dimension, mapping and
-        parameter, each shaped to its columns and their types, the first
+        entries build in another order. An update logs an entry it gives new
+        numbers where it stands as ``renewed``, the objective under the name
+        ``objective``, and logs no other entry where that is all it does. Where
+        it builds one, it logs each entry it takes from the build before as
+        ``kept``. The tidy's steps are ``read``, every path read at once, and
+        ``shape``, one row per dimension, mapping and parameter, each shaped to its columns and their types, the first
         parameter's also holding every parameter's shaping, and a last row
         with no entry for the refusal that needs every source read. The
         attach's steps are ``encode``, one row per table and parameter,
@@ -749,7 +756,8 @@ class Model:
         ``specialize``, each condition the data decides read once and the
         program rewritten with them; and ``assumptions``, the spec's
         assumptions checked. An update logs a ``shape``, ``encode`` and
-        ``content`` row only for a parameter it reads again. The
+        ``content`` row only for a parameter it reads again, and no
+        ``content`` row for one that lists the coordinates it had. The
         handoff's steps are ``match``, the ``start=`` matched to this build; ``capability``, the
         solver checked to take the model; ``push``, the loaded solver kept and the new
         numbers pushed onto it, or ``solver_instance``, a new solver instance

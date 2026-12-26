@@ -9,6 +9,7 @@ import gc
 import re
 import weakref
 from dataclasses import replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
@@ -233,6 +234,13 @@ def update_model():
     """The example dispatch on its own data, built and open for the test's duration."""
     with sps.build(DISPATCH_YAML, update_sources() | UPDATE_COORDINATES) as model:
         yield model
+
+
+#: Three hours, and a variable over them that a parameter caps.
+HOURS = pl.Series('t', [datetime(2030, 1, 1, hour) for hour in range(3)])
+CAPPED_HOURS = named_spec(
+    'over_t_datetime', {'parameters': {'cap': {'dims': ['t']}}, 'variables': {'x': {'bounds': {'upper': 'cap'}}}}
+)
 
 
 class Rung(NamedTuple):
@@ -887,9 +895,7 @@ class TestContract:
                 pytest.param({}, {'cap': [8.0, 9.0]}, [], 1, id='a bound'),
                 pytest.param({}, {'demand': [5.0]}, [], 1, id='a constant'),
                 pytest.param({}, {'price': [3.0, 1.0]}, [], 1, id='a cost'),
-                pytest.param(
-                    {}, {'price': [0.0, 2.0]}, ['objective'], 1, id='a cost falling to zero shrinks the objective'
-                ),
+                pytest.param({}, {'price': [0.0, 2.0]}, [], 1, id='a cost falling to zero'),
                 pytest.param(
                     {'constraints': {'meet': {'expression': COEFFICIENT}}},
                     {'eff': [0.5, 2.0]},
@@ -955,9 +961,9 @@ class TestContract:
                 pytest.param(
                     {},
                     {'generator': UPDATE_ROLE_GENERATORS[::-1]},
-                    [],
+                    ['p', 'objective'],
                     1,
-                    id='a dimension in another order',
+                    id='a dimension in another order, so what is over it lists other coordinates',
                 ),
             ],
         )
@@ -1011,7 +1017,7 @@ class TestContract:
                 assert held == pytest.approx(1 + 50e-13, rel=1.1e-12, abs=0), 'within the tolerance of what was asked'
 
         def test_a_change_of_numbers_alone_hands_over_what_a_fresh_build_does(self, port):
-            """Each real-valued parameter of a port, its numbers changed alone, gives a fresh build's tables and diagnostics, whichever way the update went."""
+            """Each real-valued parameter of a port, its numbers changed twice, gives a fresh build's tables and diagnostics, whichever way the updates went."""
             if port['name'] in TOO_SLOW_TO_RESCALE:
                 pytest.skip(f'{port["name"]} is too slow to rescale — see TOO_SLOW_TO_RESCALE')
             spec = to_spec(port['spec']).expand()
@@ -1020,13 +1026,14 @@ class TestContract:
                 for name, value in given.items():
                     if not (isinstance(value, pl.DataFrame) and value.schema.get('value') == pl.Float64):
                         continue
+                    first = {name: value.with_columns(pl.col('value') * 1.5 + 0.75)}
                     change = {name: value.with_columns(pl.col('value') * 1.25 + 0.5)}
                     try:
                         reference = sps.build(spec, given | change)
                     except sps.errors.SpecsolveError:
                         continue
                     with reference:
-                        model.update(change)
+                        model.update(first).update(change)
                         where = f'{port["name"]} {name}'
                         same_tables(model._built.tables, reference._built.tables)
                         _same_diagnostics(model, reference, where)
@@ -1206,8 +1213,8 @@ class TestContract:
         def test_an_update_checks_again_only_the_parameters_it_can_change(
             self, update_model, monkeypatch, change, checked, held, check
         ):
-            """A parameter whose own source and whose dimensions' labels an update leaves alone is neither shaped nor checked again, and one at the coordinates it had is only shaped."""
-            if len(change) == 1 and held is _encoding:
+            """A parameter whose own source and whose dimensions' labels an update leaves alone is neither shaped nor checked again, and nor is one at the coordinates it had."""
+            if len(change) == 1:
                 checked = set()
             real = getattr(held, check)
             seen: list[str] = []
@@ -1298,6 +1305,57 @@ class TestRefusals:
                 pytest.raises(sps.errors.DataError, match="parameter 'cap' has value"),
             ):
                 model.update({'g': [2, 3], 'least': pl.DataFrame({'g': [2, 3], 'value': [1.0, 2.0]})})
+
+        @pytest.mark.parametrize(
+            ('spec', 'data', 'change'),
+            [
+                pytest.param(
+                    named_spec('update_at_least', {'parameters': {'least': {'dtype': 'int'}}}),
+                    {'g': [0, 1], 'least': pl.DataFrame({'g': [0, 1], 'value': [1, 2]})},
+                    {'least': pl.DataFrame({'g': [0, 1], 'value': [1.5, 2.5]})},
+                    id='fractions-for-whole-numbers',
+                ),
+                pytest.param(
+                    named_spec('update_at_least'),
+                    {'g': [0, 1], 'least': pl.DataFrame({'g': [0, 1], 'value': [1.0, 2.0]})},
+                    {'least': pl.DataFrame({'g': [0, 1], 'least': [1.0, 2.0]})},
+                    id='no-value-column',
+                ),
+                pytest.param(
+                    named_spec(
+                        'over_t',
+                        {'variables': {'x': {'bounds': {'upper': 'cap'}}}, 'parameters': {'cap': {'dims': []}}},
+                    ),
+                    {'t': [0, 1], 'cap': pl.DataFrame({'value': [1.0]})},
+                    {'cap': pl.DataFrame({'value': [1.0, 2.0]})},
+                    id='a-second-row-over-no-dimension',
+                ),
+                pytest.param(
+                    CAPPED_HOURS,
+                    {'t': HOURS, 'cap': pl.DataFrame({'t': HOURS, 'value': [1.0, 2.0, 3.0]})},
+                    {'cap': pl.DataFrame({'t': HOURS.cast(pl.Int64), 'value': [4.0, 5.0, 6.0]})},
+                    id='hours-as-numbers',
+                ),
+                pytest.param(
+                    CAPPED_HOURS,
+                    {'t': HOURS, 'cap': pl.DataFrame({'t': HOURS, 'value': [1.0, 2.0, 3.0]})},
+                    {
+                        't': HOURS[:2].dt.replace_time_zone('UTC'),
+                        'cap': pl.DataFrame({'t': HOURS, 'value': [4.0, 5.0, 6.0]}),
+                    },
+                    id='hours-on-the-clock-there-was',
+                ),
+            ],
+        )
+        def test_a_table_that_brings_more_than_new_numbers_is_refused_as_a_fresh_build_refuses_it(
+            self, spec, data, change
+        ):
+            """Each lists the coordinates there were, or as many, and is no table of new numbers alone (#2511)."""
+            with pytest.raises(sps.errors.DataError) as fresh:
+                sps.build(spec, data | change)
+            with sps.build(spec, data) as model, pytest.raises(sps.errors.DataError) as updated:
+                model.update(change)
+            assert str(updated.value) == str(fresh.value), 'the update refuses what a fresh build refuses, in its words'
 
         def test_an_update_after_a_refused_one_reads_the_refused_source_again(self, update_model):
             """The refused `load` is still the model's source, so an update of `cost` alone is refused for it, as a fresh build is."""
@@ -1425,6 +1483,20 @@ class TestEdgeCases:
                     'the least at each label, 1 and 2'
                 )
 
+        def test_a_parameter_of_words_is_answered_as_a_fresh_build_answers_it(self):
+            """`kind` holds no number, which the check of new numbers read as one (#2511)."""
+            words = {
+                'parameters': {'kind': {'dims': ['g'], 'dtype': 'str'}},
+                'constraints': {'atleast': {'where': "kind == 'firm'"}},
+            }
+            spec = named_spec('update_at_least', words)
+            data = {'g': [0, 1], 'least': pl.DataFrame({'g': [0, 1], 'value': [1.0, 2.0]})}
+            kinds = [
+                {'kind': pl.DataFrame({'g': [0, 1], 'value': kinds})} for kinds in (['firm', 'idle'], ['idle', 'firm'])
+            ]
+            with sps.build(spec, data | kinds[0]) as model, sps.build(spec, data | kinds[1]) as fresh:
+                same_tables(model.update(kinds[1])._built.tables, fresh._built.tables)
+
         def test_an_update_keeps_a_filled_parameter_with_the_coordinates_its_data_gave(self):
             """`derate` is `missing: 1` with a row for `gas` alone, so `where: derate` caps only `gas`, after the update too."""
             spec = override(to_spec(DISPATCH_YAML), [DERATED])
@@ -1487,6 +1559,23 @@ class TestEdgeCases:
                     {'floor': _by_g(floor=0.5)['floor'], 'ceiling': _by_g(ceiling=9.0)['ceiling']},
                     [],
                     id='an-entry-without-an-index',
+                ),
+                pytest.param(
+                    named_spec(
+                        'update_at_least',
+                        {
+                            'parameters': {'share': {'dims': ['g'], 'missing': 0}},
+                            'expressions': {'shared': 'sum(share * x, over=g)'},
+                        },
+                    ),
+                    {
+                        'g': [0, 1],
+                        'least': pl.DataFrame({'g': [0, 1], 'value': [1.0, 2.0]}),
+                        'share': pl.DataFrame({'g': [0, 1], 'value': [1.0, 1.0]}),
+                    },
+                    {'share': pl.DataFrame({'g': [1], 'value': [1.0]})},
+                    [{'constraint': 'atleast', 'smallest': 1.0, 'largest': 2.0}],
+                    id='a-parameter-no-entry-reads-is-short-of-a-row',
                 ),
             ],
         )

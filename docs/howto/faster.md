@@ -30,8 +30,9 @@ for numbers in steps:
 ```
 
 An `update` builds again only the entries its data can place at other
-coordinates, and reads again those whose numbers changed. It takes every other
-entry from the build before.
+coordinates. It writes new numbers into the entries that stand where they did,
+and takes every other entry from the build before. An update is fastest where
+each table lists the coordinates of the one before, in the same order.
 
 New bounds, costs, constants and coefficients go onto the solver that
 holds the model. An `update` that changes which coordinates a `where:` keeps,
