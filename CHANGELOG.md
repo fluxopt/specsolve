@@ -7,7 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- perf(solver): an update that adds or drops rows and columns starts the next solve of an LP from the basis the last one ended on ([#2508](https://github.com/fluxopt/specsolve/pull/2508))
+- perf(solver): an update that has to load the solver again, such as one that drops rows or columns, starts the next solve of an LP from the basis the last one ended on ([#2508](https://github.com/fluxopt/specsolve/pull/2508))
 - perf(solver): a HiGHS solve starts faster from a basis it is given ([#2508](https://github.com/fluxopt/specsolve/pull/2508))
 - perf(engine): an update that turns a coefficient to zero or back, such as the availability of a solar plant at night, keeps the loaded solver and its basis ([#2523](https://github.com/fluxopt/specsolve/pull/2523))
 - perf(engine): a cut or a column that an update adds to a model goes into the loaded solver, which keeps its basis, so a step of a decomposition whose master problem gains cuts takes half the time or less ([#2513](https://github.com/fluxopt/specsolve/pull/2513))
