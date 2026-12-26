@@ -111,6 +111,10 @@ class Highs(Solver):
         leaves it. The whole model is quicker to pass from 45 to 150 of those,
         by size (#2515). Either way drops a value at or below
         ``small_matrix_value``, silently, so the same warning goes first.
+
+        A model passed whole stands in the build's row order, whatever rows
+        [`_append`][] added last: the basis goes back in that order, and the
+        solver's rows are the build's again.
         """
         import highspy
 
@@ -122,7 +126,10 @@ class Highs(Solver):
             basis = h.getBasis()
             _pass_model(h, tables)
             if basis.valid:
+                if (at := self._solver_rows) is not None:
+                    basis.row_status = [basis.row_status[row] for row in at.tolist()]
                 _accepted(h, h.setBasis(basis), 'the basis it had')
+            self._solver_rows = None
             return
         for row, col, value in zip(
             numbers.coefficient_rows.tolist(), numbers.coefficient_cols.tolist(), values.tolist(), strict=True

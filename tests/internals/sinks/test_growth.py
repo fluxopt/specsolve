@@ -375,6 +375,51 @@ class TestEdgeCases:
                     assert got.objective == pytest.approx(fresh.objective, rel=1e-9), 'the optimum of a fresh build'
                 assert model.metrics().solver_instances == 2, 'the solve after the stop loaded the model'
 
+        def test_highs_passed_the_model_whole_after_new_rows_holds_its_rows_in_the_builds_order(self, monkeypatch):
+            """A model passed whole stands in the build's order, so nothing read after it crosses to the order the rows were added in."""
+            import highspy
+
+            def cuts(count: int, gas: float) -> dict[str, Any]:
+                at = [(branch, f'cut {cut:02}', cut) for branch in BRANCHES for cut in range(count)]
+                slopes = [
+                    (branch, label, generator, (4.0 if generator == 'wind' else gas) / (cut + 1))
+                    for branch, label, cut in at
+                    for generator in GENERATORS
+                ]
+                return {
+                    'cut': [f'cut {cut:02}' for cut in range(count)],
+                    'cut_const': pl.DataFrame(
+                        [(branch, label, 200.0 - 2 * cut - 30 * (branch == 'wet')) for branch, label, cut in at],
+                        schema=['branch', 'cut', 'value'],
+                        orient='row',
+                    ),
+                    'cut_slope': pl.DataFrame(slopes, schema=['branch', 'cut', 'generator', 'value'], orient='row'),
+                }
+
+            whole, passed = highspy.Highs.passModel, []
+            monkeypatch.setattr(
+                highspy.Highs, 'passModel', lambda self, *model: passed.append(1) or whole(self, *model)
+            )
+            flat = {'cut_slope': cuts(60, 0.0)['cut_slope']}
+            with sps.build(CUTS, BASE | cuts(59, 2.0)) as model:
+                model.solve()
+                model.update(cuts(60, 2.0)).solve()
+                handle = model._solver.handle
+                basis = [handle.getBasis().row_status[row] for row in model._solver._solver_rows.tolist()]
+                passed.clear()
+                model.update(flat)._handoff('highs', None)
+                assert len(passed) == 1, 'the 120 coefficients that left the matrix went as the whole model'
+                assert handle.getBasis().row_status == basis, (
+                    'each row has the status it had, at its place in the build'
+                )
+                got = model.solve(outputs={'activity'})
+                with sps.solve(CUTS, BASE | cuts(60, 2.0) | flat, outputs={'activity'}) as fresh:
+                    assert got.objective == pytest.approx(fresh.objective, rel=1e-9), 'another optimum'
+                    for name in CUTS.program.constraints:
+                        assert_frame_equal(got.activity(name), fresh.activity(name), abs_tol=1e-7)
+                        assert_frame_equal(got.dual(name), fresh.dual(name), abs_tol=1e-7)
+                assert model.metrics().solver_instances == 1, 'the solver stayed loaded'
+
         def test_highs_warns_of_a_coefficient_it_drops_from_a_new_row(self):
             """HiGHS drops a value at or below its cut from a row it is given later as from one it loads."""
             tiny = _cuts(0, 1)
