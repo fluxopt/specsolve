@@ -322,6 +322,18 @@ UPDATE_EVERY_ROLE = named_spec(
     'update_roles', {'constraints': {'meet': {'expression': 'sum(eff * p, over=generator) >= demand'}}}
 )
 
+MANY_GENERATORS = [f'g{i:03}' for i in range(500)]
+
+
+def _many_roles(eff: list[float], cap: float, price: float) -> dict[str, pl.DataFrame]:
+    """`eff` as given for the 500 of [`MANY_GENERATORS`], one `cap` for all, and a `price` that rises by one from each to the next."""
+    values = {'eff': eff, 'cap': [cap] * 500, 'price': [price + i for i in range(500)]}
+    return {name: pl.DataFrame({'generator': MANY_GENERATORS, 'value': column}) for name, column in values.items()}
+
+
+MANY_ROLE_DATA = {'generator': MANY_GENERATORS, 'demand': 90.5} | _many_roles([1.0] * 500, 1.0, 1.0)
+MANY_ROLE_DATA['on'] = MANY_ROLE_DATA['eff']
+
 KINDS = named_spec('at_kinds')
 
 
@@ -1328,6 +1340,65 @@ class TestEdgeCases:
             assert not moved.quadratic_objective, 'no quadratic objective was sent again'
             nothing = [len(again.bounded), len(again.priced), len(again.rows), len(again.coefficients)]
             assert nothing == [0, 0, 0, 0], 'a solve with no update between sends nothing'
+
+        @pytest.mark.parametrize(
+            ('before', 'after', 'one_by_one'),
+            [
+                pytest.param([0.0] * 1 + [2.0] * 499, [0.0] * 21 + [2.0] * 479, 20, id='a few leave'),
+                pytest.param([0.0] * 21 + [2.0] * 479, [0.0] * 1 + [2.0] * 499, 20, id='a few enter'),
+                pytest.param([0.0] * 1 + [2.0] * 499, [0.0] * 401 + [2.0] * 99, 0, id='many leave'),
+                pytest.param([0.0] * 401 + [2.0] * 99, [0.0] * 1 + [2.0] * 499, 0, id='many enter'),
+                pytest.param([2.0] * 500, [3.0] * 500, 500, id='many change and none crosses zero'),
+                pytest.param(None, [0.0] * 401 + [2.0] * 99, 0, id='many leave at the first update'),
+            ],
+        )
+        def test_highs_takes_the_model_whole_where_many_coefficients_reach_or_leave_zero(
+            self, monkeypatch, before, after, one_by_one
+        ):
+            """HiGHS moves its matrix along for each coefficient that enters or leaves it, so 25,000 took 2 s (#2515)."""
+            import highspy
+
+            change, changed = highspy.Highs.changeCoeff, []
+            monkeypatch.setattr(
+                highspy.Highs, 'changeCoeff', lambda self, *entry: changed.append(entry) or change(self, *entry)
+            )
+
+            with (
+                sps.build(UPDATE_EVERY_ROLE, MANY_ROLE_DATA) as model,
+                sps.build(UPDATE_EVERY_ROLE, MANY_ROLE_DATA | _many_roles(after, 2.0, 5.0)) as fresh,
+            ):
+                model.solve()
+                if before is not None:
+                    model.update(_many_roles(before, 1.5, 3.0)).solve()
+                handle = model._solver.handle
+                basis = handle.getBasis().col_status
+                changed.clear()
+                model.update(_many_roles(after, 2.0, 5.0))._handoff('highs', None)
+                assert len(changed) == one_by_one, 'how many coefficients HiGHS was sent one at a time'
+                assert handle.getBasis().col_status == basis, 'the next solve starts from where the last one ended'
+                assert model.solve().objective == pytest.approx(fresh.solve().objective), 'a fresh build answers alike'
+                assert model._solver.handle is handle, 'the solver stayed loaded'
+
+        @pytest.mark.parametrize(
+            ('patch', 'has_basis'),
+            [
+                pytest.param({'objective': {'expression': 'sum(p * price + p * p)'}}, True, id='a quadratic objective'),
+                pytest.param(
+                    {'variables': {'p': {'domain': 'integer'}}}, False, id='whole values, which leave no basis'
+                ),
+            ],
+        )
+        def test_highs_passed_the_model_whole_holds_what_a_fresh_build_does_and_the_basis_it_had(
+            self, patch, has_basis
+        ):
+            """A basis put back where the solve left none is one nobody solved for, and it turns presolve off (#2515)."""
+            spec = override(UPDATE_EVERY_ROLE, [patch])
+            many = _many_roles([0.0] * 401 + [2.0] * 99, 2.0, 5.0)
+            with sps.build(spec, MANY_ROLE_DATA) as model, sps.build(spec, MANY_ROLE_DATA | many) as fresh:
+                model.solve()
+                model.update(many)._handoff('highs', None)
+                assert model._solver.handle.getBasis().valid == has_basis, 'a basis only where the last solve left one'
+                assert model.solve().objective == pytest.approx(fresh.solve().objective), 'a fresh build answers alike'
 
         def test_a_solve_asking_for_other_options_loads_the_model_again(self, update_model):
             """Options are recorded at the load, so they are part of what may be kept."""
