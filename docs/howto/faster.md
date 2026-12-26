@@ -34,6 +34,11 @@ loads the solver again.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 
+A serial [`solve_over`](../sweep.md) keeps one model loaded for you. Each
+slice after the first updates it with the tables the axis cut. A sweep over
+labels whose slices have the same rows builds once where that update is a
+[linear update](#which-updates-are-fast).
+
 ## Which updates are fast
 
 An `update` does as little work as its change allows. The kinds, fastest
