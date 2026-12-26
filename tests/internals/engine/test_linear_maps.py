@@ -410,6 +410,35 @@ class TestEdgeCases:
                         same_tables(model._built.tables, fresh._built.tables)
             assert len(asked) == reads, f'the entry was read for a map of each of {asked}'
 
+        @pytest.mark.parametrize(
+            ('caps', 'read'),
+            [
+                pytest.param([(3.0, 4.0, 0.0), (5.0, 6.0, 0.0)], ['each', 'other'], id='the coordinates it had'),
+                pytest.param([(3.0, 0.0, 0.0), (5.0, 6.0, 0.0)], [], id='fewer, then more'),
+                pytest.param([(3.0, 0.0, 4.0), (0.0, 6.0, 5.0)], [], id='as many others'),
+            ],
+        )
+        def test_no_map_is_read_for_an_entry_over_a_variable_that_gains_or_loses_columns(self, monkeypatch, caps, read):
+            """`cap` decides where `x` is and is a factor in both constraints, which such an update builds again whatever their numbers."""
+            asked, real = [], Assembly.entry_map
+
+            def spied(self, key, names, build):
+                asked.extend([key[1]] if key[0] == 'constraint' else [])
+                return real(self, key, names, build)
+
+            monkeypatch.setattr(Assembly, 'entry_map', spied)
+            other = {'constraints': {'other': {'dims': ['t'], 'expression': 'x + cap * x >= need'}}}
+            where = {'variables': {'x': {'where': 'cap > 0'}}}
+            spec = override(ONE_OF_EACH_ROLE, [_each('cap * x >= need'), other, where])
+            now = DATA | {'cap': _over_t(1.0, 2.0, 0.0)}
+            with sps.build(spec, now) as model:
+                for values in caps:
+                    now |= {'cap': _over_t(*values)}
+                    model.update({'cap': now['cap']})
+                    with sps.build(spec, now) as fresh:
+                        same_tables(model._built.tables, fresh._built.tables)
+            assert asked == read, 'the map of each is read once, and only where the entry stands'
+
         def test_a_map_that_does_not_give_the_numbers_that_stand_is_not_applied(self, monkeypatch):
             """It is asked for the numbers there are before it gives any, so one read wrongly costs a build and changes no answer."""
             real = Assembly.entry_map

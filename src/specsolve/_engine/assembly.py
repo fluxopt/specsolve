@@ -444,14 +444,22 @@ class Assembly:
 
     def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
         """One variable's share of ``cols``, in index order: ``cols`` carries no ``InternalColumn.COL``, so a row's position is its column."""
+        placement = self.variables[name] = self._variable_placement(name, v)
+        self.n_cols += placement.height
+        return self._bounds(name, v, placement)
+
+    def _variable_placement(self, name: str, v: program.Variable) -> Placement:
+        """The coordinates of variable *name*, numbered after the columns there are."""
         if is_empty(v, self.attached):
             index = self._empty_table(v.dims, InternalColumn.COL)
         else:
             index = conditions.table(self.scope, v.dims, v.where, InternalColumn.COL, self.n_cols)
-        placement = conditions.placement(self.scope, ('variable', name), v.dims, v.where, index, self.n_cols)
-        self.variables[name] = placement
-        self.n_cols += placement.height
-        return self._bounds(name, v, placement)
+        return conditions.placement(self.scope, ('variable', name), v.dims, v.where, index, self.n_cols)
+
+    def moves(self, name: str, build: BuiltModel) -> bool:
+        """Whether variable *name* has other coordinates over the data attached now than in *build*."""
+        now = self._variable_placement(name, self.program.variables[name])
+        return not _at_the_same_coordinates(now, build.variables[name])
 
     def _bounds(self, name: str, v: program.Variable, placement: Placement) -> pl.DataFrame:
         """Variable *name*'s share of ``cols``: its bounds read off the data attached now, and its domain.

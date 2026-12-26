@@ -46,17 +46,22 @@ def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Standing:
     """*build* at the values in *attached*, which is a change of its data, for each entry whose new numbers a map gives.
 
     An entry is read for its map the first time a parameter in it changes, and
-    later changes apply that map. What *build* measured takes the ranges of the
-    new numbers, and *lap* ends a lap after each entry given them.
+    later changes apply that map. None is read for an entry over a variable that
+    gains or loses columns, as such an entry is built whatever its numbers are.
+    What *build* measured takes the ranges of the new numbers, and *lap* ends a
+    lap after each entry given them.
     """
     before, change = build.attached, attached.change
     assert change is not None, 'only data attached as a change of a build renews it'
     is_whole = attached.program is before.program and not change.coordinates
     numbers, maps, to_build = _Numbers(build), dict(build.maps), set[EntryKey]()
     reader: Assembly | None = None
+    rebuilt, moved = set[str](), set[str]()
     for key, (_, reads) in build.reads.items():
         if not reads.structure_stands(change.names, change.coordinates):
             is_whole = False
+            if key[0] == 'variable':
+                rebuilt.add(key[1])
             continue
         if not (names := reads.arithmetic & change.names) or numbers.is_empty(key):
             continue
@@ -65,7 +70,11 @@ def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Standing:
             entry_map = maps.get(key)
             if entry_map is None or not names <= {*entry_map.parameters}:
                 reader = reader or Assembly.reading(build, attached)
-                entry_map = _read(reader, numbers, key, names, () if entry_map is None else entry_map.parameters)
+                moved |= {name for name in rebuilt & reads.structure if reader.moves(name, build)}
+                rebuilt -= reads.structure
+                known = () if entry_map is None else entry_map.parameters
+                stands = reads.structure.isdisjoint(moved)
+                entry_map = _read(reader, numbers, key, names, known) if stands else None
             new = None if entry_map is None else numbers.new(key, entry_map, attached)
             if entry_map is not None and new is None:
                 entry_map = numbers.fitted(key, entry_map, attached)

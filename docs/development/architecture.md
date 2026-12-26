@@ -343,7 +343,9 @@ Parameters that take turns share one map where one gives the numbers of all of
 them. A map holds each term of degree two at most in variables and changed
 parameters together (`degree_in`), so two that change may be multiplied where no
 variable stands beside them: `p <= cap * avail`, or the square of progressive
-hedging. The product of their values then counts as one value more. Before a map
+hedging. The product of their values then counts as one value more. No map is
+read for an entry over a variable that gains or loses columns (`Assembly.moves`),
+as it is built all the same. Before a map
 is applied, it has to give the numbers that stand from the values behind them. A
 constraint has no coefficient that is zero, and the map has the row and column
 of each one it gives. So where one becomes zero or stops being zero, the
