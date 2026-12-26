@@ -20,15 +20,14 @@ from tests.models import UPDATE_FORMULAS
 class TestContract:
     class TestALaterUpdateDoesLess:
         @pytest.mark.parametrize(
-            ('labels', 'price'),
+            'labels',
             [
-                pytest.param(lambda step: 'abc', lambda step: 1.0 + step, id='new-numbers'),
-                pytest.param(lambda step: 'abcdef'[: 3 + step], lambda step: 1.0, id='a-label-more-each-time'),
-                pytest.param(lambda step: 'abcdef'[step : step + 3], lambda step: 1.0 + step, id='a-window-that-moves'),
+                pytest.param(lambda step: 'abc', id='new-numbers'),
+                pytest.param(lambda step: 'abcdef'[step : step + 3], id='a-window-that-moves'),
             ],
         )
-        def test_it_runs_fewer_queries_than_the_first_one_of_its_kind(self, monkeypatch, labels, price):
-            """The first finds out where the numbers are, or builds a model of the added labels, which the ones after it use again."""
+        def test_it_runs_fewer_queries_than_the_first_one_of_its_kind(self, monkeypatch, labels):
+            """The first finds out where each number is, which the ones after it use again."""
             spec = named_spec(
                 'over_g',
                 {
@@ -41,7 +40,7 @@ class TestContract:
 
             def given(step: int) -> dict[str, pl.DataFrame]:
                 g = pl.DataFrame({'g': [*labels(step)]})
-                return {'g': g, 'price': g.with_columns(value=pl.lit(price(step)))}
+                return {'g': g, 'price': g.with_columns(value=pl.lit(1.0 + step))}
 
             ran = []
             with sps.build(spec, given(0)) as model:

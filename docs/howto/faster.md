@@ -41,8 +41,8 @@ objective at a time. The kinds, fastest first:
 |---|---|---|---|
 | **Numbers** | `cap` in `p <= cap * avail` | writes the new numbers in | stays loaded, and takes the numbers that changed |
 | **A divisor or a power** | `eff` in `p / eff` | builds the entry again | stays loaded, and takes the numbers that changed |
-| **A dimension that gains labels** | a new cut | builds the added rows and columns | stays loaded, and takes what was added |
-| **Other rows or columns** | `on` in `where: on > 0` | builds the entries it changes | loads the model again |
+| **More rows or columns** | a new cut, or `on` in `where: on > 0`, now true at more units | builds the entries it changes | stays loaded, and takes what was added |
+| **Fewer or other rows or columns** | `on` in `where: on > 0`, now false at some units | builds the entries it changes | loads the model again |
 
 The first update of a parameter works out how the model's numbers follow from
 its values. Every later one only multiplies and adds.
@@ -59,21 +59,19 @@ To get a faster kind:
 - **Write a square as a product**, `xbar * xbar` for `xbar ** 2`.
 - **List the rows of a table in the order you passed them before.** Rows in
   another order build the entries that read the table.
-- **Add labels after the ones there were**, with their rows at the end of each
-  table ([`Model.update`](../reference/api.md#specsolve.types.Model.update)).
-  Pass those tables in memory: a path or a `LazyFrame` is read whole.
-  Only the added rows and columns are built where the dimension is not
-  `ordered:`, no other dimension refers to it, each sum over it is of variables
-  over it, and the model has no quadratic constraint. Otherwise the entries
-  over it are built again, as they are where a parameter over it was passed as
-  one number.
+- **Keep the labels a dimension had in their order** when you add some before,
+  between or after them. The loaded solver then takes the added rows and
+  columns.
 
 A coefficient that becomes zero, as the availability of a solar plant does at
 night, is a new number like any other. A window that moves to as many other
 labels keeps the solver loaded where the model has the same rows and columns
 there. A new coefficient in a quadratic constraint loads the model again, and
-so does an update of a model that gained labels where a coefficient becomes zero
-or stops being zero, or where more than one coefficient in 16 changes. An LP
+so does an added row or column in a model with sets or a quadratic constraint,
+and an added column in one with a quadratic objective. An update that adds rows
+or columns also loads the model again where a coefficient that was there becomes
+zero or stops being zero, or where more than one in 16 changes, and so can the
+updates after it. An LP
 that is loaded again starts from the basis the last solve ended on, if the
 solver left one and the solve has the same solver and options.
 
@@ -199,8 +197,7 @@ The answer has a gap that you choose, so stop at 1% and the answer is within
 1%. specsolve gives no driver for it, so you write the loop.
 [The Benders example](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md)
 is one, checked against the whole model. Append each cut's rows to the tables
-the master has: `update` then builds the new cut alone and adds it to the
-loaded solver.
+the master has: `update` then adds the new cut to the loaded solver.
 
 ## Make the model smaller
 

@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -54,16 +54,6 @@ class ColumnVectors:
         """The columns at *index* alone, in its order."""
         return ColumnVectors(self.lb[index], self.ub[index], self.cost[index], self.integral[index])
 
-    def continuing(self, was: ColumnVectors) -> ColumnVectors:
-        """These, with the first ones as *was* holds them."""
-        new = self.at(slice(was.cost.size, None))
-        return ColumnVectors(
-            np.concatenate([was.lb, new.lb]),
-            np.concatenate([was.ub, new.ub]),
-            np.concatenate([was.cost, new.cost]),
-            np.concatenate([was.integral, new.integral]),
-        )
-
 
 @dataclass(frozen=True)
 class RowVectors:
@@ -75,10 +65,6 @@ class RowVectors:
     def at(self, index: Ints | slice) -> RowVectors:
         """The rows at *index* alone, in its order."""
         return RowVectors(self.sense[index], self.constant[index])
-
-    def continuing(self, was: RowVectors) -> RowVectors:
-        """These, with the first ones as *was* holds them."""
-        return RowVectors(self.sense, np.concatenate([was.constant, self.constant[was.constant.size :]]))
 
 
 @dataclass(frozen=True)
@@ -107,10 +93,10 @@ class Compressed:
     values: Floats
 
     @classmethod
-    def by(cls, owner: Ints, index: Ints, values: Floats, first: int, count: int) -> Compressed:
-        """Each coefficient at the *owner* it has, one of *count* from *first*, in the order there within one."""
+    def by(cls, owner: Ints, index: Ints, values: Floats, first: int, end: int) -> Compressed:
+        """Each coefficient at the *owner* it has, one of those from *first* and before *end*, in the order there within one."""
         order = np.argsort(owner, kind='stable')
-        return cls(np.searchsorted(owner[order], np.arange(first, first + count + 1)), index[order], values[order])
+        return cls(np.searchsorted(owner[order], np.arange(first, end + 1)), index[order], values[order])
 
 
 @dataclass(frozen=True)
@@ -146,16 +132,11 @@ class ChangedNumbers:
 
 
 @dataclass(frozen=True)
-class Added:
-    """What tables hold beside the ones they grew from, which hold the rest in the same order."""
+class EarlierIndices:
+    """The index each column and each row of a model had in an earlier one, ``-1`` for one that is new."""
 
-    #: The [`structure`][specsolve._sinks.tables.SinkTables.structure] of those.
-    since: object
-    #: The columns and the rows they lack, each an index vector in index order.
     columns: Ints
     rows: Ints
-    #: The positions in ``matrix`` of the coefficients they lack: those of an added column or row.
-    coefficients: Ints
 
 
 @dataclass(frozen=True)
@@ -206,16 +187,6 @@ class SinkTables:
     #: picks one at its own edge: over an empty objective every direction agrees.
     objective_sense: program.ObjectiveSense | None
     objective_constant: float
-    #: ``None`` for the tables of a build that started from nothing.
-    added: Added | None = None
-    #: One object for the tables of a build and for those [`with_numbers`][] made of them.
-    structure: object = field(default_factory=object, init=False, repr=False, compare=False)
-
-    def with_numbers(self, **new: Any) -> SinkTables:  # pyrefly: ignore[explicit-any] — each is the field's own type
-        """These tables with *new* ones in the place of some, which differ from them in numbers alone."""
-        tables = replace(self, **new)
-        vars(tables).update(structure=self.structure, _integral=self._integral, _senses=self._senses)
-        return tables
 
     def with_coefficients(self, lo: int, hi: int, cells: Ints, coefficients: Floats) -> SinkTables:
         """These tables with *coefficients* as those of the rows ``[lo, hi)``, each where its one of *cells* says, as [`cells`][] numbers them."""
@@ -224,13 +195,11 @@ class SinkTables:
         first, last = self.row_starts[[lo, hi]].tolist()
         sizes = np.diff(self.row_starts)
         sizes[lo:hi] = np.bincount(row, minlength=hi - lo)
-        tables = self.with_numbers(
+        return replace(
+            self,
             matrix=pl.concat([self.matrix.head(first), share, self.matrix.slice(last)]).rechunk(),
             row_starts=np.concatenate([np.zeros(1, dtype=np.int64), sizes.cumsum()]),
-            added=None,
         )
-        vars(tables).update(structure=object())
-        return tables
 
     @cached_property
     def has_integral(self) -> bool:
@@ -297,14 +266,11 @@ class SinkTables:
         Every vector compared has an order contract, so two builds of one model
         agree.
         """
-        if not _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT):
-            return False
-        if self.structure is other.structure:
-            return True
         pairs = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
         return (
             (self.column_count, self.row_count) == (other.column_count, other.row_count)
             and self.objective_sense == other.objective_sense
+            and _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT)
             and _same(self.cols, other.cols, InternalColumn.DOMAIN)
             and _same(self.rows, other.rows, InternalColumn.SENSE)
             and _same(self.quad, other.quad, *pairs)
@@ -312,10 +278,24 @@ class SinkTables:
             and _same(self.qmatrix, other.qmatrix, *self.qmatrix.columns)
         )
 
+    def extends(self, other: SinkTables, earlier: EarlierIndices) -> bool:
+        """Whether these are *other*, of the same spec, with columns and rows added: all it has, in its order, by the *earlier* indices they had there.
+
+        A set, a quadratic constraint, and a column beside a quadratic objective are not added to.
+        """
+        columns, rows = (had[had >= 0] for had in (earlier.columns, earlier.rows))
+        return (
+            not any(table.height for tables in (self, other) for table in (tables.sos, tables.qmatrix))
+            and np.array_equal(columns, np.arange(other.column_count))
+            and np.array_equal(rows, np.arange(other.row_count))
+            and _same(self.quad, other.quad, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+            and (columns.size == self.column_count or not self.quad.height)
+        )
+
     def same_pattern(self, other: SinkTables) -> bool:
         """Whether ``matrix`` has a coefficient in the rows and columns where *other*'s has one, and nowhere else."""
-        return self.structure is other.structure or (
-            np.array_equal(self.row_starts, other.row_starts) and _same(self.matrix, other.matrix, InternalColumn.COL)
+        return np.array_equal(self.row_starts, other.row_starts) and _same(
+            self.matrix, other.matrix, InternalColumn.COL
         )
 
     @property

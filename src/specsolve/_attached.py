@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class Checks:
-    """What attaching asks of a program, worked out once, as no data changes it: its conditions and assumptions, each with every name in it."""
+class AttachPlan:
+    """What attaching data to a program takes, worked out once, as no data changes it: its conditions and assumptions, each with every name in it."""
 
     conditions: list[tuple[program.Mask, frozenset[str]]]
     assumptions: list[tuple[str, frozenset[str]]]
@@ -110,6 +110,28 @@ class Dimension:
         if self.tuples is None or other.tuples is None:
             return same and self.tuples is other.tuples
         return same and self.tuples.dtype == other.tuples.dtype and self.tuples.equals(other.tuples)
+
+    def positions_in(self, earlier: Dimension) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
+        """The position each label has in *earlier*, ``-1`` for one it has not; labels added after the ones there were are counted off, not joined."""
+        if self is earlier:
+            return np.arange(self.size)
+        now, was = (d.labels if d.tuples is None else d.tuples for d in (self, earlier))
+        if self.encoding is not None:
+            now, was = now.cast(pl.String), was.cast(pl.String)
+        if now.head(earlier.size).equals(was):
+            return np.append(np.arange(earlier.size), np.full(self.size - earlier.size, -1))
+        had = pl.DataFrame(
+            {
+                InternalColumn.LABEL: was.cast(now.dtype, strict=False),
+                InternalColumn.POSITION: pl.int_range(earlier.size, dtype=pl.Int64, eager=True),
+            }
+        )
+        found = (
+            now.alias(InternalColumn.LABEL)
+            .to_frame()
+            .join(had, on=InternalColumn.LABEL, how='left', maintain_order='left')
+        )
+        return found.get_column(InternalColumn.POSITION).fill_null(-1).to_numpy()
 
     @cached_property
     def first(self) -> int | None:
@@ -244,9 +266,9 @@ class Change:
     #: Every one read otherwise than it was.
     names: frozenset[str]
     #: Those of them with other labels, or with rows at other coordinates. The rest have new values alone.
-    coordinates: frozenset[str]
+    at_other_coordinates: frozenset[str]
     #: The parameters with rows at the coordinates they had, in another order.
-    order: frozenset[str]
+    in_other_order: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -270,8 +292,8 @@ class AttachedSources:
     program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
-    #: What the data is checked for, by what each check reads; `None` before `attach`.
-    checks: Checks | None = None
+    #: What attaching data to the program takes; `None` before `attach`.
+    plan: AttachPlan | None = None
     #: What an update changes; `None` in a first build.
     change: Change | None = None
 
@@ -286,14 +308,6 @@ class AttachedSources:
     def is_dense(self, parameter: str) -> bool:
         """Whether *parameter* has a row at every coordinate: as tall as its product, as no coordinate repeats."""
         return self.parameter_rows[parameter] == self.product_size(self.program.parameters[parameter].dims)
-
-    def sparse_parameters(self) -> dict[str, tuple[int, int]]:
-        """``name -> (coordinates, rows)`` for each parameter over dimensions that has no row at some coordinate."""
-        return {
-            name: (self.product_size(p.dims), self.parameter_rows[name])
-            for name, p in self.program.parameters.items()
-            if p.dims and not self.is_dense(name)
-        }
 
     def dense_values(self, name: str) -> pl.Series:
         """Dense parameter *name*'s values as numbers in position order, scattered into it where they arrive in another.

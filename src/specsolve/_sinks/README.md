@@ -26,10 +26,10 @@ below, and sharing through it is what stops one member importing another.
 
 The split is by who can answer. `loaded(current, name, …)` is the whole of
 **reuse or load again**: it keeps a loaded solver exactly when it is the named
-class, with the same options, and the tables it holds have the structure of the new ones or the one those grew from — and then pushes
-what is new onto it — closing and replacing it otherwise, and starting the new one from the
-basis the old one ended on. The base holds
-the tables of the last load or push; a member owns **the handoff**:
+class, with the same options, and can take the new tables — closing and
+replacing it otherwise, and starting the new one from the basis the old one
+ended on. The base has the tables of the last load or `take`; a member owns
+**the handoff**:
 
 | | |
 |---|---|
@@ -37,7 +37,7 @@ the tables of the last load or push; a member owns **the handoff**:
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
 | `Solver.basis()` | `_basis`, plus the refusal of one that does not span the model, in the model's order; `None` for a discrete model |
-| `Solver.push(tables)` | only after `keeps` said yes: `_append` with what the tables added, then compares each vector with the one the solver holds, and `_push` with what changed |
+| `Solver.take(tables, earlier)` | `False` where the model has to be loaded again; else `_append` with the columns and rows the tables add, and `_push` with each number that is not the one the solver has |
 | `Solver.infeasible_subsystem()` | `_infeasible_subsystem`, in the model's indices |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
@@ -54,8 +54,8 @@ the tables of the last load or push; a member owns **the handoff**:
 The first seven are the family's and identical for everyone; the rest are a
 member's, and are its own library's shape. A member hands back the library's
 own arrays; the base checks their spans and makes them the answer's series.
-A loaded model that grew holds its rows and columns in another order than the
-tables, and only the base knows: every index and every vector it gives a
+A loaded model that took added rows and columns has them after all others, and
+only the base knows (`_SolverOrder`): every index and every vector it gives a
 member is in the solver's order, and every one a member returns is.
 Nothing above the family decides which solver to keep or checks what one
 returned — an engine hands over a `SinkTables` and is given an answer.
@@ -73,15 +73,17 @@ one ended on, or cold where that is a discrete model or `start=None`.
 A `Basis` is a code per
 column and per row in `BASIS_STATUSES`, one vocabulary for every member, so a
 basis HiGHS read warms Gurobi. It is positional, and the engine is what makes
-it fit: `readback.carried_basis` lays the last solve's onto the new build by
-coordinate, and `readback.matched_start` an earlier answer's, so a cutting-plane
-master that gained a *row* starts from every row it kept. `start(values)` hands values over the same
+it fit: `readback.earlier_indices` finds the index each column and row had in the
+model solved last, by coordinate, and `carried` moves the basis along them;
+`readback.matched_start` lays an earlier answer's onto the build. `start(values)` hands values over the same
 way: an incumbent to a mixed-integer solve, and a primal to an LP where the
 member's `lp_values` says it takes one.
 
 The guard is `SinkTables.same_structure`: everything a re-solve may not change
-is the same in the tables the solver holds and in the new ones. A table that an
-update left alone is one object in both and is not compared. `ChangedNumbers` is
+is the same in the tables the solver has and in the new ones. Where they
+differ, `SinkTables.extends` asks whether the new ones are the old ones with columns and
+rows added, which `EarlierIndices` says whichever way the build was made.
+`ChangedNumbers` is
 then worked out once, in the base, and a member sends only that. A linear row
 takes its new coefficients in place, a zero for one it has no more, and a
 quadratic constraint, loaded whole, is loaded again. Where many coefficients

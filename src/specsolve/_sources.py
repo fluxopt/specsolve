@@ -317,7 +317,8 @@ def tidy_sources(
     Every read holds one table whole, so it runs on polars' in-memory engine.
     A source in *kept* is taken from *last* unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
-    its lap.
+    its lap. A parameter read off a path is in no memory a caller can write
+    into, so it is not copied, and keeps the chunks its encoding runs in parallel over.
 
     Returns:
         The tables, and the names of the parameters among them that list the
@@ -326,6 +327,7 @@ def tidy_sources(
     """
     data = {name: source for name, source in data.items() if name not in kept} if kept else data
     _refuse_unsupplied_or_misplaced_mappings(program, data, kept)
+    paths = {name for name, source in data.items() if isinstance(source, (str, Path))}
     data = _read_at_once(program, data)
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
@@ -337,7 +339,7 @@ def tidy_sources(
         }
     for dim, declared in program.dimensions.items():
         if dim in data and not declared.over:
-            sources[dim] = in_own_memory(_labels_table(data[dim], dim, declared.dtype))
+            sources[dim] = _in_own_memory(_labels_table(data[dim], dim, declared.dtype))
             labels_by_dimension[dim] = sources[dim][dim]
             lap('tidy', 'shape', dim)
     for dim, declared in program.dimensions.items():
@@ -347,7 +349,7 @@ def tidy_sources(
         if dim in data and declared.over:
             columns = member_columns(program, dim)
             rows = _read_rows(data[dim], f"dimension '{dim}'", columns, declared.over, labels_by_dimension)
-            sources[dim] = in_own_memory(rows)
+            sources[dim] = _in_own_memory(rows)
             if set(declared.over) <= labels_by_dimension.keys():
                 labels_by_dimension[dim] = labels_of(program, sources, dim)
             lap('tidy', 'shape', dim)
@@ -357,7 +359,7 @@ def tidy_sources(
         columns = mapping_columns(program, subject, mapping)
         key = subject_key(program, subject)
         rows = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
-        sources[source] = in_own_memory(rows)
+        sources[source] = _in_own_memory(rows)
         lap('tidy', 'shape', source)
     revalued = (
         dict[str, pl.DataFrame]() if last is None else _at_new_values(program, last, data, labels_by_dimension, kept)
@@ -370,7 +372,8 @@ def tidy_sources(
         if name in revalued:
             sources[name] = revalued[name]
         else:
-            sources[name] = in_own_memory(checked_parameter(name, p, shaped[name], labels_by_dimension))
+            checked = checked_parameter(name, p, shaped[name], labels_by_dimension)
+            sources[name] = checked if name in paths else _in_own_memory(checked)
         lap('tidy', 'shape', name)
 
     _refuse_a_dimension_without_labels(program, sources)
@@ -434,44 +437,6 @@ def _values_at(table: pl.DataFrame, was: pl.DataFrame) -> pl.Series | None:
         return None
     listed = all(table.get_column(d).equals(was.get_column(d), check_dtypes=True) for d in was.columns[:-1])
     return table.get_column(PublicColumn.VALUE) if listed else None
-
-
-def added_rows(
-    program: Program,
-    dimension: str,
-    had: Mapping[str, pl.DataFrame],
-    sources: Mapping[str, ReadSource],
-    changed: Collection[str],
-) -> dict[str, pl.DataFrame] | None:
-    """The rows of each of *sources* over *dimension* after the ones it *had*, or ``None`` where that is not all that is new.
-
-    Of those *changed* only a table in memory with the columns it had is looked
-    at, and *dimension*, which has neither members nor an alias, has to have a
-    label more. One it had already is refused by a build of them all, and not
-    by one of the added labels alone. A source left as it was has no row for an added label, unless
-    it is one number or a column by position, which is read over the labels
-    there are.
-    """
-    mappings = [source for subject, source, _ in mapping_sources(program) if subject == dimension]
-    parameters = [name for name, p in program.parameters.items() if dimension in p.dims]
-    added: dict[str, pl.DataFrame] = {}
-    for name in (dimension, *mappings, *parameters):
-        was, now = had[name], sources.get(name)
-        if name not in changed:
-            if isinstance(now, (bool, int, float, pl.Series)):
-                return None
-            added[name] = was.clear()
-            continue
-        if isinstance(now, pl.Series):
-            now = now.rename(dimension).to_frame()
-        if not isinstance(now, pl.DataFrame) or set(was.columns) != set(now.columns):
-            return None
-        now = now[was.columns]
-        if now.schema != was.schema or not now.head(was.height).equals(was):
-            return None
-        added[name] = now.slice(was.height)
-    labels = had[dimension].get_column(dimension).clone().append(added[dimension].get_column(dimension))
-    return None if added[dimension].is_empty() or labels.n_unique() != labels.len() else added
 
 
 def _read_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
@@ -571,7 +536,7 @@ def _dtype_holding(column: pl.DataType) -> str | None:
     return next((name for name, holds in _HOLDS.items() if holds(column)), None)
 
 
-def in_own_memory(table: pl.DataFrame) -> pl.DataFrame:
+def _in_own_memory(table: pl.DataFrame) -> pl.DataFrame:
     """*table* in memory of its own, so a caller who writes into an array and passes it again is seen to have changed it.
 
     Rows appended to a table are written into new memory with it. On a small

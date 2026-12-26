@@ -121,9 +121,10 @@ data, and states no answer of its own. It is lists, and loops over them:
 |---|---|
 | each base, each change | every source and every dimension in turn: the change made and undone |
 | each base, each of `NEW_LABELS` | new labels between two updates of the numbers |
-| two bases that grow, each change | a label more, beside the change |
+| each base, each of `NEW_LABELS` | new labels, and one table over them that stays behind |
+| two bases, each change | a label more, beside the change |
 | each port | every change, one on top of the other, to a source or a dimension drawn from a seed |
-| each base, each solver | labels gained, then new numbers, values at other rows and new labels made and undone, and a solve after each on the solver that stays loaded |
+| each base, each solver | labels gained, alone and beside new numbers, then new numbers, values at other rows and new labels made and undone, and a solve after each on the solver that stays loaded |
 | each base | an array written into and passed again |
 
 - **A wrong answer after an update is a base or a change**, never a test of its
@@ -135,7 +136,7 @@ data, and states no answer of its own. It is lists, and loops over them:
   number of queries each runs.
 - **What neither shows** is in `internals/sinks/` and `internals/engine/`: how
   long an old solver and an old build live, what an interrupt leaves, where a
-  solver starts from, and which dimensions can grow.
+  solver starts from, and in which order it holds what was added.
 
 ## Rules
 

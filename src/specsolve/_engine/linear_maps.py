@@ -35,23 +35,23 @@ class LinearMap:
 
     #: The position of each number, ascending, in the vector that holds it.
     at: Ints
-    #: Where the values of each number start in ``source`` and ``scale``.
+    #: Where the values of each number start in ``value_at`` and ``scale``.
     starts: Ints
     #: The position of each value a number adds up, and what it is multiplied by.
-    source: Ints
+    value_at: Ints
     scale: Floats
     #: What each number has beside those values.
     offset: Floats | float
 
     @classmethod
     def read(cls, scaled: pl.LazyFrame | None, beside: pl.LazyFrame | None) -> LinearMap | None:
-        """The map of *scaled*, ``(at, source, scale)``, with *beside*, ``(at, number)``, as its offset; ``None`` without a value."""
+        """The map of *scaled*, ``(at, value_at, scale)``, with *beside*, ``(at, number)``, as its offset; ``None`` without a value."""
         if scaled is None or not (table := scaled.pipe(collected)).height:
             return None
-        at, source, scale = (table.to_series(i).to_numpy() for i in range(3))
+        at, value_at, scale = (table.to_series(i).to_numpy() for i in range(3))
         if (np.diff(at) < 0).any():
             order = np.argsort(at, kind='stable')
-            at, source, scale = at[order], source[order], scale[order]
+            at, value_at, scale = at[order], value_at[order], scale[order]
         starts = np.flatnonzero(np.diff(at, prepend=at[0] - 1))
         at = at[starts]
         offset: Floats | float = 0.0
@@ -59,12 +59,12 @@ class LinearMap:
             others, numbers = (beside.pipe(collected).to_series(i).to_numpy() for i in range(2))
             position, there = positions_among(at, others)
             offset = np.bincount(position[there], numbers[there], at.size)
-        return cls(at, starts, source, scale, offset)
+        return cls(at, starts, value_at, scale, offset)
 
     def apply(self, values: Floats) -> Floats:
         """The number at each of ``at`` that *values* give, not finite where one overflows."""
         with np.errstate(over='ignore', invalid='ignore'):
-            return np.add.reduceat(values[self.source] * self.scale, self.starts) + self.offset
+            return np.add.reduceat(values[self.value_at] * self.scale, self.starts) + self.offset
 
 
 @dataclass(frozen=True)

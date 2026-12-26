@@ -25,6 +25,8 @@ TIMINGS_DATA = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [
 
 TIMINGS_GROWN = {'t': [0, 1, 2, 3], 'load': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [5.0, 4.0, 6.0, 1.0]})}
 
+TIMINGS_SHRUNK = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [5.0, 4.0]})}
+
 TIMINGS_BUILD = [
     ('variables', 'p'),
     ('variables', 'q'),
@@ -85,9 +87,9 @@ class TestContract:
                 model.update(NUMBERS)
                 pending = model.timings().filter(run=1)
                 results.append(model.solve())
-                model.update(TIMINGS_GROWN)
+                model.update(TIMINGS_SHRUNK)
                 model.update(TIMINGS_DATA)
-                model.update(TIMINGS_GROWN)
+                model.update(TIMINGS_SHRUNK)
                 results.append(model.solve())
                 timings, metrics = model.timings(), model.metrics()
 
@@ -225,7 +227,10 @@ class TestContract:
             [
                 pytest.param(None, ['match', 'capability', 'solver_instance', 'start'], id='a-first-load'),
                 pytest.param(NUMBERS, ['match', 'capability', 'push', 'start'], id='new-numbers-pushed'),
-                pytest.param(TIMINGS_GROWN, ['match', 'capability', 'solver_instance', 'start'], id='a-reload'),
+                pytest.param(
+                    TIMINGS_GROWN, ['match', 'capability', 'push', 'start'], id='added-rows-and-columns-pushed'
+                ),
+                pytest.param(TIMINGS_SHRUNK, ['match', 'capability', 'solver_instance', 'start'], id='a-reload'),
             ],
         )
         def test_a_handoff_logs_the_same_steps_on_every_solver(

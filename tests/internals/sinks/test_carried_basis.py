@@ -14,7 +14,7 @@ import pytest
 import specsolve as sps
 from specsolve._engine import readback
 from specsolve._sinks import SOLVERS
-from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, SUPERBASIC, Solver, seated
+from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, SUPERBASIC, Solver, carried, seated
 from tests.helpers import SIMPLEX_ITERATIONS
 from tests.models import MASKED, MASKED_GENERATORS, MASKED_SNAPSHOTS, masked_sources
 
@@ -48,7 +48,7 @@ def _any_change(rng: np.random.Generator, now: dict[str, Any]) -> dict[str, Any]
     return {name: now[name].with_columns(grown) for name in ('cap', 'cost', 'eff', 'fuel', 'need')}
 
 
-#: What an update changes, each of them the number of the columns or rows, so the model is loaded again.
+#: What an update changes, each of them the number of the columns or rows.
 CHANGES = [
     pytest.param(_flipped(BASE, 'on', 9), id='columns-lost-and-gained'),
     pytest.param(_flipped(BASE, 'need', 7), id='rows-lost-and-gained'),
@@ -105,14 +105,15 @@ class TestEdgeCases:
                 answer, was = model.solve(outputs={'basis'}), model._built
                 basis = model._solver.basis()
                 now = model.update(change)._built
-                got, want = readback.carried_basis(was, now, basis), readback.matched_start(now, answer, 'highs')
+                got = carried(basis, readback.earlier_indices(was, now), now.tables)
+                want = readback.matched_start(now, answer, 'highs')
             np.testing.assert_array_equal(got.columns, want.columns)
             np.testing.assert_array_equal(got.rows, want.rows)
 
         @pytest.mark.parametrize('seed', range(2))
         def test_a_change_undone_before_a_solve_leaves_the_optimal_basis(self, solver_name, seed, monkeypatch):
             """Three random updates back to the sources solved last, so each status is on its own column or row again."""
-            monkeypatch.setattr(Solver, 'keeps', lambda self, tables: False)
+            monkeypatch.setattr(Solver, 'take', lambda self, tables, earlier: False)
             rng = np.random.default_rng(seed)
             with sps.build(MASKED.spec, BASE) as model:
                 model.solve(solver_name=solver_name)
@@ -138,7 +139,7 @@ class TestEdgeCases:
                 model.solve(solver_name=solver_name)
                 model.update(grown | {'g': more['g']}).solve(solver_name=solver_name)
                 assert model.metrics().solver_instances == 1, 'the loaded solver took the added columns'
-                monkeypatch.setattr(Solver, 'keeps', lambda self, tables: False)
+                monkeypatch.setattr(Solver, 'take', lambda self, tables, earlier: False)
                 model.update(_flipped(BASE | grown, 'on', 9))
                 model.update({'on': grown['on']}).solve(solver_name=solver_name)
                 assert model.metrics().solver_instances == 2, 'the model was loaded again'
