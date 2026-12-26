@@ -12,6 +12,7 @@ import operator
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, assert_never
 
+import numpy as np
 import polars as pl
 from mathspec import program
 
@@ -24,12 +25,13 @@ from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Hashable, Iterable, Sequence
+    from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 
     from polars._typing import JoinStrategy
 
-    from specsolve._attached import AttachedSources
+    from specsolve._attached import AttachedSources, Dimension
     from specsolve._engine.scope import Scope
+    from specsolve._sinks.tables import Ints
 
 
 def narrowed(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) -> pl.LazyFrame:
@@ -465,6 +467,13 @@ class Placement:
         """
         share = values.slice(self.start, self.height)
         return self.table.with_columns(share).select(*self.dims, values.name)
+
+    def label_positions(self, dimensions: Mapping[str, Dimension]) -> list[Ints]:
+        """The position of each coordinate's label in each of ``dims``, in index order; *dimensions* are the ones it was built over."""
+        if self.dense:
+            return list(np.unravel_index(np.arange(self.height), [dimensions[d].size for d in self.dims]))
+        table = self.table.select(dimensions[d].position(pl.col(d)).alias(d) for d in self.dims)
+        return [column.to_numpy() for column in table.pipe(collected)]
 
 
 def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl.DataFrame:

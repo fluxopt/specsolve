@@ -290,7 +290,7 @@ flowchart TB
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
-        SAME{{"where a solver is loaded:<br/>the same structure or one that grew from it, same options,<br/>every quadratic row's coefficient as it was loaded,<br/>and few numbers changed if the solver holds another order?"}}
+        SAME{{"where a solver is loaded:<br/>the same options, and the model it has<br/>or that one with columns and rows added,<br/>every quadratic row's coefficient as it was loaded,<br/>and few other coefficients changed if the solver's order is another?"}}
         PUSHED["<b>push</b><br/>the added columns and rows, then the bounds, costs, constants<br/>and linear coefficients that changed, onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>an LP started from the basis it ended on, if any"]
         SAME -->|yes| PUSHED
@@ -361,20 +361,21 @@ and the entries that read that variable, and the rest are kept, whatever their
 new indices. A changed mapping counts under its own name, so an entry that is
 over its subject and does not read it is kept. Where nothing is left to build,
 no `Assembly` runs.
-**The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
-holds the tables it was last given, compares the new ones with them, and takes
-only the numbers that changed. Tables with numbers written into them share the
-`structure` of the standing ones, which is then not compared. A grown build says
-what it added to which structure (`SinkTables.added`), and the solver takes
-that after everything it holds. It then holds its rows and columns in another
-order than the model, so the base class keeps where each one went (`_Order`)
-and hands every vector on in the model's order. A linear coefficient the solver
-has no place for, or one the model has no more, is a new number like any other.
-Any other update that adds or drops a row or a column loads the solver again. So
-does one that changes more than one coefficient in 16 of a model the solver has
-in another order, or gives it a coefficient in a new place. The engine then lays
+**The loaded solver decides the last** (`Solver.take`, `_sinks/solver.py`): it
+has the tables it was last given, compares the new ones with them, and takes
+only what is new. A linear coefficient the solver has no place for, or one the
+model has no more, is a new number like any other. Where the structure is
+another, one question settles it: which index each column and each row had in
+the model the solver has (`EarlierIndices`). `readback.earlier_indices` answers
+that by coordinate from the two builds alone, whatever the updates between them
+did. A model that lost none, and has those it had in their order, only gained
+some, so the solver appends the added ones after everything it has. Its order is
+then another than the model's, so the base class keeps where each one went
+(`_SolverOrder`) and hands every vector on in the model's order. A solver in
+another order takes at most one new coefficient in 16, and none in a new place.
+Every other update loads the solver again. The same `EarlierIndices` then move
 the basis the last solve ended on, if it left one and the solver and its options
-are the same, onto the new model by coordinate (`readback.carried_basis`).
+are the same, to the new model (`carried`).
 
 ## The public API
 
@@ -670,22 +671,27 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Push**
 : A loaded solver takes the numbers that changed pushed, in place of a reload,
-  where the two models have one structure, or one grew from the other's:
-  everything a re-solve may not change (`SinkTables.same_structure`), and each quadratic constraint's linear
-  part within 1e-12 relative of the one it holds (`Solver.keeps`). Where a
-  linear row has its coefficients, the pattern, is no part of that structure
-  (`SinkTables.same_pattern`).
+  where the two models have one structure: everything a re-solve may not
+  change (`SinkTables.same_structure`), and each quadratic constraint's linear
+  part within 1e-12 relative of the one it was loaded with (`Solver.take`).
+  Where a linear row has its coefficients, the pattern, is no part of that
+  structure (`SinkTables.same_pattern`).
 
-**Grown build** and **append**
+**Earlier indices** and **append**
+: The index each column and each row of a model had in the model the solver has,
+  `-1` for an added one (`EarlierIndices`, `tables.py`, from
+  `readback.earlier_indices`). A loaded solver appends the added ones, columns
+  and then rows, before it takes the numbers that changed, where the model
+  only gained some.
+
+**Grown build**
 : A build that took in the labels a dimension gained, from a model of them
-  alone (`grown`, `growing.py`, the step `grown`). Its sink tables list what it
-  added (`Added`), and a loaded solver appends that, columns and then rows,
-  before it takes the numbers that changed (`Solver.push`).
+  alone (`grown`, `growing.py`, the step `grown`).
 
 **Carried basis**
-: The basis a solver ended on (`Solver.basis`), laid onto the next model by
-  coordinate where that model has to be loaded again (`carried_basis`,
-  `readback.py`). A column only the new model has starts at a bound, a row
+: The basis a solver ended on (`Solver.basis`), moved to the next model along
+  the earlier indices where that model has to be loaded again (`carried`,
+  `solver.py`). A column only the new model has starts at a bound, a row
   basic.
 
 **Sink tables**

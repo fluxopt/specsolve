@@ -21,7 +21,6 @@ from specsolve._engine.assembly import renumbered
 from specsolve._engine.attaching import nodes_in
 from specsolve._engine.terms import Presence
 from specsolve._names import InternalColumn
-from specsolve._sinks.tables import Added, SinkTables
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -29,7 +28,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._engine.assembly import BuiltModel, Measured
     from specsolve._engine.conditions import Placement
-    from specsolve._sinks.tables import Ints
+    from specsolve._sinks.tables import Ints, SinkTables
 
 
 def growing(compiled: program.Program) -> tuple[str, ...]:
@@ -92,13 +91,12 @@ def _stands_alone(compiled: program.Program, dimension: str) -> bool:
 
 
 @in_memory()
-def grown(standing: BuiltModel, alone: BuiltModel, dimension: str, waiting: Added | None = None) -> BuiltModel | None:
+def grown(standing: BuiltModel, alone: BuiltModel, dimension: str) -> BuiltModel | None:
     """*standing* with the labels of *dimension* in *alone*, which is the same spec over them and nothing else over it.
 
-    *waiting* is what *standing* added already that the solver has yet to take.
     What *standing* measured takes what *alone* did. ``None``, with that as it
     was, where a condition the data settled in *standing* is another one in
-    *alone*, or where a solver could not take the new columns or rows in place.
+    *alone*, or where a table of pairs would have to be renumbered.
     """
     was, new, checks = standing.tables, alone.tables, alone.attached.checks
     assert checks is not None, 'the data of a built model says what it is checked for'
@@ -118,7 +116,7 @@ def grown(standing: BuiltModel, alone: BuiltModel, dimension: str, waiting: Adde
     rows = _Merged.of(standing.constraints, alone.constraints, dimension)
     if columns.at.size and (was.quad.height or new.quad.height):
         return None
-    tables = _tables(was, new, columns, rows, waiting)
+    tables = _tables(was, new, columns, rows)
     joined = _Joined.of(standing.attached.dimensions[dimension], alone.attached.dimensions[dimension])
     attached = _attached(standing.attached, alone.attached, joined)
     _measure(standing.measured, alone.measured, tables, attached, dimension)
@@ -172,23 +170,13 @@ class _Merged:
         """How many there are now."""
         return self.size + self.at.size
 
-    @property
-    def new(self) -> Ints:
-        """The merged index of each added one."""
-        return self.merged[self.is_new]
-
     def of_old(self, index: Ints) -> Ints:
         """The merged index of each *index* there was."""
-        return _moved_on(index, self.at)
+        return index + np.searchsorted(self.at, index, side='right') if self.at.size else index
 
     def table(self, was: pl.DataFrame, added: pl.DataFrame) -> pl.DataFrame:
         """The rows of *was*, one per index there was, and the new ones of *added*, one per index of its build, in the merged order."""
         return _inserted(was, self.at, _taken(added, np.flatnonzero(self.is_new))) if self.at.size else was
-
-
-def _moved_on(index: Ints, at: Ints) -> Ints:
-    """Each *index* once a row went in before each one in *at*, which ascends."""
-    return index + np.searchsorted(at, index, side='right') if at.size else index
 
 
 def _inserted(was: pl.DataFrame, at: Ints, added: pl.DataFrame) -> pl.DataFrame:
@@ -214,7 +202,7 @@ def _numbered(table: pl.DataFrame, index: InternalColumn, numbers: Ints) -> pl.D
     return table.clone().replace_column(at, pl.Series(index, numbers).cast(table.dtypes[at]))
 
 
-def _tables(was: SinkTables, new: SinkTables, columns: _Merged, rows: _Merged, waiting: Added | None) -> SinkTables:
+def _tables(was: SinkTables, new: SinkTables, columns: _Merged, rows: _Merged) -> SinkTables:
     """The sink tables of both builds in the merged orders of their *columns* and *rows*."""
 
     def entries(tables: SinkTables) -> tuple[Ints, Ints]:
@@ -232,14 +220,6 @@ def _tables(was: SinkTables, new: SinkTables, columns: _Merged, rows: _Merged, w
         _numbered(_taken(new.matrix, kept), InternalColumn.COL, col),
     )
     sizes = np.bincount(old_row, minlength=rows.height) + np.bincount(row, minlength=rows.height)
-    added = Added(was.structure, columns.new, rows.new, at + np.arange(at.size))
-    if waiting is not None:
-        added = Added(
-            waiting.since,
-            np.union1d(columns.of_old(waiting.columns), added.columns),
-            np.union1d(rows.of_old(waiting.rows), added.rows),
-            np.union1d(_moved_on(waiting.coefficients, at), added.coefficients),
-        )
     return replace(
         was,
         cols=columns.table(was.cols, new.cols),
@@ -249,7 +229,6 @@ def _tables(was: SinkTables, new: SinkTables, columns: _Merged, rows: _Merged, w
         row_starts=np.concatenate([np.zeros(1, dtype=np.int64), sizes.cumsum()]),
         column_count=columns.height,
         row_count=rows.height,
-        added=added,
     )
 
 

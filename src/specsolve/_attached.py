@@ -111,6 +111,28 @@ class Dimension:
             return same and self.tuples is other.tuples
         return same and self.tuples.dtype == other.tuples.dtype and self.tuples.equals(other.tuples)
 
+    def positions_in(self, earlier: Dimension) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
+        """The position each label has in *earlier*, ``-1`` for one it has not; labels added after the ones there were are counted off, not joined."""
+        if self is earlier:
+            return np.arange(self.size)
+        now, was = (d.labels if d.tuples is None else d.tuples for d in (self, earlier))
+        if self.encoding is not None:
+            now, was = now.cast(pl.String), was.cast(pl.String)
+        if now.head(earlier.size).equals(was):
+            return np.append(np.arange(earlier.size), np.full(self.size - earlier.size, -1))
+        had = pl.DataFrame(
+            {
+                InternalColumn.LABEL: was.cast(now.dtype, strict=False),
+                InternalColumn.POSITION: pl.int_range(earlier.size, dtype=pl.Int64, eager=True),
+            }
+        )
+        found = (
+            now.alias(InternalColumn.LABEL)
+            .to_frame()
+            .join(had, on=InternalColumn.LABEL, how='left', maintain_order='left')
+        )
+        return found.get_column(InternalColumn.POSITION).fill_null(-1).to_numpy()
+
     @cached_property
     def first(self) -> int | None:
         """The first label of consecutive ascending integers, so a label less it is its position, else ``None``."""
