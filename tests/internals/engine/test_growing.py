@@ -368,6 +368,27 @@ class TestContract:
                         _same_answer(got, fresh, ['cap', 'theta'])
                 assert model.metrics().solver_instances == 3, 'one load, and one for each time every slope moved'
 
+        @pytest.mark.parametrize('solved', [True, False], ids=['taken', 'not-yet-taken'])
+        @pytest.mark.parametrize('gained', [{'fcut': 4}, {'generator': 5}], ids=['a-row', 'a-column'])
+        def test_a_coefficient_that_becomes_zero_after_growing_loads_the_solver_again(
+            self, gained, solved, solver_name
+        ):
+            """A solver may take the whole matrix for one, and it holds this model in another order (#2513)."""
+            given = _master()
+            with sps.build(MASTER, given) as model:
+                model.solve(solver_name=solver_name)
+                given |= (more := _added(given, _master(**gained)))
+                model.update(more)
+                if solved:
+                    model.solve(solver_name=solver_name)
+                assert model.metrics().solver_instances == 1, 'the label itself is taken in place'
+                last = pl.int_range(pl.len()) == pl.len() - 1
+                given['cut_slope'] = given['cut_slope'].with_columns(value=pl.when(~last).then('value').otherwise(0.0))
+                with sps.solve(MASTER, given, solver_name=solver_name) as fresh:
+                    got = model.update({'cut_slope': given['cut_slope']}).solve(solver_name=solver_name)
+                    _same_answer(got, fresh, ['cap', 'theta'])
+                assert model.metrics().solver_instances == 2, 'loaded again, in the order of the model'
+
     class TestWhatIsNotBuiltAlone:
         @pytest.mark.parametrize(
             ('spec', 'can'),

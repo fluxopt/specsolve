@@ -410,8 +410,9 @@ class Assembly:
         for known in measured:
             if name in (had := getattr(self.standing.measured, known)):
                 getattr(self.measured, known)[name] = had[name]
-        if key in self.standing.maps and not (kind == 'objective' and self.column_moves is not None):
-            self.maps[key] = self.standing.maps[key]
+        entry_map, moves = self.standing.maps.get(key), None if kind == 'variable' else self.column_moves
+        if entry_map is not None and not (kind == 'objective' and moves is not None):
+            self.maps[key] = entry_map if moves is None else entry_map.at_columns(lambda at: at + moves[at])
 
     def _column_moves(self) -> np.ndarray | None:
         """How far each column of the standing build moves in this one, or ``None`` where none does; read only at a variable that kept its coordinates."""
@@ -592,13 +593,11 @@ class Assembly:
         constants = self._constant_map(rows, terms.linear, beside, sign=-1.0)
         if (coefficients := self._coefficient_map(rows, terms)) is None:
             return _entry_map(names, {InternalColumn.CONSTANT: constants})
-        matrix, starts = build.tables.row_chunk(rows.start, rows.start + rows.height)
-        row_of = np.repeat(np.arange(rows.height, dtype=np.int64), np.diff(starts))
-        columns = _numbers(matrix, InternalColumn.COL).astype(np.int64)
-        position, there = positions_among(row_of * self.n_cols + columns, coefficients.at)
+        position, there = positions_among(build.tables.cells(rows.start, rows.start + rows.height), coefficients.at)
+        cells = np.divmod(coefficients.at, self.n_cols)
         coefficients = replace(coefficients, at=position[there])
         maps = {InternalColumn.CONSTANT: constants, InternalColumn.COEFFICIENT: coefficients}
-        return _entry_map(names, maps, np.flatnonzero(there))
+        return replace(_entry_map(names, maps), nonzero=np.flatnonzero(there), cells=cells)
 
     def _bound_map(
         self, name: str, side: program.Expression | None, builder: ParametersAsVariables
@@ -1094,11 +1093,9 @@ def whole_bound(side: str, bounds: Floats) -> Floats:
         return np.where(np.abs(bounds - nearest) <= 1e-6, nearest, inward)
 
 
-def _entry_map(
-    names: tuple[str, ...], maps: Mapping[InternalColumn, LinearMap | None], nonzero: Ints | None = None
-) -> EntryMap:
+def _entry_map(names: tuple[str, ...], maps: Mapping[InternalColumn, LinearMap | None]) -> EntryMap:
     """The map of *names* of those *maps* that give a number."""
-    return EntryMap(names, {column: m for column, m in maps.items() if m is not None}, nonzero)
+    return EntryMap(names, {column: m for column, m in maps.items() if m is not None})
 
 
 def magnitude_range(*numbers: Floats) -> tuple[float, float] | None:

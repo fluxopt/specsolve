@@ -148,6 +148,20 @@ class _Order:
         return _Order(places)
 
 
+@dataclass(frozen=True)
+class _ChangedCoefficients:
+    """Where the coefficients of new tables differ from the ones a solver holds."""
+
+    #: The one it holds at each position of the new ``matrix``, zero where it has none.
+    had: Floats
+    #: The positions there of the ones to push.
+    at: Ints
+    #: The positions in the ``matrix`` it holds of the ones the new tables have no more.
+    dropped: Ints
+    #: How many the new tables have where it holds none, and those dropped.
+    pattern_changes: int
+
+
 class Solver(ABC):
     """One solver holding one model, subclassed once per member of ``SOLVERS``.
 
@@ -204,11 +218,13 @@ class Solver(ABC):
         """Whether this solver may keep its load and take *tables* by value.
 
         The same options, and the same [`structure`][specsolve._sinks.tables.SinkTables.same_structure]
-        or one that grew from it. Each quadratic constraint's linear
-        coefficients have to be as loaded: a sink loads that row whole, so
-        only a linear row takes a coefficient in place. Of a model that grew,
-        more than one coefficient in 16 that changed is a load again: a member
-        that hands over the whole matrix has to find the model's own order.
+        or one that grew from it. A linear row takes a coefficient in place,
+        one it had none for too, and drops one that is zero. Each quadratic
+        constraint's linear coefficients have to be as loaded: a sink loads
+        that row whole. Of a model that grew, one that became zero or
+        stopped being zero is a load again, and so are more than one in 16
+        that changed: a member that hands over the whole matrix has to find
+        the model's own order.
         """
         loaded = self._tables
         if loaded is None or self._options != dict(solver_options or {}):
@@ -217,11 +233,12 @@ class Solver(ABC):
         if not grows and not tables.same_structure(loaded):
             return False
         if grows or not self._column_order.is_the_models or not self._row_order.is_the_models:
-            return self._changed_coefficients(tables, loaded).size * 16 <= tables.matrix.height
+            changed = self._changed_coefficients(tables, loaded)
+            return not changed.pattern_changes and changed.at.size * 16 <= tables.matrix.height
         if not tables.qmatrix.height:
             return True
-        linear = int(tables.row_starts[tables.linear_row_count])
-        return bool((self._changed_coefficients(tables, loaded) < linear).all())
+        changed, rows = self._changed_coefficients(tables, loaded), tables.linear_row_count
+        return bool((changed.at < tables.row_starts[rows]).all() and (changed.dropped < loaded.row_starts[rows]).all())
 
     def push(self, tables: SinkTables) -> None:
         """What *tables* added and the numbers that changed onto the loaded model, once [`keeps`][] said yes."""
@@ -233,20 +250,22 @@ class Solver(ABC):
         same = tables.cols is loaded.cols and tables.obj is loaded.obj
         columns = was if same else self._columns_of(tables)
         rows = self._rows if tables.rows is loaded.rows else self._rows_of(tables)
-        at = self._changed_coefficients(tables, loaded)
+        differ = self._changed_coefficients(tables, loaded)
+        new, dropped = self._coefficients_of(tables, differ.at), self._coefficients_of(loaded, differ.dropped)
         changed = ChangedNumbers(
             columns=columns,
             rows=rows,
             costs=np.flatnonzero(columns.cost != was.cost),
             bounds=np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)),
             constants=np.flatnonzero(rows.constant != self._rows.constant),
-            coefficients=self._coefficients_of(tables, at),
+            coefficients=new.and_zeros_at(dropped),
+            pattern_changes=differ.pattern_changes,
             quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
         )
         self._push(tables, changed)
-        if at.size:
-            self._coefficients = self._coefficients.copy()
-            self._coefficients[at] = changed.coefficients.values
+        if differ.at.size or differ.dropped.size:
+            self._coefficients = differ.had.copy()
+            self._coefficients[differ.at] = new.values
         self._tables, self._columns, self._rows = tables, columns, rows
 
     def _grows(self, tables: SinkTables) -> bool:
@@ -300,18 +319,28 @@ class Solver(ABC):
         loaded[was] = self._coefficients
         return loaded
 
-    def _changed_coefficients(self, tables: SinkTables, loaded: SinkTables) -> Ints:
-        """The positions in ``matrix`` where *tables* has another coefficient than the solver holds, given the structure of the tables *loaded*.
+    def _changed_coefficients(self, tables: SinkTables, loaded: SinkTables) -> _ChangedCoefficients:
+        """Where *tables* has another coefficient than the solver holds, which took the tables *loaded* last.
 
         One within 1e-12 relative is the same: a coefficient summed over rows in
         another order moves in its last bits. It is compared with what the
         solver holds, so changes too small to push are pushed once they add up.
         """
+        nowhere = np.empty(0, dtype=np.int64)
         if tables.matrix is loaded.matrix:
-            return np.empty(0, dtype=np.int64)
+            return _ChangedCoefficients(self._coefficients, nowhere, nowhere, 0)
         new, had = tables.matrix[InternalColumn.COEFFICIENT].to_numpy(), self._loaded_at(tables)
+        dropped, pattern_changes = nowhere, 0
+        assert self._tables is not None, 'a closed solver holds no coefficient'
+        if not self._grows(tables) and not tables.same_pattern(self._tables):
+            cells = [t.cells(0, t.row_count) for t in (tables, self._tables)]
+            _, stay, stood = np.intersect1d(*cells, assume_unique=True, return_indices=True)
+            had, dropped = np.zeros(new.size), np.delete(np.arange(self._coefficients.size), stood)
+            had[stay] = self._coefficients[stood]
+            pattern_changes = new.size - stay.size + dropped.size
         differ = np.flatnonzero(new != had)
-        return differ[np.abs(new[differ] - had[differ]) > 1e-12 * np.abs(had[differ])]
+        differ = differ[np.abs(new[differ] - had[differ]) > 1e-12 * np.abs(had[differ])]
+        return _ChangedCoefficients(had, differ, dropped, pattern_changes)
 
     @classmethod
     def is_available(cls) -> bool:

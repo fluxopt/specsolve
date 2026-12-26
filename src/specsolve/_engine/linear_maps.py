@@ -22,7 +22,7 @@ from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn, PublicColumn
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from specsolve._engine.terms import Term
     from specsolve._sinks.tables import Floats, Ints
@@ -75,6 +75,12 @@ class EntryMap:
     maps: Mapping[InternalColumn, LinearMap]
     #: Which coefficients the map gives are in the model, as a constraint has none for a zero; ``None`` where all are.
     nonzero: Ints | None = None
+    #: The row in the share and the column of each coefficient the map gives, a zero one too; ``None`` where ``nonzero`` is.
+    cells: tuple[Ints, Ints] | None = None
+
+    def at_columns(self, renumbered: Callable[[Ints], Ints]) -> EntryMap:
+        """This map once each column has the index *renumbered* gives it."""
+        return self if self.cells is None else replace(self, cells=(self.cells[0], renumbered(self.cells[1])))
 
 
 class ParametersAsVariables(QueryBuilder):
