@@ -118,7 +118,7 @@ class Appended:
 
 
 @dataclass(frozen=True)
-class MovedNumbers:
+class ChangedNumbers:
     """Where a model's numbers differ from the ones a solver holds, each an index vector in the solver's order, and the vectors to read the new ones from."""
 
     columns: ColumnVectors

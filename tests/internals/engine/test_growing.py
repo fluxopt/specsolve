@@ -27,7 +27,7 @@ from specsolve._sinks.solver import (
 from tests.helpers import EXAMPLES_DIR, named_spec, port_sources, same_build
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Appended, MovedNumbers, SinkTables
+    from specsolve._sinks.tables import Appended, ChangedNumbers, SinkTables
 
 #: Two families of cuts over the capacity of each generator: a cut more is a row more, a generator a column more, each before others.
 MASTER = to_spec(EXAMPLES_DIR / 'benders' / 'master.yaml')
@@ -90,9 +90,9 @@ class _Listing(Solver):
         self.costs += added.columns.cost.tolist()
         self.constants += added.rows.constant.tolist()
 
-    def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
-        assert not moved.costs.size, 'a column that was there costs what it did'
-        assert not moved.constants.size, 'a row that was there asks what it did'
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        assert not changed.costs.size, 'a column that was there costs what it did'
+        assert not changed.constants.size, 'a row that was there asks what it did'
 
     @classmethod
     def _infinity(cls) -> float:

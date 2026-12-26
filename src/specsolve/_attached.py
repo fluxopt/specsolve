@@ -104,7 +104,7 @@ class Dimension:
         """How many labels the dimension has."""
         return self.labels.len()
 
-    def holds_the_labels_of(self, other: Dimension) -> bool:
+    def has_labels_of(self, other: Dimension) -> bool:
         """Whether *other* has the same labels in the same order and type."""
         same = self.labels.dtype == other.labels.dtype and self.labels.equals(other.labels)
         if self.tuples is None or other.tuples is None:
@@ -177,6 +177,13 @@ class Dimension:
         )
 
 
+def lists_the_coordinates_of(table: pl.DataFrame, other: pl.DataFrame, dims: Iterable[str]) -> bool:
+    """Whether *table* lists the coordinates over *dims* that *other* does, in the same order."""
+    return table.height == other.height and all(
+        table.schema[d] == other.schema[d] and table.get_column(d).equals(other.get_column(d)) for d in dims
+    )
+
+
 @dataclass(frozen=True, eq=False)
 class Relabelling:
     """The labels a dimension had, and as many it has now, each in the place of its own."""
@@ -231,6 +238,18 @@ def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
 
 
 @dataclass(frozen=True)
+class Change:
+    """What the data of an update changes of the data in the standing build, by the name of each dimension, mapping and parameter."""
+
+    #: Every one read otherwise than it was.
+    names: frozenset[str]
+    #: Those of them with other labels, or with rows at other coordinates. The rest have new values alone.
+    coordinates: frozenset[str]
+    #: The parameters with rows at the coordinates they had, in another order.
+    order: frozenset[str]
+
+
+@dataclass(frozen=True)
 class AttachedSources:
     """The data a program is built against, every column over a dimension in the type of its [`labels`][specsolve._attached.Dimension.labels].
 
@@ -253,8 +272,8 @@ class AttachedSources:
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
     #: What the data is checked for, by what each check reads; `None` before `attach`.
     checks: Checks | None = None
-    #: The parameters read again that list the coordinates they had before, in the same order.
-    in_place: frozenset[str] = frozenset()
+    #: What an update changes; `None` in a first build.
+    change: Change | None = None
 
     def positions(self, dims: tuple[str, ...]) -> Positions:
         """The product of *dims*, each coordinate at its row-major position."""

@@ -1,4 +1,4 @@
-"""The labels a dimension gained, built alone and taken into the build before: what a cut or a column more makes of a model.
+"""The labels a dimension gained, built alone and taken into the standing build: what a cut or a column more makes of a model.
 
 Where each label of a dimension stands alone, one more leaves every row and
 column there was as it was. A model of the same spec over the added labels then
@@ -92,53 +92,46 @@ def _stands_alone(compiled: program.Program, dimension: str) -> bool:
 
 
 @in_memory()
-def grown(
-    build: BuiltModel,
-    measured: Measured,
-    alone: BuiltModel,
-    theirs: Measured,
-    dimension: str,
-    waiting: Added | None = None,
-) -> BuiltModel | None:
-    """*build* with the labels of *dimension* in *alone*, which is the same spec over them and nothing else over it.
+def grown(standing: BuiltModel, alone: BuiltModel, dimension: str, waiting: Added | None = None) -> BuiltModel | None:
+    """*standing* with the labels of *dimension* in *alone*, which is the same spec over them and nothing else over it.
 
-    *waiting* is what *build* added already that the solver has yet to take.
-    *measured* takes what *theirs* measured of them. ``None``, with *measured*
-    as it was, where a condition the data settled in *build* is another one in
+    *waiting* is what *standing* added already that the solver has yet to take.
+    What *standing* measured takes what *alone* did. ``None``, with that as it
+    was, where a condition the data settled in *standing* is another one in
     *alone*, or where a solver could not take the new columns or rows in place.
     """
-    was, new, checks = build.tables, alone.tables, alone.attached.checks
+    was, new, checks = standing.tables, alone.tables, alone.attached.checks
     assert checks is not None, 'the data of a built model says what it is checked for'
     atoms = {atom for condition, _ in checks.conditions for atom in condition.atoms}
     settled = alone.attached.settled
-    if any(settled.get(atom) != holds for atom, holds in build.attached.settled.items() if atom in atoms):
+    if any(settled.get(atom) != holds for atom, holds in standing.attached.settled.items() if atom in atoms):
         return None
     if was.qmatrix.height or new.qmatrix.height:
         return None
     over = {dimension} | {
         name
-        for named in (build.attached.program.parameters, build.variables, build.constraints)
+        for named in (standing.attached.program.parameters, standing.variables, standing.constraints)
         for name, entry in named.items()
         if dimension in entry.dims
     }
-    columns = _Merged.of(build.variables, alone.variables, dimension)
-    rows = _Merged.of(build.constraints, alone.constraints, dimension)
+    columns = _Merged.of(standing.variables, alone.variables, dimension)
+    rows = _Merged.of(standing.constraints, alone.constraints, dimension)
     if columns.at.size and (was.quad.height or new.quad.height):
         return None
     tables = _tables(was, new, columns, rows, waiting)
-    joined = _Joined.of(build.attached.dimensions[dimension], alone.attached.dimensions[dimension])
-    attached = _attached(build.attached, alone.attached, joined)
-    _measure(measured, theirs, tables, attached, dimension)
+    joined = _Joined.of(standing.attached.dimensions[dimension], alone.attached.dimensions[dimension])
+    attached = _attached(standing.attached, alone.attached, joined)
+    _measure(standing.measured, alone.measured, tables, attached, dimension)
     return replace(
-        build,
+        standing,
         attached=attached,
-        variables=_placed(build.variables, alone.variables, InternalColumn.COL, joined),
-        constraints=_placed(build.constraints, alone.constraints, InternalColumn.ROW, joined),
+        variables=_placed(standing.variables, alone.variables, InternalColumn.COL, joined),
+        constraints=_placed(standing.constraints, alone.constraints, InternalColumn.ROW, joined),
         tables=tables,
-        landings={
-            key: landing
-            for key, landing in build.landings.items()
-            if build.reads[key][1].stands(over, over) and not (key[0] == 'objective' and columns.at.size)
+        maps={
+            key: entry_map
+            for key, entry_map in standing.maps.items()
+            if standing.reads[key][1].structure_stands(over, over) and not (key[0] == 'objective' and columns.at.size)
         },
     )
 
@@ -320,7 +313,7 @@ def _attached(was: AttachedSources, added: AttachedSources, joined: _Joined) -> 
         parameters={**was.parameters, **{name: table.lazy() for name, table in parameters.items()}},
         parameter_rows={**was.parameter_rows, **{name: table.height for name, table in parameters.items()}},
         given={**was.given, **given},
-        in_place=frozenset(),
+        change=None,
     )
 
 

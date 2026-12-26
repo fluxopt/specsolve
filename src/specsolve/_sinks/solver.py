@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, Appended, Coefficients, Compressed, MovedNumbers
+from specsolve._sinks.tables import SENSE_CODES, Appended, ChangedNumbers, Coefficients, Compressed
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -207,7 +207,7 @@ class Solver(ABC):
         or one that grew from it. Each quadratic constraint's linear
         coefficients have to be as loaded: a sink loads that row whole, so
         only a linear row takes a coefficient in place. Of a model that grew,
-        more than one coefficient in 16 that moved is a load again: a member
+        more than one coefficient in 16 that changed is a load again: a member
         that hands over the whole matrix has to find the model's own order.
         """
         loaded = self._tables
@@ -217,14 +217,14 @@ class Solver(ABC):
         if not grows and not tables.same_structure(loaded):
             return False
         if grows or not self._column_order.is_the_models or not self._row_order.is_the_models:
-            return self._moved_coefficients(tables, loaded).size * 16 <= tables.matrix.height
+            return self._changed_coefficients(tables, loaded).size * 16 <= tables.matrix.height
         if not tables.qmatrix.height:
             return True
         linear = int(tables.row_starts[tables.linear_row_count])
-        return bool((self._moved_coefficients(tables, loaded) < linear).all())
+        return bool((self._changed_coefficients(tables, loaded) < linear).all())
 
     def push(self, tables: SinkTables) -> None:
-        """What *tables* added and the numbers that moved onto the loaded model, once [`keeps`][] said yes."""
+        """What *tables* added and the numbers that changed onto the loaded model, once [`keeps`][] said yes."""
         loaded = self._tables
         assert loaded is not None, 'a closed solver keeps no load, so nothing is pushed onto it'
         if self._grows(tables):
@@ -233,8 +233,8 @@ class Solver(ABC):
         same = tables.cols is loaded.cols and tables.obj is loaded.obj
         columns = was if same else self._columns_of(tables)
         rows = self._rows if tables.rows is loaded.rows else self._rows_of(tables)
-        at = self._moved_coefficients(tables, loaded)
-        moved = MovedNumbers(
+        at = self._changed_coefficients(tables, loaded)
+        changed = ChangedNumbers(
             columns=columns,
             rows=rows,
             costs=np.flatnonzero(columns.cost != was.cost),
@@ -243,10 +243,10 @@ class Solver(ABC):
             coefficients=self._coefficients_of(tables, at),
             quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
         )
-        self._push(tables, moved)
+        self._push(tables, changed)
         if at.size:
             self._coefficients = self._coefficients.copy()
-            self._coefficients[at] = moved.coefficients.values
+            self._coefficients[at] = changed.coefficients.values
         self._tables, self._columns, self._rows = tables, columns, rows
 
     def _grows(self, tables: SinkTables) -> bool:
@@ -300,7 +300,7 @@ class Solver(ABC):
         loaded[was] = self._coefficients
         return loaded
 
-    def _moved_coefficients(self, tables: SinkTables, loaded: SinkTables) -> Ints:
+    def _changed_coefficients(self, tables: SinkTables, loaded: SinkTables) -> Ints:
         """The positions in ``matrix`` where *tables* has another coefficient than the solver holds, given the structure of the tables *loaded*.
 
         One within 1e-12 relative is the same: a coefficient summed over rows in
@@ -429,8 +429,8 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
-        """The numbers of *tables* at the indices in *moved* onto the loaded model, which holds every other one; a basis it has stays."""
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """The numbers of *tables* at the indices in *changed* onto the loaded model, which holds every other one; a basis it has stays."""
 
     @abstractmethod
     def _append(self, added: Appended) -> None:

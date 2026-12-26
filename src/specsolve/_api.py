@@ -37,7 +37,7 @@ from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
 from specsolve._engine.growing import growing, grown
-from specsolve._engine.relabelling import relabelled_build
+from specsolve._engine.relabelling import relabelled
 from specsolve._engine.renewing import renewed
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
@@ -138,26 +138,26 @@ def attach_sources(
     program: Program,
     sources: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: tuple[dict[str, pl.DataFrame], BuiltModel] | None = None,
+    last: tuple[Mapping[str, pl.DataFrame], BuiltModel] | None = None,
     changed: Collection[str] = (),
 ) -> tuple[dict[str, pl.DataFrame], AttachedSources, BuiltModel | None]:
     """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
 
-    A source that those named *changed* leave alone, with the labels it is
-    over, is taken from *last* unread and unchecked, and so is a condition or
-    an assumption that reads nothing that changed. The build in *last* comes
-    back at the labels the data has now, where only those differ.
+    *last* is the tables of the standing build and that build. A source that
+    those named *changed* leave alone, with the labels it is over, is taken from
+    it unread and unchecked, and so is a condition or an assumption that reads
+    nothing that changed. The standing build comes back
+    [`relabelled`][specsolve._engine.relabelling.relabelled] with the labels the data has now.
     """
     if last is None:
-        tables = tidy_sources(program, sources, lap)
+        tables, _ = tidy_sources(program, sources, lap)
         return tables, attach(program, encoded(program, tables, lap), lap), None
-    read, build = last
-    kept, checks = _unchanged(program, changed), build.attached.checks
-    tables = tidy_sources(program, sources, lap, read, kept, () if checks is None else checks.compared)
-    dims = [d for d, declared in program.dimensions.items() if (declared.alias or d) not in kept]
-    build = relabelled_build(build, {d: labels_of(program, read, d) for d in dims})
-    attached = encoded(program, tables, lap, build.attached, kept, read)
-    return tables, attach(program, attached, lap, build.attached), build
+    (read, standing), kept = last, _unchanged(program, changed)
+    tables, revalued = tidy_sources(program, sources, lap, read, kept)
+    labels = {d: labels_of(program, tables, d) for d, v in program.dimensions.items() if (v.alias or d) not in kept}
+    standing = relabelled(standing, labels)
+    attached = encoded(program, tables, lap, standing.attached, kept, revalued)
+    return tables, attach(program, attached, lap, standing.attached), standing
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
@@ -285,7 +285,7 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive, since a path may be
-        rewritten by then. An update gives the build before its new numbers
+        rewritten by then. An update gives the standing build its new numbers
         ([`renewed`][specsolve._engine.renewing.renewed]), and an
         [`Assembly`][specsolve._engine.assembly.Assembly] builds what is left.
         The labels a dimension gained are taken in first ([`_grow`][]).
@@ -295,8 +295,8 @@ class Model:
             if self._built is not None and not (changed := self._grow(changed)):
                 return
             last = None if self._built is None else (self._tidied, self._built)
-            self._tidied, attached, build = attach_sources(self._program, self._sources, lap, last, changed)
-            standing = None if build is None else renewed(build, self._measured, attached, lap)
+            self._tidied, attached, was = attach_sources(self._program, self._sources, lap, last, changed)
+            standing = None if was is None else renewed(was, attached, lap)
             self._built = self._solved = None
             if standing is not None and standing.is_whole:
                 self._built = standing.build
@@ -326,10 +326,10 @@ class Model:
                 continue
             with contextlib.suppress(SpecsolveError):
                 gained = self._labels_alone(dimension, {**self._tidied, **added})
-                was, alone = self._standing('to grow'), gained._standing('to add')
-                taken = self._solver is None or self._solver.holds(was.tables)
-                waiting = None if taken else was.tables.added
-                build = grown(was, self._measured, alone, gained._measured, dimension, waiting)
+                standing, alone = self._standing('to grow'), gained._standing('to add')
+                taken = self._solver is None or self._solver.holds(standing.tables)
+                waiting = None if taken else standing.tables.added
+                build = grown(standing, alone, dimension, waiting)
                 if build is None:
                     continue
                 self._built, self._solved = build, None

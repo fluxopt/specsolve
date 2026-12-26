@@ -1638,7 +1638,7 @@ class TestEdgeCases:
                 )
                 assert model.metrics().solver_instances == 2, 'a quadratic row whose coefficient changed was kept'
                 assert built == ['meet'], (
-                    'a parameter of a product of two variables lands nowhere, so the row is built again'
+                    'no map gives the coefficient of a product of two variables, so the row is built again'
                 )
 
         def test_an_update_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
