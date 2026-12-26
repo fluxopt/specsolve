@@ -104,7 +104,7 @@ class Dimension:
         """How many labels the dimension has."""
         return self.labels.len()
 
-    def holds_the_labels_of(self, other: Dimension) -> bool:
+    def has_labels_of(self, other: Dimension) -> bool:
         """Whether *other* has the same labels in the same order and type."""
         same = self.labels.dtype == other.labels.dtype and self.labels.equals(other.labels)
         if self.tuples is None or other.tuples is None:
@@ -177,33 +177,11 @@ class Dimension:
         )
 
 
-def at_labels(table: pl.DataFrame, changes: Mapping[str, tuple[pl.Series, pl.Series]]) -> pl.DataFrame:
-    """*table* with each column in *changes*, all of whose values are among the first labels there, at the second, position by position."""
-    return table.with_columns(
-        _at_labels(table.get_column(column), *labels) for column, labels in changes.items() if column in table.columns
+def lists_the_coordinates_of(table: pl.DataFrame, other: pl.DataFrame, dims: Iterable[str]) -> bool:
+    """Whether *table* lists the coordinates over *dims* that *other* does, in the same order."""
+    return table.height == other.height and all(
+        table.schema[d] == other.schema[d] and table.get_column(d).equals(other.get_column(d)) for d in dims
     )
-
-
-def _at_labels(column: pl.Series, was: pl.Series, now: pl.Series) -> pl.Series:
-    """*column* with each label of *was* as the one of *now* in its place.
-
-    Labels all moved by one distance, as a time window's are, are added to:
-    a join costs ten times that. A ``UInt64`` may not fit the ``Int64`` they
-    are added in, so its labels are joined.
-    """
-    if was.dtype == pl.Enum:
-        return now.gather(column.to_physical()).alias(column.name)
-    if pl.UInt64 not in (was.dtype, now.dtype) and (was.dtype.is_integer() or was.dtype.is_temporal()):
-        distance = now.to_physical().cast(pl.Int64) - was.to_physical().cast(pl.Int64)
-        if distance.min() == distance.max():
-            return (column.to_physical().cast(pl.Int64) + distance[0]).cast(now.dtype).alias(column.name)
-    places = pl.DataFrame({InternalColumn.LABEL: was, column.name: now})
-    found = (
-        column.alias(InternalColumn.LABEL)
-        .to_frame()
-        .join(places, on=InternalColumn.LABEL, how='left', maintain_order='left')
-    )
-    return found.get_column(column.name)
 
 
 def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
@@ -215,6 +193,18 @@ def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
     for table in tables[1:]:
         product = product.join(table, how='cross', maintain_order='left_right')
     return product
+
+
+@dataclass(frozen=True)
+class Change:
+    """What the data of an update changes of the data in the standing build, by the name of each dimension, mapping and parameter."""
+
+    #: Every one read otherwise than it was.
+    names: frozenset[str]
+    #: Those of them with other labels, or with rows at other coordinates. The rest have new values alone.
+    coordinates: frozenset[str]
+    #: The parameters with rows at the coordinates they had, in another order.
+    order: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -240,8 +230,8 @@ class AttachedSources:
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
     #: What the data is checked for, by what each check reads; `None` before `attach`.
     checks: Checks | None = None
-    #: The parameters read again that list the coordinates they had before, in the same order.
-    in_place: frozenset[str] = frozenset()
+    #: What an update changes; `None` in a first build.
+    change: Change | None = None
 
     def positions(self, dims: tuple[str, ...]) -> Positions:
         """The product of *dims*, each coordinate at its row-major position."""
