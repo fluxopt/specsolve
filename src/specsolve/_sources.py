@@ -317,7 +317,8 @@ def tidy_sources(
     Every read holds one table whole, so it runs on polars' in-memory engine.
     A source in *kept* is taken from *last* unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
-    its lap.
+    its lap. A parameter read off a path is in no memory a caller can write
+    into, so it is not copied, and keeps the chunks its encoding runs in parallel over.
 
     Returns:
         The tables, and the names of the parameters among them that list the
@@ -326,6 +327,7 @@ def tidy_sources(
     """
     data = {name: source for name, source in data.items() if name not in kept} if kept else data
     _refuse_unsupplied_or_misplaced_mappings(program, data, kept)
+    paths = {name for name, source in data.items() if isinstance(source, (str, Path))}
     data = _read_at_once(program, data)
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
@@ -370,7 +372,8 @@ def tidy_sources(
         if name in revalued:
             sources[name] = revalued[name]
         else:
-            sources[name] = in_own_memory(checked_parameter(name, p, shaped[name], labels_by_dimension))
+            checked = checked_parameter(name, p, shaped[name], labels_by_dimension)
+            sources[name] = checked if name in paths else in_own_memory(checked)
         lap('tidy', 'shape', name)
 
     _refuse_a_dimension_without_labels(program, sources)
