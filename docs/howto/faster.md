@@ -50,7 +50,8 @@ first:
 |---|---|---|
 | **Linear update** | `cap` in `p <= cap * avail` | computes the new numbers, and sends the solver the ones that moved |
 | Any other new numbers | `eff` in `p / eff` | builds the model, and puts its numbers on the loaded solver |
-| New constraint rows alone | a new cut | builds the model, and adds the rows to the loaded solver |
+| **New labels** | a new cut | computes the rows of the new labels, and adds them to the loaded solver |
+| Other new constraint rows | a cut that reads a mapping | builds the model, and adds the rows to the loaded solver |
 | Other rows or columns | `on` in `where: on > 0`, or a new column | builds the model, and loads the solver again |
 
 An update of the second kind also loads the solver again where it changes a
@@ -91,13 +92,29 @@ in another order, and whole numbers can replace floats. These updates build:
 - a parameter in a divisor, a power or a quadratic constraint, or one that
   multiplies two variables
 
+An update of new labels adds labels after the last of one dimension, with
+the values of the parameters over it at them. Its data is read and checked as
+a build reads it, and the rows are computed from the rows the first label
+has. So the dimension has a label already, and a new label can only add rows
+like the others':
+
+- only parameters and constraints are over the dimension: no variable, no
+  mapping and no member
+- each constraint over it has a row at every coordinate, and reads the
+  dimension at the row's own label, with no shift or window along it
+- no `where:`, `cases:` condition, objective or other constraint reads it
+- the model is linear in the parameters over it, and has no quadratic
+  constraint
+
+Any other new label builds.
+
 A polars `DataFrame`, a column or a number is compared with the one you passed
 before, which costs least. A file path, a `LazyFrame` or any other source is
 read first.
 
 A linear update can give a number that differs in its last bit from the one a
-build gives. To see which kind an update was, look for `linear_update` in
-[the steps of the build](timings.md#the-entry-a-build-spends).
+build gives. To see which kind an update was, look for `linear_update` or
+`template` in [the steps of the build](timings.md#the-entry-a-build-spends).
 
 ## Start from an earlier answer
 

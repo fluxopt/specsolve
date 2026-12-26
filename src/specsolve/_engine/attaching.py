@@ -58,7 +58,7 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
         parameters[name], rows[name] = whole.lazy(), whole.height
     lap('attach', 'fill', None)
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
-    attached = replace(attached, settled=settle(_conditions(program), Scope(program, attached, {})))
+    attached = replace(attached, settled=settle(wheres_and_regions(program), Scope(program, attached, {})))
     attached = replace(attached, program=specialized(program, attached))
     lap('attach', 'specialize', None)
     check_assumptions(program, attached)
@@ -105,7 +105,7 @@ def check_assumptions(program: program.Program, attached: AttachedSources) -> No
 
 def specialized_on(compiled: program.Program) -> frozenset[str]:
     """The parameters [`specialized`][] rewrites *compiled* by, so an update of one builds again."""
-    return frozenset(name for condition in _conditions(compiled) for name in condition.names_read)
+    return frozenset(name for condition in wheres_and_regions(compiled) for name in condition.names_read)
 
 
 def specialized(compiled: program.Program, attached: AttachedSources) -> program.Program:
@@ -156,7 +156,7 @@ def is_empty(entry: program.Variable | program.Constraint, attached: AttachedSou
     return any(not attached.dimensions[d].size for d in entry.dims) or rules_out(entry.where, attached)
 
 
-def _conditions(compiled: program.Program) -> list[program.Mask]:
+def wheres_and_regions(compiled: program.Program) -> list[program.Mask]:
     """Every ``where``, and every ``cases:`` region the rows and bounds read."""
     entries = [*compiled.variables.values(), *compiled.constraints.values(), *compiled.assumptions.values()]
     bounds = [b for v in compiled.variables.values() for b in (v.lower, v.upper) if b is not None]

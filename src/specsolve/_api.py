@@ -33,9 +33,9 @@ from specsolve._archive_layout import carried_sources, check_the_target, write_a
 from specsolve._clock import Clock, untimed
 from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
-from specsolve._engine.assembly import Assembly, Measured, added_rows, linear_update
+from specsolve._engine.assembly import Assembly, Measured, added_rows, grown, linear_update, templated
 from specsolve._engine.attaching import attach
-from specsolve._engine.linear_update import is_linear, with_values
+from specsolve._engine.linear_update import grows_by, is_linear, with_values
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source, rereads
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
@@ -283,8 +283,8 @@ class Model:
         previous build is released, since that read lets go of its tables.
         """
         lap = self._clock.lap
-        standing = self._built
-        last = None if standing is None else (self._tidied, standing.attached)
+        standing, read = self._built, self._tidied
+        last = None if standing is None else (read, standing.attached)
         try:
             self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
             if self._solver is not None:
@@ -295,11 +295,56 @@ class Model:
             self._built = None
             self._solved = None
             self._handed, self._sent = False, None
-            self._measured = Measured()
-            self._built = Assembly(attached, self._measured, lap).run()
+            built = None if standing is None else self._grown(standing, read, attached)
+            if built is None:
+                self._measured = Measured()
+                built = Assembly(attached, self._measured, lap).run()
+            self._built = built
         except BaseException:
             self.close()
             raise
+
+    def _grown(
+        self, standing: BuiltModel, read: Mapping[str, pl.DataFrame], attached: AttachedSources
+    ) -> BuiltModel | None:
+        """The build of *attached* as *standing* with rows from a template, or ``None`` where only a build says it.
+
+        A template says it where the sources differ from *read*, those
+        *standing* was built from, in two things alone: labels after the
+        last of one dimension, and the values of the parameters over it.
+        *standing*'s template is used where it is that dimension's; else
+        one is read off *standing*, where
+        [`grows_by`][specsolve._engine.linear_update.grows_by] allows the
+        dimension one. A factor that is not finite is refused as it is read,
+        and is a build's, as a linear update's is.
+        """
+        tidied, parameters = self._tidied, self._program.parameters
+        differing = {name for name, table in tidied.items() if table is not read[name] and not table.equals(read[name])}
+        dimensions = differing & self._program.dimensions.keys()
+        if len(dimensions) != 1:
+            return None
+        (dimension,) = dimensions
+        was, now = read[dimension], tidied[dimension]
+        over = {name for name in differing - dimensions if name in parameters and dimension in parameters[name].dims}
+        if not was.height or not now.head(was.height).equals(was) or differing != over | dimensions:
+            return None
+        template = standing.template
+        if template is None or template.dimension != dimension:
+            names = grows_by(self._program, dimension)
+            try:
+                template = None if names is None else templated(standing, dimension, names)
+            except DataError:
+                return None
+            if template is None:
+                return None
+        measured = replace(
+            self._measured, coefficients=dict(self._measured.coefficients), constant=dict(self._measured.constant)
+        )
+        built = grown(standing, attached, template, measured)
+        if built is not None:
+            self._measured = measured
+            self._clock.lap('build', 'template')
+        return built
 
     def update(self, sources: Mapping[str, Source]) -> Model:
         """Put new numbers on the same model, in place.
@@ -310,7 +355,12 @@ class Model:
 
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
         whatever changed. Data that changes which coordinates exist, or which
-        a condition admits, builds the model again. A loaded solver then takes
+        a condition admits, builds the model again. Labels added after the
+        last of a dimension that only parameters and constraints are over,
+        with the values at them, are read and checked as a build reads
+        them, and their rows are written without one, where each row of
+        those constraints reads the dimension at its own label alone. A
+        loaded solver then takes
         the build's numbers, and its new rows where constraint rows are all it
         added; after any other change of rows or columns the model is loaded
         again and solved cold.
@@ -410,6 +460,8 @@ class Model:
         moved and the solver was not yet sent. Where the model is not linear
         in them together, it is read for those of *values* alone, and a solver
         with a number still to be sent is compared with the build whole. A
+        template whose rows read one of *values* holds its old value, and is
+        dropped. A
         factor that is not finite is refused as it is read, where a build
         that multiplies in the order written may hold a finite number, so the
         update is the build's. The sources hold *values* by now, so
@@ -445,6 +497,7 @@ class Model:
             tables=linear.put_on(standing.tables, numbers, self._measured),
             linear_update=linear,
             numbers=numbers,
+            template=None if (template := standing.template) is None or values.keys() & template.reads else template,
         )
         self._tidied = tidied
         self._solved = None

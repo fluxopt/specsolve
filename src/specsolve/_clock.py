@@ -26,6 +26,7 @@ Step = Literal[
     'specialize',
     'assumptions',
     'linear_update',
+    'template',
     'variables',
     'sos',
     'constraints',

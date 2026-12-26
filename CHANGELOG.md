@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(api): an update that only adds labels to a dimension that parameters and constraints alone are over, such as a new cut, no longer builds the model again ([#2522](https://github.com/fluxopt/specsolve/pull/2522))
 - perf(api): an update that only adds constraint rows keeps the solver loaded, which re-solves from its last basis ([#2521](https://github.com/fluxopt/specsolve/pull/2521))
 - perf(api): a sweep reads each shared source once, and a sweep over labels whose slices have the same rows builds once ([#2517](https://github.com/fluxopt/specsolve/pull/2517))
 - perf(api): an update of parameters that are multiplied together in the objective's constant skips the build ([#2516](https://github.com/fluxopt/specsolve/pull/2516))

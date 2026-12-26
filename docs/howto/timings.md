@@ -123,7 +123,10 @@ entry's seconds are its own: they hold when the entries build in another
 order.
 A [linear update](faster.md#which-updates-are-fast) logs one step in place of
 these, `linear_update`: the new numbers computed. The first one for a parameter
-takes longest. Any other update logs the steps of a build.
+takes longest. An update that [only adds labels](faster.md#which-updates-are-fast)
+to a dimension logs `template` in their place: the rows of the constraints
+over that dimension, computed from the values at each label. The first one
+for a dimension takes longest. Any other update logs the steps of a build.
 
 ## The steps of a handoff
 

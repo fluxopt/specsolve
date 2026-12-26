@@ -177,6 +177,7 @@ flowchart TB
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         LINEAR["<b>linear_update</b> · in place of every step above, where the update is linear:<br/>the bases and factors read once,<br/>then the numbers each update's values give<br/><i>linear_update.py</i>"]
+        TEMPLATE["<b>template</b> · in place of every step above, where the update only adds labels<br/>to a dimension that parameters and constraints alone are over:<br/>the rows one label gives those constraints read once,<br/>then every label's rows from its values<br/><i>linear_update.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -272,10 +273,14 @@ flowchart TB
     subgraph BUILDS["build"]
         direction TB
         LINEAR["<b>linear_update</b><br/>base + factor × value, put on the standing build,<br/>with nothing read, attached or built again"]
+        LABELS{{"do the sources differ in labels after the last of one dimension<br/>and the values of the parameters over it,<br/>and can a template say that dimension's rows?"}}
+        ROWS["<b>template</b><br/>the rows of the constraints over that dimension written again,<br/>each label's from its values,<br/>every other row as the standing build holds it"]
         WHOLE["built whole<br/>every step, as a first build takes them"]
+        LABELS -->|yes| ROWS
+        LABELS -->|no| WHOLE
     end
     NUMBERS -->|yes| LINEAR
-    EVERY --> WHOLE
+    EVERY --> LABELS
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
@@ -294,10 +299,11 @@ flowchart TB
         ADDED -->|no| LOADED
     end
     LINEAR --> FOLLOWS
+    ROWS --> SAME
     WHOLE --> SAME
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,NUMBERS,FOLLOWS,SAME,ADDED fork
+    class TOUCHED,NUMBERS,LABELS,FOLLOWS,SAME,ADDED fork
 ```
 
 **Whether the update is a linear update decides the first fork**
@@ -320,6 +326,21 @@ multiplies in turn.
 **What an update is passed decides the second** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed.
+**Whether the update only adds labels decides the third** (`Model._grown`,
+`linear_update.grows_by`, `assembly.templated`, `assembly.grown`). The tidy tables
+differ from those the standing build read in one dimension, whose labels are
+the ones it had followed by more, and in parameters over it. No variable is
+over that dimension, no dimension table holds it and no `where` or region
+reads it. Only the constraints over it read it, each at every coordinate and
+at the row's own label, with no shift or window along it, and no constraint
+of the program is quadratic. The program is linear in the parameters over it,
+each attached at every coordinate. The template is read off their bases and
+factors at the first label the standing build holds, so a dimension's first
+label is always built. The build carries it until a whole build, or a linear
+update of another parameter its rows read.
+Every row of those constraints is written from the values, the rows of the
+labels before included, so new numbers there arrive with the label. Sources
+are read and checked as a build reads them, and only the build is skipped.
 **The loaded solver decides the last.** One that was handed the standing
 build is sent the numbers that moved since (`Numbers.since`), a coefficient
 that reached or left zero among them. Any other is compared with the build
@@ -477,8 +498,8 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/tables.py` | a dimension table as a join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
-| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the bases and factors a linear update computes from |
-| `_engine/linear_update.py` | a linear update: the numbers of a standing build, computed from new parameter values |
+| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, the bases and factors a linear update computes from, and the template a standing build is given for a dimension, with the build that template grows |
+| `_engine/linear_update.py` | a linear update: the numbers of a standing build, computed from new parameter values; and a template: the rows a new label of a dimension adds, computed from the values at it |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
 | `_sinks/capabilities.py` | what a sink can ingest |
@@ -612,6 +633,14 @@ The names the code uses for its own parts. The names a caller meets are in
   number from (`LinearUpdate`, `linear_update.py`). The first one for a
   parameter reads them off a build in which the parameter stands as a variable,
   whose coefficients are the factors (`assembly.linear_update`).
+
+**Template**
+: A template holds the rows one label of a dimension gives each constraint
+  over it: each constant and coefficient of those rows is a base plus factors
+  times the values at that label of the parameters over the dimension
+  (`Template`, `RowTemplate`, `linear_update.py`). It is the first label's
+  share of the bases and factors of those parameters (`assembly.templated`). An update that adds labels to the dimension writes
+  every label's rows from it, in place of a build (`assembly.grown`).
 
 **Push** and **structure digest**
 : A loaded solver takes new numbers pushed, in place of a reload. One that
