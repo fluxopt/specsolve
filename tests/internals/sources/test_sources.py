@@ -476,7 +476,7 @@ class TestEdgeCases:
             assert sorted(attachable(program)) == ['bp', 'bp_x', 'bp_y', 'load', 'snapshot'], (
                 "the file's own parameters and dimensions, and nothing a block invented"
             )
-            assert sorted(tidy_sources(program, as_sources(program, _ONE_DIM_CURVE))) == [
+            assert sorted(tidy_sources(program, as_sources(program, _ONE_DIM_CURVE))[0]) == [
                 'bp',
                 'bp_x',
                 'bp_y',

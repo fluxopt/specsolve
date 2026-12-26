@@ -148,13 +148,13 @@ class TestContract:
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = renewing._Numbers.landed
+                real = renewing._Numbers.new
 
                 def slow(self, *args):
                     added[0] += 10.0
                     return real(self, *args)
 
-                monkeypatch.setattr(renewing._Numbers, 'landed', slow)
+                monkeypatch.setattr(renewing._Numbers, 'new', slow)
                 model.update(NUMBERS)
                 took = model.timings().filter(phase='build', run=0).tail(1 + len(READ_AGAIN))
             rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())

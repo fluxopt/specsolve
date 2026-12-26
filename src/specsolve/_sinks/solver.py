@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, MovedNumbers
+from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -167,31 +167,31 @@ class Solver(ABC):
         if not tables.qmatrix.height:
             return True
         linear = int(tables.row_starts[tables.linear_row_count])
-        return bool((self._moved_coefficients(tables, loaded) < linear).all())
+        return bool((self._changed_coefficients(tables, loaded) < linear).all())
 
     def push(self, tables: SinkTables) -> None:
-        """The numbers of *tables* that moved onto the loaded model, once [`keeps`][] said yes."""
+        """The numbers of *tables* that changed onto the loaded model, once [`keeps`][] said yes."""
         was, loaded = self._columns, self._tables
         assert loaded is not None, 'a closed solver keeps no load, so nothing is pushed onto it'
         same = tables.cols is loaded.cols and tables.obj is loaded.obj
         columns = was if same else tables.dense_columns(self._infinity())
         rows = self._rows if tables.rows is loaded.rows else tables.dense_rows(self._infinity())
-        moved = MovedNumbers(
+        changed = ChangedNumbers(
             columns=columns,
             rows=rows,
             costs=np.flatnonzero(columns.cost != was.cost),
             bounds=np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)),
             constants=np.flatnonzero(rows.constant != self._rows.constant),
-            coefficients=self._moved_coefficients(tables, loaded),
+            coefficients=self._changed_coefficients(tables, loaded),
             quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
         )
-        self._push(tables, moved)
-        if (at := moved.coefficients).size:
+        self._push(tables, changed)
+        if (at := changed.coefficients).size:
             self._coefficients = self._coefficients.copy()
             self._coefficients[at] = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[at]
         self._tables, self._columns, self._rows = tables, columns, rows
 
-    def _moved_coefficients(self, tables: SinkTables, loaded: SinkTables) -> Ints:
+    def _changed_coefficients(self, tables: SinkTables, loaded: SinkTables) -> Ints:
         """The positions in ``matrix`` where *tables* has another coefficient than the solver holds, given the structure of the tables *loaded*.
 
         One within 1e-12 relative is the same: a coefficient summed over rows in
@@ -309,8 +309,8 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
-        """The numbers of *tables* at the indices in *moved* onto the loaded model, which holds every other one; a basis it has stays."""
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """The numbers of *tables* at the indices in *changed* onto the loaded model, which holds every other one; a basis it has stays."""
 
     @classmethod
     @abstractmethod

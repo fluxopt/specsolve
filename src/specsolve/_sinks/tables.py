@@ -60,7 +60,7 @@ class RowVectors:
 
 
 @dataclass(frozen=True)
-class MovedNumbers:
+class ChangedNumbers:
     """Where a model's numbers differ from the ones a solver holds, each an index vector in index order, and the vectors to read the new ones from."""
 
     columns: ColumnVectors
