@@ -42,6 +42,17 @@ def _each(expression: str) -> dict[str, Any]:
     return {'constraints': {'each': {'dims': ['t'], 'expression': expression}}}
 
 
+def _beside(expression: str) -> dict[str, Any]:
+    """`each` as *expression*, which may read a variable before `x` and one after it."""
+    return _each(expression) | {'variables': {'w': {'dims': ['t']}, 'y': {'dims': ['t']}}}
+
+
+def _built_again(model: Any) -> list[str]:
+    """The constraints built after the first time each was."""
+    steps = model.timings().filter(phase='build', step='constraints').get_column('entry').to_list()
+    return [name for i, name in enumerate(steps) if name in steps[:i]]
+
+
 class TestContract:
     class TestTheNumbersAMapGives:
         @pytest.mark.parametrize(
@@ -138,6 +149,71 @@ class TestEdgeCases:
             patch = _each('eff * x - price * x + x >= need')
             tables = [_over_t(0.0, 3.0, 5.0), _over_t(0.0, 4.0, 6.0), _over_t(1.0, 1.0, 1.0), _over_t(0.0, 4.0, 3.0)]
             _updated(patch, 'eff', *tables)
+
+        @pytest.mark.parametrize(
+            ('patch', 'name'),
+            [
+                pytest.param({}, 'eff', id='alone in its row'),
+                pytest.param(_beside('w + eff * x + y >= need'), 'eff', id='between two others'),
+                pytest.param(_beside('w + eff * x + y >= need * eff'), 'eff', id='and in the constant'),
+                pytest.param(_beside('w + (eff - price) * x + y >= need'), 'eff', id='where two cancel'),
+                pytest.param(_beside('w + eff * x + y * y <= need'), 'eff', id='beside a product'),
+                pytest.param(
+                    _beside('w + x >= need')
+                    | {
+                        'constraints': {
+                            'a': {'dims': ['t'], 'expression': 'w + eff * y >= need'},
+                            'each': {'dims': ['t'], 'expression': 'w + x >= need'},
+                            'z': {'dims': ['t'], 'expression': 'eff * w + y >= need'},
+                        }
+                    },
+                    'eff',
+                    id='in two constraints around one that stands',
+                ),
+            ],
+        )
+        def test_a_coefficient_that_becomes_zero_and_back_keeps_its_map(self, patch, name):
+            """The constraint was read again and built again at every such change."""
+            zeros = [(1.0, 0.0, 4.0), (0.0, 2.0, 3.0), (0.0, 0.0, 0.0), (3.0, 0.0, 0.0), (1.0, 2.0, 4.0)]
+            with sps.build(override(ONE_OF_EACH_ROLE, [patch]), DATA) as model:
+                model.update({name: _over_t(2.0, 3.0, 0.5)})
+                known = dict(model._built.maps)
+                for values in zeros:
+                    model.update({name: _over_t(*values)})
+                    with sps.build(override(ONE_OF_EACH_ROLE, [patch]), DATA | {name: _over_t(*values)}) as fresh:
+                        same_tables(model._built.tables, fresh._built.tables)
+                        assert model.metrics().nonzeros == fresh.metrics().nonzeros, 'counted as a fresh build counts'
+                applied = model._built.maps
+            assert _built_again(model) == [], 'no entry was built after the first build'
+            assert all(applied[key].maps[c].scale is m.scale for key in known for c, m in known[key].maps.items()), (
+                'every map is the one found at the first change'
+            )
+
+        @pytest.mark.parametrize('grows', [False, True], ids=['a variable of other coordinates', 'a label more'])
+        def test_a_coefficient_comes_back_in_its_own_column_after_others_come_before_it(self, grows):
+            """A map has the column of each coefficient, and `a` and its like come before `x`, so its column is another one after them."""
+            patch = {
+                'dimensions': {'k': {'dtype': 'int'}},
+                'parameters': {'on': {'dims': ['k']}},
+                'variables': {'a': {'dims': ['k'], 'bounds': {'lower': 0}, 'where': 'on > 0'}, 'y': {'dims': ['t']}},
+                'constraints': {'each': {'dims': ['t'], 'expression': 'eff * x + y >= need'}},
+            }
+            on = pl.DataFrame({'k': [0, 1, 2], 'value': [1.0, 0.0, 1.0]})
+            more = pl.DataFrame({'k': [0, 1, 2, 3], 'value': [1.0, 0.0, 1.0, 1.0]})
+            columns = {'k': more['k'].to_list(), 'on': more} if grows else {'on': on.with_columns(value=pl.lit(1.0))}
+            spec, data = override(ONE_OF_EACH_ROLE, [patch]), DATA | {'k': [0, 1, 2], 'on': on}
+            with sps.build(spec, data) as model:
+                for change in (
+                    {'eff': _over_t(1.0, 0.0, 3.0)},
+                    columns,
+                    {'eff': _over_t(0.0, 2.0, 3.0)},
+                    {'eff': _over_t(1.0, 2.0, 0.0)},
+                ):
+                    data |= change
+                    model.update(change)
+                    with sps.build(spec, data) as fresh:
+                        same_tables(model._built.tables, fresh._built.tables)
+            assert 'each' not in _built_again(model), 'the constraint was built once'
 
         def test_a_shift_that_fills_its_edge_is_read_again(self):
             """The edge is a number no value of `need` gives, so the entry is not linear in it."""

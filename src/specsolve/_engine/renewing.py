@@ -68,6 +68,9 @@ def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Standing:
                 reader = reader or Assembly.reading(build, attached)
                 entry_map = _read(reader, numbers, key, names, () if entry_map is None else entry_map.parameters)
             new = None if entry_map is None else numbers.new(key, entry_map, attached)
+            if entry_map is not None and new is None:
+                entry_map = numbers.fitted(key, entry_map, attached)
+                new = numbers.new(key, entry_map, attached)
         if entry_map is None or new is None:
             to_build.add(key)
             continue
@@ -75,6 +78,7 @@ def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Standing:
         numbers.write(key, new)
         lap('build', 'renewed', key[1] or key[0])
     is_whole = is_whole and not to_build
+    build.measured.nonzeros = numbers.build.tables.matrix.height
     build = replace(build, attached=attached if is_whole else before, tables=numbers.tables(), maps=maps)
     return Standing(build, frozenset(to_build), is_whole)
 
@@ -154,6 +158,27 @@ class _Numbers:
         if kind == 'variable' and self.build.attached.program.variables[name].domain != 'continuous':
             return {column: (at, whole_bound(column, numbers)) for column, (at, numbers) in new.items()}
         return new
+
+    def fitted(self, key: EntryKey, entry_map: EntryMap, attached: AttachedSources) -> EntryMap:
+        """*entry_map* once the constraint *key* has a coefficient at each place where the values in *attached* give one that is not zero, and at no other place of the map."""
+        if entry_map.cells is None:
+            return entry_map
+        coefficient_map, tables = entry_map.maps[InternalColumn.COEFFICIENT], self.tables()
+        numbers = coefficient_map.apply(values_of(attached.parameters[name] for name in entry_map.parameters))
+        nonzero, rows = np.flatnonzero(numbers), self._placement(*key)
+        first, last = rows.start, rows.start + rows.height
+        row, column = (of_each[nonzero] for of_each in entry_map.cells)
+        given = row * tables.column_count + column
+        had = tables.row_chunk(first, last)[0].get_column(InternalColumn.COEFFICIENT).to_numpy()
+        others = np.delete(np.arange(had.size), coefficient_map.at)
+        cells = np.concatenate([tables.cells(first, last)[others], given])
+        order = np.argsort(cells, kind='stable')
+        cells, coefficients = cells[order], np.concatenate([had[others], numbers[nonzero]])[order]
+        self.build = replace(self.build, tables=tables.with_coefficients(first, last, cells, coefficients))
+        self._written = {}
+        coefficient_map = replace(coefficient_map, at=np.searchsorted(cells, given))
+        maps = {**entry_map.maps, InternalColumn.COEFFICIENT: coefficient_map}
+        return replace(entry_map, nonzero=nonzero, maps=maps)
 
     def agree_with(self, key: EntryKey, entry_map: EntryMap) -> bool:
         """Whether *entry_map* gives the entry *key* the numbers it has, from the values the build read."""

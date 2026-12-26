@@ -129,7 +129,7 @@ def grown(standing: BuiltModel, alone: BuiltModel, dimension: str, waiting: Adde
         constraints=_placed(standing.constraints, alone.constraints, InternalColumn.ROW, joined),
         tables=tables,
         maps={
-            key: entry_map
+            key: entry_map.at_columns(columns.of_old)
             for key, entry_map in standing.maps.items()
             if standing.reads[key][1].structure_stands(over, over) and not (key[0] == 'objective' and columns.at.size)
         },
