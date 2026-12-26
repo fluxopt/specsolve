@@ -1,0 +1,17 @@
+# Four parts that share no variable: a quadratic objective over `g`, one row for each `t`, one row over all of `g`, and rows over `k` that make the coefficients many.
+dimensions: {t: {dtype: int}, g: {dtype: str}, k: {dtype: int}}
+parameters:
+  slope: {dims: [t]}
+  need: {dims: [t]}
+  cost: {dims: [g]}
+  share: {dims: [g]}
+variables:
+  a: {dims: [g], bounds: {lower: 1, upper: 9}}
+  v: {dims: [g], bounds: {lower: 0}}
+  z: {dims: [], bounds: {lower: 0}}
+  y: {dims: [k], bounds: {lower: 0}}
+constraints:
+  fill: {dims: [k], expression: 'y >= 1'}
+  meet: {dims: [t], expression: 'slope * z >= need'}
+  split: {dims: [], expression: 'sum(share * v) >= 2'}
+objective: {sense: minimize, expression: 'sum(cost * a * a) - sum(8 * a) + sum(v) + z + sum(y)'}

@@ -17,11 +17,20 @@ from mathspec import override
 
 import specsolve as sps
 from specsolve import _sinks as sinks
-from specsolve._engine.readback import _counted
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, BASIS_STATUSES, FIXED, SUPERBASIC, Basis, seated
+from specsolve._sinks.solver import (
+    AT_LOWER,
+    AT_UPPER,
+    BASIC,
+    BASIS_STATUSES,
+    FIXED,
+    SUPERBASIC,
+    Basis,
+    counted,
+    seated,
+)
 from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import NoSolutionError, SpecsolveError, SpecsolveWarning
 from tests.helpers import SIMPLEX_ITERATIONS, named_spec
@@ -611,14 +620,14 @@ class TestContract:
             assert matched == ['matched_basis'], 'the answer starts the solve from its basis'
 
         def test_the_default_reads_no_answer_when_an_update_loads_the_solver_again(self, monkeypatch):
-            """A snapshot fewer changes the structure; the new solver starts from the old one's basis, and no answer is matched."""
+            """A snapshot fewer loads a new solver, which starts from the old one's basis; the answer is not matched."""
             with sps.build(*BUSY_DISPATCH.inputs) as model:
                 model.solve()
                 model.update(busy_sources(BUSY_SNAPSHOTS[:-1]))
                 matched = _matched(monkeypatch)
                 again = model.solve()
                 assert model.metrics().solver_instances == 2, 'the update loaded the solver again'
-            assert matched == ['matched_basis'], 'the basis the old solver ended on is laid on, and no answer'
+            assert not matched, 'the basis comes from the old solver, by the indices its columns and rows had'
             assert again.has_primal
 
     class TestTheMixedIntegerArm:
@@ -1027,7 +1036,5 @@ class TestEdgeCases:
             ],
         )
         def test_a_carried_basis_has_as_many_basic_statuses_as_rows(self, columns, rows, expected) -> None:
-            counted = _counted(np.asarray(columns, dtype=np.int8), np.asarray(rows, dtype=np.int8))
-            assert ([*counted.columns], [*counted.rows]) == expected, (
-                'a surplus leaves from the columns, a shortfall enters as rows'
-            )
+            now, then = counted(np.asarray(columns, dtype=np.int8), np.asarray(rows, dtype=np.int8))
+            assert ([*now], [*then]) == expected, 'a surplus leaves from the columns, a shortfall enters as rows'

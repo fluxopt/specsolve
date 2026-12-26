@@ -17,7 +17,7 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import cached_property, partial
+from functools import cache, cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
@@ -329,9 +329,7 @@ class Model:
             with contextlib.suppress(SpecsolveError):
                 gained = self._labels_alone(dimension, {**self._tidied, **added})
                 standing, alone = self._standing('to grow'), gained._standing('to add')
-                taken = self._solver is None or self._solver.holds(standing.tables)
-                waiting = None if taken else standing.tables.added
-                build = grown(standing, alone, dimension, waiting)
+                build = grown(standing, alone, dimension)
                 if build is None:
                     continue
                 self._built, self._solved = build, None
@@ -358,18 +356,16 @@ class Model:
             model.update({'cap_hat': capacity}).solve()
 
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
-        whatever changed. Data that changes which coordinates a condition admits
-        renumbers solver indices, so the model is loaded into a new solver
-        rather than pushed onto the loaded one, and an LP starts from the
-        basis the last solve ended on;
+        whatever changed. The loaded solver takes new numbers, and rows and
+        columns the model gains. One that loses any is loaded into a new
+        solver, where an LP starts from the basis the last solve ended on;
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
 
         A dimension may gain labels, as the cuts of a decomposition or the
         priced columns of a column generation do. Where its tables list the
         rows they had first and each entry reads one label or sums variables
-        over them all, the added labels alone are built, and the loaded solver
-        takes their rows and columns. An ordered dimension, one with members
-        or one with an alias is built again.
+        over them all, the added labels alone are built. An ordered dimension,
+        one with members or one with an alias is built again.
 
         Results taken before the update keep reading their own tables, and
         keep their build's index tables alive until dropped or until
@@ -412,7 +408,7 @@ class Model:
         """Hand the built model to a solver and solve it.
 
         A solver that can stay loaded is kept between calls, so an updated
-        model pushes only its numbers; [`diagnostics`][] counts the solves
+        model pushes only what is new; [`metrics`][] counts the solves
         that loaded it again.
 
         Args:
@@ -575,8 +571,10 @@ class Model:
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
         was, self._loaded = self._loaded, model
-        carried = None if was is None or start != 'previous' else partial(readback.carried_basis, was, model)
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, carried)
+        earlier = None if was is None else cache(partial(readback.earlier_indices, was, model))
+        self._solver = sinks.loaded(
+            current, solver_name, model.tables, solver_options, earlier, warm=start == 'previous'
+        )
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -14,6 +15,7 @@ from mathspec import override, to_spec
 import specsolve as sps
 from specsolve._answer import SolveStatus
 from specsolve._engine.growing import growing
+from specsolve._engine.readback import earlier_indices
 from specsolve._sinks.capabilities import Capabilities
 from specsolve._sinks.solver import (
     BASIC,
@@ -325,9 +327,9 @@ class TestContract:
                 solver = _Listing(model._built.tables)
                 for now in (_master(generator=5), _master(generator=5, fcut=4)):
                     given |= (more := _added(given, now))
-                    model.update(more)
-                    assert solver.keeps(model._built.tables), 'the tables grew from the loaded ones'
-                    solver.push(model._built.tables)
+                    earlier = partial(earlier_indices, model._built)
+                    built = model.update(more)._built
+                    assert solver.take(built.tables, partial(earlier, built)), 'the tables grew from the loaded ones'
                 tables = model._built.tables
             costs, constants = tables.dense_columns(np.inf).cost.tolist(), tables.dense_rows(np.inf).constant.tolist()
             assert solver.costs != costs, 'the solver has the columns in another order, or the test proves nothing'
@@ -396,12 +398,19 @@ class TestContract:
                         _same_answer(got, fresh, ['cap', 'theta'])
                 assert model.metrics().solver_instances == 3, 'one load, and one for each time every slope moved'
 
-        @pytest.mark.parametrize('solved', [True, False], ids=['taken', 'not-yet-taken'])
-        @pytest.mark.parametrize('gained', [{'fcut': 4}, {'generator': 5}], ids=['a-row', 'a-column'])
+        @pytest.mark.parametrize(
+            ('gained', 'solved', 'loads'),
+            [
+                pytest.param({'fcut': 4}, True, 2, id='a-row-taken'),
+                pytest.param({'fcut': 4}, False, 2, id='a-row-not-yet-taken'),
+                pytest.param({'generator': 5}, True, 2, id='a-column-taken'),
+                pytest.param({'generator': 5}, False, 1, id='of-a-column-not-yet-taken'),
+            ],
+        )
         def test_a_coefficient_that_becomes_zero_after_growing_loads_the_solver_again(
-            self, gained, solved, solver_name
+            self, gained, solved, loads, solver_name
         ):
-            """A solver may take the whole matrix for one, and it holds this model in another order (#2513)."""
+            """A solver may take the whole matrix for one, and it holds this model in another order (#2513); one it never had is not there to lose."""
             given = _master()
             with sps.build(MASTER, given) as model:
                 model.solve(solver_name=solver_name)
@@ -415,7 +424,7 @@ class TestContract:
                 with sps.solve(MASTER, given, solver_name=solver_name) as fresh:
                     got = model.update({'cut_slope': given['cut_slope']}).solve(solver_name=solver_name)
                     _same_answer(got, fresh, ['cap', 'theta'])
-                assert model.metrics().solver_instances == 2, 'loaded again, in the order of the model'
+                assert model.metrics().solver_instances == loads, 'a coefficient the solver had loads it again'
 
     class TestWhatIsNotBuiltAlone:
         @pytest.mark.parametrize(

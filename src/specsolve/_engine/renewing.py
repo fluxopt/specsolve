@@ -225,4 +225,4 @@ class _Numbers:
                 new['obj'] = pl.DataFrame({InternalColumn.COL: at.astype(np.int32), column: numbers[at]})
             else:
                 new['objective_constant'] = float(numbers[0])
-        return self.build.tables.with_numbers(**new) if new else self.build.tables
+        return replace(self.build.tables, **new)
