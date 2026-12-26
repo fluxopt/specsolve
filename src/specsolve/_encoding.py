@@ -48,6 +48,7 @@ def encoded(
     lap: Lap = untimed,
     last: AttachedSources | None = None,
     kept: Collection[str] = (),
+    revalued: Collection[str] = (),
 ) -> AttachedSources:
     """The tidy tables of *program* in its dimensions' own types, refused where they do not fit what it declares.
 
@@ -55,8 +56,10 @@ def encoded(
     and is neither encoded nor checked again; its dimensions must hold the labels
     they had in *last*. A dimension read again with the labels it had is the
     one in *last*, and a parameter read again at the coordinates it had passes the
-    checks it passed there. Every table it collects is whole in memory
-    already, so it runs on polars' in-memory engine.
+    checks it passed there. One in *revalued* lists those it had in the same
+    order, so it is the table in *last* at its new values, unless that one was
+    filled. Every table it collects is whole in memory already, so it runs on
+    polars' in-memory engine.
     """
 
     def dimension(d: str) -> Dimension:
@@ -88,7 +91,11 @@ def encoded(
         passed = None
         if last is not None and all(dimensions[d] is last.dimensions[d] for d in p.dims):
             passed = last.given.get(name, last.parameters[name]).pipe(collected)
-        table = _encoded_parameter(name, p, tidy[name], dimensions, lap, passed)
+        if last is not None and passed is not None and name in revalued and name not in last.given:
+            table = _at_values(passed, tidy[name])
+            lap('attach', 'encode', name)
+        else:
+            table = _encoded_parameter(name, p, tidy[name], dimensions, lap, passed)
         parameters[name], rows_of[name] = table.lazy(), table.height
     return AttachedSources(
         parameters=parameters,
@@ -98,6 +105,12 @@ def encoded(
         program=program,
         given=given,
     )
+
+
+def _at_values(table: pl.DataFrame, tidy: pl.DataFrame) -> pl.DataFrame:
+    """A parameter's encoded *table* at the values in *tidy*, which lists the same coordinates in the same order."""
+    values = tidy.get_column(PublicColumn.VALUE).cast(table.schema[PublicColumn.VALUE])
+    return table.clone().replace_column(table.width - 1, values)
 
 
 def _encoded_parameter(

@@ -424,7 +424,7 @@ def committed(stem: str, spec: str, declared, sources: dict[str, object]) -> Non
     """
     folder = TABLES / stem
     folder.mkdir(parents=True)
-    for name, table in tidy_sources(declared.program, sources).items():
+    for name, table in tidy_sources(declared.program, sources)[0].items():
         table = table.drop(InternalColumn.POSITION, strict=False)
         if len(table) and name not in FIRST[spec]:
             table.sort(table.columns).with_columns(cs.float().round(12)).write_csv(folder / f'{name}.csv')
