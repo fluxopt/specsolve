@@ -176,7 +176,7 @@ flowchart TB
         ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
-        KEPT["<b>kept</b> · in an update, one lap per entry it leaves alone<br/>its share of the build before, its rows and columns renumbered"]
+        KEPT["<b>kept</b> · in an update, one lap per entry it leaves alone<br/>its share of the standing build, its rows and columns renumbered"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -268,64 +268,68 @@ flowchart TB
 
     subgraph BUILDS["build"]
         direction TB
-        PLACED{{"for each entry, in build order:<br/>may its coordinates change,<br/>or which coefficients it has?"}}
+        STRUCTURE{{"for each entry, in build order:<br/>may its structure change, its coordinates<br/>or which coefficients it has?"}}
         NUMBERS{{"does a number it reads change?"}}
         BUILT["built<br/>its own lap, as in a first build"]
-        READ["its bounds read again, or its numbers written where they land;<br/>built where they land nowhere<br/>its own lap"]
-        SHARE["taken from the build before,<br/>its rows and columns renumbered<br/>a <b>kept</b> lap"]
+        RENEWED["renewed: a variable's bounds read again,<br/>another entry's new numbers from its map;<br/>built where it has none<br/>its own lap"]
+        SHARE["kept: taken from the standing build,<br/>its rows and columns renumbered<br/>a <b>kept</b> lap"]
         STACKED["<b>matrix</b> and <b>sink_tables</b><br/>every share stacked"]
-        PLACED -->|yes| BUILT
-        PLACED -->|no| NUMBERS
-        NUMBERS -->|yes| READ
+        STRUCTURE -->|yes| BUILT
+        STRUCTURE -->|no| NUMBERS
+        NUMBERS -->|yes| RENEWED
         NUMBERS -->|no| SHARE
         BUILT --> STACKED
-        READ --> STACKED
+        RENEWED --> STACKED
         SHARE --> STACKED
     end
-    EVERY --> PLACED
+    EVERY --> STRUCTURE
     STACKED --> SAME
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
         SAME{{"where a solver is loaded:<br/>same structure, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
-        PUSHED["<b>push</b><br/>the bounds, costs, constants and linear<br/>coefficients that moved, onto the loaded solver"]
+        PUSHED["<b>push</b><br/>the bounds, costs, constants and linear<br/>coefficients that changed, onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>started from the basis it ended on"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
     end
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,PLACED,NUMBERS,SAME fork
+    class TOUCHED,STRUCTURE,NUMBERS,SAME fork
 ```
 
 **What an update is passed decides the first fork** (`_api.attach_sources`): a
 parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed.
 **A dimension with as many labels as before takes the new ones first**
-(`relabelled_build`, `_engine/relabelling.py`). The build reads a label by its
-place, so the build before is put at the new labels, place by place, and what
+(`relabelled`, `_engine/relabelling.py`). The build reads a label by its
+place, so the standing build is put at the new labels, place by place, and what
 follows sees no change of labels. The next time window of a rolling horizon is
 then an update of numbers. A dimension whose labels a condition compares is left out
 (`compared_dimensions`), and what reads it is built again. So is what reads a
 dimension whose new labels have members in other places.
+**What changed is found once, in `attach`** (`Change`, `_attached.py`): the names
+that read otherwise than they did, those of them with other labels or rows at
+other coordinates, and the parameters whose rows only came in another order. A
+condition, an assumption and an entry are each decided from it.
 **What an entry reads decides the next two** (`Assembly`, `assembly.py`). There is
-one build, and an update gives it the build before. `Reads.of` collects every name
+one build, and an update gives it the standing build. `Reads.of` collects every name
 found anywhere in an entry, in two sets: the parameters it only does arithmetic
-with, and every other name. An entry is built where a name of the second set
-changed, or where a parameter of the first has a row at other coordinates than
-before. A variable built at the coordinates it had counts as unchanged for the
+with, and every other name, which may decide its structure. An entry is built where
+a name of the second set changed, or where a parameter of the first has a row at
+other coordinates than before. A variable built at the coordinates it had counts as unchanged for the
 entries that read it. So a changed mask builds its variable and the entries that
 read that variable, and the rest are kept, whatever their new indices.
 A changed mapping counts under its own name, so an entry that is over its subject and does not read it is kept.
-**An entry whose numbers alone change notes where they land** (`Landing`,
-`landings.py`). The update reads it with each changed parameter as a variable,
-one column a value. Its coefficients are then the map from the values to the
-entry's numbers. The map gives the new numbers, and the next change of the
-same parameters follows it and runs no query. An entry that is not linear in
+**A renewed entry gets its new numbers from a linear map** (`EntryMap`,
+`linear_maps.py`). The update reads the entry with each changed parameter as a
+variable, one column a value. Its coefficients are then the map from the values
+to the entry's numbers. The map gives the new numbers, and the next change of the
+same parameters applies it again and runs no query. An entry that is not linear in
 them together, as one that multiplies two of them, is built again each time.
 **The loaded solver decides the last** (`Solver.keeps`, `_sinks/solver.py`): it
 holds the tables it was last given, compares the new ones with them, and takes
-only the numbers that moved. An update that adds or drops a row, a column or a
+only the numbers that changed. An update that adds or drops a row, a column or a
 coefficient loads the solver again, and the engine lays the basis the last one
 ended on onto the new model by coordinate (`readback.carried_basis`). Adding and
 deleting rows and columns on the loaded model took as long (#2497).
@@ -434,7 +438,7 @@ So `COL` is the solver column, `ROW` is the solver row, and a build is
 the same from run to run. `update` puts new bounds, costs and constants
 onto a loaded solver by position. A loaded solver takes a linear row's changed
 coefficients in place. An update takes the
-entries it does not change from the build before, their indices moved by how far
+entries it does not change from the standing build, their indices moved by how far
 their first one moved (`Assembly`).
 
 **The program is affine.** No node adds variables or constraints. Binary and
@@ -474,9 +478,9 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/tables.py` | a dimension table as a join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
-| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and what an update keeps of the build before |
-| `_engine/relabelling.py` | the build before at other labels, each in the place of its own |
-| `_engine/landings.py` | where each value of a parameter lands in an entry's numbers, as an update follows it |
+| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and which entries an update keeps, renews or builds |
+| `_engine/relabelling.py` | the standing build at other labels, each in the place of an old one |
+| `_engine/linear_maps.py` | the numbers of an entry as a linear map of parameter values, which an update applies |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
 | `_sinks/capabilities.py` | what a sink can ingest |
@@ -605,17 +609,24 @@ The names the code uses for its own parts. The names a caller meets are in
   `assembly.py`). A share is collapsed once its repeats are summed and its
   zeros dropped (`_CollapsedShare`).
 
-**Kept entry** and **push**
-: An update takes an entry that reads nothing it changed from the standing
-  build, and only renumbers it: a kept entry (`Assembly`, the step `kept`). A
-  loaded solver takes the numbers that moved pushed, in place of a reload,
+**Kept**, **renewed** and **built** entry
+: What an update does with each entry (`Assembly`). The structure of an entry is
+  the coordinates it is built at and the places of its coefficients. Where that
+  stands, the entry is taken from the standing build and renumbered: kept where
+  none of its numbers changed (the step `kept`), renewed where its new numbers
+  are written in. Any other entry is built.
+
+**Entry map**
+: The numbers of an entry as a linear map of the values of the parameters an
+  update changed: each number is a sum of values, each times its scale, plus
+  an offset (`EntryMap`, `LinearMap`, `linear_maps.py`).
+
+**Push**
+: A loaded solver takes the numbers that changed pushed, in place of a reload,
   where the two models have one structure: everything a re-solve may not
   change (`SinkTables.same_structure`), and each quadratic constraint's linear
   part within 1e-12 relative of the one it holds (`Solver.keeps`).
 
-**Landing**
-: Where the values of the parameters an update changed stand in an entry's numbers, each beside its
-  scale and what else adds to it (`Landing`, `LinearMap`, `landings.py`).
 **Carried basis**
 : The basis a solver ended on (`Solver.basis`), laid onto the next model by
   coordinate where that model has to be loaded again (`carried_basis`,

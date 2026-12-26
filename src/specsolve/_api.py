@@ -35,7 +35,7 @@ from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
-from specsolve._engine.relabelling import relabelled_build
+from specsolve._engine.relabelling import relabelled
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
@@ -127,25 +127,26 @@ def attach_sources(
     program: Program,
     sources: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: tuple[dict[str, pl.DataFrame], BuiltModel] | None = None,
+    last: tuple[Mapping[str, pl.DataFrame], BuiltModel] | None = None,
     changed: Collection[str] = (),
 ) -> tuple[dict[str, pl.DataFrame], AttachedSources, BuiltModel | None]:
     """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
 
-    A source that those named *changed* leave alone, with the labels it is
-    over, is taken from *last* unread and unchecked, and so is a condition or
-    an assumption that reads nothing that changed. The build in *last* comes
-    back at the labels the data has now, where only those differ.
+    *last* is the tables of the standing build and that build. A source that
+    those named *changed* leave alone, with the labels it is over, is taken from
+    it unread and unchecked, and so is a condition or an assumption that reads
+    nothing that changed. The standing build comes back
+    [`relabelled`][specsolve._engine.relabelling.relabelled] with the labels the data has now.
     """
     if last is None:
         tables = tidy_sources(program, sources, lap)
         return tables, attach(program, encoded(program, tables, lap), lap), None
-    (read, build), kept = last, _unchanged(program, changed)
-    checks = build.attached.checks
-    tables = tidy_sources(program, sources, lap, read, kept, () if checks is None else checks.compared)
-    build = relabelled_build(build, {d: labels_of(program, read, d) for d in program.dimensions})
-    attached = encoded(program, tables, lap, build.attached, kept, read)
-    return tables, attach(program, attached, lap, build.attached), build
+    (read, standing), kept = last, _unchanged(program, changed)
+    tables = tidy_sources(program, sources, lap, read, kept)
+    labels = {d: labels_of(program, tables, d) for d, v in program.dimensions.items() if (v.alias or d) not in kept}
+    standing = relabelled(standing, labels)
+    attached = encoded(program, tables, lap, standing.attached, kept)
+    return tables, attach(program, attached, lap, standing.attached), standing
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
@@ -279,8 +280,7 @@ class Model:
         lap = self._clock.lap
         last = None if self._built is None else (self._tidied, self._built)
         try:
-            self._tidied, attached, build = attach_sources(self._program, self._sources, lap, last, changed)
-            standing = None if build is None else (build, self._measured)
+            self._tidied, attached, standing = attach_sources(self._program, self._sources, lap, last, changed)
             self._built = None
             self._solved = None
             self._measured = Measured()

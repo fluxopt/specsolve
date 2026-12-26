@@ -37,10 +37,10 @@ the tables of the last load or push; a member owns **the handoff**:
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
 | `Solver.basis()` | `_basis`, plus the refusal of one that does not span the model; `None` for a discrete model |
-| `Solver.push(tables)` | only after `keeps` said yes: compares each vector with the one the solver holds, then `_push` with what moved |
+| `Solver.push(tables)` | only after `keeps` said yes: compares each vector with the one the solver holds, then `_push` with what changed |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
-| `_push(tables, moved)` | the bounds, costs, constants and coefficients at the positions `MovedNumbers` lists |
+| `_push(tables, changed)` | the bounds, costs, constants and coefficients at the positions `ChangedNumbers` lists |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals where asked, or `None` |
 | `_basis()` | the codes in `BASIS_STATUSES` of the columns and of the rows the last solve left, or `None` |
@@ -76,10 +76,10 @@ member's `lp_values` says it takes one.
 
 The guard is `SinkTables.same_structure`: everything a re-solve may not change
 is the same in the tables the solver holds and in the new ones. A table that an
-update left alone is one object in both and is not compared. `MovedNumbers` is
+update left alone is one object in both and is not compared. `ChangedNumbers` is
 then worked out once, in the base, and a member sends only that. A linear row
 takes its new coefficients in place, and a quadratic constraint, loaded whole,
-is loaded again. Where many coefficients moved, HiGHS and Gurobi take all of them
+is loaded again. Where many coefficients changed, HiGHS and Gurobi take all of them
 at once and get their basis back.
 
 The solver holds the tables of the model it was last given until it is given

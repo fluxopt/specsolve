@@ -30,7 +30,7 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import MovedNumbers, SinkTables
+    from specsolve._sinks.tables import ChangedNumbers, SinkTables
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
@@ -134,8 +134,8 @@ class Gurobi(Solver):
             release = started.pop_all()
         return Loaded(m, weakref.finalize(self, release.close))
 
-    def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
-        """Only what moved, applied by one ``update``.
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """Only what changed, applied by one ``update``.
 
         A row here is linear, so its index is its ``Constr``'s. New
         coefficients on pairs go through ``setMObjective``, which sets the whole
@@ -143,14 +143,14 @@ class Gurobi(Solver):
         """
         import scipy.sparse
 
-        m, columns = self.handle, moved.columns
-        if moved.coefficients.size:
-            self._push_coefficients(tables, moved)
+        m, columns = self.handle, changed.columns
+        if changed.coefficients.size:
+            self._push_coefficients(tables, changed)
         for attribute, vector, at in (
-            ('LB', columns.lb, moved.bounds),
-            ('UB', columns.ub, moved.bounds),
-            ('Obj', columns.cost, moved.costs),
-            ('RHS', moved.rows.constant[: tables.linear_row_count], moved.constants),
+            ('LB', columns.lb, changed.bounds),
+            ('UB', columns.ub, changed.bounds),
+            ('Obj', columns.cost, changed.costs),
+            ('RHS', changed.rows.constant[: tables.linear_row_count], changed.constants),
         ):
             if at.size * 4 > vector.size:
                 m.setAttr(attribute, vector.tolist())
@@ -158,7 +158,7 @@ class Gurobi(Solver):
                 listed = m.getConstrs() if attribute == 'RHS' else m.getVars()
                 m.setAttr(attribute, [listed[i] for i in at.tolist()], vector[at].tolist())
         m.ObjCon = tables.objective_constant
-        if moved.quadratic:
+        if changed.quadratic:
             quad = tables.quad
             pairs = scipy.sparse.csr_matrix(
                 (
@@ -170,8 +170,8 @@ class Gurobi(Solver):
             m.setMObjective(pairs, columns.cost, tables.objective_constant)
         m.update()
 
-    def _push_coefficients(self, tables: SinkTables, moved: MovedNumbers) -> None:
-        """``chgCoeff`` per coefficient, or every linear row replaced with the basis put back where more than one in 8 moved.
+    def _push_coefficients(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """``chgCoeff`` per coefficient, or every linear row replaced with the basis put back where more than one in 8 changed.
 
         On 1.2 million coefficients, a call per coefficient took eight times
         as long as replacing the rows (#2493).
@@ -179,10 +179,10 @@ class Gurobi(Solver):
         import gurobipy
 
         m = self.handle
-        if moved.coefficients.size * 8 <= tables.matrix.height:
+        if changed.coefficients.size * 8 <= tables.matrix.height:
             constraints, variables = m.getConstrs(), m.getVars()
-            values = tables.matrix[InternalColumn.COEFFICIENT].gather(moved.coefficients)
-            rows, cols = tables.coordinates(moved.coefficients)
+            values = tables.matrix[InternalColumn.COEFFICIENT].gather(changed.coefficients)
+            rows, cols = tables.coordinates(changed.coefficients)
             for row, col, value in zip(rows.tolist(), cols.tolist(), values.to_list(), strict=True):
                 m.chgCoeff(constraints[row], variables[col], value)
             return
@@ -191,7 +191,7 @@ class Gurobi(Solver):
             basis = {'VBasis': m.getAttr('VBasis'), 'CBasis': m.getAttr('CBasis')}
         linear = tables.linear_row_count
         m.remove(m.getConstrs())
-        m.addMConstr(_linear_rows(tables), None, _senses()[moved.rows.sense[:linear]], moved.rows.constant[:linear])
+        m.addMConstr(_linear_rows(tables), None, _senses()[changed.rows.sense[:linear]], changed.rows.constant[:linear])
         m.update()
         for attribute, statuses in basis.items():
             m.setAttr(attribute, statuses)
