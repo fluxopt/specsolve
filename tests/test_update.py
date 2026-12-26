@@ -50,13 +50,6 @@ BASES = [model for model in MODELS if not model.options]
 #: The ones `ODD_TABLES` is laid on: labels of each type, a mapping, values by position and by label, and a product.
 READ_ONE_BY_ONE = [KINDS_OF_UPDATE, GENERATORS_AT_BUSES, HEDGED, LABELS_COMPARED, UPDATE_FORMULAS]
 
-#: By solver and base, the bugs `test_a_solver_that_stays_loaded` finds and nobody has fixed.
-OPEN = {
-    ('gurobi', 'scaled_square'): pytest.mark.xfail(
-        raises=ValueError, reason='a linear row that becomes quadratic is given a basis, which Gurobi has no place for'
-    ),
-}
-
 ROW = pl.int_range(pl.len())
 _WHOLE_LABELS = cs.integer() - cs.by_name('value', require_all=False)
 
@@ -363,10 +356,8 @@ class TestContract:
                         now = first
 
         @pytest.mark.parametrize('base', BASES, ids=str)
-        def test_a_solver_that_stays_loaded(self, base, solver_name, request) -> None:
+        def test_a_solver_that_stays_loaded(self, base, solver_name) -> None:
             """Labels one dimension after the other gains, first with no solve between, then with one after each and then beside new numbers for every source; then new numbers for every source at once, values at other rows of a source or new labels for a dimension, and the old ones again, a solve after each."""
-            if (solver_name, base.name) in OPEN:
-                request.applymarker(OPEN[solver_name, base.name])
             spec, now = base.spec, _tidy(*base.inputs)
             before = _solved(spec, now, solver_name)
             if before is None:
