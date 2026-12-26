@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Appended, MovedNumbers, RowVectors, SinkTables
+    from specsolve._sinks.tables import Appended, ChangedNumbers, RowVectors, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -120,20 +120,20 @@ class Xpress(Solver):
             p.chgObj([-1], [-tables.objective_constant])
         return Loaded(p, p.reset)
 
-    def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
         """One call per vector, by index; column ``-1`` of the objective is minus its constant."""
-        p, columns = self.handle, moved.columns
-        if (new := moved.coefficients).values.size:
+        p, columns = self.handle, changed.columns
+        if (new := changed.coefficients).values.size:
             p.chgMCoef(new.rows, new.columns, new.values)
-        if (at := moved.bounds).size:
+        if (at := changed.bounds).size:
             p.chgBounds(
                 np.concatenate([at, at]),
                 ['L'] * at.size + ['U'] * at.size,
                 np.concatenate([columns.lb[at], columns.ub[at]]),
             )
-        p.chgObj(np.append(moved.costs, -1), np.append(columns.cost[moved.costs], -tables.objective_constant))
-        if (at := moved.constants).size:
-            p.chgRHS(at, moved.rows.constant[at])
+        p.chgObj(np.append(changed.costs, -1), np.append(columns.cost[changed.costs], -tables.objective_constant))
+        if (at := changed.constants).size:
+            p.chgRHS(at, changed.rows.constant[at])
 
     def _append(self, added: Appended) -> None:
         """``addCols``, ``chgColType`` for the integral ones, and ``addRows``."""

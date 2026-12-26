@@ -15,9 +15,9 @@ import polars as pl
 from mathspec import program
 from mathspec.program import MissingBy, assumption_message
 
-from specsolve._attached import Checks, label_product
+from specsolve._attached import Change, Checks, label_product, lists_the_coordinates_of
 from specsolve._clock import untimed
-from specsolve._collect import collected
+from specsolve._collect import collected, in_memory
 from specsolve._engine.conditions import narrowed, settle
 from specsolve._engine.scope import Scope
 from specsolve._engine.tables import read
@@ -62,21 +62,21 @@ def attach(
         parameters[name], rows[name] = whole.lazy(), whole.height
     lap('attach', 'fill', None)
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
-    changed = None if last is None else changed_names(last, attached)
+    change = None if last is None else _change(last, attached)
 
-    conditions = [c for c, names in checks.conditions if changed is None or not changed.isdisjoint(names)]
+    conditions = [c for c, names in checks.conditions if change is None or not change.names.isdisjoint(names)]
     settled = settle(conditions, Scope(program, attached, {}))
     if last is not None:
         again = {atom for condition in conditions for atom in condition.atoms}
         settled |= {atom: holds for atom, holds in last.settled.items() if atom not in again}
-    attached = replace(attached, settled=settled, checks=checks)
+    attached = replace(attached, settled=settled, checks=checks, change=change)
     same = last is not None and settled == last.settled
     attached = replace(attached, program=last.program if same else specialized(program, attached))
     lap('attach', 'specialize', None)
     check_assumptions(
         program,
         attached,
-        [name for name, names in checks.assumptions if changed is None or not changed.isdisjoint(names)],
+        [name for name, names in checks.assumptions if change is None or not change.names.isdisjoint(names)],
     )
     lap('attach', 'assumptions', None)
     return attached
@@ -84,8 +84,8 @@ def attach(
 
 def _checks(compiled: program.Program) -> Checks:
     """The checks of *compiled*, as written."""
-    conditions = [(c, frozenset(names_in(c))) for c in _conditions(compiled)]
-    assumptions = [(name, frozenset(names_in(a))) for name, a in compiled.assumptions.items()]
+    conditions = [(c, _names_in(c)) for c in _conditions(compiled)]
+    assumptions = [(name, _names_in(a)) for name, a in compiled.assumptions.items()]
     return Checks(conditions, assumptions, filled_parameters(compiled), compared_dimensions(compiled))
 
 
@@ -95,57 +95,66 @@ def compared_dimensions(compiled: program.Program) -> frozenset[str]:
     Everything else reads a label's position, so other labels in their places
     give the same model.
     """
-
-    def compared() -> Iterator[str]:
-        for node in nodes_in(compiled):
-            if isinstance(node, program.DimensionComparison):
-                yield node.name
-            elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
-                yield dict(compiled.dimension_tables[node.name].columns)[node.column]
-
-    return frozenset(compiled.dimensions[d].alias or d for d in compared())
+    compared = set[str]()
+    for node in nodes_in(compiled):
+        if isinstance(node, program.DimensionComparison):
+            compared.add(node.name)
+        elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
+            compared.add(dict(compiled.dimension_tables[node.name].columns)[node.column])
+    return frozenset(compiled.dimensions[d].alias or d for d in compared)
 
 
-def nodes_in(part: object) -> Iterator[object]:
-    """Everything in *part*, a part of a program, that is no container: its nodes, and the values they hold."""
-    if isinstance(part, Mapping):
-        part = tuple(part.values())
-    if isinstance(part, tuple):
-        for each in part:
-            yield from nodes_in(each)
-        return
-    yield part
-    if is_dataclass(part):
-        yield from nodes_in(vars(part))
+def _names_in(node: object) -> frozenset[str]:
+    """Every string anywhere in *node*, so no name it reads is missed."""
+    return frozenset(part for part in nodes_in(node) if isinstance(part, str))
 
 
-def names_in(node: object) -> Iterator[str]:
-    """Every string anywhere in *node*, a part of a program, so no name it reads is missed."""
-    return (each for each in nodes_in(node) if isinstance(each, str))
+def nodes_in(node: object) -> Iterator[object]:
+    """*node*, a part of a program, and every part of it."""
+    yield node
+    if isinstance(node, Mapping):
+        parts = node.values()
+    elif isinstance(node, tuple):
+        parts = node
+    else:
+        parts = vars(node).values() if is_dataclass(node) else ()
+    for part in parts:
+        yield from nodes_in(part)
 
 
-def changed_names(before: AttachedSources, now: AttachedSources) -> set[str]:
-    """The dimensions and parameters *now* does not hold as *before*: one taken over unread is the same object."""
-    return relabelled(before, now) | {n for n, table in now.parameters.items() if table is not before.parameters[n]}
-
-
-def relabelled(before: AttachedSources, now: AttachedSources) -> set[str]:
-    """The dimensions whose labels, or whose labels' members, and the mappings whose own, differ between *before* and *now*.
+@in_memory()
+def _change(last: AttachedSources, now: AttachedSources) -> Change:
+    """What *now* changes of *last*, of which every table and dimension taken over is the same object.
 
     A mapping counts under its own name, so an entry over the dimension it
-    maps that does not read the mapping is not built again.
+    maps that does not read the mapping stands. A parameter read again counts
+    as changed whatever values it holds.
     """
-    differing = {
-        d
-        for d, dimension in now.dimensions.items()
-        if dimension is not before.dimensions[d] and not dimension.holds_the_labels_of(before.dimensions[d])
-    }
-    for d in now.tables:
-        if now.tables[d] is not before.tables[d]:
-            new, was = now.tables[d].pipe(collected), before.tables[d].pipe(collected)
+    relabelled = {d for d, dimension in now.dimensions.items() if dimension is not last.dimensions[d]}
+    for d, table in now.tables.items():
+        if table is not last.tables[d]:
+            new, was = table.pipe(collected), last.tables[d].pipe(collected)
             names = {m: m for m in now.program.mappings_of(d)} | dict.fromkeys(now.program.dimensions[d].over, d)
-            differing |= {name for column, name in names.items() if not new.select(column).equals(was.select(column))}
-    return differing
+            relabelled |= {name for column, name in names.items() if not new.select(column).equals(was.select(column))}
+    reread, elsewhere, reordered = set[str](), set[str](), set[str]()
+    for name, table in now.parameters.items():
+        if table is not last.parameters[name]:
+            reread.add(name)
+            dims = now.program.parameters[name].dims
+            new, was = table.pipe(collected), last.parameters[name].pipe(collected)
+            if not lists_the_coordinates_of(new, was, dims):
+                (reordered if _has_the_coordinates_of(new, was, dims) else elsewhere).add(name)
+    return Change(frozenset(relabelled | reread), frozenset(relabelled | elsewhere), frozenset(reordered))
+
+
+def _has_the_coordinates_of(table: pl.DataFrame, other: pl.DataFrame, dims: tuple[str, ...]) -> bool:
+    """Whether *table* has the coordinates over *dims* that *other* has, in any order: neither repeats one, so equal heights and nothing new is the same set."""
+    here, there = table.select(*dims), other.select(*dims)
+    return (
+        table.height == other.height
+        and here.schema == there.schema
+        and not here.join(there, on=list(dims), how='anti').height
+    )
 
 
 def filled_parameters(compiled: program.Program) -> frozenset[str]:

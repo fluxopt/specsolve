@@ -35,11 +35,11 @@ the tables of the last load or push; a member owns **the handoff**:
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
-| `Solver.push(tables)` | only after `keeps` said yes: `_append` with what the tables added, then compares each vector with the one the solver holds, and `_push` with what moved |
+| `Solver.push(tables)` | only after `keeps` said yes: `_append` with what the tables added, then compares each vector with the one the solver holds, and `_push` with what changed |
 | `Solver.infeasible_subsystem()` | `_infeasible_subsystem`, in the model's indices |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
-| `_push(tables, moved)` | the bounds, costs, constants and coefficients at the positions `MovedNumbers` lists |
+| `_push(tables, changed)` | the bounds, costs, constants and coefficients at the positions `ChangedNumbers` lists |
 | `_append(added)` | the columns of `Appended`, then its rows, after the ones the loaded model has |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=, basis=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals and the basis in `BASIS_STATUSES`' words where asked, or `None` |
@@ -77,13 +77,14 @@ member's `lp_values` says it takes one.
 
 The guard is `SinkTables.same_structure`: everything a re-solve may not change
 is the same in the tables the solver holds and in the new ones. A table that an
-update left alone is one object in both and is not compared. `MovedNumbers` is
+update left alone is one object in both and is not compared. `ChangedNumbers` is
 then worked out once, in the base, and a member sends only that. A linear row
 takes its new coefficients in place, a zero for one it has no more, and a
 quadratic constraint, loaded whole, is loaded again. Where many coefficients
-moved, HiGHS and Gurobi take all of them at once and get their basis back. HiGHS
-does so past 100 that reached or left zero (`MovedNumbers.pattern_changes`),
-because each such call moves every coefficient behind it.
+changed, HiGHS and Gurobi take all of them at once and get their basis back.
+HiGHS does so past 100 that became zero or stopped being zero
+(`ChangedNumbers.pattern_changes`), because each such call moves every
+coefficient behind it.
 
 The solver holds the tables of the model it was last given until it is given
 the next, so between an `update` and its solve both are in memory. They share

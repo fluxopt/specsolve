@@ -34,7 +34,7 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from specsolve._sinks.tables import Appended, ColumnVectors, MovedNumbers, SinkTables
+    from specsolve._sinks.tables import Appended, ChangedNumbers, ColumnVectors, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -145,8 +145,8 @@ class Highs(Solver):
         )
         _pass_hessian(h, tables)
 
-    def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
-        """Only the elements that moved, or the whole model with the basis put back where more than one coefficient in 16 did, or 100 reached or left zero.
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """Only the elements that changed, or the whole model with the basis put back where more than one coefficient in 16 did, or 100 became zero or stopped being zero.
 
         ``changeCoeff`` takes one coefficient a call, and on 1.2 million
         coefficients 55,000 calls took as long as a load (#2493). A call that
@@ -157,27 +157,27 @@ class Highs(Solver):
         """
         import highspy
 
-        h, columns, rows = self.handle, moved.columns, moved.rows
-        if moved.pattern_changes > 100 or moved.coefficients.values.size * 16 > tables.matrix.height:
+        h, columns, rows = self.handle, changed.columns, changed.rows
+        if changed.pattern_changes > 100 or changed.coefficients.values.size * 16 > tables.matrix.height:
             basis = h.getBasis()
             self._pass_model(h, tables, columns, rows)
             if basis.valid:
                 _accepted(h, h.setBasis(basis), 'the basis it had')
             return
-        at = moved.coefficients
+        at = changed.coefficients
         if at.values.size:
             values = pl.Series(at.values)
             _warn_dropped(h, values, values, 'constraint')
             for row, col, value in zip(at.rows.tolist(), at.columns.tolist(), at.values.tolist(), strict=True):
                 _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
-        if (at := moved.costs.astype(np.int32)).size:
+        if (at := changed.costs.astype(np.int32)).size:
             _accepted(h, h.changeColsCost(at.size, at, columns.cost[at]), 'new costs')
-        if (at := moved.bounds.astype(np.int32)).size:
+        if (at := changed.bounds.astype(np.int32)).size:
             _accepted(h, h.changeColsBounds(at.size, at, columns.lb[at], columns.ub[at]), 'new bounds')
-        if (at := moved.constants.astype(np.int32)).size:
+        if (at := changed.constants.astype(np.int32)).size:
             lower, upper = _row_bounds(RowVectors(rows.sense[at], rows.constant[at]), highspy.kHighsInf)
             _accepted(h, h.changeRowsBounds(at.size, at, lower, upper), 'new constants')
-        if moved.quadratic:
+        if changed.quadratic:
             _pass_hessian(h, tables)
 
     def _append(self, added: Appended) -> None:

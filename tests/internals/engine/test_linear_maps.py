@@ -1,4 +1,4 @@
-"""Where a parameter's values land in an entry's numbers: found at its first change, and followed for as long as it alone changes."""
+"""The numbers of an entry as a linear map of a parameter's values: read at its first change, and applied at the later ones."""
 
 from __future__ import annotations
 
@@ -28,14 +28,14 @@ DATA = {'t': T} | {name: _over_t(1.0, 2.0, 4.0) for name in ('cap', 'need', 'pri
 
 
 def _updated(patch: dict[str, Any], name: str, *tables: pl.DataFrame) -> dict[tuple[str, str], Any]:
-    """`ONE_OF_EACH_ROLE` under *patch* with *name* updated to each of *tables* in turn, and what is known of its landings."""
+    """`ONE_OF_EACH_ROLE` under *patch* with *name* updated to each of *tables* in turn, and the entry maps the last update left."""
     spec = override(ONE_OF_EACH_ROLE, [patch])
     with sps.build(spec, DATA) as model:
         for table in tables:
             model.update({name: table})
             with sps.build(spec, DATA | {name: table}) as fresh:
                 same_tables(model._built.tables, fresh._built.tables)
-        return dict(model._built.landings)
+        return dict(model._built.maps)
 
 
 def _each(expression: str) -> dict[str, Any]:
@@ -54,7 +54,7 @@ def _built_again(model: Any) -> list[str]:
 
 
 class TestContract:
-    class TestWhatLands:
+    class TestTheNumbersAMapGives:
         @pytest.mark.parametrize(
             ('patch', 'name', 'entry', 'columns'),
             [
@@ -88,10 +88,10 @@ class TestContract:
                 ),
             ],
         )
-        def test_a_parameter_an_entry_is_linear_in_lands(self, patch, name, entry, columns):
-            """Each of four updates in a row holds what a fresh build does, and the entry knows where the values land."""
-            landings = _updated(patch, name, *(_over_t(1.0 * i, 3.3, 0.5) for i in range(1, 5)))
-            assert landings[entry].maps.keys() == columns, 'the numbers the parameter is in'
+        def test_an_entry_linear_in_a_parameter_has_a_map_of_it(self, patch, name, entry, columns):
+            """Each of four updates in a row holds what a fresh build does, and the map gives the numbers the parameter is in."""
+            maps = _updated(patch, name, *(_over_t(1.0 * i, 3.3, 0.5) for i in range(1, 5)))
+            assert maps[entry].maps.keys() == columns, 'the map gives the numbers the parameter is in, and no other'
 
 
 class TestEdgeCases:
@@ -106,8 +106,8 @@ class TestEdgeCases:
         )
         def test_an_entry_not_linear_in_a_parameter_is_read_again_at_every_change(self, expression, name):
             """No map gives these, so none is kept, and each update still holds what a fresh build does."""
-            landings = _updated(_each(expression), name, *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
-            assert ('constraint', 'each') not in landings, 'the entry follows no map'
+            maps = _updated(_each(expression), name, *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
+            assert ('constraint', 'each') not in maps, 'the entry has no map'
 
         @pytest.mark.parametrize(
             ('patch', 'entry'),
@@ -126,21 +126,23 @@ class TestEdgeCases:
             ],
         )
         def test_a_factor_in_a_quadratic_entry_is_read_again(self, patch, entry):
-            """No map says where a value lands among pairs of columns."""
-            landings = _updated(patch, 'eff', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
-            assert entry not in landings, 'the entry follows no map'
+            """No map gives the numbers of pairs of columns."""
+            maps = _updated(patch, 'eff', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
+            assert entry not in maps, 'the entry has no map'
 
-        def test_a_factor_in_the_linear_part_of_a_quadratic_constraint_lands(self):
+        def test_a_factor_in_the_linear_part_of_a_quadratic_constraint_has_a_map(self):
             """The pairs of columns read nothing of `eff`, so they stand as they were."""
             patch = _each('eff * x + x * x <= need')
-            landings = _updated(patch, 'eff', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
-            assert COEFFICIENT in landings['constraint', 'each'].maps, 'a linear coefficient lands as any other'
+            maps = _updated(patch, 'eff', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
+            assert COEFFICIENT in maps['constraint', 'each'].maps, (
+                'the map gives a linear coefficient as in any other entry'
+            )
 
         def test_a_parameter_with_gaps_a_value_fills_is_filled_at_every_change(self):
             """What the update passes has a row less than what the build filled, so its values do not stand beside those rows."""
             sparse = [_over_t(1.0 * i, 3.0, 0.5).head(2) for i in range(1, 5)]
-            landings = _updated({'parameters': {'need': {'missing': 6}}}, 'need', *sparse)
-            assert CONSTANT in landings['constraint', 'each'].maps, 'a filled value lands as any other'
+            maps = _updated({'parameters': {'need': {'missing': 6}}}, 'need', *sparse)
+            assert CONSTANT in maps['constraint', 'each'].maps, 'the map reads a filled value as any other'
 
         def test_a_coefficient_another_term_cancels_comes_back(self):
             """It is gone while the two add up to zero, and what the other adds is there again when they do not."""
@@ -170,26 +172,26 @@ class TestEdgeCases:
                 ),
             ],
         )
-        def test_a_coefficient_that_reaches_and_leaves_zero_follows_its_landing(self, patch, name):
+        def test_a_coefficient_that_becomes_zero_and_back_keeps_its_map(self, patch, name):
             """The constraint was read again and built again at every such change."""
             zeros = [(1.0, 0.0, 4.0), (0.0, 2.0, 3.0), (0.0, 0.0, 0.0), (3.0, 0.0, 0.0), (1.0, 2.0, 4.0)]
             with sps.build(override(ONE_OF_EACH_ROLE, [patch]), DATA) as model:
                 model.update({name: _over_t(2.0, 3.0, 0.5)})
-                known = dict(model._built.landings)
+                known = dict(model._built.maps)
                 for values in zeros:
                     model.update({name: _over_t(*values)})
                     with sps.build(override(ONE_OF_EACH_ROLE, [patch]), DATA | {name: _over_t(*values)}) as fresh:
                         same_tables(model._built.tables, fresh._built.tables)
                         assert model.metrics().nonzeros == fresh.metrics().nonzeros, 'counted as a fresh build counts'
-                followed = model._built.landings
+                applied = model._built.maps
             assert _built_again(model) == [], 'no entry was built after the first build'
-            assert all(followed[key].maps[c].scale is m.scale for key in known for c, m in known[key].maps.items()), (
+            assert all(applied[key].maps[c].scale is m.scale for key in known for c, m in known[key].maps.items()), (
                 'every map is the one found at the first change'
             )
 
         @pytest.mark.parametrize('grows', [False, True], ids=['a variable of other coordinates', 'a label more'])
-        def test_a_coefficient_leaves_zero_in_its_own_column_after_others_come_before_it(self, grows):
-            """A landing counts the columns, and `a` and its like come before `x`, so its column is another one after them."""
+        def test_a_coefficient_comes_back_in_its_own_column_after_others_come_before_it(self, grows):
+            """A map has the column of each coefficient, and `a` and its like come before `x`, so its column is another one after them."""
             patch = {
                 'dimensions': {'k': {'dtype': 'int'}},
                 'parameters': {'on': {'dims': ['k']}},
@@ -216,12 +218,12 @@ class TestEdgeCases:
         def test_a_shift_that_fills_its_edge_is_read_again(self):
             """The edge is a number no value of `need` gives, so the entry is not linear in it."""
             patch = _each('x >= shift(need, along=t, offset=1, edge=3)')
-            landings = _updated(patch, 'need', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
-            assert ('constraint', 'each') not in landings, 'the entry follows no map'
+            maps = _updated(patch, 'need', *(_over_t(1.0 * i, 3.0, 0.5) for i in range(1, 5)))
+            assert ('constraint', 'each') not in maps, 'the entry has no map'
 
         @pytest.mark.parametrize('value', [float('inf'), float('nan'), None], ids=['infinite', 'nan', 'missing'])
         def test_a_value_that_is_no_number_is_answered_as_a_fresh_build_answers_it(self, value):
-            """An update that follows the map refuses what the queries refuse, in the same words."""
+            """An update that applies the map refuses what the queries refuse, in the same words."""
             strange = _over_t(1.0, value, 2.0)
 
             def answer(build):
@@ -266,7 +268,7 @@ class TestEdgeCases:
             _updated({}, 'eff', *(_over_t(*values) for values in zeros))
 
         @pytest.mark.parametrize(
-            ('patch', 'names', 'entry', 'lands'),
+            ('patch', 'names', 'entry', 'mapped'),
             [
                 pytest.param(
                     {'objective': {'expression': 'sum(x * price) - sum(x * eff * 2)'}},
@@ -287,10 +289,10 @@ class TestEdgeCases:
                 ),
             ],
         )
-        def test_parameters_that_change_together_land_together_unless_they_are_multiplied(
-            self, patch, names, entry, lands
+        def test_parameters_that_change_together_share_a_map_unless_they_are_multiplied(
+            self, patch, names, entry, mapped
         ):
-            """Each of them stands in as a variable, so a product of two is no map, and one that stops changing keeps its place in it."""
+            """Each of them is read as a variable, so a product of two is no map, and one that stops changing keeps its place in it."""
             spec = override(ONE_OF_EACH_ROLE, [patch])
             with sps.build(spec, DATA) as model:
                 given = dict(DATA)
@@ -304,10 +306,10 @@ class TestEdgeCases:
                     model.update(change)
                     with sps.build(spec, given) as fresh:
                         same_tables(model._built.tables, fresh._built.tables)
-                    known = model._built.landings.get(entry)
-                    if lands:
-                        assert known is not None, 'the entry was read for where they land'
-                        assert known.parameters == tuple(sorted(names)), 'all that ever changed, in one landing'
+                    known = model._built.maps.get(entry)
+                    if mapped:
+                        assert known is not None, 'the entry was read for its map'
+                        assert known.parameters == tuple(sorted(names)), 'all that ever changed, in one map'
                     elif len(change) > 1:
                         assert known is None, 'a product of two that change is read again'
 
@@ -318,19 +320,19 @@ class TestEdgeCases:
                 pytest.param('eff * price * x >= need', 4, id='multiplied'),
             ],
         )
-        def test_parameters_that_take_turns_share_a_landing_where_the_entry_is_linear_in_both(
+        def test_parameters_that_take_turns_share_a_map_where_the_entry_is_linear_in_both(
             self, monkeypatch, expression, reads
         ):
             """What else adds to a number is part of the map, so a change outside it reads the entry again, for both at once where it can."""
             asked: list[tuple[str, ...]] = []
-            real = Assembly.landing
+            real = Assembly.entry_map
 
-            def spied(self, kind, name, names, build):
-                landing = real(self, kind, name, names, build)
-                asked.extend([names] if kind == 'constraint' and landing is not None else [])
-                return landing
+            def spied(self, key, names, build):
+                entry_map = real(self, key, names, build)
+                asked.extend([names] if key[0] == 'constraint' and entry_map is not None else [])
+                return entry_map
 
-            monkeypatch.setattr(Assembly, 'landing', spied)
+            monkeypatch.setattr(Assembly, 'entry_map', spied)
             spec, data = override(ONE_OF_EACH_ROLE, [_each(expression)]), dict(DATA)
             with sps.build(spec, data) as model:
                 for name, by in [
@@ -345,26 +347,26 @@ class TestEdgeCases:
                     model.update({name: data[name]})
                     with sps.build(spec, data) as fresh:
                         same_tables(model._built.tables, fresh._built.tables)
-            assert len(asked) == reads, f'the entry was read for a landing of each of {asked}'
+            assert len(asked) == reads, f'the entry was read for a map of each of {asked}'
 
-        def test_a_landing_that_does_not_give_the_numbers_that_stand_is_not_followed(self, monkeypatch):
+        def test_a_map_that_does_not_give_the_numbers_that_stand_is_not_applied(self, monkeypatch):
             """It is asked for the numbers there are before it gives any, so one read wrongly costs a build and changes no answer."""
-            real = Assembly.landing
+            real = Assembly.entry_map
 
             def doubled(self, *args):
-                landing = real(self, *args)
-                maps = {column: replace(m, scale=2 * m.scale) for column, m in landing.maps.items()}
-                return replace(landing, maps=maps)
+                entry_map = real(self, *args)
+                maps = {column: replace(m, scale=2 * m.scale) for column, m in entry_map.maps.items()}
+                return replace(entry_map, maps=maps)
 
-            monkeypatch.setattr(Assembly, 'landing', doubled)
-            assert not _updated({}, 'need', _over_t(5.0, 6.0, 7.0)), 'the landing is thrown away, and the entry built'
+            monkeypatch.setattr(Assembly, 'entry_map', doubled)
+            assert not _updated({}, 'need', _over_t(5.0, 6.0, 7.0)), 'the map is thrown away, and the entry built'
 
-        def test_a_cost_that_reaches_and_leaves_zero_follows_its_landing(self):
+        def test_a_cost_that_reaches_and_leaves_zero_keeps_its_map(self):
             """A solver takes every cost, so the objective needs no place for one that is zero."""
             tables = [_over_t(0.0, 2.0, 4.0), _over_t(0.0, 0.0, 0.0), _over_t(3.0, 0.0, 1.0)]
             assert ('objective', '') in _updated({}, 'price', *tables), 'the objective was never built again'
 
-        def test_a_cost_lands_in_its_own_column_after_more_columns_come_before_it(self):
+        def test_a_new_cost_is_in_its_own_column_after_more_columns_come_before_it(self):
             """`z` follows `x`, so a label more of `t` moves the column of every cost that was found before."""
             fee = {
                 'parameters': {'fee': {'dims': []}},

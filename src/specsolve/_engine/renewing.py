@@ -1,9 +1,9 @@
-"""New numbers for the build before an update, each written where the values of a changed parameter land.
+"""New numbers for the standing build, each entry's written into it where its structure stands.
 
-An entry whose coordinates and coefficients stay where they are needs no query
-for its new numbers: its [`Landing`][specsolve._engine.landings.Landing] gives
-them. What no landing gives is left to an
-[`Assembly`][specsolve._engine.assembly.Assembly], which builds it.
+Such an entry needs no query for them: its
+[`EntryMap`][specsolve._engine.linear_maps.EntryMap] gives them. What no map
+gives is left to an [`Assembly`][specsolve._engine.assembly.Assembly], which
+builds it.
 """
 
 from __future__ import annotations
@@ -15,92 +15,87 @@ import numpy as np
 import polars as pl
 
 from specsolve._collect import in_memory
-from specsolve._engine.assembly import Assembly, changes, magnitude_range, whole_bound
-from specsolve._engine.landings import values_of
+from specsolve._engine.assembly import Assembly, EntryKey, magnitude_range, whole_bound
+from specsolve._engine.linear_maps import values_of
 from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
-    from specsolve._engine.assembly import BuiltModel, Measured
+    from specsolve._engine.assembly import BuiltModel
     from specsolve._engine.conditions import Placement
-    from specsolve._engine.landings import Landing
+    from specsolve._engine.linear_maps import EntryMap
     from specsolve._sinks.tables import Floats, Ints, SinkTables
 
-#: The places in a share, and the number at each, by the column that holds them.
-type _Landed = dict[InternalColumn, tuple[Ints, Floats]]
+#: The positions in an entry's share, and the number at each, by the column that holds them.
+type _NewNumbers = dict[InternalColumn, tuple[Ints, Floats]]
 
 
 @dataclass(frozen=True)
 class Standing:
-    """The build before an update, at the numbers the data attached now gives it, and what of it does not stand."""
+    """The standing build of an update, at the numbers the data attached now gives it, and what is left to build."""
 
     build: BuiltModel
-    measured: Measured
-    #: Every dimension, mapping and parameter that reads otherwise than it did.
-    changed: frozenset[str]
-    #: Those of them that differ in more than a parameter's values.
-    moved: frozenset[str]
-    #: The entries at the coordinates they had whose numbers no landing gives.
-    to_build: frozenset[tuple[str, str]]
+    #: The entries with the structure they had whose new numbers no map gives.
+    to_build: frozenset[EntryKey]
     #: Whether nothing is left to build, so ``build`` is the model of the data attached now.
     is_whole: bool
 
 
 @in_memory()
-def renewed(build: BuiltModel, measured: Measured, attached: AttachedSources, lap: Lap) -> Standing:
-    """*build* at the values in *attached*, for each entry whose new numbers a landing gives.
+def renewed(build: BuiltModel, attached: AttachedSources, lap: Lap) -> Standing:
+    """*build* at the values in *attached*, which is a change of its data, for each entry whose new numbers a map gives.
 
-    An entry is read for its landing the first time a parameter in it changes,
-    and later changes follow that landing. *measured* takes the ranges of the
+    An entry is read for its map the first time a parameter in it changes, and
+    later changes apply that map. What *build* measured takes the ranges of the
     new numbers, and *lap* ends a lap after each entry given them.
     """
-    before = build.attached
-    changed, moved = changes(before, attached)
-    is_whole = attached.program is before.program and not moved
-    numbers, landings, to_build = _Numbers(build), dict(build.landings), set[tuple[str, str]]()
+    before, change = build.attached, attached.change
+    assert change is not None, 'only data attached as a change of a build renews it'
+    is_whole = attached.program is before.program and not change.coordinates
+    numbers, maps, to_build = _Numbers(build), dict(build.maps), set[EntryKey]()
     reader: Assembly | None = None
     for key, (_, reads) in build.reads.items():
-        if not reads.stands(changed, moved):
+        if not reads.structure_stands(change.names, change.coordinates):
             is_whole = False
             continue
-        if not (names := reads.arithmetic & changed) or numbers.is_empty(key):
+        if not (names := reads.arithmetic & change.names) or numbers.is_empty(key):
             continue
-        landing = landed = None
-        if names <= attached.in_place:
-            landing = landings.get(key)
-            if landing is None or not names <= {*landing.parameters}:
+        entry_map = new = None
+        if names.isdisjoint(change.order):
+            entry_map = maps.get(key)
+            if entry_map is None or not names <= {*entry_map.parameters}:
                 reader = reader or Assembly.reading(build, attached)
-                landing = _read(reader, numbers, key, names, () if landing is None else landing.parameters)
-            landed = None if landing is None else numbers.landed(key, landing, attached)
-            if landing is not None and landed is None:
-                landing = numbers.fitted(key, landing, attached)
-                landed = numbers.landed(key, landing, attached)
-        if landing is None or landed is None:
+                entry_map = _read(reader, numbers, key, names, () if entry_map is None else entry_map.parameters)
+            new = None if entry_map is None else numbers.new(key, entry_map, attached)
+            if entry_map is not None and new is None:
+                entry_map = numbers.fitted(key, entry_map, attached)
+                new = numbers.new(key, entry_map, attached)
+        if entry_map is None or new is None:
             to_build.add(key)
             continue
-        landings[key] = landing
-        numbers.write(key, landed, measured)
+        maps[key] = entry_map
+        numbers.write(key, new)
         lap('build', 'renewed', key[1] or key[0])
     is_whole = is_whole and not to_build
-    measured.nonzeros = numbers.build.tables.matrix.height
-    build = replace(build, attached=attached if is_whole else before, tables=numbers.tables(), landings=landings)
-    return Standing(build, measured, frozenset(changed), frozenset(moved), frozenset(to_build), is_whole)
+    build.measured.nonzeros = numbers.build.tables.matrix.height
+    build = replace(build, attached=attached if is_whole else before, tables=numbers.tables(), maps=maps)
+    return Standing(build, frozenset(to_build), is_whole)
 
 
 def _read(
-    reader: Assembly, numbers: _Numbers, key: tuple[str, str], names: frozenset[str], known: tuple[str, ...]
-) -> Landing | None:
-    """Where *names* land in the entry *key*, or ``None`` where it is not linear in them.
+    reader: Assembly, numbers: _Numbers, key: EntryKey, names: frozenset[str], known: tuple[str, ...]
+) -> EntryMap | None:
+    """The map of *names* to the numbers of the entry *key*, or ``None`` where it is not linear in them.
 
-    Those *known* to land there join them where the entry is linear in all, so
-    parameters that take turns share one landing. A landing that does not give
-    the numbers that stand from the values behind them is no landing either.
+    The parameters *known* from its last map join them where the entry is
+    linear in all, so parameters that take turns share one map. A map that does
+    not give the numbers that stand from the values behind them is none either.
     """
     for together in dict.fromkeys((tuple(sorted(names.union(known))), tuple(sorted(names)))):
-        landing = reader.landing(*key, together, numbers.build)
-        if landing is not None:
-            return landing if numbers.stand_as(key, landing) else None
+        entry_map = reader.entry_map(key, together, numbers.build)
+        if entry_map is not None:
+            return entry_map if numbers.agree_with(key, entry_map) else None
     return None
 
 
@@ -111,7 +106,7 @@ class _Numbers:
         self.build = build
         self._written: dict[tuple[str, str], Floats] = {}
 
-    def is_empty(self, key: tuple[str, str]) -> bool:
+    def is_empty(self, key: EntryKey) -> bool:
         """Whether the entry *key* was built at no coordinate, and so has no number."""
         kind, name = key
         return kind != 'objective' and not self._placement(kind, name).height
@@ -128,7 +123,7 @@ class _Numbers:
             return tables.costs if column == InternalColumn.COEFFICIENT else np.array([tables.objective_constant])
         return getattr(tables, table).get_column(column).to_numpy()
 
-    def _share(self, key: tuple[str, str], column: str) -> tuple[tuple[str, str], slice]:
+    def _share(self, key: EntryKey, column: str) -> tuple[tuple[str, str], slice]:
         """The vector that holds the numbers of the entry *key* under *column*, and the entry's part of it."""
         kind, name = key
         if kind == 'objective':
@@ -139,72 +134,74 @@ class _Numbers:
             return ('matrix', column), slice(*self.build.tables.row_starts[[first, last]].tolist())
         return ('cols' if kind == 'variable' else 'rows', column), slice(first, last)
 
-    def _of(self, key: tuple[str, str], column: str) -> Floats:
+    def _of(self, key: EntryKey, column: str) -> Floats:
         vector, part = self._share(key, column)
         return self._vector(*vector)[part]
 
-    def landed(self, key: tuple[str, str], landing: Landing, attached: AttachedSources) -> _Landed | None:
-        """What the values in *attached* give the entry *key*.
+    def new(self, key: EntryKey, entry_map: EntryMap, attached: AttachedSources) -> _NewNumbers | None:
+        """The numbers *entry_map* gives the entry *key* from the values in *attached*.
 
         ``None`` where a number is not finite, or where a coefficient is zero
         that was not or stops being it, as a constraint has none for a zero.
         """
         kind, name = key
-        values = values_of(attached.parameters[parameter] for parameter in landing.parameters)
-        landed = {column: (m.at, m.of(values)) for column, m in landing.maps.items()}
-        if landing.built is not None:
-            at, numbers = landed[InternalColumn.COEFFICIENT]
-            built = numbers[landing.built]
-            if not built.all() or np.count_nonzero(numbers) != built.size:
+        values = values_of(attached.parameters[parameter] for parameter in entry_map.parameters)
+        new = {column: (m.at, m.apply(values)) for column, m in entry_map.maps.items()}
+        if entry_map.nonzero is not None:
+            at, numbers = new[InternalColumn.COEFFICIENT]
+            present = numbers[entry_map.nonzero]
+            if not present.all() or np.count_nonzero(numbers) != present.size:
                 return None
-            landed[InternalColumn.COEFFICIENT] = at, built
-        if not all(np.isfinite(numbers).all() for _, numbers in landed.values()):
+            new[InternalColumn.COEFFICIENT] = at, present
+        if not all(np.isfinite(numbers).all() for _, numbers in new.values()):
             return None
         if kind == 'variable' and self.build.attached.program.variables[name].domain != 'continuous':
-            return {column: (at, whole_bound(column, numbers)) for column, (at, numbers) in landed.items()}
-        return landed
+            return {column: (at, whole_bound(column, numbers)) for column, (at, numbers) in new.items()}
+        return new
 
-    def fitted(self, key: tuple[str, str], landing: Landing, attached: AttachedSources) -> Landing:
-        """*landing* once the constraint *key* has a coefficient at each place where the values in *attached* give one that is not zero, and at no other place of *landing*."""
-        if landing.cells is None:
-            return landing
-        at, tables, rows = landing.maps[InternalColumn.COEFFICIENT], self.tables(), self._placement(*key)
-        numbers = at.of(values_of(attached.parameters[parameter] for parameter in landing.parameters))
-        built, first, last = np.flatnonzero(numbers), rows.start, rows.start + rows.height
-        row, column = (of_each[built] for of_each in landing.cells)
+    def fitted(self, key: EntryKey, entry_map: EntryMap, attached: AttachedSources) -> EntryMap:
+        """*entry_map* once the constraint *key* has a coefficient at each place where the values in *attached* give one that is not zero, and at no other place of the map."""
+        if entry_map.cells is None:
+            return entry_map
+        coefficient_map, tables = entry_map.maps[InternalColumn.COEFFICIENT], self.tables()
+        numbers = coefficient_map.apply(values_of(attached.parameters[name] for name in entry_map.parameters))
+        nonzero, rows = np.flatnonzero(numbers), self._placement(*key)
+        first, last = rows.start, rows.start + rows.height
+        row, column = (of_each[nonzero] for of_each in entry_map.cells)
         given = row * tables.column_count + column
         had = tables.row_chunk(first, last)[0].get_column(InternalColumn.COEFFICIENT).to_numpy()
-        others = np.delete(np.arange(had.size), at.at)
+        others = np.delete(np.arange(had.size), coefficient_map.at)
         cells = np.concatenate([tables.cells(first, last)[others], given])
         order = np.argsort(cells, kind='stable')
-        cells, coefficients = cells[order], np.concatenate([had[others], numbers[built]])[order]
+        cells, coefficients = cells[order], np.concatenate([had[others], numbers[nonzero]])[order]
         self.build = replace(self.build, tables=tables.with_coefficients(first, last, cells, coefficients))
         self._written = {}
-        at = replace(at, at=np.searchsorted(cells, given))
-        return replace(landing, built=built, maps={**landing.maps, InternalColumn.COEFFICIENT: at})
+        coefficient_map = replace(coefficient_map, at=np.searchsorted(cells, given))
+        maps = {**entry_map.maps, InternalColumn.COEFFICIENT: coefficient_map}
+        return replace(entry_map, nonzero=nonzero, maps=maps)
 
-    def stand_as(self, key: tuple[str, str], landing: Landing) -> bool:
-        """Whether *landing* gives the entry *key* the numbers it has, from the values the build read."""
-        landed = self.landed(key, landing, self.build.attached)
-        return landed is not None and all(
+    def agree_with(self, key: EntryKey, entry_map: EntryMap) -> bool:
+        """Whether *entry_map* gives the entry *key* the numbers it has, from the values the build read."""
+        given = self.new(key, entry_map, self.build.attached)
+        return given is not None and all(
             np.allclose(numbers, was := self._of(key, column)[at], rtol=1e-9, atol=1e-9 * np.abs(was).max(initial=0.0))
-            for column, (at, numbers) in landed.items()
+            for column, (at, numbers) in given.items()
         )
 
-    def write(self, key: tuple[str, str], landed: _Landed, measured: Measured) -> None:
-        """Give the entry *key* the numbers in *landed*, and *measured* their ranges."""
-        for column, (at, numbers) in landed.items():
+    def write(self, key: EntryKey, new: _NewNumbers) -> None:
+        """Give the entry *key* the numbers in *new*, and what the build measured their ranges."""
+        for column, (at, numbers) in new.items():
             vector, part = self._share(key, column)
             if vector not in self._written:
                 self._written[vector] = self._vector(*vector).copy()
             self._written[vector][part][at] = numbers
-        kind, name = key
+        (kind, name), measured = key, self.build.measured
         if kind == 'variable':
             measured.bounds[name] = magnitude_range(self._of(key, InternalColumn.LB), self._of(key, InternalColumn.UB))
         elif kind == 'objective':
             measured.objective_range = magnitude_range(self._of(key, InternalColumn.COEFFICIENT))
         else:
-            for column in landed:
+            for column in new:
                 ranges = measured.constant if column == InternalColumn.CONSTANT else measured.coefficients
                 ranges[name] = magnitude_range(self._of(key, column))
 

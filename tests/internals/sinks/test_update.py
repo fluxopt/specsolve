@@ -1638,7 +1638,7 @@ class TestEdgeCases:
                 )
                 assert model.metrics().solver_instances == 2, 'a quadratic row whose coefficient changed was kept'
                 assert built == ['meet'], (
-                    'a parameter of a product of two variables lands nowhere, so the row is built again'
+                    'no map gives the coefficient of a product of two variables, so the row is built again'
                 )
 
         def test_an_update_reads_nothing_for_an_entry_without_an_index(self, monkeypatch):
@@ -1777,7 +1777,7 @@ class TestEdgeCases:
                     ), 'and the prices are its prices'
 
         @pytest.mark.parametrize('zeros', [{3}, {0, 3, 4, 8}], ids=['one of 30', 'many of 30'])
-        def test_a_coefficient_that_reaches_and_leaves_zero_keeps_the_solver(self, solver_name, zeros):
+        def test_a_coefficient_that_becomes_zero_and_back_keeps_the_solver(self, solver_name, zeros):
             """The night of a solar plant loaded the solver again and solved from nothing, in the evening and in the morning."""
             night = pl.when((pl.col('g') == 'a') & pl.col('t').is_in(zeros)).then(0.0).otherwise(pl.col('value'))
             steps = [LOSSES['eff'].with_columns(value=night), LOSSES['eff'].with_columns(pl.col('value') * 1.01)]
@@ -1795,7 +1795,7 @@ class TestEdgeCases:
             assert sum(iterations) < sum(from_nothing) / 2, 'each solve starts from the basis of the one before'
 
         @pytest.mark.parametrize(('zeros', 'whole'), [(100, 0), (101, 1)], ids=['one by one', 'all at once'])
-        def test_highs_takes_the_model_whole_past_a_hundred_coefficients_that_reach_zero(
+        def test_highs_takes_the_model_whole_past_a_hundred_coefficients_that_become_zero(
             self, monkeypatch, zeros, whole
         ):
             """Each call that drops one moves every coefficient behind it, so many calls take longer than a load (#2515)."""

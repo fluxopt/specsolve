@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, Appended, Coefficients, Compressed, MovedNumbers
+from specsolve._sinks.tables import SENSE_CODES, Appended, ChangedNumbers, Coefficients, Compressed
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -149,7 +149,7 @@ class _Order:
 
 
 @dataclass(frozen=True)
-class _MovedCoefficients:
+class _ChangedCoefficients:
     """Where the coefficients of new tables differ from the ones a solver holds."""
 
     #: The one it holds at each position of the new ``matrix``, zero where it has none.
@@ -221,9 +221,10 @@ class Solver(ABC):
         or one that grew from it. A linear row takes a coefficient in place,
         one it had none for too, and drops one that is zero. Each quadratic
         constraint's linear coefficients have to be as loaded: a sink loads
-        that row whole. Of a model that grew, one that reached or left zero is
-        a load again, and so are more than one in 16 that moved: a member that
-        hands over the whole matrix has to find the model's own order.
+        that row whole. Of a model that grew, one that became zero or
+        stopped being zero is a load again, and so are more than one in 16
+        that changed: a member that hands over the whole matrix has to find
+        the model's own order.
         """
         loaded = self._tables
         if loaded is None or self._options != dict(solver_options or {}):
@@ -232,15 +233,15 @@ class Solver(ABC):
         if not grows and not tables.same_structure(loaded):
             return False
         if grows or not self._column_order.is_the_models or not self._row_order.is_the_models:
-            moved = self._moved_coefficients(tables, loaded)
-            return not moved.pattern_changes and moved.at.size * 16 <= tables.matrix.height
+            changed = self._changed_coefficients(tables, loaded)
+            return not changed.pattern_changes and changed.at.size * 16 <= tables.matrix.height
         if not tables.qmatrix.height:
             return True
-        moved, rows = self._moved_coefficients(tables, loaded), tables.linear_row_count
-        return bool((moved.at < tables.row_starts[rows]).all() and (moved.dropped < loaded.row_starts[rows]).all())
+        changed, rows = self._changed_coefficients(tables, loaded), tables.linear_row_count
+        return bool((changed.at < tables.row_starts[rows]).all() and (changed.dropped < loaded.row_starts[rows]).all())
 
     def push(self, tables: SinkTables) -> None:
-        """What *tables* added and the numbers that moved onto the loaded model, once [`keeps`][] said yes."""
+        """What *tables* added and the numbers that changed onto the loaded model, once [`keeps`][] said yes."""
         loaded = self._tables
         assert loaded is not None, 'a closed solver keeps no load, so nothing is pushed onto it'
         if self._grows(tables):
@@ -249,9 +250,9 @@ class Solver(ABC):
         same = tables.cols is loaded.cols and tables.obj is loaded.obj
         columns = was if same else self._columns_of(tables)
         rows = self._rows if tables.rows is loaded.rows else self._rows_of(tables)
-        differ = self._moved_coefficients(tables, loaded)
+        differ = self._changed_coefficients(tables, loaded)
         new, dropped = self._coefficients_of(tables, differ.at), self._coefficients_of(loaded, differ.dropped)
-        moved = MovedNumbers(
+        changed = ChangedNumbers(
             columns=columns,
             rows=rows,
             costs=np.flatnonzero(columns.cost != was.cost),
@@ -261,7 +262,7 @@ class Solver(ABC):
             pattern_changes=differ.pattern_changes,
             quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
         )
-        self._push(tables, moved)
+        self._push(tables, changed)
         if differ.at.size or differ.dropped.size:
             self._coefficients = differ.had.copy()
             self._coefficients[differ.at] = new.values
@@ -318,7 +319,7 @@ class Solver(ABC):
         loaded[was] = self._coefficients
         return loaded
 
-    def _moved_coefficients(self, tables: SinkTables, loaded: SinkTables) -> _MovedCoefficients:
+    def _changed_coefficients(self, tables: SinkTables, loaded: SinkTables) -> _ChangedCoefficients:
         """Where *tables* has another coefficient than the solver holds, which took the tables *loaded* last.
 
         One within 1e-12 relative is the same: a coefficient summed over rows in
@@ -327,7 +328,7 @@ class Solver(ABC):
         """
         nowhere = np.empty(0, dtype=np.int64)
         if tables.matrix is loaded.matrix:
-            return _MovedCoefficients(self._coefficients, nowhere, nowhere, 0)
+            return _ChangedCoefficients(self._coefficients, nowhere, nowhere, 0)
         new, had = tables.matrix[InternalColumn.COEFFICIENT].to_numpy(), self._loaded_at(tables)
         dropped, pattern_changes = nowhere, 0
         assert self._tables is not None, 'a closed solver holds no coefficient'
@@ -339,7 +340,7 @@ class Solver(ABC):
             pattern_changes = new.size - stay.size + dropped.size
         differ = np.flatnonzero(new != had)
         differ = differ[np.abs(new[differ] - had[differ]) > 1e-12 * np.abs(had[differ])]
-        return _MovedCoefficients(had, differ, dropped, pattern_changes)
+        return _ChangedCoefficients(had, differ, dropped, pattern_changes)
 
     @classmethod
     def is_available(cls) -> bool:
@@ -457,8 +458,8 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _push(self, tables: SinkTables, moved: MovedNumbers) -> None:
-        """The numbers of *tables* at the indices in *moved* onto the loaded model, which holds every other one; a basis it has stays."""
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """The numbers of *tables* at the indices in *changed* onto the loaded model, which holds every other one; a basis it has stays."""
 
     @abstractmethod
     def _append(self, added: Appended) -> None:
