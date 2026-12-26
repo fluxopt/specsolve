@@ -1,0 +1,25 @@
+# Each place a condition reads a parameter: where a variable, a row and a case of an expression are, `x` beside a `y` its own condition reads, an entry it leaves empty, a `later` that is wherever a label has one before it, and an expression no entry reads. A label without a row in the data has a value in each.
+dimensions: {g: {dtype: str, ordered: true}}
+parameters:
+  'on': {dims: [g], missing: 0}
+  flag: {dims: [g], dtype: bool, missing: false}
+  cap: {dims: [g], missing: 0}
+  price: {dims: [g], missing: 2}
+  idle: {dims: [g], missing: 0}
+variables:
+  x: {dims: [g], where: 'on > 0 or y', bounds: {lower: 0, upper: 10}}
+  y: {dims: [g], where: cap > 0, bounds: {lower: 0, upper: 5}}
+  never: {dims: [g], where: cap > 1000, bounds: {lower: 0, upper: price}}
+  later: {dims: [g], where: position(g) > 0, bounds: {lower: 0, upper: 5}}
+expressions:
+  picked: {dims: [g], cases: {flagged: {when: flag, expression: x}}, otherwise: '0'}
+  doubled: {dims: [g], cases: {flagged: {when: flag, expression: 2 * y}}, otherwise: y}
+  charge: {dims: [g], cases: {'on': {when: 'on > 0', expression: price}}, otherwise: 3 * price}
+  aside: {dims: [g], expression: idle * y}
+constraints:
+  capped: {dims: [g], expression: picked <= cap}
+  enough: {dims: [g], where: 'on > 0', expression: x + doubled >= 1}
+  both: {dims: [g], expression: price * x + y >= 1}
+  lead: {dims: [g], where: flag, expression: later >= price}
+  unmet: {dims: [g], where: cap > 1000, expression: x >= price}
+objective: {sense: minimize, expression: sum(x * charge) + 1.5 * sum(y) + sum(later)}

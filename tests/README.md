@@ -1,6 +1,6 @@
 # How this suite is built
 
-Six tiers. A new test lands in the cheapest tier that can catch its failure,
+Seven tiers. A new test lands in the cheapest tier that can catch its failure,
 using the harness that serves it — not a hand-rolled copy.
 
 | tier | the claim | the harness |
@@ -9,6 +9,7 @@ using the harness that serves it — not a hand-rolled copy.
 | **differential** | the same YAML means the same thing on the linopy lane and the relational one — the same objective, and the same shape in columns and rows — and in the written LP file, with `lp=True` | `tests.differential.differential()`; importing it *is* the `[linopy]` guard. `at_a_point()` for a read: no solver, every coordinate compared |
 | **probes** | one mechanism each, pinned on the smallest model whose data can reach it | a file under `tests/specs/` + `helpers.named_spec` with the patch under test |
 | **cases** | a model, its data and one call give what the case states: an objective, a row count, a table of values, or a refusal and its words | a test in the module of its construct: its spec a file under `tests/specs/`, its data, the call and plain asserts; cases that differ in one input are one test, a `pytest.param` each |
+| **updates** | `model.update(x)` is what `build(spec, sources \| x)` is: the file it writes, its diagnostics, the words it is refused in, and the answer of a solver that stays loaded | every model of `MODELS` and every port against every change `test_update.py` lists; see [An update](#an-update) |
 | **goldens** | an example prints what the docs show | `helpers.run_example` + `assert_golden`; regenerate with `--update-golden` |
 | **fuzz** | a random model and its data, drawn from a seed, passes every oracle: both lanes build, read at a point, solve and write the LP alike, and a shuffle of the table rows moves nothing | `python -m tests.fuzz --seeds 0:2000` runs a campaign and `--reduce` shrinks a seed's findings; `test_fuzz.py` keeps each reduced finding as a strict `xfail`. CI (`fuzz.yml`) runs `pixi run fuzz` on every pull request, which compares a thousand seeds with `tests/fuzz/baseline.json` both ways, and `pixi run fuzz-fresh` every night, which fails only on a kind `tests/fuzz/kinds.json` does not name |
 
@@ -102,6 +103,37 @@ def test_two_names_in_one_namespace_differing_only_by_case_are_refused(patch: di
   with the dimensions in name order, or `helpers.in_coordinate_order`.
 - **Both lanes are `tests.differential.differential()`**, imported in the
   test body where the module's other tests run on a bare install.
+
+## An update
+
+`tests/test_update.py` compares an updated model with a fresh build of the same
+data, and states no answer of its own. It is lists, and loops over them:
+
+| list | what a line is | how to extend it |
+|---|---|---|
+| `BASES` | a model and its first data: every `Model` in `tests/models.py`, once | declare a `Model`, for a formula an update may read wrong |
+| `NEW_NUMBERS` | the values a parameter may bring: other ones, half of them zero | add a line, a function of a table |
+| `NEW_ROWS` | the rows a source may bring: in another order, with each other's values, a third gone, one more | add a line, a function of a table |
+| `NEW_LABELS` | the labels a dimension may bring: one more, all of them others. Every table over it follows | add a line, a function of the labels |
+| `ODD_TABLES` | the tables a build may refuse, whatever the model: a row twice, a value missing | add a line, a function of a table |
+
+| loop | what it holds |
+|---|---|
+| each base, each change | every source and every dimension in turn: the change made and undone |
+| each base, each of `NEW_LABELS` | new labels between two updates of the numbers |
+| two bases that grow, each change | a label more, beside the change |
+| each port | every change, one on top of the other, to a source or a dimension drawn from a seed |
+| each base, each solver | labels gained, then new numbers, values at other rows and new labels made and undone, and a solve after each on the solver that stays loaded |
+| each base | an array written into and passed again |
+
+- **A wrong answer after an update is a base or a change**, never a test of its
+  own. Find the line that is missing, add it, and watch the loop fail.
+- **Work an update should not do is a row of the table** in
+  `TestWhichUpdatesAreFast`, which is the one of `docs/howto/faster.md`. The
+  fresh build cannot see it, as a slow update has the same answer.
+- **What neither shows** is in `internals/sinks/` and `internals/engine/`: how
+  long an old solver and an old build live, what an interrupt leaves, where a
+  solver starts from, and which dimensions can grow.
 
 ## Rules
 
