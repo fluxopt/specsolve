@@ -292,7 +292,7 @@ flowchart TB
         direction TB
         SAME{{"where a solver is loaded:<br/>the same structure or one that grew from it, same options,<br/>every quadratic row's coefficient as it was loaded?"}}
         PUSHED["<b>push</b><br/>the added columns and rows, then the bounds, costs, constants<br/>and linear coefficients that changed, onto the loaded solver"]
-        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again"]
+        LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>started from the basis it ended on"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
     end
@@ -365,7 +365,9 @@ and hands every vector on in the model's order. A linear coefficient the solver
 has no place for, or one the model has no more, is a new number like any other.
 Any other update that adds or drops a row or a column loads the solver again. So
 does one that changes more than one coefficient in 16 of a model the solver has
-in another order, or gives it a coefficient in a new place.
+in another order, or gives it a coefficient in a new place. The engine then lays
+the basis the last solve ended on onto the new model by coordinate
+(`readback.carried_basis`).
 
 ## The public API
 
@@ -672,6 +674,12 @@ The names the code uses for its own parts. The names a caller meets are in
   alone (`grown`, `growing.py`, the step `grown`). Its sink tables list what it
   added (`Added`), and a loaded solver appends that, columns and then rows,
   before it takes the numbers that changed (`Solver.push`).
+
+**Carried basis**
+: The basis a solver ended on (`Solver.basis`), laid onto the next model by
+  coordinate where that model has to be loaded again (`carried_basis`,
+  `readback.py`). A column only the new model has starts at a bound, a row
+  basic.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import warnings
-from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -26,7 +25,6 @@ from specsolve._sinks.solver import (
     Loaded,
     SolutionVectors,
     Solver,
-    recoded,
 )
 from specsolve._sinks.tables import SENSE_CODES, RowVectors
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -215,7 +213,10 @@ class Highs(Solver):
     def _start(self, given: Any) -> None:
         """``clearSolver``, which keeps the model; ``setBasis``, ``fixed`` at ``kLower`` and ``superbasic`` at ``kZero``; or ``setSolution`` in its sparse form, which completes the columns it is not given.
 
-        highspy takes a basis only as a list of ``HighsBasisStatus`` members.
+        highspy takes a basis only as a list of ``HighsBasisStatus`` members. A
+        basis marked ``alien``, as one is by default, is factorized to check it
+        and again by ``run``. Unmarked, only ``run`` factorizes it, and repairs a
+        singular one (#2504).
         """
         import highspy
 
@@ -232,7 +233,7 @@ class Highs(Solver):
         hint = highspy.HighsBasis()
         hint.col_status = members[given.columns].tolist()
         hint.row_status = members[given.rows].tolist()
-        hint.valid = True
+        hint.valid, hint.alien = True, False
         _accepted(h, h.setBasis(hint), 'the basis')
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
@@ -269,24 +270,30 @@ class Highs(Solver):
             has_primal=h.getInfo().primal_solution_status == int(highspy.SolutionStatus.kSolutionStatusFeasible),
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
-        """``getSolution``, its objective plus the constant HiGHS never stores, and ``getBasis``, each part where HiGHS says it is valid.
-
-        A basis status is ``kLower``, ``kBasic``, ``kUpper``, ``kZero`` or ``kNonbasic``.
-        """
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+        """``getSolution``, the duals where HiGHS says they are valid, and its objective plus the constant HiGHS never stores."""
         h = self.handle
-        solution, read = h.getSolution(), h.getBasis() if basis else None
+        solution = h.getSolution()
         objective = h.getInfo().objective_function_value + tables.objective_constant
         prices = solution.row_dual if dual and solution.dual_valid else None
-        read_back = SolutionVectors(objective, solution.col_value, solution.row_value, prices)
-        if read is None or not read.valid:
-            return read_back
-        codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC)
-        return replace(
-            read_back,
-            column_basis=recoded([s.value for s in read.col_status], codes),
-            row_basis=recoded([s.value for s in read.row_status], codes),
-        )
+        return SolutionVectors(objective, solution.col_value, solution.row_value, prices)
+
+    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """``getBasicVariables``, a row as ``-1 - index``, and each other column at the bound its value is nearer.
+
+        ``getBasis`` makes a Python object per status, 35 ms on 200,000 columns
+        against 5 ms (#2497).
+        """
+        h, lb, ub = self.handle, self._columns.lb, self._columns.ub
+        if not h.getBasis().valid:
+            return None
+        _, basic = h.getBasicVariables()
+        values = np.asarray(h.getSolution().col_value)
+        columns = np.where(np.abs(values - ub) < np.abs(values - lb), AT_UPPER, AT_LOWER)
+        rows = np.full(self._rows.constant.size, AT_LOWER)
+        columns[basic[basic >= 0]] = BASIC
+        rows[-1 - basic[basic < 0]] = BASIC
+        return columns, rows
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``mip_dual_bound`` plus the constant, where a MIP search ran: ``solve_relaxation`` leaves the field at 0."""

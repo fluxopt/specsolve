@@ -5,7 +5,6 @@ from __future__ import annotations
 import inspect
 import random
 import re
-from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -99,22 +98,18 @@ class _Answering(Solver):
     def _solve(self, tables: SinkTables) -> SolveStatus:
         return self._status
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
         self.asked.append('solution')
-        read = SolutionVectors(
+        return SolutionVectors(
             0.0,
             self._zeros('primal', tables.column_count),
             self._zeros('activity', tables.row_count),
             self._zeros('dual', tables.row_count) if dual else None,
         )
-        if not basis:
-            return read
+
+    def _basis(self) -> tuple[np.ndarray, np.ndarray]:
         self.asked.append('basis')
-        return replace(
-            read,
-            column_basis=np.zeros(tables.column_count, dtype=np.int8),
-            row_basis=np.zeros(tables.row_count, dtype=np.int8),
-        )
+        return np.zeros(self._columns.cost.size, dtype=np.int8), np.zeros(self._rows.constant.size, dtype=np.int8)
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         self.asked.append('dual_bound')

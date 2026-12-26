@@ -34,15 +34,16 @@ coordinates. It writes new numbers into the entries that stand where they did,
 and takes every other entry from the build before. An update is fastest where
 each table lists the coordinates of the one before, in the same order.
 
-New bounds, costs, constants and coefficients go onto the solver that
-holds the model, also where a coefficient becomes zero or stops being zero, as
-the availability of a solar plant does. An `update` that changes which
-coordinates a `where:` keeps, a coefficient of a quadratic constraint, or how
-many labels a dimension has, loads the solver again, unless a dimension only
-gains labels, as cuts do ([`Model.update`](../reference/api.md#specsolve.types.Model.update)).
-A coefficient that becomes zero in a model that gained labels loads it again
-too. A window that moves to as many other labels keeps it loaded, where the
-model has the same rows and columns there.
+New bounds, costs, constants and coefficients go onto the solver that holds the
+model, also where a coefficient becomes zero or stops being zero, as the
+availability of a solar plant does. An `update` that changes which coordinates a
+`where:` keeps, a coefficient of a quadratic constraint, or how many labels a
+dimension has, loads the solver again, unless a dimension only gains labels, as
+cuts do ([`Model.update`](../reference/api.md#specsolve.types.Model.update)). A
+coefficient that becomes zero in a model that gained labels loads it again too.
+An LP loaded again starts from the basis the last solve ended on. A window that
+moves to as many other labels keeps it loaded, where the model has the same rows
+and columns there.
 [Change it and solve again](../change.md) shows the loop and how to check
 that it stays loaded.
 

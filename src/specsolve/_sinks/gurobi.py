@@ -271,14 +271,12 @@ class Gurobi(Solver):
             has_primal=m.SolCount > 0,
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
         r"""``ObjVal``, holding the constant through ``ObjCon``, ``X``, ``constant - Slack`` per row, ``Pi`` and ``QCPi``, ``VBasis`` and ``CBasis``.
 
         ``QCSlack`` covers all of a quadratic row's terms,
         :math:`x^\top Q x + a^\top x`. Gurobi refuses ``QCPi`` unless
-        ``solver_options={'QCPDual': 1}``, and a basis where it holds none,
-        which reads as ``None``. A basis status is ``0`` or below, so negated
-        it indexes.
+        ``solver_options={'QCPDual': 1}``, which reads as ``None``.
         """
         import gurobipy
 
@@ -289,16 +287,17 @@ class Gurobi(Solver):
         if dual:
             with contextlib.suppress(*refused):
                 read = replace(read, dual=m.getAttr('Pi') + m.getAttr('QCPi'))
-        if basis:
-            with contextlib.suppress(*refused):
-                columns = -np.asarray(m.getAttr('VBasis'), dtype=np.int64)
-                rows = -np.asarray(m.getAttr('CBasis'), dtype=np.int64)
-                read = replace(
-                    read,
-                    column_basis=recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)),
-                    row_basis=recoded(rows, (BASIC, AT_LOWER)),
-                )
         return read
+
+    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """``VBasis`` and ``CBasis``, or ``None`` where Gurobi refuses them, having none. A status is ``0`` or below, so negated it indexes."""
+        import gurobipy
+
+        try:
+            columns, rows = (-np.asarray(self.handle.getAttr(name), dtype=np.int64) for name in ('VBasis', 'CBasis'))
+        except (AttributeError, gurobipy.GurobiError):
+            return None
+        return recoded(columns, (BASIC, AT_LOWER, AT_UPPER, SUPERBASIC)), recoded(rows, (BASIC, AT_LOWER))
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``ObjBound``, holding the constant through ``ObjCon``, where branch-and-bound ran.

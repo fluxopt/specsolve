@@ -104,10 +104,13 @@ class _Listing(Solver):
     def _solve(self, tables: SinkTables) -> SolveStatus:
         return self.status
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
-        columns, rows = (np.asarray([_code(n) for n in numbers]) for numbers in (self.costs, self.constants))
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
         constants = np.asarray(self.constants)
-        return SolutionVectors(0.0, np.asarray(self.costs), constants, constants, column_basis=columns, row_basis=rows)
+        return SolutionVectors(0.0, np.asarray(self.costs), constants, constants)
+
+    def _basis(self) -> tuple[np.ndarray, np.ndarray]:
+        columns, rows = (np.asarray([_code(n) for n in numbers]) for numbers in (self.costs, self.constants))
+        return columns, rows
 
     def _dual_bound(self, tables: SinkTables) -> None:
         return None
@@ -298,7 +301,7 @@ class TestContract:
                 for now in (_master(generator=5), _master(generator=5, fcut=4)):
                     given |= (more := _added(given, now))
                     model.update(more)
-                    assert solver.keeps(model._built.tables, {}), 'the tables grew from the loaded ones'
+                    assert solver.keeps(model._built.tables), 'the tables grew from the loaded ones'
                     solver.push(model._built.tables)
                 tables = model._built.tables
             costs, constants = tables.dense_columns(np.inf).cost.tolist(), tables.dense_rows(np.inf).constant.tolist()

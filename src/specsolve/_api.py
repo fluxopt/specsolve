@@ -267,6 +267,8 @@ class Model:
         self._gained: dict[str, tuple[Model, Mapping[str, pl.DataFrame]]] = {}
         #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
+        #: The build the solver was last given, which says where each of its columns and rows was.
+        self._loaded: BuiltModel | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
         self._solved: SolveStatus | None = None
         self._build()
@@ -358,7 +360,8 @@ class Model:
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
         whatever changed. Data that changes which coordinates a condition admits
         renumbers solver indices, so the model is loaded into a new solver
-        and solved cold rather than pushed onto a loaded one;
+        rather than pushed onto the loaded one, and an LP starts from the
+        basis the last solve ended on;
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
 
         A dimension may gain labels, as the cuts of a decomposition or the
@@ -452,8 +455,9 @@ class Model:
                 for refuses.
             start: What the solve begins from; it changes how the solver gets
                 to the optimum, never which one. ``'previous'``, the default,
-                carries on from the last solve while the solver stays loaded,
-                and begins from nothing after an update that loads it again.
+                carries on from the last solve: in the solver it left loaded,
+                or, after an update that loads one again, an LP from the
+                basis it ended on. Other solver options begin from nothing.
                 ``None`` begins from nothing. An earlier answer, live or read
                 from an archive, or a
                 [`Start`][specsolve.types.Start] of tables keyed by reader, is
@@ -570,7 +574,9 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options)
+        was, self._loaded = self._loaded, model
+        carried = None if was is None or start != 'previous' else partial(readback.carried_basis, was, model)
+        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options, carried)
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
@@ -840,7 +846,7 @@ class Model:
         if self._solver is not None:
             self._solver.close()
             self._solver = None
-        self._built = None
+        self._built = self._loaded = None
         self._solved = None
         self._gained.clear()
 
