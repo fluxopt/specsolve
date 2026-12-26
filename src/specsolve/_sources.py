@@ -309,18 +309,20 @@ def tidy_sources(
     program: Program,
     data: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: dict[str, pl.DataFrame] | None = None,
+    last: Mapping[str, pl.DataFrame] | None = None,
     kept: Collection[str] = (),
-    compared: Collection[str] = (),
-) -> dict[str, pl.DataFrame]:
+) -> tuple[dict[str, pl.DataFrame], frozenset[str]]:
     """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-    A source in *kept* is taken from *last* unread, with no lap. Where a
-    dimension not in *compared* has other labels than in *last*, and as many,
-    *last* is left with the new ones, position by position. The
+    A source in *kept* is taken from *last* unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap.
+
+    Returns:
+        The tables, and the names of the parameters among them that list the
+        coordinates they do in *last*, each new label in the place of an old
+        one, so that their values alone were read.
     """
     data = {name: source for name, source in data.items() if name not in kept} if kept else data
     _refuse_unsupplied_or_misplaced_mappings(program, data, kept)
@@ -357,48 +359,58 @@ def tidy_sources(
         rows = _read_rows(data[source], f"mapping '{source}'", columns, key, labels_by_dimension)
         sources[source] = in_own_memory(rows)
         lap('tidy', 'shape', source)
-    taken: dict[str, pl.DataFrame] = {}
-    if last is not None:
-        _relabel(program, last, sources, labels_by_dimension, compared)
-        taken = _taken_from(program, last, data, labels_by_dimension, kept)
-    shaped = _shaped_parameters(program, data, labels_by_dimension, taken)
+    revalued = (
+        dict[str, pl.DataFrame]() if last is None else _at_new_values(program, last, data, labels_by_dimension, kept)
+    )
+    shaped = _shaped_parameters(program, data, labels_by_dimension, {*kept, *revalued})
     for name, p in program.parameters.items():
-        if name in taken:
-            sources[name] = taken[name]
+        if name in kept:
+            sources[name] = (last or {})[name]
+            continue
+        if name in revalued:
+            sources[name] = revalued[name]
         else:
             sources[name] = in_own_memory(checked_parameter(name, p, shaped[name], labels_by_dimension))
-        if name not in kept:
-            lap('tidy', 'shape', name)
+        lap('tidy', 'shape', name)
 
     _refuse_a_dimension_without_labels(program, sources)
     lap('tidy', 'shape', None)
-    return sources
+    return sources, frozenset(revalued)
 
 
-def _taken_from(
+def _at_new_values(
     program: Program,
     last: Mapping[str, pl.DataFrame],
     data: Mapping[str, ReadSource],
     labels: Mapping[str, pl.Series],
     kept: Collection[str],
 ) -> dict[str, pl.DataFrame]:
-    """The parameters whose tables in *last* passed every check the ones in *data* would: those in *kept*, and those with new finite values alone, at them."""
-    taken = {name: last[name] for name in program.parameters if name in kept}
-    stands = {
-        d
-        for d, now in labels.items()
-        if (program.dimensions[d].alias or d) in kept or labels_of(program, last, d).equals(now, check_dtypes=True)
-    }
+    """The parameters in *data* that bring new finite values alone, each as its table in *last* at those: that passed every check the new one would.
+
+    A dimension with as many labels as it had counts as having them, each new
+    one in the place of an old one.
+    """
+    changes: dict[str, tuple[pl.Series, pl.Series]] = {}
+    stands = set[str]()
+    for d, now in labels.items():
+        was = labels_of(program, last, d)
+        if (program.dimensions[d].alias or d) in kept or was.equals(now, check_dtypes=True):
+            stands.add(d)
+        elif was.len() == now.len():
+            changes[d] = was, now
+    revalued: dict[str, pl.DataFrame] = {}
     for name, source in data.items():
-        if name in program.parameters and stands.issuperset(program.parameters[name].dims):
-            table = _at_new_values(source, last[name])
+        if name in program.parameters and {*program.parameters[name].dims} <= stands | {*changes}:
+            table = _revalued(source, last[name], changes)
             if table is not None:
-                taken[name] = table
-    return taken
+                revalued[name] = table
+    return revalued
 
 
-def _at_new_values(source: ReadSource, was: pl.DataFrame) -> pl.DataFrame | None:
-    """*was* at the values in *source*, or ``None`` where that may differ from it in more than finite numbers.
+def _revalued(
+    source: ReadSource, was: pl.DataFrame, changes: Mapping[str, tuple[pl.Series, pl.Series]]
+) -> pl.DataFrame | None:
+    """*was*, its labels at *changes*, at the values in *source*, or ``None`` where that may differ from it in more than finite numbers.
 
     A table in memory differs in them alone where it lists the coordinates of
     *was* in the same order and types. Any other shape is not looked at, but
@@ -406,6 +418,7 @@ def _at_new_values(source: ReadSource, was: pl.DataFrame) -> pl.DataFrame | None
     """
     values = None
     if isinstance(source, pl.DataFrame):
+        was = at_labels(was, changes)
         values = _values_at(source, was)
     elif isinstance(source, int | float) and was.width == 1:
         values = pl.Series(PublicColumn.VALUE, [source])
@@ -423,26 +436,6 @@ def _values_at(table: pl.DataFrame, was: pl.DataFrame) -> pl.Series | None:
         return None
     listed = all(table.get_column(d).equals(was.get_column(d), check_dtypes=True) for d in was.columns[:-1])
     return table.get_column(PublicColumn.VALUE) if listed else None
-
-
-def _relabel(
-    program: Program,
-    last: dict[str, pl.DataFrame],
-    sources: Mapping[str, pl.DataFrame],
-    labels: Mapping[str, pl.Series],
-    compared: Collection[str],
-) -> None:
-    """Put *last* at the new *labels* of each dimension not in *compared* that has as many as it had, position by position."""
-    changes = {
-        d: (was, labels[d])
-        for d, declared in program.dimensions.items()
-        if d in labels
-        and (declared.alias or d) not in compared
-        and (was := labels_of(program, last, d)).len() == labels[d].len()
-        and not was.equals(labels[d])
-    }
-    last |= {d: sources[d] for d in changes if d in sources}
-    last |= {name: at_labels(last[name], changes) for name, p in program.parameters.items() if {*p.dims} & {*changes}}
 
 
 def _read_paths_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
