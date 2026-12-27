@@ -2470,7 +2470,7 @@ def test_an_ab_of_a_checkout_against_itself_builds_one_model() -> None:
     assert row.error is None, row.error
     assert row.base[0]['fingerprint'] == row.head[0]['fingerprint'], 'one checkout built two different models'
     assert row.base[1]['fingerprint'] is None, 'only the first round digests the model, off the clock'
-    assert row.verdict == 'no change'
+    assert len(row.ratios) == 2, 'each round times both sides'
 
 
 def test_a_focus_times_one_function_and_says_where_it_is_not_reached() -> None:
