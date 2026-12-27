@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class AttachPlan:
-    """What attaching data to a program takes, worked out once, as no data changes it: its conditions and assumptions, each with every name in it."""
+    """What attaching data to a program and building it take, worked out once, as no data changes it: its conditions and assumptions, each with every name in it."""
 
     conditions: list[tuple[program.Mask, frozenset[str]]]
     assumptions: list[tuple[str, frozenset[str]]]
@@ -36,6 +36,10 @@ class AttachPlan:
     filled: frozenset[str]
     #: The dimensions whose labels a comparison reads, where the others are read by position alone.
     compared: frozenset[str]
+    #: The named expressions the math reads more than once.
+    shared: frozenset[str]
+    #: The variables, each after those its ``where:`` reads.
+    variable_order: list[str]
 
 
 @dataclass(frozen=True)

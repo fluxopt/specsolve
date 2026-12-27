@@ -7,6 +7,7 @@ place that takes a shortcut.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
 from typing import TYPE_CHECKING
@@ -86,7 +87,41 @@ def _plan(compiled: program.Program) -> AttachPlan:
     """What attaching data to *compiled*, as written, takes."""
     conditions = [(c, _names_in(c)) for c in _conditions(compiled)]
     assumptions = [(name, _names_in(a)) for name, a in compiled.assumptions.items()]
-    return AttachPlan(conditions, assumptions, filled_parameters(compiled), compared_dimensions(compiled))
+    return AttachPlan(
+        conditions,
+        assumptions,
+        filled_parameters(compiled),
+        compared_dimensions(compiled),
+        _shared_expressions(compiled),
+        _variable_order(compiled.variables),
+    )
+
+
+def _shared_expressions(compiled: program.Program) -> frozenset[str]:
+    """The named expressions the math of *compiled* reads more than once."""
+    reads = Counter(n.name for n in program.walk(*compiled.roots) if isinstance(n, program.ExpressionReference))
+    return frozenset(name for name, count in reads.items() if count > 1)
+
+
+def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
+    """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
+
+    A ``where:`` that names a variable reads the coordinates it was built at,
+    so it cannot build first. A name is placed once, so a cycle ends the ordering.
+    """
+    seen, order = set[str](), list[str]()
+
+    def place(name: str) -> None:
+        if name not in seen:
+            seen.add(name)
+            where = variables[name].where
+            for read in [n for n in variables if where is not None and n in where.names_read]:
+                place(read)
+            order.append(name)
+
+    for name in variables:
+        place(name)
+    return order
 
 
 def compared_dimensions(compiled: program.Program) -> frozenset[str]:

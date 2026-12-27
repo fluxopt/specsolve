@@ -19,7 +19,6 @@ is infinite, has no reading either. It is asked at the same two moments.
 from __future__ import annotations
 
 import math
-from collections import Counter
 from dataclasses import dataclass, field, is_dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, get_args
@@ -30,7 +29,7 @@ from mathspec import program
 
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
-from specsolve._attached import Positions
+from specsolve._attached import Positions, lists_the_coordinates_of
 from specsolve._collect import IN_MEMORY_REACH, collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
@@ -209,8 +208,6 @@ class BuiltModel:
     reads: Mapping[EntryKey, Reads]
     #: The map each entry's last new numbers came from, for the next update of the same parameters.
     maps: Mapping[EntryKey, EntryMap]
-    #: The named expressions read more than once.
-    shared: frozenset[str]
 
 
 class Assembly:
@@ -231,9 +228,7 @@ class Assembly:
         and what the build measures as it goes; *lap* ends a lap of ``build``
         at each step. It collects in memory where the columns or the rows the
         model would have with no ``where``, whichever is more, stay within
-        [`IN_MEMORY_REACH`][]. *standing* is left out where its variables were
-        built in another order, as its rows would then list their columns out
-        of order.
+        [`IN_MEMORY_REACH`][].
         """
         measured.sparse = {
             name: (attached.product_size(p.dims), attached.parameter_rows[name])
@@ -247,11 +242,9 @@ class Assembly:
         self.variables: dict[str, Placement] = {}
         self.constraints: dict[str, Placement] = {}
         self.scope = Scope(self.program, attached, self.variables)
-        if standing is not None and standing.attached.program is self.program:
-            self.shared, self.order = standing.shared, list(standing.variables)
-        else:
-            self.shared, self.order = _shared_expressions(self.program), _variable_order(self.program.variables)
-        self.builder = QueryBuilder(self.scope, builds=True, shared=self.shared)
+        assert attached.plan is not None, 'a program is attached before it is built'
+        self.order = attached.plan.variable_order
+        self.builder = QueryBuilder(self.scope, builds=True, shared=attached.plan.shared)
         self.n_cols = 0
         self.n_rows = 0
         self.n_sets = 0
@@ -265,7 +258,7 @@ class Assembly:
         self.maps: dict[EntryKey, EntryMap] = {}
         #: The sink tables with a share that is not the standing build's.
         self.new_tables = set[str]()
-        self.standing = standing if standing is not None and list(standing.variables) == self.order else None
+        self.standing = standing
         #: The sets of [`Change`][specsolve._attached.Change]. A variable built at other coordinates than it had joins both.
         self.changed, self.changed_coordinates = set[str](), set[str]()
         if attached.change is not None:
@@ -275,7 +268,7 @@ class Assembly:
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced; one that raises returns no model.
 
-        Variables build in [`_variable_order`][]. Quadratic constraints build
+        Variables build in the order of the [`AttachPlan`][specsolve._attached.AttachPlan]. Quadratic constraints build
         last, so their rows are a contiguous tail a sink takes as a slice. The
         matrix and ``rows`` leave in ``(ROW, COL)`` order, as ``SinkTables``
         promises: each constraint's share is in that order, over the rows after
@@ -316,7 +309,7 @@ class Assembly:
             objective_constant=objective.constant,
         )
         model = BuiltModel(
-            self.attached, self.variables, self.constraints, tables, self.measured, self.reads, self.maps, self.shared
+            self.attached, self.variables, self.constraints, tables, self.measured, self.reads, self.maps
         )
         self.lap('build', 'sink_tables', None)
         return model
@@ -354,9 +347,11 @@ class Assembly:
                 return cols
         self.new_tables.add('cols')
         share = self._timed('variables', name, self._build_variable, name, v)
-        if (before := self.standing) and not _at_the_same_coordinates(self.variables[name], before.variables[name]):
-            self.changed.add(name)
-            self.changed_coordinates.add(name)
+        if self.standing is not None:
+            now, was = (p.table.pipe(collected) for p in (self.variables[name], self.standing.variables[name]))
+            if not lists_the_coordinates_of(now, was, v.dims):
+                self.changed.add(name)
+                self.changed_coordinates.add(name)
         return share
 
     def _constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
@@ -1000,47 +995,11 @@ def entry_of(
     return (compiled.variables if kind == 'variable' else compiled.constraints).get(name)
 
 
-def _shared_expressions(compiled: program.Program) -> frozenset[str]:
-    """The named expressions the math of *compiled* reads more than once."""
-    reads = Counter(n.name for n in program.walk(*compiled.roots) if isinstance(n, program.ExpressionReference))
-    return frozenset(name for name, count in reads.items() if count > 1)
-
-
-def _at_the_same_coordinates(placement: Placement, was: Placement) -> bool:
-    """Whether an entry holds the coordinates it *was* built at, in the same order."""
-    if placement.height != was.height:
-        return False
-    keys = placement.dims or (InternalColumn.UNIT,)
-    now, before = (p.table.select(*keys).pipe(collected) for p in (placement, was))
-    return now.schema == before.schema and now.equals(before)
-
-
 def _renumbered(was: Placement, index: str, start: int) -> Placement:
     """*was* with its *index* running from *start*."""
     if was.start == start:
         return was
     return replace(was, table=was.table.with_columns(pl.col(index) + (start - was.start)), start=start)
-
-
-def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
-    """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
-
-    A ``where:`` that names a variable reads the coordinates it was built at,
-    so it cannot build first. A name is placed once, so a cycle ends the ordering.
-    """
-    seen, order = set[str](), list[str]()
-
-    def place(name: str) -> None:
-        if name not in seen:
-            seen.add(name)
-            where = variables[name].where
-            for read in [n for n in variables if where is not None and n in where.names_read]:
-                place(read)
-            order.append(name)
-
-    for name in variables:
-        place(name)
-    return order
 
 
 def _sums_in_row_order(placement: Placement, dims: tuple[str, ...]) -> bool:

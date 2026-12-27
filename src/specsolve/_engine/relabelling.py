@@ -28,11 +28,11 @@ def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltMo
     """
     attached = standing.attached
     program, plan, was = attached.program, attached.plan, attached.dimensions
-    compared = frozenset[str]() if plan is None else plan.compared
+    assert plan is not None, 'a standing build has its data attached'
     dimensions = {
         d: now
         for d, series in labels.items()
-        if (program.dimensions[d].alias or d) not in compared
+        if (program.dimensions[d].alias or d) not in plan.compared
         and series.len() == was[d].size
         and not (now := Dimension.of(d, series)).has_labels_of(was[d])
     }
