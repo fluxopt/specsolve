@@ -113,7 +113,7 @@ class TestEdgeCases:
         @pytest.mark.parametrize('seed', range(2))
         def test_a_change_undone_before_a_solve_leaves_the_optimal_basis(self, solver_name, seed, monkeypatch):
             """Three random updates back to the sources solved last, so each status is on its own column or row again."""
-            monkeypatch.setattr(Solver, 'take', lambda self, tables, earlier: False)
+            monkeypatch.setattr(Solver, 'take', lambda self, tables: False)
             rng = np.random.default_rng(seed)
             with sps.build(MASKED.spec, BASE) as model:
                 model.solve(solver_name=solver_name)
@@ -123,25 +123,6 @@ class TestEdgeCases:
                     now |= change
                     model.update(change)
                 model.update(BASE | {'t': MASKED_SNAPSHOTS[::-1]}).solve(solver_name=solver_name)
-                assert model.metrics().solver_instances == 2, 'the model was loaded again'
-                assert _iterations(model) == 0, 'the basis given is the optimal one'
-
-        def test_a_solver_that_took_added_columns_hands_the_basis_on_in_the_models_order(
-            self, solver_name, monkeypatch
-        ):
-            """It holds the columns of `g5` after all others, and the model has those of `short` and `unit` after them."""
-            more = masked_sources(generators=[*MASKED_GENERATORS, 'g5'])
-            grown = {
-                name: pl.concat([BASE[name], more[name].filter(pl.col('g') == 'g5')])
-                for name in ('on', 'cap', 'eff', 'cost', 'fuel')
-            }
-            with sps.build(MASKED.spec, BASE) as model:
-                model.solve(solver_name=solver_name)
-                model.update(grown | {'g': more['g']}).solve(solver_name=solver_name)
-                assert model.metrics().solver_instances == 1, 'the loaded solver took the added columns'
-                monkeypatch.setattr(Solver, 'take', lambda self, tables, earlier: False)
-                model.update(_flipped(BASE | grown, 'on', 9))
-                model.update({'on': grown['on']}).solve(solver_name=solver_name)
                 assert model.metrics().solver_instances == 2, 'the model was loaded again'
                 assert _iterations(model) == 0, 'the basis given is the optimal one'
 

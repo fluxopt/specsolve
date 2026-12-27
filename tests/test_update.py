@@ -21,7 +21,7 @@ from mathspec import to_spec
 from polars.testing import assert_frame_equal
 
 import specsolve as sps
-from tests.helpers import by_coordinate, named_spec, port_sources
+from tests.helpers import port_sources
 from tests.models import (
     BENDERS_MASTER,
     DISPATCH_YAML,
@@ -248,27 +248,11 @@ def _arrays(table: pl.DataFrame) -> dict[str, np.ndarray]:
     return {column.name: column.to_numpy(writable=True) for column in numbers}
 
 
-def _over(dimension: str, values: dict[int | str, float]) -> pl.DataFrame:
-    """One parameter's *values* by label of *dimension*."""
-    return pl.DataFrame({dimension: list(values), 'value': list(values.values())})
-
-
 def _reader(table: pl.DataFrame) -> Any:
     """*table* as record batches that can be read once."""
     arrow = pytest.importorskip('pyarrow')
     held = table.to_arrow()
     return arrow.RecordBatchReader.from_batches(held.schema, held.to_batches())
-
-
-#: Entries that share no variable, so that nothing but the place of a number tells which row or column it is of.
-PLACES_CHANGED = named_spec('update_places_changed')
-
-#: A row more at the end, the ones there were as they are.
-ROW_MORE = {
-    't': [0, 1, 2],
-    'slope': _over('t', {0: 3.0, 1: 5.0, 2: 1.0}),
-    'need': _over('t', {0: 1.0, 1: 30.0, 2: 1.0}),
-}
 
 
 class TestContract:
@@ -469,14 +453,14 @@ class TestContract:
                     id='a parameter a where reads',
                 ),
                 pytest.param(
-                    BENDERS_MASTER, ['fcut'], 'a-label-more', {'constraints': ['feasibility_cut']}, 1, id='rows more'
+                    BENDERS_MASTER, ['fcut'], 'a-label-more', {'constraints': ['feasibility_cut']}, 2, id='rows more'
                 ),
                 pytest.param(
                     BENDERS_MASTER,
                     ['generator'],
                     'a-label-more',
                     {'variables': ['cap'], 'constraints': ['feasibility_cut', 'optimality_cut'], 'objective': ['']},
-                    1,
+                    2,
                     id='columns more',
                 ),
                 pytest.param(
@@ -522,90 +506,6 @@ class TestContract:
                 assert model.metrics().solver_instances == loads, 'only other rows or columns load the solver again'
             done = {step: [entry or '' for s, entry in rows if s == step] for step, _ in rows}
             assert {step: done[step] for step in done if step not in ('kept', 'matrix', 'sink_tables')} == does
-
-        def test_a_where_true_at_more_units_keeps_the_solver_loaded(self) -> None:
-            """The column a condition gives back goes in before those of the unit after it, and the solver takes it all the same."""
-            tables = _tidy(*KINDS_OF_UPDATE.inputs)
-            fewer = _changed(to_spec(KINDS_OF_UPDATE.spec).program, tables, 'half-of-them-zero', ('on',))
-            with sps.build(KINDS_OF_UPDATE.spec, tables | fewer) as model:
-                columns = model.solve().primal('q').height
-                more = model.update({'on': tables['on']}).solve().primal('q').height
-                assert more > columns, 'the update adds a column, or the test proves nothing'
-                assert model.metrics().solver_instances == 1, 'the page says added columns keep the solver loaded'
-
-        def test_what_several_updates_add_is_taken_by_the_loaded_solver_at_once(self) -> None:
-            """Labels that three dimensions gain, one update each, before the next solve."""
-            with sps.build(*BENDERS_MASTER.inputs) as model:
-                model.solve()
-                for more in _longer(to_spec(BENDERS_MASTER.spec).program, _tidy(*BENDERS_MASTER.inputs)):
-                    model.update(more)
-                model.solve()
-                assert model.metrics().solver_instances == 1, 'the added rows and columns went into the loaded solver'
-
-        @pytest.mark.parametrize(
-            ('before', 'change'),
-            [
-                pytest.param(
-                    {},
-                    {
-                        't': [1, 0, 2],
-                        'slope': _over('t', {1: 3.0, 0: 3.0, 2: 1.0}),
-                        'need': _over('t', {1: 30.0, 0: 1.0, 2: 1.0}),
-                    },
-                    id='rows, where one has the coefficient the other had',
-                ),
-                pytest.param({}, ROW_MORE | {'g': ['q', 'p']}, id='columns of a quadratic objective'),
-                pytest.param(
-                    {'cost': _over('g', {'p': 1.0, 'q': 0.0})},
-                    ROW_MORE | {'cost': _over('g', {'p': 0.0, 'q': 1.0})},
-                    id='the square of one column for that of another',
-                ),
-                pytest.param(
-                    {},
-                    {
-                        'g': ['r', 'p', 'q'],
-                        'cost': _over('g', {'r': 1.0, 'p': 4.0, 'q': 0.0}),
-                        'share': _over('g', {'r': 0.0, 'p': 1.0, 'q': 0.0}),
-                    },
-                    id='squares, by a column put in before them',
-                ),
-                pytest.param(
-                    {'slope': _over('t', {0: 0.0, 1: 5.0}), 'need': _over('t', {0: -1.0, 1: 30.0})},
-                    {
-                        't': [0, 1, 2],
-                        'slope': _over('t', {0: 5.0, 1: 0.0, 2: 1.0}),
-                        'need': _over('t', {0: 30.0, 1: -1.0, 2: 1.0}),
-                    },
-                    id='the one coefficient of two rows',
-                ),
-                pytest.param(
-                    {},
-                    ROW_MORE | {'share': _over('g', {'p': 0.0, 'q': 1.0})},
-                    id='the one coefficient of a row, now of another column',
-                ),
-            ],
-        )
-        def test_an_addition_beside_others_that_change_places_answers_as_a_fresh_build(self, before, change) -> None:
-            """The solver has what there was in its old places, so a new number would go to the wrong one."""
-            sources = {
-                't': [0, 1],
-                'g': ['p', 'q'],
-                'k': list(range(40)),
-                'slope': _over('t', {0: 3.0, 1: 5.0}),
-                'need': _over('t', {0: 1.0, 1: 30.0}),
-                'cost': _over('g', {'p': 1.0, 'q': 4.0}),
-                'share': _over('g', {'p': 1.0, 'q': 0.0}),
-            } | before
-            with sps.build(PLACES_CHANGED, sources) as model:
-                model.solve()
-                with sps.solve(PLACES_CHANGED, sources | change) as fresh:
-                    got = model.update(change).solve()
-                    assert got.objective == pytest.approx(fresh.objective), 'a fresh build answers alike'
-                    for name in ('a', 'v'):
-                        ours, theirs = (by_coordinate(result.primal(name)) for result in (got, fresh))
-                        assert ours == pytest.approx(theirs, abs=1e-5), (
-                            f'and gives each column of {name} the same value'
-                        )
 
     class TestTheShapeIsReadOffTheBuiltModel:
         def test_a_condition_that_removes_a_column_removes_it_from_the_shape(self) -> None:

@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Appended, ChangedNumbers, RowVectors, SinkTables
+    from specsolve._sinks.tables import ChangedNumbers, RowVectors, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -135,18 +135,6 @@ class Xpress(Solver):
         if (at := changed.constants).size:
             p.chgRHS(at, changed.rows.constant[at])
 
-    def _append(self, added: Appended) -> None:
-        """``addCols``, ``chgColType`` for the integral ones, and ``addRows``."""
-        p, columns = self.handle, added.columns
-        if columns.cost.size:
-            had, of = int(p.attributes.cols), added.in_columns
-            p.addCols(columns.cost, of.starts, of.index, of.values, columns.lb, columns.ub)
-            if (at := np.flatnonzero(columns.integral)).size:
-                p.chgColType(had + at, ['I'] * at.size)
-        if added.rows.constant.size:
-            of = added.in_rows
-            p.addRows(_row_types(added.rows), added.rows.constant, start=of.starts, colind=of.index, rowcoef=of.values)
-
     @classmethod
     def _infinity(cls) -> float:
         """``xpress.infinity``."""
@@ -233,7 +221,7 @@ class Xpress(Solver):
         """``getDualRay``, which is ``None`` where presolve found the infeasibility."""
         return self.handle.getDualRay()
 
-    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``firstIIS``, emphasising a small subsystem over a quick one; a fixed column is both of its bounds."""
         if self.handle.firstIIS(1) != 0:
             return None

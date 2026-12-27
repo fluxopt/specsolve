@@ -19,7 +19,6 @@ from specsolve._sinks.solver import (
     AT_UPPER,
     BASIC,
     FIXED,
-    SMALL_SHARE,
     SUPERBASIC,
     Basis,
     InfeasibleSubsystemIndices,
@@ -33,7 +32,7 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from specsolve._sinks.tables import Appended, ChangedNumbers, ColumnVectors, SinkTables
+    from specsolve._sinks.tables import ChangedNumbers, ColumnVectors, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -145,7 +144,7 @@ class Highs(Solver):
         _pass_hessian(h, tables)
 
     def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
-        """Only the elements that changed, or the whole model with the basis put back where more than a [`SMALL_SHARE`][specsolve._sinks.solver.SMALL_SHARE] of the coefficients did, or 100 became zero or stopped being zero.
+        """Only the elements that changed, or the whole model with the basis put back where more than one coefficient in 16 did, or 100 became zero or stopped being zero.
 
         ``changeCoeff`` takes one coefficient a call, and on 1.2 million
         coefficients 55,000 calls took as long as a load (#2493). A call that
@@ -157,7 +156,7 @@ class Highs(Solver):
         import highspy
 
         h, columns, rows = self.handle, changed.columns, changed.rows
-        if changed.pattern_changes > 100 or changed.coefficients.values.size > SMALL_SHARE * tables.matrix.height:
+        if changed.pattern_changes > 100 or changed.coefficients.values.size * 16 > tables.matrix.height:
             basis = h.getBasis()
             self._pass_model(h, tables, columns, rows)
             if basis.valid:
@@ -178,31 +177,6 @@ class Highs(Solver):
             _accepted(h, h.changeRowsBounds(at.size, at, lower, upper), 'new constants')
         if changed.quadratic:
             _pass_hessian(h, tables)
-
-    def _append(self, added: Appended) -> None:
-        """``addCols``, ``changeColsIntegrality`` for the integral ones, since a column added is continuous, and ``addRows``."""
-        import highspy
-
-        h, columns = self.handle, added.columns
-        for part in (added.in_columns, added.in_rows):
-            values = pl.Series(part.values)
-            _warn_dropped(h, values, values, 'constraint')
-        if count := columns.cost.size:
-            had, of = h.getNumCol(), added.in_columns
-            starts, index = of.starts.astype(np.int32), of.index.astype(np.int32)
-            _accepted(
-                h,
-                h.addCols(count, columns.cost, columns.lb, columns.ub, index.size, starts, index, of.values),
-                'new columns',
-            )
-            if columns.integral.any():
-                at = np.arange(had, had + count, dtype=np.int32)
-                _accepted(h, h.changeColsIntegrality(count, at, columns.integral.astype(np.uint8)), 'their types')
-        if count := added.rows.constant.size:
-            of = added.in_rows
-            lower, upper = _row_bounds(added.rows, highspy.kHighsInf)
-            starts, index = of.starts.astype(np.int32), of.index.astype(np.int32)
-            _accepted(h, h.addRows(count, lower, upper, index.size, starts, index, of.values), 'new rows')
 
     @classmethod
     def _infinity(cls) -> float:
@@ -306,7 +280,7 @@ class Highs(Solver):
         _, has_ray, values = self.handle.getDualRay()
         return values if has_ray else None
 
-    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``getIis``, kept only where HiGHS proved it irreducible; 1.15.1 searches without integrality."""
         import highspy
 

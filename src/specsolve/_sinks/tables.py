@@ -50,10 +50,6 @@ class ColumnVectors:
     cost: Floats
     integral: np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
 
-    def at(self, index: Ints | slice) -> ColumnVectors:
-        """The columns at *index* alone, in its order."""
-        return ColumnVectors(self.lb[index], self.ub[index], self.cost[index], self.integral[index])
-
 
 @dataclass(frozen=True)
 class RowVectors:
@@ -62,14 +58,10 @@ class RowVectors:
     sense: np.ndarray[tuple[int, ...], np.dtype[np.uint8]]
     constant: Floats
 
-    def at(self, index: Ints | slice) -> RowVectors:
-        """The rows at *index* alone, in its order."""
-        return RowVectors(self.sense[index], self.constant[index])
-
 
 @dataclass(frozen=True)
 class Coefficients:
-    """Coefficients of a matrix, each with the solver's index of its row and of its column."""
+    """Coefficients of a matrix, each with the index of its row and of its column."""
 
     rows: Ints
     columns: Ints
@@ -85,35 +77,8 @@ class Coefficients:
 
 
 @dataclass(frozen=True)
-class Compressed:
-    """Coefficients by row or by column: number ``i`` owns ``starts[i] : starts[i + 1]`` of *index*, the other side's, and of *values*."""
-
-    starts: Ints
-    index: Ints
-    values: Floats
-
-    @classmethod
-    def by(cls, owner: Ints, index: Ints, values: Floats, first: int, end: int) -> Compressed:
-        """Each coefficient at the *owner* it has, one of those from *first* and before *end*, in the order there within one."""
-        order = np.argsort(owner, kind='stable')
-        return cls(np.searchsorted(owner[order], np.arange(first, end + 1)), index[order], values[order])
-
-
-@dataclass(frozen=True)
-class Appended:
-    """The columns, then the rows, a solver is to take after the ones it holds, in its own indices."""
-
-    columns: ColumnVectors
-    #: The coefficients of the columns in the rows it holds.
-    in_columns: Compressed
-    rows: RowVectors
-    #: The coefficients of the rows, in the added columns too.
-    in_rows: Compressed
-
-
-@dataclass(frozen=True)
 class ChangedNumbers:
-    """Where a model's numbers differ from the ones a solver holds, each an index vector in the solver's order, and the vectors to read the new ones from."""
+    """Where a model's numbers differ from the ones a solver holds, each an index vector, and the vectors to read the new ones from."""
 
     columns: ColumnVectors
     rows: RowVectors
@@ -263,20 +228,6 @@ class SinkTables:
             and _same(self.quad, other.quad, *pairs)
             and _same(self.sos, other.sos, *self.sos.columns)
             and _same(self.qmatrix, other.qmatrix, *self.qmatrix.columns)
-        )
-
-    def extends(self, other: SinkTables, earlier: EarlierIndices) -> bool:
-        """Whether these are *other*, of the same spec, with columns and rows added: all it has, in its order, by the *earlier* indices they had there.
-
-        A set, a quadratic constraint, and a column beside a quadratic objective are not added to.
-        """
-        columns, rows = (had[had >= 0] for had in (earlier.columns, earlier.rows))
-        return (
-            not any(table.height for tables in (self, other) for table in (tables.sos, tables.qmatrix))
-            and np.array_equal(columns, np.arange(other.column_count))
-            and np.array_equal(rows, np.arange(other.row_count))
-            and _same(self.quad, other.quad, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
-            and (columns.size == self.column_count or not self.quad.height)
         )
 
     def same_pattern(self, other: SinkTables) -> bool:

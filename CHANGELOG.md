@@ -8,13 +8,11 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 ## Upcoming version
 
 - fix(engine): in the browser, a constraint may name a variable twice, and a model gives reduced costs and writes .lp and .mps files ([#2529](https://github.com/fluxopt/specsolve/pull/2529))
-- perf(solver): an update that adds labels anywhere in a dimension, or rows a condition now admits, keeps the loaded solver and its basis ([#2524](https://github.com/fluxopt/specsolve/pull/2524))
 - docs(howto): making a solve faster says which updates are fast, and how to write a model so that more of them are ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(engine): an update of two parameters that are multiplied together, such as the penalty term of progressive hedging or a capacity times its availability, writes the new numbers into the model rather than building it again ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(solver): an update that has to load the solver again, such as one that drops rows or columns, starts the next solve of an LP from the basis the last one ended on ([#2508](https://github.com/fluxopt/specsolve/pull/2508))
 - perf(solver): a HiGHS solve starts faster from a basis it is given ([#2508](https://github.com/fluxopt/specsolve/pull/2508))
 - perf(engine): an update that turns a coefficient to zero or back, such as the availability of a solar plant at night, keeps the loaded solver and its basis ([#2523](https://github.com/fluxopt/specsolve/pull/2523))
-- perf(engine): a cut or a column that an update adds to a model goes into the loaded solver, which keeps its basis, so a step of a decomposition whose master problem gains cuts takes about half the time ([#2513](https://github.com/fluxopt/specsolve/pull/2513))
 - perf(sweep): a sweep reads again for each slice only the sources that differ from the slice before, so the next window of a rolling horizon updates the model in half the time ([#2512](https://github.com/fluxopt/specsolve/pull/2512))
 - perf(engine): an update that brings new numbers alone writes them into the model where they stand, so a bound, a cost, a constant or a coefficient that moves in a loop costs little more than handing it to the solver ([#2511](https://github.com/fluxopt/specsolve/pull/2511))
 - fix(engine): an update answers what a fresh build does where a caller reuses an array, or where the members of a label or a mapping that fills missing rows change ([#2514](https://github.com/fluxopt/specsolve/pull/2514))
