@@ -76,29 +76,29 @@ def loaded(
     solver_options: Mapping[str, Any] | None = None,
     earlier: Callable[[], EarlierIndices] | None = None,
     *,
-    warm: bool = True,
     moved: bool = False,
 ) -> Solver:
     """The solver to run *tables* on: *current*, where it can [`take`][specsolve._sinks.solver.Solver.take] them, or a new one.
 
     *earlier* gives the index each column and row had in the model *current*
-    holds. A new solver of the same class and options starts from the basis
-    *current* had, [`carried`][specsolve._sinks.solver.carried] over by them,
-    unless not *warm*. One that stays loaded has its basis by position, so where
-    a dimension has *moved* to other labels the basis is moved along
-    ([`shifted`][specsolve._sinks.solver.shifted]). *current* is closed, after
-    *name* is resolved, where it is not the one returned.
+    holds, and ``None`` carries no basis over. A new solver of the same class
+    and options starts from the basis *current* had,
+    [`carried`][specsolve._sinks.solver.carried] over by them. One that stays
+    loaded has its basis by position, so where a dimension has *moved* to other
+    labels the basis is moved along ([`shifted`][specsolve._sinks.solver.shifted]).
+    *current* is closed, after *name* is resolved, where it is not the one
+    returned.
     """
     wanted, basis = solver(name), None
     if current is not None:
         try:
             if type(current) is wanted and current.has_options(solver_options):
-                basis = current.basis() if warm and moved else None
+                basis = current.basis() if moved and earlier is not None else None
                 if current.take(tables):
                     if basis is not None and earlier is not None and (at := shifted(basis, earlier(), tables)):
                         current.start(at)
                     return current
-                basis = basis or (current.basis() if warm else None)
+                basis = basis or (None if earlier is None else current.basis())
         except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
             current.close()
             raise

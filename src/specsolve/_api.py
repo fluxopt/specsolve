@@ -511,15 +511,14 @@ class Model:
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
         was, self._loaded = self._loaded, model
-        earlier = None if was is None else partial(readback.earlier_indices, was, model)
+        carries = was is not None and start == 'previous'
         self._solver = sinks.loaded(
             current,
             solver_name,
             model.tables,
             solver_options,
-            earlier,
-            warm=start == 'previous',
-            moved=was is not None and readback.has_moved(was, model),
+            partial(readback.earlier_indices, was, model) if carries else None,
+            moved=carries and readback.has_moved(was, model),
         )
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
