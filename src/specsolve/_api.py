@@ -133,26 +133,26 @@ def attach_sources(
     program: Program,
     sources: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: tuple[Mapping[str, pl.DataFrame], BuiltModel] | None = None,
+    standing: tuple[Mapping[str, pl.DataFrame], BuiltModel] | None = None,
     changed: Collection[str] = (),
 ) -> tuple[dict[str, pl.DataFrame], AttachedSources, BuiltModel | None]:
     """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
 
-    *last* is the tables of the standing build and that build. A source that
+    *standing* is the tables the standing build read, and that build. A source that
     those named *changed* leave alone, with the labels it is over, is taken from
     it unread and unchecked, and so is a condition or an assumption that reads
     nothing that changed. The standing build comes back
     [`relabelled`][specsolve._engine.relabelling.relabelled] with the labels the data has now.
     """
-    if last is None:
+    if standing is None:
         tables, _ = tidy_sources(program, sources, lap)
         return tables, attach(program, encoded(program, tables, lap), lap), None
-    (read, standing), kept = last, _unchanged(program, changed)
+    (read, model), kept = standing, _unchanged(program, changed)
     tables, revalued = tidy_sources(program, sources, lap, read, kept)
     labels = {d: labels_of(program, tables, d) for d, v in program.dimensions.items() if (v.alias or d) not in kept}
-    standing = relabelled(standing, labels)
-    attached = encoded(program, tables, lap, standing.attached, kept, revalued)
-    return tables, attach(program, attached, lap, standing.attached), standing
+    model = relabelled(model, labels)
+    attached = encoded(program, tables, lap, model.attached, kept, revalued)
+    return tables, attach(program, attached, lap, model.attached), model
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
@@ -284,8 +284,8 @@ class Model:
         """
         lap = self._clock.lap
         try:
-            last = None if self._built is None else (self._tidied, self._built)
-            self._tidied, attached, was = attach_sources(self._program, self._sources, lap, last, changed)
+            standing = None if self._built is None else (self._tidied, self._built)
+            self._tidied, attached, was = attach_sources(self._program, self._sources, lap, standing, changed)
             self._built = self._solved = None
             self._measured = Measured()
             self._built = Assembly(attached, self._measured, lap, was).run()

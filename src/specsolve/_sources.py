@@ -309,20 +309,20 @@ def tidy_sources(
     program: Program,
     data: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: Mapping[str, pl.DataFrame] | None = None,
+    standing: Mapping[str, pl.DataFrame] | None = None,
     kept: Collection[str] = (),
 ) -> tuple[dict[str, pl.DataFrame], frozenset[str]]:
     """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-    A source in *kept* is taken from *last* unread, with no lap. The
+    A source in *kept* is taken from the *standing* build's tables unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap. A parameter read off a path is in no memory a caller can write
     into, so it is not copied, and keeps the chunks its encoding runs in parallel over.
 
     Returns:
         The tables, and the names of the parameters among them that list the
-        coordinates they do in *last*, each new label in the place of an old
+        coordinates they do in *standing*, each new label in the place of an old
         one, so that their values alone were read.
     """
     data = {name: source for name, source in data.items() if name not in kept} if kept else data
@@ -332,10 +332,10 @@ def tidy_sources(
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
-    if last is not None:
-        sources |= {name: last[name] for name in kept if name not in program.parameters}
+    if standing is not None:
+        sources |= {name: standing[name] for name in kept if name not in program.parameters}
         labels_by_dimension |= {
-            dim: labels_of(program, last, dim) for dim, d in program.dimensions.items() if (d.alias or dim) in kept
+            dim: labels_of(program, standing, dim) for dim, d in program.dimensions.items() if (d.alias or dim) in kept
         }
     for dim, declared in program.dimensions.items():
         if dim in data and not declared.over:
@@ -362,12 +362,14 @@ def tidy_sources(
         sources[source] = _in_own_memory(rows)
         lap('tidy', 'shape', source)
     revalued = (
-        dict[str, pl.DataFrame]() if last is None else _at_new_values(program, last, data, labels_by_dimension, kept)
+        dict[str, pl.DataFrame]()
+        if standing is None
+        else _at_new_values(program, standing, data, labels_by_dimension, kept)
     )
     shaped = _shaped_parameters(program, data, labels_by_dimension, {*kept, *revalued})
     for name, p in program.parameters.items():
         if name in kept:
-            sources[name] = (last or {})[name]
+            sources[name] = (standing or {})[name]
             continue
         if name in revalued:
             sources[name] = revalued[name]
@@ -383,12 +385,12 @@ def tidy_sources(
 
 def _at_new_values(
     program: Program,
-    last: Mapping[str, pl.DataFrame],
+    standing: Mapping[str, pl.DataFrame],
     data: Mapping[str, ReadSource],
     labels: Mapping[str, pl.Series],
     kept: Collection[str],
 ) -> dict[str, pl.DataFrame]:
-    """The parameters in *data* that bring new finite values alone, each as its table in *last* at those: that passed every check the new one would.
+    """The parameters in *data* that bring new finite values alone, each as its table in *standing* at those: that passed every check the new one would.
 
     A dimension with as many labels as it had counts as having them, each new
     one in the place of an old one.
@@ -396,7 +398,7 @@ def _at_new_values(
     changes: dict[str, Relabelling] = {}
     stands = set[str]()
     for d, now in labels.items():
-        was = labels_of(program, last, d)
+        was = labels_of(program, standing, d)
         if (program.dimensions[d].alias or d) in kept or was.equals(now, check_dtypes=True):
             stands.add(d)
         elif was.len() == now.len():
@@ -404,7 +406,7 @@ def _at_new_values(
     revalued: dict[str, pl.DataFrame] = {}
     for name, source in data.items():
         if name in program.parameters and {*program.parameters[name].dims} <= stands | {*changes}:
-            table = _revalued(source, last[name], changes)
+            table = _revalued(source, standing[name], changes)
             if table is not None:
                 revalued[name] = table
     return revalued

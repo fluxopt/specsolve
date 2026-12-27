@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 
 def attach(
-    program: program.Program, data: AttachedSources, lap: Lap = untimed, last: AttachedSources | None = None
+    program: program.Program, data: AttachedSources, lap: Lap = untimed, standing: AttachedSources | None = None
 ) -> AttachedSources:
     """*data* as *program* reads it: missing rows filled, the program specialized to the data, the assumptions checked.
 
@@ -43,7 +43,7 @@ def attach(
     ``where`` is read once ([`settle`][specsolve._engine.conditions.settle])
     for the assumptions and the build both, and the result holds the program
     [`specialized`][] to it. The assumptions are checked against *program*
-    as written. A condition or an assumption that reads nothing changed since *last*
+    as written. A condition or an assumption that reads nothing changed since *standing*
     stands as it did. *lap* ends a lap after ``fill``, ``specialize`` and
     ``assumptions``.
 
@@ -52,7 +52,7 @@ def attach(
             missing row that a ``missing: {by: ...}`` reads as ``refused``.
     """
     parameters, rows, given = dict(data.parameters), dict(data.parameter_rows), dict(data.given)
-    plan = _plan(program) if last is None or last.plan is None else last.plan
+    plan = _plan(program) if standing is None or standing.plan is None else standing.plan
     for name, p in program.parameters.items():
         if name in given or not _written_in(p, name in plan.filled) or rows[name] >= data.product_size(p.dims):
             continue
@@ -62,16 +62,16 @@ def attach(
         parameters[name], rows[name] = whole.lazy(), whole.height
     lap('attach', 'fill', None)
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
-    change = None if last is None else _change(last, attached)
+    change = None if standing is None else _change(standing, attached)
 
     conditions = [c for c, names in plan.conditions if change is None or not change.names.isdisjoint(names)]
     settled = settle(conditions, Scope(program, attached, {}))
-    if last is not None:
+    if standing is not None:
         again = {atom for condition in conditions for atom in condition.atoms}
-        settled |= {atom: holds for atom, holds in last.settled.items() if atom not in again}
+        settled |= {atom: holds for atom, holds in standing.settled.items() if atom not in again}
     attached = replace(attached, settled=settled, plan=plan, change=change)
-    same = last is not None and settled == last.settled
-    attached = replace(attached, program=last.program if same else specialized(program, attached))
+    same = standing is not None and settled == standing.settled
+    attached = replace(attached, program=standing.program if same else specialized(program, attached))
     lap('attach', 'specialize', None)
     check_assumptions(
         program,
@@ -123,25 +123,25 @@ def _nodes_in(node: object) -> Iterator[object]:
 
 
 @in_memory()
-def _change(last: AttachedSources, now: AttachedSources) -> Change:
-    """What *now* changes of *last*, of which every table and dimension taken over is the same object.
+def _change(standing: AttachedSources, now: AttachedSources) -> Change:
+    """What *now* changes of *standing*, of which every table and dimension taken over is the same object.
 
     A mapping counts under its own name, so an entry over the dimension it
     maps that does not read the mapping stands. A parameter read again counts
     as changed whatever values it holds.
     """
-    relabelled = {d for d, dimension in now.dimensions.items() if dimension is not last.dimensions[d]}
+    relabelled = {d for d, dimension in now.dimensions.items() if dimension is not standing.dimensions[d]}
     for d, table in now.tables.items():
-        if table is not last.tables[d]:
-            new, was = table.pipe(collected), last.tables[d].pipe(collected)
+        if table is not standing.tables[d]:
+            new, was = table.pipe(collected), standing.tables[d].pipe(collected)
             names = {m: m for m in now.program.mappings_of(d)} | dict.fromkeys(now.program.dimensions[d].over, d)
             relabelled |= {name for column, name in names.items() if not new.select(column).equals(was.select(column))}
     reread, elsewhere, reordered = set[str](), set[str](), set[str]()
     for name, table in now.parameters.items():
-        if table is not last.parameters[name]:
+        if table is not standing.parameters[name]:
             reread.add(name)
             dims = now.program.parameters[name].dims
-            new, was = table.pipe(collected), last.parameters[name].pipe(collected)
+            new, was = table.pipe(collected), standing.parameters[name].pipe(collected)
             if not lists_the_coordinates_of(new, was, dims):
                 (reordered if _has_the_coordinates_of(new, was, dims) else elsewhere).add(name)
     return Change(frozenset(relabelled | reread), frozenset(relabelled | elsewhere), frozenset(reordered))

@@ -46,35 +46,35 @@ def encoded(
     program: Program,
     tidy: Mapping[str, pl.DataFrame],
     lap: Lap = untimed,
-    last: AttachedSources | None = None,
+    standing: AttachedSources | None = None,
     kept: Collection[str] = (),
     revalued: Collection[str] = (),
 ) -> AttachedSources:
     """The tidy tables of *program* in its dimensions' own types, refused where they do not fit what it declares.
 
-    A source in *kept* is taken from *last* as it left it, a parameter filled,
+    A source in *kept* is taken from *standing* as it left it, a parameter filled,
     and is neither encoded nor checked again; its dimensions must hold the labels
-    they had in *last*. A dimension read again with the labels it had is the
-    one in *last*, and a parameter read again at the coordinates it had passes the
+    they had in *standing*. A dimension read again with the labels it had is the
+    one in *standing*, and a parameter read again at the coordinates it had passes the
     checks it passed there. One in *revalued* lists those it had in the same
-    order, so it is the table in *last* at its new values, unless that one was
+    order, so it is the table in *standing* at its new values, unless that one was
     filled. Every table it collects is whole in memory already, so it runs on
     polars' in-memory engine.
     """
 
     def dimension(d: str) -> Dimension:
-        if last is not None and (program.dimensions[d].alias or d) in kept:
-            return last.dimensions[d]
+        if standing is not None and (program.dimensions[d].alias or d) in kept:
+            return standing.dimensions[d]
         now = Dimension.of(d, labels_of(program, tidy, d))
-        return last.dimensions[d] if last is not None and now.has_labels_of(last.dimensions[d]) else now
+        return standing.dimensions[d] if standing is not None and now.has_labels_of(standing.dimensions[d]) else now
 
     dimensions = {d: dimension(d) for d in program.dimensions}
     tables: dict[str, pl.LazyFrame] = {}
     for name in program.dimension_tables:
         subject = program.dimensions[name].alias or name
         read = {subject, *(mapping_source(subject, m) for m in program.mappings_of(subject))}
-        if last is not None and read <= {*kept}:
-            tables[name] = last.tables[name]
+        if standing is not None and read <= {*kept}:
+            tables[name] = standing.tables[name]
             continue
         tables[name] = _table(program, name, tidy, dimensions).lazy()
         lap('attach', 'encode', name)
@@ -83,15 +83,15 @@ def encoded(
     rows_of: dict[str, int] = {}
     given: dict[str, pl.LazyFrame] = {}
     for name, p in program.parameters.items():
-        if last is not None and name in kept:
-            parameters[name], rows_of[name] = last.parameters[name], last.parameter_rows[name]
-            if name in last.given:
-                given[name] = last.given[name]
+        if standing is not None and name in kept:
+            parameters[name], rows_of[name] = standing.parameters[name], standing.parameter_rows[name]
+            if name in standing.given:
+                given[name] = standing.given[name]
             continue
         passed = None
-        if last is not None and all(dimensions[d] is last.dimensions[d] for d in p.dims):
-            passed = last.given.get(name, last.parameters[name]).pipe(collected)
-        if last is not None and passed is not None and name in revalued and name not in last.given:
+        if standing is not None and all(dimensions[d] is standing.dimensions[d] for d in p.dims):
+            passed = standing.given.get(name, standing.parameters[name]).pipe(collected)
+        if standing is not None and passed is not None and name in revalued and name not in standing.given:
             table = _at_values(passed, tidy[name])
             lap('attach', 'encode', name)
         else:
