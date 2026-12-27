@@ -263,8 +263,8 @@ class Assembly:
         self.collects_in_memory = reach <= IN_MEMORY_REACH
         self.reads: dict[EntryKey, Reads] = {}
         self.maps: dict[EntryKey, EntryMap] = {}
-        #: The columns of the sink tables, each by its table's name and its own, with a share that is not the standing build's.
-        self.changed_columns = set[tuple[str, str]]()
+        #: The sink tables with a share that is not the standing build's.
+        self.new_tables = set[str]()
         self.standing = standing if standing is not None and list(standing.variables) == self.order else None
         #: The sets of [`Change`][specsolve._attached.Change]. A variable built at other coordinates than it had joins both.
         self.changed, self.changed_coordinates = set[str](), set[str]()
@@ -286,7 +286,7 @@ class Assembly:
             cols = {name: self._variable(name, variables[name]) for name in self.order}
             self.column_moves = self._column_moves()
             if self.column_moves is not None:
-                self._changes('matrix', 'qmatrix')
+                self.new_tables |= {'matrix', 'qmatrix'}
             sos = self._sos()
             constraints = self.program.constraints
             ordered = sorted(constraints.items(), key=lambda item: declares_quadratic(item[1]))
@@ -322,31 +322,14 @@ class Assembly:
         return model
 
     def _stacked(self, shares: Sequence[pl.DataFrame], kind: str) -> pl.DataFrame:
-        """Sink table *kind*: *shares* stacked, but for a column no share of which is new, and the standing build's, the same object, where none is."""
-        changed = {column for table, column in self.changed_columns if table == kind}
-        if self.standing is None or changed.issuperset(_SCHEMAS[kind]):
-            return _stack(shares, kind).rechunk()
-        standing: pl.DataFrame = getattr(self.standing.tables, kind)
-        return (
-            standing
-            if not changed
-            else pl.DataFrame(
-                [
-                    pl.concat([share.get_column(c) for share in shares], rechunk=True)
-                    if c in changed
-                    else standing.get_column(c)
-                    for c in standing.columns
-                ]
-            )
-        )
-
-    def _changes(self, *kinds: str) -> None:
-        """Every column of each sink table in *kinds* has a share that is not the standing build's."""
-        self.changed_columns |= {(kind, column) for kind in kinds for column in _SCHEMAS[kind]}
+        """Sink table *kind*: *shares* stacked, or the standing build's, the same object, where none of them is new."""
+        if self.standing is not None and kind not in self.new_tables:
+            return getattr(self.standing.tables, kind)
+        return _stack(shares, kind).rechunk()
 
     def _row_starts(self, shares: Sequence[_ConstraintShare]) -> Ints:
         """Where the coefficients of each row start in the matrix of *shares*."""
-        if self.standing is not None and ('matrix', InternalColumn.COL) not in self.changed_columns:
+        if self.standing is not None and 'matrix' not in self.new_tables:
             return self.standing.tables.row_starts
         return np.concatenate([np.zeros(1, dtype=np.int64), *(share.row_sizes for share in shares)]).cumsum()
 
@@ -364,12 +347,12 @@ class Assembly:
             if new is not None:
                 self.n_cols += was.height
                 if new:
-                    self.changed_columns |= {('cols', column) for column in new}
+                    self.new_tables.add('cols')
                     cols = _with_columns(cols, new)
                     self.measured.bounds[name] = magnitude_range(*(_numbers(cols, c) for c in _BOUNDS))
                 self.lap('build', 'revalued' if new else 'kept', name)
                 return cols
-        self._changes('cols')
+        self.new_tables.add('cols')
         share = self._timed('variables', name, self._build_variable, name, v)
         if (before := self.standing) and not _at_the_same_coordinates(self.variables[name], before.variables[name]):
             self.changed.add(name)
@@ -387,18 +370,18 @@ class Assembly:
             if new is not None:
                 self.n_rows += was.height
                 if InternalColumn.CONSTANT in new:
-                    self.changed_columns.add(('rows', InternalColumn.CONSTANT))
+                    self.new_tables.add('rows')
                     constants = new[InternalColumn.CONSTANT]
                     share = replace(share, rows=_with_columns(share.rows, {InternalColumn.CONSTANT: constants}))
                     self.measured.constant[name] = magnitude_range(constants)
                 if InternalColumn.COEFFICIENT in new:
-                    self.changed_columns |= {('matrix', InternalColumn.COL), ('matrix', InternalColumn.COEFFICIENT)}
+                    self.new_tables.add('matrix')
                     sizes = np.bincount(new[InternalColumn.ROW], minlength=was.height)
                     share = replace(share, matrix=_coefficients(new), row_sizes=sizes)
                     self.measured.coefficients[name] = magnitude_range(new[InternalColumn.COEFFICIENT])
                 self.lap('build', 'revalued' if new else 'kept', name)
                 return share
-        self._changes('rows', 'matrix', 'qmatrix')
+        self.new_tables |= {'rows', 'matrix', 'qmatrix'}
         return self._timed('constraints', name, self._build_constraint, name, c)
 
     def _standing_constraint(self, tables: sinks.SinkTables, was: Placement, now: Placement) -> _ConstraintShare:
