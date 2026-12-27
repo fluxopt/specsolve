@@ -7,7 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- perf(engine): an update that brings new numbers alone takes about a third less time on a small model, and looks at no data but what it is passed ([#PRNUM](https://github.com/fluxopt/specsolve/pull/PRNUM))
+- perf(engine): an update that brings new numbers alone takes about a third less time on a small model, and looks at no data but what it is passed ([#2531](https://github.com/fluxopt/specsolve/pull/2531))
 - docs(howto): making a solve faster says which updates are fast, and how to write a model so that more of them are ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(engine): an update of two parameters that are multiplied together, such as the penalty term of progressive hedging or a capacity times its availability, writes the new numbers into the model rather than building it again ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(solver): an update that has to load the solver again, such as one that drops rows or columns, starts the next solve of an LP from the basis the last one ended on ([#2508](https://github.com/fluxopt/specsolve/pull/2508))
