@@ -65,10 +65,13 @@ class _ConstraintShare:
     quadratic: pl.DataFrame
 
     def numbers(self) -> NumberColumns:
-        """The columns of the share a parameter may be in, each coefficient with its row in the constraint."""
+        """The columns of the share a parameter may be in, each coefficient with its row in the constraint.
+
+        ``np.repeat`` takes counts of the platform's own integer alone, which has 32 bits in Pyodide.
+        """
         return {
             InternalColumn.CONSTANT: _numbers(self.rows, InternalColumn.CONSTANT),
-            InternalColumn.ROW: np.repeat(np.arange(self.row_sizes.size), self.row_sizes),
+            InternalColumn.ROW: np.repeat(np.arange(self.row_sizes.size), self.row_sizes.astype(np.intp, copy=False)),
             InternalColumn.COL: _numbers(self.matrix, InternalColumn.COL),
             InternalColumn.COEFFICIENT: _numbers(self.matrix, InternalColumn.COEFFICIENT),
         }
