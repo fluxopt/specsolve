@@ -80,8 +80,8 @@ class ChangedNumbers:
     bounds: Ints
     #: The rows with a new constant.
     constants: Ints
-    #: The coefficients that are new.
-    coefficients: Coefficients
+    #: The positions in ``matrix`` with a new coefficient.
+    coefficients: Ints
     #: Whether a coefficient of the quadratic objective is new.
     quadratic: bool
 

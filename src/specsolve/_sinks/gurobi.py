@@ -144,7 +144,7 @@ class Gurobi(Solver):
         import scipy.sparse
 
         m, columns = self.handle, changed.columns
-        if changed.coefficients.values.size:
+        if changed.coefficients.size:
             self._push_coefficients(tables, changed)
         for attribute, vector, at in (
             ('LB', columns.lb, changed.bounds),
@@ -179,10 +179,9 @@ class Gurobi(Solver):
         import gurobipy
 
         m = self.handle
-        at = changed.coefficients
-        if at.values.size * 8 <= tables.matrix.height:
-            constraints, variables = m.getConstrs(), m.getVars()
-            for row, col, value in zip(at.rows.tolist(), at.columns.tolist(), at.values.tolist(), strict=True):
+        if changed.coefficients.size * 8 <= tables.matrix.height:
+            new, constraints, variables = tables.coefficients(changed.coefficients), m.getConstrs(), m.getVars()
+            for row, col, value in zip(new.rows.tolist(), new.columns.tolist(), new.values.tolist(), strict=True):
                 m.chgCoeff(constraints[row], variables[col], value)
             return
         basis: dict[str, list[int]] = {}

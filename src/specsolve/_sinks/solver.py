@@ -141,8 +141,6 @@ class Solver(ABC):
         self._release: Callable[[], object] | None = loaded.release
         #: The model the solver holds, let go of by [`close`][], and its numbers in memory no caller can write into.
         self._tables: SinkTables | None = tables
-        #: The coefficients the solver holds, in the order of ``matrix``, less the changes too small to push.
-        self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
         #: The numbers of each column and of each row.
         self._columns, self._rows = tables.dense_columns(self._infinity()), tables.dense_rows(self._infinity())
 
@@ -166,19 +164,13 @@ class Solver(ABC):
         loaded = self._tables
         if loaded is None or not tables.same_structure(loaded):
             return False
-        changed = self._changed_coefficients(tables)
-        if (changed >= tables.row_starts[tables.linear_row_count]).any():
+        coefficients = _changed(tables.matrix, loaded.matrix)
+        if (coefficients >= tables.row_starts[tables.linear_row_count]).any():
             return False
-        self._push_changed(tables, loaded, changed)
-        return True
-
-    def _push_changed(self, tables: SinkTables, loaded: SinkTables, at: Ints) -> None:
-        """Push the numbers of *tables* other than the ones the solver holds, which it was given with the *loaded* ones and since: the coefficients at the positions *at*."""
         was, rows_were = self._columns, self._rows
         same_columns = tables.cols is loaded.cols and tables.obj is loaded.obj
         columns = was if same_columns else tables.dense_columns(self._infinity())
         rows = rows_were if tables.rows is loaded.rows else tables.dense_rows(self._infinity())
-        coefficients = tables.coefficients(at)
         changed = ChangedNumbers(
             columns=columns,
             rows=rows,
@@ -186,26 +178,11 @@ class Solver(ABC):
             bounds=np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)),
             constants=np.flatnonzero(rows.constant != rows_were.constant),
             coefficients=coefficients,
-            quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
+            quadratic=bool(_changed(tables.quad, loaded.quad).size),
         )
         self._push(tables, changed)
-        if at.size:
-            self._coefficients = self._coefficients.copy()
-            self._coefficients[at] = coefficients.values
         self._tables, self._columns, self._rows = tables, columns, rows
-
-    def _changed_coefficients(self, tables: SinkTables) -> Ints:
-        """The positions in ``matrix`` where *tables*, of one structure with the loaded ones, have another coefficient than the solver holds.
-
-        One within 1e-12 relative is the same: a coefficient summed over rows in
-        another order moves in its last bits. It is compared with what the
-        solver holds, so changes too small to push are pushed once they add up.
-        """
-        if self._tables is not None and tables.matrix is self._tables.matrix:
-            return np.empty(0, dtype=np.int64)
-        new, before = tables.matrix[InternalColumn.COEFFICIENT].to_numpy(), self._coefficients
-        changed = np.flatnonzero(new != before)
-        return changed[np.abs(new[changed] - before[changed]) > 1e-12 * np.abs(before[changed])]
+        return True
 
     @classmethod
     def is_available(cls) -> bool:
@@ -378,6 +355,14 @@ class Solver(ABC):
 def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit-any] — a solver hands back its own array type
     """One quantity a solver produced, in its own index, as a float column; ``None`` where it produced none."""
     return None if values is None else pl.Series(PublicColumn.VALUE, values, dtype=pl.Float64)
+
+
+def _changed(table: pl.DataFrame, other: pl.DataFrame) -> Ints:
+    """The positions where *table* has another coefficient than *other*, which has one at each of its rows."""
+    if table is other:
+        return np.empty(0, dtype=np.int64)
+    new, before = (t[InternalColumn.COEFFICIENT].to_numpy() for t in (table, other))
+    return np.flatnonzero(new != before)
 
 
 def _finite(bound: float | None) -> float | None:

@@ -154,17 +154,17 @@ class Highs(Solver):
         import highspy
 
         h, columns, rows = self.handle, changed.columns, changed.rows
-        if changed.coefficients.values.size * 16 > tables.matrix.height:
+        if changed.coefficients.size * 16 > tables.matrix.height:
             basis = h.getBasis()
             self._pass_model(h, tables, columns, rows)
             if basis.valid:
                 _accepted(h, h.setBasis(basis), 'the basis it had')
             return
-        at = changed.coefficients
-        if at.values.size:
-            values = pl.Series(at.values)
+        if changed.coefficients.size:
+            new = tables.coefficients(changed.coefficients)
+            values = pl.Series(new.values)
             _warn_dropped(h, values, values, 'constraint')
-            for row, col, value in zip(at.rows.tolist(), at.columns.tolist(), at.values.tolist(), strict=True):
+            for row, col, value in zip(new.rows.tolist(), new.columns.tolist(), new.values.tolist(), strict=True):
                 _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
         if (at := changed.costs.astype(np.int32)).size:
             _accepted(h, h.changeColsCost(at.size, at, columns.cost[at]), 'new costs')

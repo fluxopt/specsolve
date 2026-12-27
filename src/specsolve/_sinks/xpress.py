@@ -123,7 +123,8 @@ class Xpress(Solver):
     def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
         """One call per vector, by index; column ``-1`` of the objective is minus its constant."""
         p, columns = self.handle, changed.columns
-        if (new := changed.coefficients).values.size:
+        if changed.coefficients.size:
+            new = tables.coefficients(changed.coefficients)
             p.chgMCoef(new.rows, new.columns, new.values)
         if (at := changed.bounds).size:
             p.chgBounds(

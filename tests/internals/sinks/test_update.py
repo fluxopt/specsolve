@@ -146,8 +146,7 @@ class TestContract:
             push, close, closed = member._push, member.close, []
 
             def stop_after_one(self, tables, moved):
-                one = replace(moved.coefficients, **{n: v[:1] for n, v in vars(moved.coefficients).items()})
-                push(self, tables, replace(moved, coefficients=one))
+                push(self, tables, replace(moved, coefficients=moved.coefficients[:1]))
                 raise KeyboardInterrupt
 
             with sps.build(DISPATCH_WITH_LOSSES, LOSSES) as model:
@@ -205,20 +204,21 @@ class TestEdgeCases:
                 assert model.metrics().solver_instances == 5, 'the zeros of each step are at other places'
             assert sum(iterations) < sum(from_nothing) / 2, 'each solve starts from the basis of the one before'
 
-        @pytest.mark.parametrize('pushed', [False, True], ids=['alone', 'beside-one-that-is-pushed'])
-        def test_changes_too_small_to_push_are_pushed_once_they_add_up(self, pushed):
-            """Each is compared with what the solver holds, not with the one before (#2493, #2507)."""
+        @pytest.mark.parametrize('others', [0.0, 1.0], ids=['alone', 'beside-all-the-others'])
+        def test_a_coefficient_that_moves_in_its_last_bits_reaches_highs(self, others):
+            """The solver holds the coefficients of the tables it was last given, however few or many changed."""
             labels = [f'g{i}' for i in range(40)]
 
             def least(step: int) -> dict[str, object]:
-                numbers = [1 + step * 1e-13, 2.0 + step * pushed, *[2.0] * 38]
+                numbers = [1 + step * 1e-13, *[2.0 + step * others] * 39]
                 return {'least': pl.DataFrame({'g': labels, 'value': numbers})}
 
             with sps.build(AT_LEAST, {'g': labels} | least(0)) as model:
                 model.solve()
-                for step in range(1, 51):
+                for step in (1, 2):
                     model.update(least(step)).solve()
-                assert _held(model)[0] == pytest.approx(1 + 50e-13, rel=1.1e-12, abs=0), 'within the tolerance of it'
+                    assert _held(model)[0] == 1 + step * 1e-13, 'to the last bit'
+                assert model.metrics().solver_instances == 1, 'the solver kept its load'
 
         def test_a_coefficient_reaches_highs_as_given_down_to_its_cut_and_one_below_it_warns(self):
             """HiGHS holds a coefficient below its own default cut."""

@@ -655,7 +655,7 @@ The names the code uses for its own parts. The names a caller meets are in
 : A loaded solver takes the numbers that changed pushed, in place of a reload,
   where the two models have one structure: everything a re-solve may not
   change (`SinkTables.same_structure`), and each quadratic constraint's linear
-  part within 1e-12 relative of the one it was loaded with (`Solver.take`).
+  part (`Solver.take`).
 
 **Earlier indices**
 : The index each column and each row of a model had in the model the solver has,
