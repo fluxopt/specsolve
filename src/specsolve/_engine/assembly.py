@@ -1002,7 +1002,9 @@ def _collapsed(
             share = share.group_by(*keys).agg(coeff.sum())
     elif repeated := bool(facts.item(0, InternalColumn.REPEATED)):
         starts = share.select(_tied(keys).not_().fill_null(value=True)).to_series()
-        sums = np.add.reduceat(share.get_column(InternalColumn.COEFFICIENT).to_numpy(), starts.arg_true().to_numpy())
+        sums = np.add.reduceat(
+            share.get_column(InternalColumn.COEFFICIENT).to_numpy(), np.flatnonzero(starts.to_numpy())
+        )
         share = (
             share.select(*keys)
             .filter(starts)

@@ -2,7 +2,8 @@
 
 Run by ``run.mjs`` inside Pyodide, never by pytest. The polars there has no
 streaming engine and no parquet. Before pyarrow: a solve and a sweep from
-tables, the sweep over an axis read from JSON, and an archive refused by name.
+tables, the sweep over an axis read from JSON, an archive refused by name, and
+the calls of [`CALLS`][], which a 32-bit NumPy may refuse.
 After: the sweep archived as a zip and read back, and solved again from it.
 """
 
@@ -84,6 +85,84 @@ def without_pyarrow() -> str:
         f'polars {pl.__version__}, specsolve {sps.__version__}: a solve, a sweep of {len(objectives)}, '
         f'and an archive refused for want of parquet'
     )
+
+
+#: Gas gives two units for each it is paid for, so its coefficient is a sum of two, and wind has a bound of its own.
+TWICE = {
+    **SPEC,
+    'parameters': {**SPEC['parameters'], 'extra': {'dims': ['g']}},
+    'variables': {'p': {'dims': ['g', 't'], 'bounds': {'lower': 0, 'upper': 'cap'}}},
+    'constraints': {
+        'balance': {'dims': ['t'], 'expression': 'sum(p, over=g) + sum(extra * p, over=g) == load'},
+    },
+}
+
+
+def _extra(wind: float) -> dict[str, object]:
+    return {'extra': pl.DataFrame({'g': GENERATORS, 'value': [wind, 1.0]})}
+
+
+def _paid(load: list[float], wind: float = WIND) -> float:
+    """What the gas costs that covers each hour's *load* above the *wind*."""
+    return GAS_COST / 2 * sum(hour - wind for hour in load)
+
+
+def _updated(change: dict[str, object], expected: float) -> None:
+    with sps.build(TWICE, _sources() | _extra(0.0)) as model:
+        assert abs(model.solve().objective - _paid(LOAD)) < 1e-6, 'gas covers the load above the wind'
+        found = model.update(change).solve().objective
+    assert abs(found - expected) < 1e-6, f'{found} != {expected}'
+
+
+def _a_label_more() -> None:
+    load = [*LOAD, 100.0]
+    hours = list(range(len(load)))
+    _updated({'t': hours, 'load': pl.DataFrame({'t': hours, 'value': load})}, _paid(load))
+
+
+def _a_coefficient_that_becomes_zero() -> None:
+    _updated(_extra(-1.0), _paid(LOAD, wind=0.0))
+
+
+def _a_reduced_cost() -> None:
+    costs = sps.solve(TWICE, _sources() | _extra(0.0), outputs={'reduced_cost'}).reduced_cost('p')
+    wind = costs.filter(pl.col('g') == 'wind')['value'].to_list()
+    assert wind == [-GAS_COST / 2] * len(LOAD), f'a unit of wind more saves half a unit of gas: {wind}'
+
+
+def _written(suffix: str) -> None:
+    import highspy
+
+    path = f'/tmp/model{suffix}'
+    with sps.build(TWICE, _sources() | _extra(0.0)) as model:
+        model.write(path)
+    solver = highspy.Highs()
+    solver.setOptionValue('output_flag', False)
+    solver.readModel(path)
+    solver.run()
+    found = solver.getInfo().objective_function_value
+    assert abs(found - _paid(LOAD)) < 1e-6, f'the file solves to {found}, not {_paid(LOAD)}'
+
+
+#: Each call that counts the coefficients of a row in NumPy, whose own integer has 32 bits here, or streams a file.
+CALLS = {
+    'an update that adds a label': _a_label_more,
+    'an update that turns a coefficient to zero': _a_coefficient_that_becomes_zero,
+    'a reduced cost': _a_reduced_cost,
+    'an .lp file': lambda: _written('.lp'),
+    'an .mps file': lambda: _written('.mps'),
+}
+
+
+def beyond_a_solve() -> str:
+    failed = {}
+    for name, call in CALLS.items():
+        try:
+            call()
+        except BaseException as error:  # a polars panic is no Exception
+            failed[name] = f'{type(error).__name__}: {error}'
+    assert not failed, f'{len(failed)} of {len(CALLS)} calls fail here: {failed}'
+    return ', '.join(CALLS)
 
 
 def with_pyarrow() -> str:
