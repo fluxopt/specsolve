@@ -62,7 +62,8 @@ To get a faster kind:
 A coefficient that becomes zero, as the availability of a solar plant does at
 night, is a new number like any other. A window that moves to as many other
 labels keeps the solver loaded where the model has the same rows and columns
-there. A new coefficient in a quadratic constraint loads the model again.
+there, and each label both windows have keeps its place in the basis. A new
+coefficient in a quadratic constraint loads the model again.
 
 **An LP that is loaded again starts from the basis the last solve ended on**, if
 the solver left one and the solve has the same solver and options. A model with

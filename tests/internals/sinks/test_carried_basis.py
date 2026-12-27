@@ -1,4 +1,4 @@
-"""A solver loaded again after an update starts from the basis the one before it ended on, laid on by coordinate.
+"""A solver loaded again after an update, or whose window moved, starts from the basis the last solve ended on, laid on by coordinate.
 
 That it ends on a fresh build's optimum is ``tests/test_update.py``.
 """
@@ -15,7 +15,7 @@ import specsolve as sps
 from specsolve._engine import readback
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.solver import AT_LOWER, AT_UPPER, BASIC, SUPERBASIC, Solver, carried, seated
-from tests.helpers import SIMPLEX_ITERATIONS
+from tests.helpers import SIMPLEX_ITERATIONS, named_spec
 from tests.models import MASKED, MASKED_GENERATORS, MASKED_SNAPSHOTS, masked_sources
 
 BASE = masked_sources()
@@ -70,6 +70,21 @@ def _iterations(model: Any) -> int:
     return SIMPLEX_ITERATIONS[model._solver.name](model._solver)
 
 
+def _window(hours: list[int], numbers_of: list[int] | None = None) -> dict[str, Any]:
+    """The sources of ``update_window`` over *hours*, with the numbers of the hours *numbers_of*."""
+    units, rng = ['a', 'b', 'c'], np.random.default_rng(0)
+    need, cost = rng.uniform(1.0, 5.0, 200), rng.uniform(1.0, 9.0, (200, 3))
+    of = hours if numbers_of is None else numbers_of
+    return {
+        't': hours,
+        'g': units,
+        'need': pl.DataFrame({'t': hours, 'value': need[of]}),
+        'cost': pl.DataFrame({'t': np.repeat(hours, 3), 'g': units * len(hours), 'value': cost[of].ravel()}),
+        'cap': dict.fromkeys(units, 2.5),
+        'budget': 1000.0,
+    }
+
+
 #: Without presolve, which solves a model this small alone, so the iterations say where the simplex began.
 NO_PRESOLVE = {'highs': {'presolve': 'off'}, 'gurobi': {'Presolve': 0}, 'xpress': {'PRESOLVE': 0}}
 
@@ -86,6 +101,28 @@ class TestContract:
                 carried, cold = _iterations(model), _iterations(fresh)
             most = cold * 0.6 if solver_name == 'highs' or 't' in change else cold
             assert carried < most, f'{carried} iterations from the basis before, {cold} from nothing'
+
+    class TestAWindowThatMovesTakesItsBasisAlong:
+        @pytest.mark.parametrize(
+            ('hours', 'numbers_of', 'most'),
+            [
+                pytest.param([*range(1, 41)], None, 0.2, id='by-an-hour'),
+                pytest.param([*range(39, -1, -1)], None, 0.0, id='the-same-hours-backwards'),
+                pytest.param([*range(100, 140)], [*range(40)], 0.0, id='to-other-hours-with-the-same-numbers'),
+            ],
+        )
+        def test_the_solver_that_stays_goes_on_from_the_basis_of_each_hour(self, solver_name, hours, numbers_of, most):
+            """An hour both windows have keeps its own statuses, and a new one takes those of the hour in its place (#2507)."""
+            options, change = NO_PRESOLVE[solver_name], _window(hours, numbers_of)
+            spec = named_spec('update_window')
+            with sps.build(spec, _window([*range(40)])) as model, sps.build(spec, change) as fresh:
+                model.solve(solver_name=solver_name, solver_options=options)
+                answer = model.update(change).solve(solver_name=solver_name, solver_options=options)
+                want = fresh.solve(solver_name=solver_name, solver_options=options)
+                assert model.metrics().solver_instances == 1, 'the solver stays loaded'
+                assert answer.objective == pytest.approx(want.objective), 'to the last bits'
+                moved, cold = _iterations(model), _iterations(fresh)
+            assert moved <= most * cold, f'{moved} iterations after the move, {cold} from nothing'
 
 
 class TestEdgeCases:
@@ -173,3 +210,16 @@ class TestEdgeCases:
             np.testing.assert_array_equal(read.columns, want.columns)
             np.testing.assert_array_equal(read.rows, want.rows)
             assert set(want.rows) == {BASIC, AT_LOWER, AT_UPPER}, 'a slack row, and a binding one of each comparison'
+
+    class TestAWindowThatMovesTakesItsBasisAlong:
+        @pytest.mark.parametrize('stays', [True, False], ids=['solver-kept', 'solver-loaded-again'])
+        def test_a_solve_told_to_begin_from_nothing_does(self, solver_name, stays, monkeypatch):
+            if not stays:
+                monkeypatch.setattr(Solver, 'take', lambda self, tables: False)
+            options, change = {'solver_options': NO_PRESOLVE[solver_name]}, _window([*range(1, 41)])
+            spec = named_spec('update_window')
+            with sps.build(spec, _window([*range(40)])) as model, sps.build(spec, change) as fresh:
+                model.solve(solver_name=solver_name, **options)
+                model.update(change).solve(solver_name=solver_name, start=None, **options)
+                fresh.solve(solver_name=solver_name, **options)
+                assert _iterations(model) == _iterations(fresh), 'the solve takes the steps a fresh one takes'

@@ -1,0 +1,8 @@
+# Hours that share a budget alone, each with a cheapest unit of its own: a window of them moves and keeps every row and column.
+dimensions: {t: {dtype: int}, g: {dtype: str}}
+parameters: {need: {dims: [t]}, cost: {dims: [t, g]}, cap: {dims: [g]}, budget: {dims: []}}
+variables: {p: {dims: [t, g], bounds: {lower: 0, upper: cap}}}
+constraints:
+  balance: {dims: [t], expression: 'sum(p, over=g) >= need'}
+  within: {dims: [], expression: sum(p) <= budget}
+objective: {sense: minimize, expression: sum(cost * p)}

@@ -69,7 +69,8 @@ A `Basis` is a code per
 column and per row in `BASIS_STATUSES`, one vocabulary for every member, so a
 basis HiGHS read warms Gurobi. It is positional, and the engine is what makes
 it fit: `readback.earlier_indices` finds the index each column and row had in the
-model solved last, by coordinate, and `carried` moves the basis along them;
+model solved last, by coordinate, and `carried` moves the basis along them, as `shifted` does for a solver that stays
+loaded while a dimension moves to other labels;
 `readback.matched_start` lays an earlier answer's onto the build. `start(values)` hands values over the same
 way: an incumbent to a mixed-integer solve, and a primal to an LP where the
 member's `lp_values` says it takes one.

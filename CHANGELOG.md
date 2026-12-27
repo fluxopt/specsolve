@@ -7,7 +7,6 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- fix(engine): in the browser, a constraint may name a variable twice, and a model gives reduced costs and writes .lp and .mps files ([#2529](https://github.com/fluxopt/specsolve/pull/2529))
 - docs(howto): making a solve faster says which updates are fast, and how to write a model so that more of them are ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(engine): an update of two parameters that are multiplied together, such as the penalty term of progressive hedging or a capacity times its availability, writes the new numbers into the model rather than building it again ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(solver): an update that has to load the solver again, such as one that drops rows or columns, starts the next solve of an LP from the basis the last one ended on ([#2508](https://github.com/fluxopt/specsolve/pull/2508))
@@ -17,7 +16,9 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 - perf(engine): an update that brings new numbers alone writes them into the model where they stand, so a bound, a cost, a constant or a coefficient that moves in a loop costs little more than handing it to the solver ([#2511](https://github.com/fluxopt/specsolve/pull/2511))
 - fix(engine): an update answers what a fresh build does where a caller reuses an array, or where the members of a label or a mapping that fills missing rows change ([#2514](https://github.com/fluxopt/specsolve/pull/2514))
 - perf(engine): an update builds again only the parts of a model its data changes, and a sweep, a rolling horizon or a decomposition step that brings new numbers alone sends the solver only the numbers that changed ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
+- perf(solver): the next solve of a time window that moved on by some hours starts from where each hour was, so it takes fewer steps ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(engine): an update of a small model, or of many small parameters, takes less time ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
+- fix(engine): in the browser, a constraint may name a variable twice, and a model gives reduced costs and writes .lp and .mps files ([#2530](https://github.com/fluxopt/specsolve/pull/2530))
 - fix(data): a refusal over a dimension with members names every shape its labels can be written in ([#2482](https://github.com/fluxopt/specsolve/pull/2482))
 - fix(data): a pandas table with a column whose name is not a string is read, and that column is ignored ([#2468](https://github.com/fluxopt/specsolve/pull/2468))
 - fix(engine): a shift or a lookup of a named expression whose cases are all zero keeps the value given for what it cannot read ([#2462](https://github.com/fluxopt/specsolve/pull/2462))

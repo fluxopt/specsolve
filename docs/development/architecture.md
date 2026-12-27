@@ -349,9 +349,12 @@ model has no more, is a new number like any other. Where the structure is
 another, as with a row or a column more, the solver is loaded again, so its
 indices are always the model's. It starts from the basis the last solve ended
 on, if that left one and the solver and its options are the same (`carried`).
-`readback.earlier_indices` finds the index each column and each row had in the
-model solved last (`EarlierIndices`), by coordinate from the two builds alone,
-whatever the updates between them did.
+A solver that stays loaded has its basis by position, so where a dimension took
+other labels in place (`readback.has_moved`), as a time window does, the basis
+moves along with them (`shifted`), and a new label takes the statuses of the
+one it replaces. `readback.earlier_indices` finds the index each column and each
+row had in the model solved last (`EarlierIndices`), by coordinate from the two
+builds alone, whatever the updates between them did.
 
 ## The public API
 
@@ -664,8 +667,9 @@ The names the code uses for its own parts. The names a caller meets are in
 **Carried basis**
 : The basis a solver ended on (`Solver.basis`), moved to the next model along
   the earlier indices where that model has to be loaded again (`carried`,
-  `solver.py`). A column only the new model has starts at a bound, a row
-  basic.
+  `solver.py`), or where a dimension of it has moved to other labels
+  (`shifted`). A column only the new model has starts at a bound, a row
+  basic; in a dimension that moved, each takes the status of the one it replaces.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

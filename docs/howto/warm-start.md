@@ -20,10 +20,10 @@ for numbers in steps:
 Each solve carries on from the last. An `update` that changes numbers alone
 keeps the loaded solver. One that changes which coordinates a `where:` keeps, or
 which coordinates exist, loads the solver again, and so do
-[a few others](faster.md#which-updates-are-fast). An LP
-then starts from the basis the last solve ended on: each variable and
-constraint both models have keeps its status. `start=None` begins from nothing
-every time. The answer is the same either way.
+[a few others](faster.md#which-updates-are-fast). An LP starts from the basis
+the last solve ended on in both cases: each variable and constraint both models
+have keeps its status, as each hour does that two windows share. `start=None`
+begins from nothing every time. The answer is the same either way.
 
 ## Check that it pays
 
