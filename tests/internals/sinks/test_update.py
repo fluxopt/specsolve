@@ -47,6 +47,17 @@ LOSSES = {
     'load': pl.DataFrame({'t': range(10), 'value': [4.0 + 1.3 * t for t in range(10)]}),
 }
 
+#: One column per `g`, which every row over `t` may have a coefficient for.
+SHARED_COLUMNS = named_spec(
+    'over_g_t',
+    {
+        'parameters': {'share': {'dims': ['t', 'g']}, 'price': {'dims': ['g']}, 'least': {'dims': ['t']}},
+        'variables': {'x': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}}},
+        'constraints': {'served': {'dims': ['t'], 'expression': 'sum(share * x, over=g) >= least'}},
+        'objective': {'sense': 'minimize', 'expression': 'sum(x * price)'},
+    },
+)
+
 #: One row per label, whose coefficient is `least`.
 AT_LEAST = named_spec(
     'over_g',
@@ -178,8 +189,8 @@ class TestEdgeCases:
                 assert model.metrics().solver_instances == 1, 'the solver kept its load'
 
         @pytest.mark.parametrize('zeros', [{3}, {0, 3, 4, 8}], ids=['one of 30', 'many of 30'])
-        def test_a_coefficient_that_becomes_zero_and_back_keeps_the_solver(self, solver_name, zeros):
-            """As the availability of a solar plant does, in the evening and in the morning."""
+        def test_a_coefficient_that_becomes_zero_and_back_keeps_the_basis(self, solver_name, zeros):
+            """As the availability of a solar plant does, in the evening and in the morning; each step loads the solver again."""
             night = pl.when((pl.col('g') == 'a') & pl.col('t').is_in(zeros)).then(0.0).otherwise(pl.col('value'))
             steps = [LOSSES['eff'].with_columns(value=night), LOSSES['eff'].with_columns(pl.col('value') * 1.01)]
             iterations, from_nothing = [], []
@@ -191,7 +202,7 @@ class TestEdgeCases:
                     with sps.build(DISPATCH_WITH_LOSSES, LOSSES | {'eff': eff}) as fresh:
                         fresh.solve(solver_name=solver_name)
                         from_nothing.append(SIMPLEX_ITERATIONS[solver_name](fresh._solver))
-                assert model.metrics().solver_instances == 1, 'the solver kept its load'
+                assert model.metrics().solver_instances == 5, 'the zeros of each step are at other places'
             assert sum(iterations) < sum(from_nothing) / 2, 'each solve starts from the basis of the one before'
 
         @pytest.mark.parametrize('pushed', [False, True], ids=['alone', 'beside-one-that-is-pushed'])
@@ -226,28 +237,6 @@ class TestEdgeCases:
                     model.update(least(5e-13)).solve()
                 assert model.metrics().solver_instances == 1, 'each coefficient went in place, not by a load'
 
-        @pytest.mark.parametrize(('zeros', 'whole'), [(100, 0), (101, 1)], ids=['one by one', 'all at once'])
-        def test_highs_takes_the_model_whole_past_a_hundred_coefficients_that_become_zero(
-            self, monkeypatch, zeros, whole
-        ):
-            """Each call that drops one moves every coefficient behind it, so many calls take longer than a load (#2515)."""
-            labels, passed, taken = [f'g{i}' for i in range(2000)], [], SOLVERS['highs']._pass_model
-            monkeypatch.setattr(SOLVERS['highs'], '_pass_model', lambda self, *a: passed.append(1) or taken(self, *a))
-            least = pl.DataFrame({'g': labels, 'value': np.linspace(1.0, 2.0, len(labels))})
-            dark = least.with_columns(
-                value=pl.when(pl.int_range(pl.len()) < zeros).then(0.0).otherwise(pl.col('value'))
-            )
-            spec = override(AT_LEAST, [{'constraints': {'atleast': {'expression': 'least * x <= 1'}}}])
-            with sps.build(spec, {'g': labels, 'least': least}) as model:
-                model.solve()
-                for table in (dark, least):
-                    passed.clear()
-                    model.update({'least': table}).solve()
-                    assert len(passed) == whole, 'the ways a model goes to HiGHS after its load'
-                    values = table['value'].to_numpy()
-                    assert np.array_equal(_held(model), np.sort(values[values != 0])), 'what a fresh load would hold'
-                assert model.metrics().solver_instances == 1, 'the solver was loaded once'
-
         @pytest.mark.parametrize(
             'edited',
             [
@@ -273,3 +262,26 @@ class TestEdgeCases:
             else:
                 other = tables(override(MASKED.spec, [edited]))
             assert not other.same_structure(built), 'a model a solve may not be pushed onto was taken for the same'
+
+        @pytest.mark.parametrize(
+            ('before', 'after'),
+            [
+                pytest.param([1, 0, 1, 1], [0, 1, 1, 1], id='to-another-column-of-the-row'),
+                pytest.param([1, 1, 0, 0], [1, 0, 0, 1], id='to-another-row-at-the-same-columns'),
+            ],
+        )
+        def test_a_zero_that_moves_loads_the_solver_again(self, solver_name, before, after):
+            """The model has as many coefficients as before, so their places alone say so."""
+
+            def share(values: list[int]) -> dict[str, object]:
+                return {'share': pl.DataFrame({'t': [0, 0, 1, 1], 'g': ['a', 'b'] * 2, 'value': values})}
+
+            sources = {'t': [0, 1], 'g': ['a', 'b'], 'least': {0: 4.0, 1: 0.0}, 'price': {'a': 1.0, 'b': 2.0}}
+            with (
+                sps.build(SHARED_COLUMNS, sources | share(before)) as model,
+                sps.build(SHARED_COLUMNS, sources | share(after)) as fresh,
+            ):
+                model.solve(solver_name=solver_name)
+                got = model.update(share(after)).solve(solver_name=solver_name).objective
+                assert model.metrics().solver_instances == 2, 'a zero at another place is another structure'
+                assert got == pytest.approx(fresh.solve(solver_name=solver_name).objective), 'to the last bits'

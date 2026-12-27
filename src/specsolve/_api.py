@@ -335,8 +335,9 @@ class Model:
 
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
         whatever changed. The loaded solver takes new numbers. A model that
-        gains or loses rows or columns is loaded into a new solver, where an
-        LP starts from the basis the last solve ended on;
+        gains or loses rows or columns, or a coefficient that is not zero, is
+        loaded into a new solver, where an LP starts from the basis the last
+        solve ended on;
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
 
         Results taken before the update keep reading their own tables, and

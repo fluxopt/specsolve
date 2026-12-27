@@ -67,14 +67,6 @@ class Coefficients:
     columns: Ints
     values: Floats
 
-    def and_zeros_at(self, dropped: Coefficients) -> Coefficients:
-        """These, and a zero in the place of each of *dropped*."""
-        return Coefficients(
-            np.concatenate([self.rows, dropped.rows]),
-            np.concatenate([self.columns, dropped.columns]),
-            np.concatenate([self.values, np.zeros(dropped.values.size)]),
-        )
-
 
 @dataclass(frozen=True)
 class ChangedNumbers:
@@ -88,10 +80,8 @@ class ChangedNumbers:
     bounds: Ints
     #: The rows with a new constant.
     constants: Ints
-    #: The coefficients that are new, zero for one the model has no more.
+    #: The coefficients that are new.
     coefficients: Coefficients
-    #: How many of them the solver had none for, or has none for after them.
-    pattern_changes: int
     #: Whether a coefficient of the quadratic objective is new.
     quadratic: bool
 
@@ -220,10 +210,11 @@ class SinkTables:
     def same_structure(self, other: SinkTables) -> bool:
         """Whether *other* differs in nothing but numbers a solver takes in place, so a solver loaded with it may keep its load.
 
-        Bounds, costs, a linear row's constant, its coefficients and which
-        columns it has one for, and the quadratic objective's coefficients may
-        differ. The counts, each row's comparison, each column's type, every SOS
-        member and the pairs and constant of each quadratic constraint may not.
+        Bounds, costs, a linear row's constant, its coefficients, and the
+        quadratic objective's coefficients may differ. The counts, each row's
+        comparison and the columns it has a coefficient for, each column's type,
+        every SOS member and the pairs and constant of each quadratic constraint
+        may not.
         Every vector compared has an order contract, so two builds of one model
         agree.
         """
@@ -237,12 +228,8 @@ class SinkTables:
             and _same(self.quad, other.quad, *pairs)
             and _same(self.sos, other.sos, *self.sos.columns)
             and _same(self.qmatrix, other.qmatrix, *self.qmatrix.columns)
-        )
-
-    def same_pattern(self, other: SinkTables) -> bool:
-        """Whether ``matrix`` has a coefficient in the rows and columns where *other*'s has one, and nowhere else."""
-        return np.array_equal(self.row_starts, other.row_starts) and _same(
-            self.matrix, other.matrix, InternalColumn.COL
+            and _same(self.matrix, other.matrix, InternalColumn.COL)
+            and (self.matrix is other.matrix or np.array_equal(self.row_starts, other.row_starts))
         )
 
     @property
@@ -250,16 +237,12 @@ class SinkTables:
         """The part of ``rows`` a sink may not load as linear constraints."""
         return self.rows.slice(self.linear_row_count)
 
-    def coordinates(self, at: Ints) -> tuple[Ints, Ints]:
-        """The row and the column of the coefficients at positions *at* of ``matrix``."""
+    def coefficients(self, at: Ints) -> Coefficients:
+        """The coefficients at positions *at* of ``matrix``."""
         many = at.size * 8 > self.matrix.height
         rows = rows_of(np.diff(self.row_starts))[at] if many else np.searchsorted(self.row_starts, at, side='right') - 1
-        return rows, self.matrix[InternalColumn.COL].to_numpy()[at].astype(np.int64)
-
-    @property
-    def cells(self) -> Ints:
-        """Where each coefficient of ``matrix`` stands, as one ascending number: its row times the columns there are, plus its column."""
-        return rows_of(np.diff(self.row_starts)) * self.column_count + self.matrix[InternalColumn.COL].to_numpy()
+        columns, values = (self.matrix[c].to_numpy()[at] for c in (InternalColumn.COL, InternalColumn.COEFFICIENT))
+        return Coefficients(rows, columns.astype(np.int64), values)
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.

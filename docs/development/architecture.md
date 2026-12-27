@@ -288,7 +288,7 @@ flowchart TB
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
-        SAME{{"where a solver is loaded:<br/>the same options, the same rows and columns,<br/>and every quadratic row's coefficient as it was loaded?"}}
+        SAME{{"where a solver is loaded:<br/>the same options, rows and columns,<br/>the same coefficients at zero,<br/>and every quadratic row's coefficient as it was loaded?"}}
         PLACES{{"where a solver is loaded:<br/>the same options, the same build behind both models,<br/>and every coefficient zero where it was zero?"}}
         PUSHED["<b>push</b><br/>the bounds, costs, constants and linear coefficients<br/>that changed, onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>an LP started from the basis it ended on, if any"]
@@ -368,12 +368,12 @@ whenever it reads them.
 `Solver.take_numbers`). Two models of one build differ in the entries whose
 vectors are not the same object, so those alone are compared with what the
 solver holds. Where a coefficient became zero or stopped being zero, the tables
-are worked out and compared whole.
+are worked out and the solver is loaded again.
 **The loaded solver decides the last** (`Solver.take`, `_sinks/solver.py`): it
 has the tables it was last given, compares the new ones with them, and takes
-only what is new. A linear coefficient the solver has no place for, or one the
-model has no more, is a new number like any other. Where the structure is
-another, as with a row or a column more, the solver is loaded again, so its
+only what is new. Where the structure is another, as with a row or a column
+more, or with a coefficient that becomes zero or stops being zero, the solver is
+loaded again, so its
 indices are always the model's. It starts from the basis the last solve ended
 on, if that left one and the solver and its options are the same (`carried`).
 A solver that stays loaded has its basis by position, so where a dimension took
@@ -486,7 +486,7 @@ attached to it row for row. Every other read is a join.
 So `COL` is the solver column, `ROW` is the solver row, and a build is
 the same from run to run. `update` puts new bounds, costs and constants
 onto a loaded solver by position. A loaded solver takes a linear row's changed
-coefficients in place. An update takes the
+coefficients in place, where the same ones are zero. An update takes the
 entries it does not change from the standing build, their indices moved by how far
 their first one moved (`Assembly`).
 
@@ -690,8 +690,6 @@ The names the code uses for its own parts. The names a caller meets are in
   where the two models have one structure: everything a re-solve may not
   change (`SinkTables.same_structure`), and each quadratic constraint's linear
   part within 1e-12 relative of the one it was loaded with (`Solver.take`).
-  Where a linear row has its coefficients, the pattern, is no part of that
-  structure (`SinkTables.same_pattern`).
 
 **Earlier indices**
 : The index each column and each row of a model had in the model the solver has,

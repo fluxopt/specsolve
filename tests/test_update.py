@@ -439,7 +439,7 @@ class TestContract:
                     ['per_eff'],
                     'half-of-them-zero',
                     {'revalued': ['inverse']},
-                    1,
+                    2,
                     id='a coefficient at zero',
                 ),
                 pytest.param(
@@ -521,7 +521,7 @@ class TestContract:
                 model.update(_changed(to_spec(base.spec).program, _tidy(*base.inputs), change, tuple(target)))
                 rows = model.timings().slice(since).filter(phase='build').select('step', 'entry').rows()
                 model.solve(solver_name=solver_name)
-                assert model.metrics().solver_instances == loads, 'only other rows or columns load the solver again'
+                assert model.metrics().solver_instances == loads, 'the page says which updates load the solver again'
             done = {step: [entry or '' for s, entry in rows if s == step] for step, _ in rows}
             assert {step: done[step] for step in done if step not in ('kept', 'matrix', 'sink_tables')} == does
 
@@ -592,12 +592,15 @@ class TestEdgeCases:
             sources = {'t': [0, 1, 2]} | given(a=[1.0, 1.0, 0.0], need=[1.0, -5.0, -5.0])
             with sps.build(spec, sources) as model:
                 model.solve(solver_name=solver_name)
-                for a in ([2.0, 1.0, 0.0], [1.0, 0.0, 3.0], [4.0, 0.0, 5.0], [1.0, 2.0, 0.0]):
+                steps = (([2.0, 1.0, 0.0], 1), ([1.0, 0.0, 3.0], 2), ([4.0, 0.0, 5.0], 2), ([1.0, 2.0, 0.0], 3))
+                for a, loads in steps:
                     want = _fresh(spec, sources | given(a=a), tmp_path)
                     _same(_seen(partial(model.update, given(a=a)), tmp_path), want)
                     solved = model.solve(solver_name=solver_name)
                     assert solved.objective == pytest.approx(1 / a[0]), 'the first row alone holds x up'
-                    assert model.metrics().solver_instances == 1, 'the solver takes the coefficient where it is now'
+                    assert model.metrics().solver_instances == loads, (
+                        'the solver is loaded again only where the zero moved'
+                    )
 
     class TestASourceIsReadWhenItIsPassed:
         @pytest.mark.parametrize('name', ['cut', 'most'], ids=['labels', 'a-table'])

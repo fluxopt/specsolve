@@ -42,6 +42,7 @@ objective at a time. The kinds, fastest first:
 | **Numbers** | `cap` in `p <= cap * avail` | writes the new numbers in | stays loaded, and takes the numbers that changed |
 | **A divisor or a power** | `eff` in `p / eff` | builds the entry again | stays loaded, and takes the numbers that changed |
 | **More, fewer or other rows or columns** | a new cut, or `on` in `where: on > 0`, now true at other units | builds the entries it changes | loads the model again |
+| **Which coefficients are zero** | `avail` in `p <= avail * size`, with `size` a variable, for a solar plant at night | writes the new numbers in | loads the model again |
 
 The first update of a parameter works out how the model's numbers follow from
 its values. **From the second one on, an update reads the values you pass and
@@ -66,12 +67,13 @@ To get a faster kind:
 - **Keep a parameter that changes often out of `where:` and `assumptions:`.**
   Each change of one checks them all again.
 
-A coefficient that becomes zero, as the availability of a solar plant does at
-night, keeps the solver loaded, but the update writes out the whole table of
-coefficients. A window that moves to as many other labels keeps the solver
-loaded where the model has the same rows and columns there, and each label both
-windows have keeps its place in the basis. A new coefficient in a quadratic
-constraint loads the model again.
+A bound, a cost or a constant at zero is a new number like any other. Only a
+coefficient that becomes zero, or stops being zero, loads the model again. So
+does a new coefficient in a quadratic constraint.
+
+A window that moves to as many other labels keeps the solver loaded where the
+model has the same rows and columns there, and the same coefficients at zero.
+Each label both windows have keeps its place in the basis.
 
 **An LP that is loaded again starts from the basis the last solve ended on**, if
 the solver left one and the solve has the same solver and options. A model with
