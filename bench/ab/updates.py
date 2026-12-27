@@ -80,6 +80,9 @@ GRID_SIZES = ('tiny',)
 #: The changes a grid model takes, each where it has the table the change moves.
 GRID_CHANGES = {'rhs': 'demand', 'cost': 'cost', 'bound': 'ub'}
 
+#: The changes that move numbers and leave every row, column and coefficient where it was.
+NUMBERS_ONLY = ('rhs', 'cost', 'bound', 'coefficient')
+
 _PLAIN = {
     'dimensions': {
         'snapshot': {'dtype': 'int', 'ordered': True},
@@ -367,6 +370,11 @@ def update_ids(sizes: list[str]) -> list[str]:
         if size in GRID_SIZES
     ]
     return own + grid
+
+
+def native_ids(sizes: list[str]) -> list[str]:
+    """Every update cell whose change moves numbers alone, which a bare solver call can make on the loaded model."""
+    return [cell for cell in update_ids(sizes) if update_cell(cell).change in NUMBERS_ONLY]
 
 
 def update_cell(cell_id: str) -> UpdateCell:
