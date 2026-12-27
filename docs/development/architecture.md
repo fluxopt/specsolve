@@ -312,7 +312,8 @@ sources alone. A dimension whose labels a condition compares is left out
 dimension whose new labels have members in other places.
 **What changed is found once, in `attach`** (`Change`, `_attached.py`): the names
 that read otherwise than they did, and those of them with other labels or rows
-at other coordinates. A condition, an assumption and an entry are each decided from it.
+at other coordinates. A condition, an assumption and an entry are each decided
+from it.
 **What an entry reads decides the next two.** `Reads.of` (`assembly.py`) collects
 every name found anywhere in an entry, in two sets: the parameters it only does
 arithmetic with, and every other name, which may decide its structure. The
@@ -337,21 +338,19 @@ them. A map holds each term of degree two at most in variables and changed
 parameters together (`degree_in`), so two that change may be multiplied where no
 variable stands beside them: `p <= cap * avail`, or the square of progressive
 hedging. Before a map is applied, it has to give the numbers that stand from the
-values behind them. A
-constraint has no coefficient that is zero, and the map has the row and column
-of each one, a zero one too. So the constraint's share of the matrix is written
-from the map, whichever of them are zero now.
+values behind them. A constraint has no coefficient that is zero, and the map has
+the row and column of each one, a zero one too. So the constraint's share of the
+matrix is written from the map, whichever of them are zero now.
 **The loaded solver decides the last** (`Solver.take`, `_sinks/solver.py`): it
 has the tables it was last given, compares the new ones with them, and takes
 only what is new. Where the structure is another, as with a row or a column
 more, or with a coefficient that becomes zero or stops being zero, the solver is
-loaded again, so its
-indices are always the model's. It starts from the basis the last solve ended
-on, if that left one and the solver and its options are the same.
-`readback.carried_basis` lays it onto the new model by coordinate, from the two
-builds alone, whatever the updates between them did. A solver that stays loaded
-has its basis by position, so it is laid on again where a dimension took other
-labels in place, as a time window does.
+loaded again, so its indices are always the model's. It starts from the basis the
+last solve ended on, if that left one and the solver and its options are the
+same. `readback.carried_basis` lays it onto the new model by coordinate, from the
+two builds alone, whatever the updates between them did. A solver that stays
+loaded has its basis by position, so it is laid on again where a dimension took
+other labels in place, as a time window does.
 
 ## The public API
 
@@ -645,9 +644,10 @@ The names the code uses for its own parts. The names a caller meets are in
 **Entry map**
 : The numbers of an entry as linear maps of the values of the parameters an
   update changed: each number is a sum of values, or of products of two, each
-  times its scale, plus an offset (`EntryMap`, `LinearMap`, `linear_maps.py`). A bound, a constant, a
-  coefficient and a cost each have their own map. That of the coefficients has
-  the cell of each, its row and column, also while it is zero.
+  times its scale, plus an offset (`EntryMap`, `LinearMap`, `linear_maps.py`). A
+  bound, a constant, a coefficient and a cost each have their own map. That of
+  the coefficients has the cell of each, its row and column, also while it is
+  zero.
 
 **Push**
 : A loaded solver takes the numbers that changed pushed, in place of a reload,
