@@ -118,7 +118,8 @@ print(model.timings().filter(phase='build').sort('seconds', descending=True))
 
 The build's steps follow it: one `variables`, `sos` or `constraints` row per entry,
 the `objective`, then `matrix`, which stacks every constraint into one matrix,
-and `sink_tables`, the rest of what the solver is handed. An
+and `sink_tables`, the rest of what the solver is handed, in an update with the
+new numbers written into it. An
 entry's seconds are its own: they hold when the entries build in another
 order.
 An update logs an entry that takes new numbers at the coordinates it had as

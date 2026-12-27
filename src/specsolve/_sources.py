@@ -381,6 +381,19 @@ def tidy_sources(
     return sources, frozenset(revalued)
 
 
+def new_values_alone(
+    program: Program, changed: Mapping[str, ReadSource], last: Mapping[str, pl.DataFrame], lap: Lap
+) -> dict[str, pl.DataFrame] | None:
+    """The sources *changed* as [`tidy_sources`][] returns them, where each is a parameter that brings new finite values alone, else ``None``."""
+    tables: dict[str, pl.DataFrame] = {}
+    for name, source in changed.items():
+        if name not in program.parameters or (table := _revalued(source, last[name], {})) is None:
+            return None
+        tables[name] = table
+        lap('tidy', 'shape', name)
+    return tables
+
+
 def _at_new_values(
     program: Program,
     last: Mapping[str, pl.DataFrame],

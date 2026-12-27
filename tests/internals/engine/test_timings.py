@@ -282,11 +282,8 @@ class TestContract:
             assert attach == [*checked, ('encode', 'p_max'), ('content', 'p_max'), *settled], (
                 'attach: once each, in order'
             )
-            assert again == (
-                [('read', None), ('shape', 'load'), ('shape', None)],
-                [('encode', 'load'), *settled],
-            ), (
-                'what the update did not name is not read again, and `load` at the coordinates it had is not checked again'
+            assert again == ([('shape', 'load')], [('encode', 'load')]), (
+                '`load` has other values alone, so they are read and nothing else is looked at'
             )
             assert refused == [('encode', 'p_max')], (
                 'the rows up to the refused content check, none for it or after it, and none for the kept load'

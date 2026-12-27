@@ -21,7 +21,7 @@ from mathspec import to_spec
 from polars.testing import assert_frame_equal
 
 import specsolve as sps
-from tests.helpers import port_sources
+from tests.helpers import named_spec, port_sources
 from tests.models import (
     BENDERS_MASTER,
     DISPATCH_YAML,
@@ -555,6 +555,32 @@ class TestRefusals:
 
 
 class TestEdgeCases:
+    class TestAZeroThatMovesToAnotherRow:
+        def test_the_coefficient_follows_it(self, solver_name, tmp_path) -> None:
+            """The rows have one column and as many coefficients as before, so only the rows they are in tell the two apart."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'a': {'dims': ['t']}, 'need': {'dims': ['t']}},
+                    'variables': {'x': {'dims': []}},
+                    'constraints': {'enough': {'dims': ['t'], 'expression': 'a * x >= need'}},
+                    'objective': {'expression': 'x'},
+                },
+            )
+
+            def given(**values: list[float]) -> Tables:
+                return {name: pl.DataFrame({'t': [0, 1, 2], 'value': of}) for name, of in values.items()}
+
+            sources = {'t': [0, 1, 2]} | given(a=[1.0, 1.0, 0.0], need=[1.0, -5.0, -5.0])
+            with sps.build(spec, sources) as model:
+                model.solve(solver_name=solver_name)
+                for a in ([2.0, 1.0, 0.0], [1.0, 0.0, 3.0], [4.0, 0.0, 5.0], [1.0, 2.0, 0.0]):
+                    want = _fresh(spec, sources | given(a=a), tmp_path)
+                    _same(_seen(partial(model.update, given(a=a)), tmp_path), want)
+                    solved = model.solve(solver_name=solver_name)
+                    assert solved.objective == pytest.approx(1 / a[0]), 'the first row alone holds x up'
+                    assert model.metrics().solver_instances == 1, 'the solver takes the coefficient where it is now'
+
     class TestASourceIsReadWhenItIsPassed:
         @pytest.mark.parametrize('name', ['cut', 'most'], ids=['labels', 'a-table'])
         def test_an_update_keeps_a_source_that_can_be_read_once(self, name) -> None:

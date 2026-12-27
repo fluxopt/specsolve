@@ -31,7 +31,7 @@ from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
-from specsolve._encoding import encoded, read_start
+from specsolve._encoding import at_new_values, encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
@@ -44,6 +44,7 @@ from specsolve._sources import (
     labels_of,
     mapping_columns,
     mapping_sources,
+    new_values_alone,
     tidy_sources,
 )
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -141,13 +142,18 @@ def attach_sources(
     *last* is the tables of the standing build and that build. A source that
     those named *changed* leave alone, with the labels it is over, is taken from
     it unread and unchecked, and so is a condition or an assumption that reads
-    nothing that changed. The standing build comes back
+    nothing that changed. Where that is all of them and every source passed
+    brings new values alone, nothing else is looked at. The standing build comes back
     [`relabelled`][specsolve._engine.relabelling.relabelled] with the labels the data has now.
     """
     if last is None:
         tables, _ = tidy_sources(program, sources, lap)
         return tables, attach(program, encoded(program, tables, lap), lap), None
-    (read, standing), kept = last, _unchanged(program, changed)
+    read, standing = last
+    values = new_values_alone(program, {name: sources[name] for name in changed}, read, lap)
+    if values is not None and (attached := at_new_values(standing.attached, values, lap)) is not None:
+        return {**read, **values}, attached, standing
+    kept = _unchanged(program, changed)
     tables, revalued = tidy_sources(program, sources, lap, read, kept)
     labels = {d: labels_of(program, tables, d) for d, v in program.dimensions.items() if (v.alias or d) not in kept}
     standing = relabelled(standing, labels)

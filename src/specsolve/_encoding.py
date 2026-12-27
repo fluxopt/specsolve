@@ -10,13 +10,14 @@ where the spec refuses that. [`read_start`][] reads a start's values the same wa
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import polars as pl
 from mathspec.program import Parameter, Program
 
 from specsolve._answer import ENTRIES
-from specsolve._attached import AttachedSources, Dimension, Positions, label_product, lists_the_coordinates_of
+from specsolve._attached import AttachedSources, Change, Dimension, Positions, label_product, lists_the_coordinates_of
 from specsolve._clock import untimed
 from specsolve._collect import collected, in_memory
 from specsolve._inputs import mapping_source
@@ -105,6 +106,25 @@ def encoded(
         program=program,
         given=given,
     )
+
+
+@in_memory()
+def at_new_values(last: AttachedSources, values: Mapping[str, pl.DataFrame], lap: Lap) -> AttachedSources | None:
+    """*last* with the parameters in *values*, which list the coordinates they did, at those, as [`encoded`][] and [`attach`][specsolve._engine.attaching.attach] give it, or ``None`` where that takes both.
+
+    A filled parameter takes both, and so does one a condition or an
+    assumption reads.
+    """
+    names, plan = frozenset(values), last.plan
+    assert plan is not None, 'the data of a standing build has been attached'
+    asked = (last.given, *(read for _, read in (*plan.conditions, *plan.assumptions)))
+    if any(not names.isdisjoint(read) for read in asked):
+        return None
+    parameters = dict(last.parameters)
+    for name, tidy in values.items():
+        parameters[name] = _at_values(parameters[name].pipe(collected), tidy).lazy()
+        lap('attach', 'encode', name)
+    return replace(last, parameters=parameters, change=Change(names, frozenset(), frozenset()))
 
 
 def _at_values(table: pl.DataFrame, tidy: pl.DataFrame) -> pl.DataFrame:

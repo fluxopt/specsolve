@@ -162,7 +162,7 @@ class TestEdgeCases:
                 raise KeyboardInterrupt
 
             with monkeypatch.context() as patched:
-                patched.setattr(_api, '_unchanged', interrupted)
+                patched.setattr(_api, 'attach_sources', interrupted)
                 with pytest.raises(KeyboardInterrupt):
                     dispatch.update(load)
             got = dispatch.update({'cost': pl.DataFrame(cost)}).solve().objective
