@@ -29,7 +29,7 @@ from mathspec import program
 
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
-from specsolve._attached import Positions, lists_the_coordinates_of
+from specsolve._attached import Positions
 from specsolve._collect import IN_MEMORY_REACH, collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
@@ -347,11 +347,10 @@ class Assembly:
                 return cols
         self.new_tables.add('cols')
         share = self._timed('variables', name, self._build_variable, name, v)
-        if self.standing is not None:
-            now, was = (p.table.pipe(collected) for p in (self.variables[name], self.standing.variables[name]))
-            if not lists_the_coordinates_of(now, was, v.dims):
-                self.changed.add(name)
-                self.changed_coordinates.add(name)
+        before = self.standing
+        if before is not None and not self.variables[name].holds_the_coordinates_of(before.variables[name]):
+            self.changed.add(name)
+            self.changed_coordinates.add(name)
         return share
 
     def _constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:

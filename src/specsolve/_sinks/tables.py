@@ -87,14 +87,6 @@ class ChangedNumbers:
 
 
 @dataclass(frozen=True)
-class EarlierIndices:
-    """The index each column and each row of a model had in an earlier one, ``-1`` for one that is new."""
-
-    columns: Ints
-    rows: Ints
-
-
-@dataclass(frozen=True)
 class SinkTables:
     r"""The built model, as a sink sees it.
 
