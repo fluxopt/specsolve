@@ -299,8 +299,7 @@ class SinkTables:
     @property
     def cells(self) -> Ints:
         """Where each coefficient of ``matrix`` stands, as one ascending number: its row times the columns there are, plus its column."""
-        rows = np.repeat(np.arange(self.row_count, dtype=np.int64), np.diff(self.row_starts))
-        return rows * self.column_count + self.matrix[InternalColumn.COL].to_numpy()
+        return rows_of(np.diff(self.row_starts)) * self.column_count + self.matrix[InternalColumn.COL].to_numpy()
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.
@@ -317,8 +316,16 @@ class SinkTables:
     def matrix_chunk(self, lo: int, hi: int) -> pl.DataFrame:
         """Rows ``[lo, hi)`` of the matrix with their ``InternalColumn.ROW`` indices spelled back out of ``row_starts``."""
         coefficients, starts = self.row_chunk(lo, hi)
-        rows = np.repeat(np.arange(lo, hi, dtype=np.int64), np.diff(starts))
-        return coefficients.with_columns(pl.Series(InternalColumn.ROW, rows))
+        return coefficients.with_columns(pl.Series(InternalColumn.ROW, lo + rows_of(np.diff(starts))))
+
+
+def rows_of(sizes: Ints) -> Ints:
+    """The row of each coefficient, where row ``r`` has ``sizes[r]`` of them, in row order.
+
+    ``np.repeat`` refuses a count wider than the platform's own integer, which
+    has 32 bits in Pyodide.
+    """
+    return np.repeat(np.arange(sizes.size, dtype=np.int64), sizes.astype(np.intp, copy=False))
 
 
 def _same(table: pl.DataFrame, other: pl.DataFrame, *columns: str) -> bool:

@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, Appended, ChangedNumbers, Coefficients, Compressed
+from specsolve._sinks.tables import SENSE_CODES, Appended, ChangedNumbers, Coefficients, Compressed, rows_of
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -266,7 +266,7 @@ class Solver(ABC):
         if not tables.extends(loaded, earlier):
             return None
         column, loaded_column = (t.matrix[InternalColumn.COL].to_numpy() for t in (tables, loaded))
-        had_row, had_column = np.repeat(earlier.rows, np.diff(tables.row_starts)), earlier.columns[column]
+        had_row, had_column = earlier.rows[rows_of(np.diff(tables.row_starts))], earlier.columns[column]
         is_added = (had_row < 0) | (had_column < 0)
         stays = ~is_added
         sizes = np.bincount(had_row[stays], minlength=loaded.row_count)
