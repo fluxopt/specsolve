@@ -32,6 +32,11 @@ if TYPE_CHECKING:
 BASIS_STATUSES = pl.Enum(['basic', 'at_lower', 'at_upper', 'fixed', 'superbasic'])
 BASIC, AT_LOWER, AT_UPPER, FIXED, SUPERBASIC = range(len(BASIS_STATUSES.categories))
 
+#: The largest share of a model's coefficients that [`Solver.take`][] pushes to
+#: a solver in another order than the model's. A member's ``_push`` may take the
+#: whole matrix, which is in the model's order, for a larger share alone.
+SMALL_SHARE = 1 / 16
+
 
 @dataclass(frozen=True)
 class Basis:
@@ -164,8 +169,8 @@ class _CoefficientDiff:
 
     @property
     def is_small(self) -> bool:
-        """Whether each coefficient stays in its place, and at most one in 16 is new."""
-        return not self.pattern_changes and self.changed.size * 16 <= self.before.size
+        """Whether each coefficient stays in its place, and at most a [`SMALL_SHARE`][] of them is new."""
+        return not self.pattern_changes and self.changed.size <= SMALL_SHARE * self.before.size
 
     def is_linear(self, tables: SinkTables, loaded: SinkTables) -> bool:
         """Whether every difference is in a linear row of *tables* and of the *loaded* ones."""
@@ -238,9 +243,10 @@ class Solver(ABC):
         first, and *earlier* says which those are.
 
         A new number in a quadratic constraint needs a load, since a sink loads
-        that row whole. So do coefficients in other places, or more than one new
-        in 16, in a model with a column or a row appended before others: a
-        member that hands over the whole matrix has to find the model's own order.
+        that row whole. So do coefficients in other places, or more than a
+        [`SMALL_SHARE`][] new, in a model with a column or a row appended before
+        others: a member that hands over the whole matrix has to find the
+        model's own order.
         """
         loaded = self._tables
         if loaded is None:

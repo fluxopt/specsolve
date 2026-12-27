@@ -353,7 +353,8 @@ did. A model that lost none, and has those it had in their order, only gained
 some, so the solver appends the added ones after everything it has. Its order is
 then another than the model's, so the base class keeps where each one went
 (`_SolverOrder`) and hands every vector on in the model's order. A solver in
-another order takes at most one new coefficient in 16, and none in a new place.
+another order takes at most one new coefficient in 16 (`SMALL_SHARE`), and none
+in a new place, as a member that takes the whole matrix gets it in the model's.
 Every other update loads the solver again. The same `EarlierIndices` then move
 the basis the last solve ended on, if it left one and the solver and its options
 are the same, to the new model (`carried`).

@@ -19,6 +19,7 @@ from specsolve._sinks.solver import (
     AT_UPPER,
     BASIC,
     FIXED,
+    SMALL_SHARE,
     SUPERBASIC,
     Basis,
     InfeasibleSubsystemIndices,
@@ -144,7 +145,7 @@ class Highs(Solver):
         _pass_hessian(h, tables)
 
     def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
-        """Only the elements that changed, or the whole model with the basis put back where more than one coefficient in 16 did, or 100 became zero or stopped being zero.
+        """Only the elements that changed, or the whole model with the basis put back where more than a [`SMALL_SHARE`][specsolve._sinks.solver.SMALL_SHARE] of the coefficients did, or 100 became zero or stopped being zero.
 
         ``changeCoeff`` takes one coefficient a call, and on 1.2 million
         coefficients 55,000 calls took as long as a load (#2493). A call that
@@ -156,7 +157,7 @@ class Highs(Solver):
         import highspy
 
         h, columns, rows = self.handle, changed.columns, changed.rows
-        if changed.pattern_changes > 100 or changed.coefficients.values.size * 16 > tables.matrix.height:
+        if changed.pattern_changes > 100 or changed.coefficients.values.size > SMALL_SHARE * tables.matrix.height:
             basis = h.getBasis()
             self._pass_model(h, tables, columns, rows)
             if basis.valid:
