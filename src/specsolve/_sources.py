@@ -18,7 +18,7 @@ import polars as pl
 import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
-from specsolve._attached import Relabelling, at_labels
+from specsolve._attached import Relabelling, at_labels, lists_the_coordinates_of
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import (
@@ -362,9 +362,7 @@ def tidy_sources(
         sources[source] = _in_own_memory(rows)
         lap('tidy', 'shape', source)
     revalued = (
-        dict[str, pl.DataFrame]()
-        if standing is None
-        else _at_new_values(program, standing, data, labels_by_dimension, kept)
+        dict[str, pl.DataFrame]() if standing is None else _at_new_values(program, standing, data, labels_by_dimension)
     )
     shaped = _shaped_parameters(program, data, labels_by_dimension, {*kept, *revalued})
     for name, p in program.parameters.items():
@@ -388,57 +386,43 @@ def _at_new_values(
     standing: Mapping[str, pl.DataFrame],
     data: Mapping[str, ReadSource],
     labels: Mapping[str, pl.Series],
-    kept: Collection[str],
 ) -> dict[str, pl.DataFrame]:
     """The parameters in *data* that bring new finite values alone, each as its table in *standing* at those: that passed every check the new one would.
 
     A dimension with as many labels as it had counts as having them, each new
     one in the place of an old one.
     """
-    changes: dict[str, Relabelling] = {}
-    stands = set[str]()
+    resized, changes = set[str](), dict[str, Relabelling]()
     for d, now in labels.items():
         was = labels_of(program, standing, d)
-        if (program.dimensions[d].alias or d) in kept or was.equals(now, check_dtypes=True):
-            stands.add(d)
-        elif was.len() == now.len():
+        if was.len() != now.len():
+            resized.add(d)
+        elif not was.equals(now, check_dtypes=True):
             changes[d] = Relabelling(was, now)
     revalued: dict[str, pl.DataFrame] = {}
     for name, source in data.items():
-        if name in program.parameters and {*program.parameters[name].dims} <= stands | {*changes}:
-            table = _revalued(source, standing[name], changes)
-            if table is not None:
-                revalued[name] = table
+        if name in program.parameters and resized.isdisjoint(program.parameters[name].dims):
+            table = at_labels(standing[name], changes)
+            if (values := _new_values(source, table)) is not None:
+                revalued[name] = table.replace_column(table.width - 1, values)
     return revalued
 
 
-def _revalued(source: ReadSource, was: pl.DataFrame, changes: Mapping[str, Relabelling]) -> pl.DataFrame | None:
-    """*was*, its labels at *changes*, at the values in *source*, or ``None`` where that may differ from it in more than finite numbers.
+def _new_values(source: ReadSource, was: pl.DataFrame) -> pl.Series | None:
+    """The values of *source* where it may differ from *was* in finite numbers alone, else ``None``.
 
-    A table in memory differs in them alone where it lists the coordinates of
-    *was* in the same order and types. Any other shape is not looked at, but
-    for the number of a parameter over no dimension.
+    That is a table in memory that lists the coordinates of *was* in the same
+    order and types, or the number of a parameter over no dimension.
     """
-    values = None
-    if isinstance(source, pl.DataFrame):
-        was = at_labels(was, changes)
-        values = _values_at(source, was)
-    elif isinstance(source, int | float) and was.width == 1:
-        values = pl.Series(PublicColumn.VALUE, [source])
-    if values is None or values.dtype != was.schema[PublicColumn.VALUE]:
+    if isinstance(source, int | float) and was.width == 1:
+        source = pl.DataFrame({PublicColumn.VALUE: [source]})
+    if not isinstance(source, pl.DataFrame) or not was.schema.items() <= source.schema.items():
         return None
-    numbers = values.to_numpy().copy()
-    if numbers.dtype.kind not in 'iuf' or not np.isfinite(numbers).all():
+    numbers = source.get_column(PublicColumn.VALUE).to_numpy().copy()
+    is_finite = numbers.dtype.kind in 'iuf' and np.isfinite(numbers).all()
+    if not is_finite or not lists_the_coordinates_of(source, was, was.columns[:-1]):
         return None
-    return was.clone().replace_column(was.width - 1, pl.Series(PublicColumn.VALUE, numbers))
-
-
-def _values_at(table: pl.DataFrame, was: pl.DataFrame) -> pl.Series | None:
-    """The values of *table* where it lists the coordinates *was* does, in the same order and types, else ``None``."""
-    if table.height != was.height or not set(was.columns) <= set(table.columns):
-        return None
-    listed = all(table.get_column(d).equals(was.get_column(d), check_dtypes=True) for d in was.columns[:-1])
-    return table.get_column(PublicColumn.VALUE) if listed else None
+    return pl.Series(PublicColumn.VALUE, numbers)
 
 
 def _read_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
