@@ -16,7 +16,7 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import cache, partial
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypedDict, cast
 
@@ -510,7 +510,7 @@ class Model:
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
         was, self._loaded = self._loaded, model
-        earlier = None if was is None else cache(partial(readback.earlier_indices, was, model))
+        earlier = None if was is None else partial(readback.earlier_indices, was, model)
         self._solver = sinks.loaded(
             current, solver_name, model.tables, solver_options, earlier, warm=start == 'previous'
         )
