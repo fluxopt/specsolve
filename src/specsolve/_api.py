@@ -36,7 +36,6 @@ from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
 from specsolve._engine.relabelling import relabelled
-from specsolve._engine.renewing import renewed
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
@@ -281,21 +280,15 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive, since a path may be
-        rewritten by then. An update gives the standing build its new numbers
-        ([`renewed`][specsolve._engine.renewing.renewed]), and an
-        [`Assembly`][specsolve._engine.assembly.Assembly] builds what is left.
+        rewritten by then.
         """
         lap = self._clock.lap
         try:
             last = None if self._built is None else (self._tidied, self._built)
             self._tidied, attached, was = attach_sources(self._program, self._sources, lap, last, changed)
-            at_new_numbers = None if was is None else renewed(was, attached, lap)
             self._built = self._solved = None
-            if at_new_numbers is not None and at_new_numbers.is_whole:
-                self._built = at_new_numbers.build
-                return
             self._measured = Measured()
-            self._built = Assembly(attached, self._measured, lap, at_new_numbers).run()
+            self._built = Assembly(attached, self._measured, lap, was).run()
         except BaseException:
             self.close()
             raise
@@ -748,12 +741,11 @@ class Model:
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
         entries build in another order. An update logs an entry it gives new
-        numbers where it stands as ``renewed``, the objective under the name
-        ``objective``, and logs no other entry where that is all it does. Where
-        it builds one, it logs each entry it takes from the build before as
-        ``kept``. The tidy's steps are ``read``, every path read at once, and
-        ``shape``, one row per dimension, mapping and parameter, each shaped to its columns and their types, the first
-        parameter's also holding every parameter's shaping, and a last row
+        numbers where it stands as ``revalued``, and one it leaves alone as
+        ``kept``, the objective under the name ``objective``. The tidy's steps
+        are ``read``, every path read at once, and ``shape``, one row per
+        dimension, mapping and parameter, each shaped to its columns and their
+        types, the first parameter's also holding every parameter's shaping, and a last row
         with no entry for the refusal that needs every source read. The
         attach's steps are ``encode``, one row per table and parameter,
         its labels turned into its dimensions' own type; ``content``, one row

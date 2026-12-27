@@ -476,7 +476,8 @@ class TestContract:
             read = later.filter(step='shape').get_column('entry').drop_nulls()
             assert set(read) == {'snapshot', 'load', 'soc_initial'}, 'the labels, the load cut on them and the carry'
             assert later.filter(step='content').is_empty(), 'each lists the coordinates of the window before'
-            assert set(later.filter(phase='build').get_column('step')) == {'renewed'}, 'new numbers alone'
+            steps = set(later.filter(phase='build').get_column('step'))
+            assert steps == {'kept', 'revalued', 'matrix', 'sink_tables'}, 'no entry is built'
 
         @pytest.mark.parametrize(
             'read',

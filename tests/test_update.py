@@ -412,15 +412,15 @@ class TestContract:
         @pytest.mark.parametrize(
             ('base', 'target', 'change', 'does', 'loads'),
             [
-                pytest.param(KINDS_OF_UPDATE, ['cap'], 'other-numbers', {'renewed': ['product']}, 1, id='a factor'),
+                pytest.param(KINDS_OF_UPDATE, ['cap'], 'other-numbers', {'revalued': ['product']}, 1, id='a factor'),
                 pytest.param(
-                    KINDS_OF_UPDATE, ['cap', 'avail'], 'other-numbers', {'renewed': ['product']}, 1, id='two factors'
+                    KINDS_OF_UPDATE, ['cap', 'avail'], 'other-numbers', {'revalued': ['product']}, 1, id='two factors'
                 ),
                 pytest.param(
                     KINDS_OF_UPDATE,
                     ['xbar'],
                     'other-numbers',
-                    {'renewed': ['objective']},
+                    {'revalued': ['objective']},
                     1,
                     id='a parameter times itself',
                 ),
@@ -428,7 +428,7 @@ class TestContract:
                     KINDS_OF_UPDATE,
                     ['per_eff'],
                     'other-numbers',
-                    {'renewed': ['inverse']},
+                    {'revalued': ['inverse']},
                     1,
                     id='the inverse of a divisor',
                 ),
@@ -436,7 +436,7 @@ class TestContract:
                     KINDS_OF_UPDATE,
                     ['per_eff'],
                     'half-of-them-zero',
-                    {'renewed': ['inverse']},
+                    {'revalued': ['inverse']},
                     1,
                     id='a coefficient at zero',
                 ),
@@ -488,13 +488,13 @@ class TestContract:
                     id='a label less',
                 ),
                 pytest.param(
-                    STORAGE, ['snapshot'], 'other-labels', {'renewed': ['balance']}, 1, id='a window that moves'
+                    STORAGE, ['snapshot'], 'other-labels', {'revalued': ['balance']}, 1, id='a window that moves'
                 ),
                 pytest.param(
                     SCALED_SQUARE,
                     ['eff'],
                     'other-numbers',
-                    {'renewed': ['curved']},
+                    {'revalued': ['curved']},
                     2,
                     id='a coefficient of a quadratic constraint',
                 ),
@@ -502,7 +502,7 @@ class TestContract:
                     SCALED_SQUARE,
                     ['eff'],
                     'half-of-them-zero',
-                    {'renewed': ['curved']},
+                    {'revalued': ['curved']},
                     2,
                     id='a coefficient of a quadratic constraint at zero',
                 ),

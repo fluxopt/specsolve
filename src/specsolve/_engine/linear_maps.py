@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from itertools import accumulate
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import polars as pl
@@ -29,42 +29,74 @@ if TYPE_CHECKING:
     from specsolve._sinks.tables import Floats, Ints
 
 
+#: An entry's part of columns of the sink tables, each a vector: numbers, and the row and the column of each coefficient.
+type NumberColumns = dict[InternalColumn, Any]  # pyrefly: ignore[explicit-any] — an index or a number
+
+
 @dataclass(frozen=True)
 class LinearMap:
-    """Numbers as sums of scaled values: a sparse matrix by row, and an offset."""
+    """An entry's numbers, some of them sums of scaled values and an offset: a sparse matrix by row."""
 
-    #: The position of each number, ascending, in the vector that holds it.
+    #: Every number as it was when the map was read.
+    numbers: Floats
+    #: The positions in ``numbers`` of those a value gives, ascending.
     at: Ints
-    #: Where the values of each number start in ``value_at`` and ``scale``.
+    #: Where the values of each of them start in ``value_at`` and ``scale``.
     starts: Ints
     #: The position of each value a number adds up, and what it is multiplied by.
     value_at: Ints
     scale: Floats
-    #: What each number has beside those values.
-    offset: Floats | float
+    #: What each has beside those values.
+    offset: Floats
+    #: What a number is rounded to, for the bounds of an integer variable.
+    rounded: Callable[[Floats], Floats] | None = None
 
     @classmethod
-    def read(cls, scaled: pl.LazyFrame | None, beside: pl.LazyFrame | None) -> LinearMap | None:
-        """The map of *scaled*, ``(at, value_at, scale)``, with *beside*, ``(at, number)``, as its offset; ``None`` without a value."""
+    def read(
+        cls, scaled: pl.LazyFrame | None, beside: pl.LazyFrame | None, places: Ints, numbers: Floats
+    ) -> tuple[LinearMap, Ints] | None:
+        """The map of *scaled*, ``(place, value_at, scale)``, with *beside*, ``(place, number)``, as its offset, and the place of each of its numbers; ``None`` without a value.
+
+        They are the *numbers* the entry has, each at its one of the ascending
+        *places*, and a zero at each place *scaled* gives one it has none at.
+        """
         if scaled is None or not (table := scaled.pipe(collected)).height:
             return None
-        at, value_at, scale = (table.to_series(i).to_numpy() for i in range(3))
-        if (np.diff(at) < 0).any():
-            order = np.argsort(at, kind='stable')
-            at, value_at, scale = at[order], value_at[order], scale[order]
-        starts = np.flatnonzero(np.diff(at, prepend=at[0] - 1))
-        at = at[starts]
-        offset: Floats | float = 0.0
+        place, value_at, scale = (table.to_series(i).to_numpy() for i in range(3))
+        if (np.diff(place) < 0).any():
+            order = np.argsort(place, kind='stable')
+            place, value_at, scale = place[order], value_at[order], scale[order]
+        starts = np.flatnonzero(np.diff(place, prepend=place[0] - 1))
+        given = place[starts]
+        offset = np.zeros(given.size)
         if beside is not None:
-            others, numbers = (beside.pipe(collected).to_series(i).to_numpy() for i in range(2))
-            position, there = positions_among(at, others)
-            offset = np.bincount(position[there], numbers[there], at.size)
-        return cls(at, starts, value_at, scale, offset)
+            others, amounts = (beside.pipe(collected).to_series(i).to_numpy() for i in range(2))
+            position, there = positions_among(given, others)
+            offset = np.bincount(position[there], amounts[there], given.size)
+        at, there = positions_among(places, given)
+        if not there.all():
+            every = np.sort(np.concatenate([places, given[~there]]), kind='stable')
+            had = np.zeros(every.size)
+            had[np.searchsorted(every, places)] = numbers
+            places, numbers, at = every, had, np.searchsorted(every, given)
+        return cls(numbers, at, starts, value_at, scale, offset), places
 
-    def apply(self, values: Floats) -> Floats:
-        """The number at each of ``at`` that *values* give, not finite where one overflows."""
+    def apply(self, values: Floats) -> Floats | None:
+        """Every number, those the map gives at *values*, or ``None`` where one of these is not finite."""
         with np.errstate(over='ignore', invalid='ignore'):
-            return np.add.reduceat(values[self.value_at] * self.scale, self.starts) + self.offset
+            given = np.add.reduceat(values[self.value_at] * self.scale, self.starts) + self.offset
+        if not np.isfinite(given).all():
+            return None
+        numbers = self.numbers.copy()
+        numbers[self.at] = given if self.rounded is None else self.rounded(given)
+        return numbers
+
+    def holds_at(self, values: Floats) -> bool:
+        """Whether *values* give the numbers there were when the map was read."""
+        if (numbers := self.apply(values)) is None:
+            return False
+        was = self.numbers[self.at]
+        return np.allclose(numbers[self.at], was, rtol=1e-9, atol=1e-9 * np.abs(was).max())
 
 
 @dataclass(frozen=True)
@@ -72,11 +104,9 @@ class EntryMap:
     """An entry's numbers as linear maps of the [`values`][] of *parameters*; true for as long as nothing else the entry reads changes."""
 
     parameters: tuple[str, ...]
-    #: The map of the numbers in each column of the sink tables that a parameter is in, each number at a position in the entry's share.
+    #: The map of the numbers in each column of the sink tables that a parameter is in.
     maps: Mapping[InternalColumn, LinearMap]
-    #: Which coefficients the map gives are in the model, as a constraint has none for a zero; ``None`` where all are.
-    nonzero: Ints | None = None
-    #: The row in the share and the column of each coefficient the map gives, a zero one too; ``None`` where ``nonzero`` is.
+    #: The row in the entry and the column of each coefficient, in that order, a zero one too; ``None`` where no parameter is in one.
     cells: tuple[Ints, Ints] | None = None
     #: The positions of the two values in each product the maps take as a value.
     products: tuple[Ints, Ints] | None = None
@@ -91,8 +121,34 @@ class EntryMap:
         with np.errstate(over='ignore'):
             return np.concatenate([values, values[one] * values[other]])
 
+    def apply(self, tables: Mapping[str, pl.LazyFrame]) -> NumberColumns | None:
+        """The entry's part of each column of the sink tables a parameter is in, at the values in *tables*, or ``None`` where a number is not finite.
+
+        Coefficients come with the row and the column of each, and none for a zero.
+        """
+        values = self.values(tables)
+        columns: NumberColumns = {}
+        for column, m in self.maps.items():
+            if (numbers := m.apply(values)) is None:
+                return None
+            columns[column] = numbers
+        if self.cells is not None:
+            numbers = columns[InternalColumn.COEFFICIENT]
+            at, (row, column) = slice(None) if numbers.all() else np.flatnonzero(numbers), self.cells
+            columns |= {
+                InternalColumn.ROW: row[at],
+                InternalColumn.COL: column[at],
+                InternalColumn.COEFFICIENT: numbers[at],
+            }
+        return columns
+
+    def holds_at(self, tables: Mapping[str, pl.LazyFrame]) -> bool:
+        """Whether the values in *tables* give the numbers the entry had when the map was read."""
+        values = self.values(tables)
+        return all(m.holds_at(values) for m in self.maps.values())
+
     def at_columns(self, renumbered: Callable[[Ints], Ints]) -> EntryMap:
-        """This map once each column has the index *renumbered* gives it."""
+        """This map once each column has the index *renumbered* gives it, in the order they have."""
         return self if self.cells is None else replace(self, cells=(self.cells[0], renumbered(self.cells[1])))
 
 

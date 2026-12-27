@@ -27,9 +27,11 @@ from specsolve._sinks.solver import (
     SolutionVectors,
     Solver,
 )
-from tests.helpers import EXAMPLES_DIR
+from tests.helpers import EXAMPLES_DIR, by_coordinate, named_spec
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from specsolve._sinks.tables import Appended, ChangedNumbers, SinkTables
 
 #: Two families of cuts over the capacity of each generator: a cut more is a row more, a generator a column more, each before others.
@@ -178,6 +180,31 @@ class TestContract:
             assert found.upper['cap']['generator'].to_list() == ['g0', 'g1', 'g2', 'g3'], (
                 'every generator is at its most'
             )
+
+        def test_the_most_new_coefficients_it_takes_go_to_their_own_rows_and_columns(self, solver_name):
+            """A solver in another order that took the whole matrix would give each generator the amount of another."""
+            spec = named_spec(
+                'over_g',
+                {
+                    'parameters': {'least': {'dims': ['g']}},
+                    'constraints': {'enough': {'dims': ['g'], 'expression': 'least * x >= 1'}},
+                },
+            )
+
+            def given(labels: Iterable[int], halved: int = 0) -> dict[str, pl.DataFrame]:
+                least = {f'g{i:02}': (1.0 + i % 7) / (2 if i < halved else 1) for i in labels}
+                table = pl.DataFrame({'g': [*least], 'value': [*least.values()]})
+                return {'g': table.select('g'), 'least': table}
+
+            with sps.build(spec, given(range(1, 80, 2))) as model:
+                model.solve(solver_name=solver_name)
+                model.update(given(range(80))).solve(solver_name=solver_name)
+                got = model.update(given(range(80), halved=5)).solve(solver_name=solver_name)
+                assert model.metrics().solver_instances == 1, 'five new coefficients in 80 are taken in place'
+                with sps.solve(spec, given(range(80), halved=5), solver_name=solver_name) as fresh:
+                    assert by_coordinate(got.primal('x')) == pytest.approx(by_coordinate(fresh.primal('x'))), (
+                        'a generator with the amount of another'
+                    )
 
         @pytest.mark.parametrize(
             'steps',
