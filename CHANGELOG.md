@@ -18,6 +18,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 - perf(engine): an update builds again only the parts of a model its data changes, and a sweep, a rolling horizon or a decomposition step that brings new numbers alone sends the solver only the numbers that changed ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(solver): the next solve of a time window that moved on by some hours starts from where each hour was, so it takes fewer steps ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(engine): an update of a small model, or of many small parameters, takes less time ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
+- fix(engine): in the browser, a constraint may name a variable twice, and a model gives reduced costs and writes .lp and .mps files ([#2530](https://github.com/fluxopt/specsolve/pull/2530))
 - fix(data): a refusal over a dimension with members names every shape its labels can be written in ([#2482](https://github.com/fluxopt/specsolve/pull/2482))
 - fix(data): a pandas table with a column whose name is not a string is read, and that column is ignored ([#2468](https://github.com/fluxopt/specsolve/pull/2468))
 - fix(engine): a shift or a lookup of a named expression whose cases are all zero keeps the value given for what it cannot read ([#2462](https://github.com/fluxopt/specsolve/pull/2462))

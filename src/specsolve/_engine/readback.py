@@ -31,7 +31,7 @@ from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, counted, seated
-from specsolve._sinks.tables import SENSE_CODES, EarlierIndices
+from specsolve._sinks.tables import SENSE_CODES, EarlierIndices, rows_of
 from specsolve._sinks.writers import Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
@@ -247,7 +247,7 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
         return np.bincount(cols.to_numpy(), weights=weights, minlength=tables.column_count)
 
     obj, quad, matrix, qmatrix = tables.obj, tables.quad, tables.matrix, tables.qmatrix
-    coefficient_rows = np.repeat(np.arange(tables.row_count), np.diff(tables.row_starts))
+    coefficient_rows = rows_of(np.diff(tables.row_starts))
     reduced = np.zeros(tables.column_count, dtype=np.float64)
     reduced += summed(obj[InternalColumn.COL], obj[InternalColumn.COEFFICIENT].to_numpy())
     reduced -= summed(matrix[InternalColumn.COL], matrix[InternalColumn.COEFFICIENT].to_numpy() * y[coefficient_rows])
