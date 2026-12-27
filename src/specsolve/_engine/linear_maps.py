@@ -108,9 +108,12 @@ class EntryMap:
         numbers = self.apply(tables)
         return numbers is not None and all(_are_close(given, had[column]) for column, given in numbers.items())
 
-    def at_columns(self, renumbered: Callable[[Ints], Ints]) -> EntryMap:
-        """This map once each column has the index *renumbered* gives it, in the order they have."""
-        return self if self.cells is None else replace(self, cells=(self.cells[0], renumbered(self.cells[1])))
+    def at_columns(self, moves: Ints) -> EntryMap:
+        """This map once each column's index is as much higher as *moves* says at it, which keeps their order."""
+        if self.cells is None:
+            return self
+        row, column = self.cells
+        return replace(self, cells=(row, column + moves[column]))
 
 
 def _are_close(given: Floats | Ints, had: Floats | Ints) -> bool:

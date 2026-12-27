@@ -19,7 +19,8 @@ is infinite, has no reading either. It is asked at the same two moments.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, is_dataclass, replace
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import TYPE_CHECKING, get_args
 
@@ -32,7 +33,7 @@ from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions
 from specsolve._collect import IN_MEMORY_REACH, collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
-from specsolve._engine.attaching import is_empty
+from specsolve._engine.attaching import is_empty, nodes_in
 from specsolve._engine.linear_maps import EntryMap, LinearMap, ParametersAsVariables, degree_in
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
@@ -107,6 +108,8 @@ class _CollapsedShare:
 
 #: An entry by its kind and its name, ``''`` for the objective's.
 type EntryKey = tuple[str, str]
+
+type Entry = program.Variable | program.Constraint | program.Objective
 
 #: The bounds a variable has.
 _BOUNDS: tuple[InternalColumn, InternalColumn] = (InternalColumn.LB, InternalColumn.UB)
@@ -254,6 +257,8 @@ class Assembly:
             for entries in (self.program.variables, self.program.constraints)
         )
         self.collects_in_memory = reach <= IN_MEMORY_REACH
+        #: How far each column of the standing build moves in this one, or `None` where none does.
+        self.column_moves: Ints | None = None
         self.reads: dict[EntryKey, Reads] = {}
         self.maps: dict[EntryKey, EntryMap] = {}
         #: The sink tables with a share that is not the standing build's.
@@ -419,12 +424,14 @@ class Assembly:
             'sos',
         )
 
-    def _standing_with(self, key: EntryKey, entry: object) -> BuiltModel | None:
+    def _standing_with(self, key: EntryKey, entry: Entry) -> BuiltModel | None:
         """The standing build where it holds *entry* as this one would build it but for its numbers: defined as it was, its structure as it was."""
-        had = None if self.standing is None else self.standing.reads.get(key)
-        reads = self.reads[key] = had if had is not None and had.entry is entry else Reads.of(entry)
-        is_same = had is not None and (had.entry is entry or had.entry == entry)
-        return self.standing if is_same and reads.structure_stands(self.changed, self.changed_coordinates) else None
+        had = None if self.standing is None else self.standing.reads[key]
+        if had is None or had.entry != entry:
+            self.reads[key] = Reads.of(entry)
+            return None
+        self.reads[key] = had
+        return self.standing if had.structure_stands(self.changed, self.changed_coordinates) else None
 
     def _new_numbers(self, key: EntryKey, height: int, had: Callable[[], NumberColumns]) -> NumberColumns | None:
         """The columns of an entry of *height* rows or columns whose structure stands that have new numbers, or ``None`` where it is to be built for them.
@@ -434,18 +441,17 @@ class Assembly:
         the standing build knew of the entry carries over to this one.
         """
         assert self.standing is not None, 'only an entry built before is kept'
-        (kind, name), standing, change = key, self.standing, self.attached.change
-        entry_map, moves = standing.maps.get(key), None if kind == 'variable' else self.column_moves
-        if entry_map is not None and moves is not None:
-            entry_map = entry_map.at_columns(lambda at: at + moves[at])
-        names = self.reads[key].arithmetic & change.names if change is not None and height else frozenset[str]()
+        entry_map = self.standing.maps.get(key)
+        if entry_map is not None and self.column_moves is not None:
+            entry_map = entry_map.at_columns(self.column_moves)
+        names = self.reads[key].arithmetic & self.changed if height else frozenset[str]()
         new: NumberColumns | None = {}
         if names:
             if entry_map is None or not names <= {*entry_map.parameters}:
                 entry_map = self._map_of(key, names, () if entry_map is None else entry_map.parameters, had())
             new = None if entry_map is None else entry_map.apply(self.attached.parameters)
         if new is not None:
-            self.measured.keep(standing.measured, kind, name)
+            self.measured.keep(self.standing.measured, *key)
             if entry_map is not None:
                 self.maps[key] = entry_map
         return new
@@ -624,12 +630,11 @@ class Assembly:
     def entry_map(self, key: EntryKey, names: tuple[str, ...], had: NumberColumns) -> EntryMap | None:
         """The map of the parameters *names* to the numbers of an entry that *had* these, read off the entry with each of them as a variable; ``None`` where that makes a term of a higher degree than two."""
         kind, name = key
-        entry, builder = entry_of(self.program, key), ParametersAsVariables.of(self.builder, names, self.n_cols)
+        entry, builder = self.reads[key].entry, ParametersAsVariables.of(self.builder, names, self.n_cols)
         if isinstance(entry, program.Variable):
             sides = zip(_BOUNDS, (entry.lower, entry.upper), strict=True)
             bounds = {c: self._bound_map(name, entry, c, side, builder, had[c]) for c, side in sides}
             return EntryMap(names, _given(bounds))
-        assert entry is not None, f'the {kind} {name!r} is in no build'
         sides = (entry.expression,) if isinstance(entry, program.Objective) else (entry.lhs, entry.rhs)
         if max(degree_in(names, side) for side in sides) > 2:
             return None
@@ -916,53 +921,34 @@ class Assembly:
 class Reads:
     """The names an *entry* of a program reads, by what a change of one does to it."""
 
-    entry: object
+    entry: Entry
     #: Those that may decide its structure, the coordinates it is built at and the places of its coefficients: everything but `arithmetic`.
     structure: frozenset[str]
     #: The parameters it only does arithmetic with, so new values at the same coordinates change numbers alone.
     arithmetic: frozenset[str]
 
     @classmethod
-    def of(cls, entry: object) -> Reads:
+    def of(cls, entry: Entry) -> Reads:
         """What *entry*, a part of a program, reads.
 
-        Every string anywhere in it counts, so a name cannot be missed. One
-        that names nothing, such as a label a condition compares with, costs
-        at most a build that was not needed. A parameter a condition reads is
-        part of the structure, whichever way the condition reads it.
+        Every string anywhere in it is of the structure, so a name cannot be
+        missed, but for the name in each read of a parameter outside a condition.
+        One that names nothing, such as a label a condition compares with, costs
+        at most a build that was not needed.
         """
-        structure, arithmetic, seen = set[str](), set[str](), set[tuple[int, bool]]()
-
-        def visit(node: object, in_condition: bool) -> None:
-            if isinstance(node, str):
-                structure.add(node)
-            elif isinstance(node, tuple):
-                for part in node:
-                    visit(part, in_condition)
-            elif isinstance(node, program.ParameterReference) and not in_condition:
-                arithmetic.add(node.name)
-                visit(node.dims, in_condition)
-            elif is_dataclass(node) and (id(node), in_condition) not in seen:
-                seen.add((id(node), in_condition))
-                for part in vars(node).values():
-                    visit(part, in_condition or isinstance(node, program.Mask))
-
-        visit(entry, False)
+        nodes = [*nodes_in(entry)]
+        inside = [part for node in nodes if isinstance(node, program.Mask) for part in nodes_in(node)]
+        read, in_conditions = (
+            Counter(node.name for node in part if isinstance(node, program.ParameterReference))
+            for part in (nodes, inside)
+        )
+        arithmetic = read - in_conditions
+        structure = Counter(node for node in nodes if isinstance(node, str)) - arithmetic
         return cls(entry, frozenset(structure), frozenset(arithmetic))
 
     def structure_stands(self, changed: Collection[str], changed_coordinates: Collection[str]) -> bool:
         """Whether an entry with these reads has the structure it had, once those *changed* read otherwise, some with other labels or with rows at other coordinates."""
         return self.structure.isdisjoint(changed) and self.arithmetic.isdisjoint(changed_coordinates)
-
-
-def entry_of(
-    compiled: program.Program, key: EntryKey
-) -> program.Variable | program.Constraint | program.Objective | None:
-    """The entry of *compiled* under *key*, or ``None`` without one."""
-    kind, name = key
-    if kind == 'objective':
-        return compiled.objective
-    return (compiled.variables if kind == 'variable' else compiled.constraints).get(name)
 
 
 def _renumbered(was: Placement, index: str, start: int) -> Placement:
