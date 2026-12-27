@@ -94,7 +94,7 @@ def loaded(
         try:
             if type(current) is wanted and current.has_options(solver_options):
                 basis = current.basis() if warm and moved else None
-                if current.take(tables, earlier):
+                if current.take(tables):
                     if basis is not None and earlier is not None and (at := shifted(basis, earlier(), tables)):
                         current.start(at)
                     return current

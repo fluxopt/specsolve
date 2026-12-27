@@ -41,8 +41,7 @@ objective at a time. The kinds, fastest first:
 |---|---|---|---|
 | **Numbers** | `cap` in `p <= cap * avail` | writes the new numbers in | stays loaded, and takes the numbers that changed |
 | **A divisor or a power** | `eff` in `p / eff` | builds the entry again | stays loaded, and takes the numbers that changed |
-| **More rows or columns** | a new cut, or `on` in `where: on > 0`, now true at more units | builds the entries it changes | stays loaded, and takes what was added |
-| **Fewer or other rows or columns** | `on` in `where: on > 0`, now false at some units | builds the entries it changes | loads the model again |
+| **More, fewer or other rows or columns** | a new cut, or `on` in `where: on > 0`, now true at other units | builds the entries it changes | loads the model again |
 
 The first update of a parameter works out how the model's numbers follow from
 its values. Every later one only multiplies and adds.
@@ -59,21 +58,16 @@ To get a faster kind:
 - **Write a square as a product**, `xbar * xbar` for `xbar ** 2`.
 - **List the rows of a table in the order you passed them before.** Rows in
   another order build the entries that read the table.
-- **Keep the labels a dimension had in their order** when you add some before,
-  between or after them. The loaded solver then takes the added rows and
-  columns.
 
 A coefficient that becomes zero, as the availability of a solar plant does at
 night, is a new number like any other. A window that moves to as many other
 labels keeps the solver loaded where the model has the same rows and columns
-there, and each label both windows have keeps its place in the basis. A new coefficient in a quadratic constraint loads the model again, and
-so does an added row or column in a model with sets or a quadratic constraint,
-and an added column in one with a quadratic objective. An update that adds rows
-or columns also loads the model again where a coefficient that was there becomes
-zero or stops being zero, or where more than one in 16 changes, and so can the
-updates after it. An LP
-that is loaded again starts from the basis the last solve ended on, if the
-solver left one and the solve has the same solver and options.
+there, and each label both windows have keeps its place in the basis. A new
+coefficient in a quadratic constraint loads the model again.
+
+**An LP that is loaded again starts from the basis the last solve ended on**, if
+the solver left one and the solve has the same solver and options. A model with
+integer variables has no basis, so it begins from nothing.
 
 To see which kind an update was, read
 [the steps of its build](timings.md#the-entry-a-build-spends).
@@ -197,7 +191,8 @@ The answer has a gap that you choose, so stop at 1% and the answer is within
 1%. specsolve gives no driver for it, so you write the loop.
 [The Benders example](https://github.com/fluxopt/specsolve/blob/main/examples/benders/README.md)
 is one, checked against the whole model. Append each cut's rows to the tables
-the master has: `update` then adds the new cut to the loaded solver.
+the master has: `update` then builds that family of cuts alone, and the next
+solve of an LP master starts from the last basis.
 
 ## Make the model smaller
 

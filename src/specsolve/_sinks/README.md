@@ -36,27 +36,22 @@ ended on. The base has the tables of the last load or `take`; a member owns
 | `loaded(current, name, …)` | reuse or load again — the whole of that decision |
 | `Solver.run(tables, basis=)` | `_solve`, then only the readers whose value the answer may carry, so every rule `SolveAnswer` states holds for every member; plus the refusal of a vector that does not span the model |
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
-| `Solver.basis()` | `_basis`, plus the refusal of one that does not span the model, in the model's order; `None` for a discrete model |
-| `Solver.take(tables, earlier)` | `False` where the model has to be loaded again; else `_append` with the columns and rows the tables add, and `_push` with each number that is not the one the solver has |
-| `Solver.infeasible_subsystem()` | `_infeasible_subsystem`, in the model's indices |
+| `Solver.basis()` | `_basis`, plus the refusal of one that does not span the model; `None` for a discrete model |
+| `Solver.take(tables)` | `False` where the model has to be loaded again; else `_push` with each number that is not the one the solver has |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
 | `_push(tables, changed)` | the bounds, costs, constants and coefficients at the positions `ChangedNumbers` lists |
-| `_append(added)` | the columns of `Appended`, then its rows, after the ones the loaded model has |
 | `_solve(tables)` | solve what is loaded and say how it ended, reading nothing back |
 | `_solution(tables, dual=)` | a `SolutionVectors`: the objective, the primal and the activity off the last solve, and the duals where asked, or `None` |
 | `_basis()` | the codes in `BASIS_STATUSES` of the columns and of the rows the last solve left, or `None` |
 | `_start(given)` | set a `Basis` on the loaded model in the solver's own statuses, or hand it a value per column, as a MIP start where `self._is_discrete`; given `None`, discard the work the last solve did, keeping the model loaded |
 | `_dual_bound(tables)` | the bound the solver's search proved on the optimum, the objective constant in it, or `None` where no search ran |
 | `_dual_ray()` | after an infeasible solve: the certificate, or `None` |
-| `_infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
+| `infeasible_subsystem()` | after an infeasible solve, on request: the rows and bounds that cannot hold together, in the solver's indices, or `None` |
 
-The first seven are the family's and identical for everyone; the rest are a
+The first six are the family's and identical for everyone; the rest are a
 member's, and are its own library's shape. A member hands back the library's
 own arrays; the base checks their spans and makes them the answer's series.
-A loaded model that took added rows and columns has them after all others, and
-only the base knows (`_SolverOrder`): every index and every vector it gives a
-member is in the solver's order, and every one a member returns is.
 Nothing above the family decides which solver to keep or checks what one
 returned — an engine hands over a `SinkTables` and is given an answer.
 
@@ -81,10 +76,8 @@ way: an incumbent to a mixed-integer solve, and a primal to an LP where the
 member's `lp_values` says it takes one.
 
 The guard is `SinkTables.same_structure`: everything a re-solve may not change
-is the same in the tables the solver has and in the new ones. Where they
-differ, `SinkTables.extends` asks whether the new ones are the old ones with columns and
-rows added, which `EarlierIndices` says whichever way the build was made.
-`ChangedNumbers` is
+is the same in the tables the solver has and in the new ones, so a row or a
+column added, gone or moved loads the model again. `ChangedNumbers` is
 then worked out once, in the base, and a member sends only that. A linear row
 takes its new coefficients in place, a zero for one it has no more, and a
 quadratic constraint, loaded whole, is loaded again. Where many coefficients

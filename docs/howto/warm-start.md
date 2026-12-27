@@ -17,14 +17,13 @@ for numbers in steps:
     result = model.update(numbers).solve()
 ```
 
-Each solve carries on from the last. An `update` that changes numbers alone, or
-that adds labels as cuts do, keeps the loaded solver. One that changes which
-coordinates a `where:` keeps, or which other coordinates exist, loads the
-solver again, and so do [a few others](faster.md#which-updates-are-fast). An LP
-then starts from the basis the last solve ended on: each variable and
-constraint both models have keeps its status. So it does when a window moves on
-by some hours: each hour both windows have keeps its own. `start=None` begins from nothing
-every time. The answer is the same either way.
+Each solve carries on from the last. An `update` that changes numbers alone
+keeps the loaded solver. One that changes which coordinates a `where:` keeps, or
+which coordinates exist, loads the solver again, and so do
+[a few others](faster.md#which-updates-are-fast). An LP starts from the basis
+the last solve ended on in both cases: each variable and constraint both models
+have keeps its status, as each hour does that two windows share. `start=None`
+begins from nothing every time. The answer is the same either way.
 
 ## Check that it pays
 

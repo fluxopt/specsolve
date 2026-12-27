@@ -6,14 +6,13 @@ import importlib.util
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, Appended, ChangedNumbers, Coefficients, Compressed, EarlierIndices
+from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers, Coefficients, EarlierIndices
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -21,7 +20,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import ColumnVectors, Floats, Ints, RowVectors, SinkTables
+    from specsolve._sinks.tables import Floats, Ints, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -31,11 +30,6 @@ if TYPE_CHECKING:
 #: ``superbasic`` is nonbasic between its bounds.
 BASIS_STATUSES = pl.Enum(['basic', 'at_lower', 'at_upper', 'fixed', 'superbasic'])
 BASIC, AT_LOWER, AT_UPPER, FIXED, SUPERBASIC = range(len(BASIS_STATUSES.categories))
-
-#: The largest share of a model's coefficients that [`Solver.take`][] pushes to
-#: a solver in another order than the model's. A member's ``_push`` may take the
-#: whole matrix, which is in the model's order, for a larger share alone.
-SMALL_SHARE = 1 / 16
 
 
 @dataclass(frozen=True)
@@ -56,7 +50,7 @@ class Loaded:
 
 @dataclass(frozen=True)
 class SolutionVectors:
-    """What [`Solver._solution`][] reads off the model, each vector as the solver hands it back, in its own order.
+    """What [`Solver._solution`][] reads off the model, each vector as the solver hands it back, in index order.
 
     ``dual`` is ``None`` where not asked for or where the solve left none.
     """
@@ -108,40 +102,6 @@ class InfeasibleSubsystemIndices:
 
 
 @dataclass(frozen=True)
-class _SolverOrder:
-    """Where a solver holds the columns of a model, or its rows: the model's own order until some are added, which it holds after all it had."""
-
-    #: The solver's index of each, ``None`` where that is the model's.
-    index: Ints | None = None
-
-    @cached_property
-    def of_model(self) -> Ints | slice:
-        """The model's index of each, in the solver's order.
-
-        A stable sort is the fast one here: added ones leave long runs ascending.
-        """
-        return slice(None) if self.index is None else np.argsort(self.index, kind='stable')
-
-    def to_solver(self, index: Ints) -> Ints:
-        """The solver's index of each *index* of the model."""
-        return index if self.index is None else self.index[index]
-
-    def to_model(self, index: Ints) -> Ints:
-        """The model's index of each *index* of the solver, ascending."""
-        return index if self.index is None else np.flatnonzero(np.isin(self.index, index))
-
-    def in_model_order(self, values: Any) -> Any:  # pyrefly: ignore[explicit-any] — a solver's own vector
-        """*values*, one of each in the solver's order or ``None``, in the model's."""
-        return values if values is None or self.index is None else np.asarray(values)[self.index]
-
-    def with_added(self, earlier: Ints) -> _SolverOrder:
-        """The order of a model whose indices had those of *earlier*, ``-1`` for an added one."""
-        is_added = earlier < 0
-        index = np.where(is_added, np.count_nonzero(~is_added) + is_added.cumsum() - 1, self.to_solver(earlier))
-        return _SolverOrder(None if np.array_equal(index, np.arange(index.size)) else index)
-
-
-@dataclass(frozen=True)
 class _CoefficientDiff:
     """Where the coefficients of new tables differ from the ones a solver holds."""
 
@@ -166,11 +126,6 @@ class _CoefficientDiff:
         changed = np.flatnonzero(new != before)
         changed = changed[np.abs(new[changed] - before[changed]) > 1e-12 * np.abs(before[changed])]
         return cls(before, changed, np.empty(0, dtype=np.int64), 0)
-
-    @property
-    def is_small(self) -> bool:
-        """Whether each coefficient stays in its place, and at most a [`SMALL_SHARE`][] of them is new."""
-        return not self.pattern_changes and self.changed.size <= SMALL_SHARE * self.before.size
 
     def is_linear(self, tables: SinkTables, loaded: SinkTables) -> bool:
         """Whether every difference is in a linear row of *tables* and of the *loaded* ones."""
@@ -220,9 +175,8 @@ class Solver(ABC):
         self._tables: SinkTables | None = tables
         #: The coefficients the solver holds, in the order of ``matrix``, less the changes too small to push.
         self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
-        #: The numbers of each column and of each row, in the solver's own order.
+        #: The numbers of each column and of each row.
         self._columns, self._rows = tables.dense_columns(self._infinity()), tables.dense_rows(self._infinity())
-        self._column_order, self._row_order = _SolverOrder(), _SolverOrder()
 
     @property
     def _is_discrete(self) -> bool:
@@ -233,80 +187,37 @@ class Solver(ABC):
         """Whether this solver was loaded with *solver_options*."""
         return self._options == dict(solver_options or {})
 
-    def take(self, tables: SinkTables, earlier: Callable[[], EarlierIndices] | None = None) -> bool:
-        """Bring the loaded model to *tables* where it stands, or say that it has to be loaded again.
+    def take(self, tables: SinkTables) -> bool:
+        """Push the numbers of *tables* onto the loaded model, or say that it has to be loaded again.
 
-        New numbers are pushed onto a model of the same
+        It takes a model of the same
         [`structure`][specsolve._sinks.tables.SinkTables.same_structure]; a
-        coefficient in a new place, and one that is no more, are among them. The
-        columns and rows that *tables* add to all the model had are appended
-        first, and *earlier* says which those are.
-
-        A new number in a quadratic constraint needs a load, since a sink loads
-        that row whole. So do coefficients in other places, or more than a
-        [`SMALL_SHARE`][] new, in a model with a column or a row appended before
-        others: a member that hands over the whole matrix has to find the
-        model's own order.
+        coefficient in a new place, and one that is no more, are among the
+        numbers. A new number in a quadratic constraint needs a load, since a
+        sink loads that row whole.
         """
         loaded = self._tables
-        if loaded is None:
+        if loaded is None or not tables.same_structure(loaded):
             return False
-        if tables.same_structure(loaded):
-            diff = self._coefficient_diff(tables, loaded)
-            in_model_order = self._column_order.index is None and self._row_order.index is None
-            if not (diff.is_linear(tables, loaded) if in_model_order else diff.is_small):
-                return False
-        elif earlier is None or (diff := self._append_added(tables, loaded, earlier())) is None:
+        diff = self._coefficient_diff(tables, loaded)
+        if not diff.is_linear(tables, loaded):
             return False
         self._push_changed(tables, loaded, diff)
         return True
 
-    def _append_added(self, tables: SinkTables, loaded: SinkTables, earlier: EarlierIndices) -> _CoefficientDiff | None:
-        """Append what *tables* add to the *loaded* ones, and give the coefficients still to push, or ``None`` where a load is needed."""
-        if not tables.extends(loaded, earlier):
-            return None
-        column, loaded_column = (t.matrix[InternalColumn.COL].to_numpy() for t in (tables, loaded))
-        had_row, had_column = np.repeat(earlier.rows, np.diff(tables.row_starts)), earlier.columns[column]
-        is_added = (had_row < 0) | (had_column < 0)
-        stays = ~is_added
-        sizes = np.bincount(had_row[stays], minlength=loaded.row_count)
-        if not np.array_equal(sizes, np.diff(loaded.row_starts)) or not np.array_equal(
-            had_column[stays], loaded_column
-        ):
-            return None
-        before = tables.matrix[InternalColumn.COEFFICIENT].to_numpy().copy()
-        before[stays] = self._coefficients
-        diff = _CoefficientDiff.at_one_pattern(tables, before)
-        if not diff.is_small:
-            return None
-        self._column_order = self._column_order.with_added(earlier.columns)
-        self._row_order = self._row_order.with_added(earlier.rows)
-        had_columns, had_rows = loaded.column_count, loaded.row_count
-        at = self._coefficients_at(tables, np.flatnonzero(is_added))
-        new, old = at.rows >= had_rows, at.rows < had_rows
-        self._append(
-            Appended(
-                self._columns_of(tables).at(slice(had_columns, None)),
-                Compressed.by(at.columns[old], at.rows[old], at.values[old], had_columns, tables.column_count),
-                self._rows_of(tables).at(slice(had_rows, None)),
-                Compressed.by(at.rows[new], at.columns[new], at.values[new], had_rows, tables.row_count),
-            )
-        )
-        return diff
-
     def _push_changed(self, tables: SinkTables, loaded: SinkTables, diff: _CoefficientDiff) -> None:
         """Push the numbers of *tables* other than the ones the solver holds, which it was given with the *loaded* ones and since."""
         was, rows_were = self._columns, self._rows
-        columns = was if tables.cols is loaded.cols and tables.obj is loaded.obj else self._columns_of(tables)
-        rows = rows_were if tables.rows is loaded.rows else self._rows_of(tables)
-        first, first_rows = slice(was.cost.size), slice(rows_were.constant.size)
-        new, dropped = self._coefficients_at(tables, diff.changed), self._coefficients_at(loaded, diff.dropped)
+        same_columns = tables.cols is loaded.cols and tables.obj is loaded.obj
+        columns = was if same_columns else tables.dense_columns(self._infinity())
+        rows = rows_were if tables.rows is loaded.rows else tables.dense_rows(self._infinity())
+        new, dropped = _coefficients_at(tables, diff.changed), _coefficients_at(loaded, diff.dropped)
         changed = ChangedNumbers(
             columns=columns,
             rows=rows,
-            costs=np.flatnonzero(columns.cost[first] != was.cost),
-            bounds=np.flatnonzero((columns.lb[first] != was.lb) | (columns.ub[first] != was.ub)),
-            constants=np.flatnonzero(rows.constant[first_rows] != rows_were.constant),
+            costs=np.flatnonzero(columns.cost != was.cost),
+            bounds=np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)),
+            constants=np.flatnonzero(rows.constant != rows_were.constant),
             coefficients=new.and_zeros_at(dropped),
             pattern_changes=diff.pattern_changes,
             quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
@@ -317,20 +228,6 @@ class Solver(ABC):
             self._coefficients = diff.before.copy()
             self._coefficients[diff.changed] = new.values
         self._tables, self._columns, self._rows = tables, columns, rows
-
-    def _columns_of(self, tables: SinkTables) -> ColumnVectors:
-        """The column vectors of *tables* in the solver's order."""
-        return tables.dense_columns(self._infinity()).at(self._column_order.of_model)
-
-    def _rows_of(self, tables: SinkTables) -> RowVectors:
-        """The row vectors of *tables* in the solver's order."""
-        return tables.dense_rows(self._infinity()).at(self._row_order.of_model)
-
-    def _coefficients_at(self, tables: SinkTables, at: Ints) -> Coefficients:
-        """The coefficients at the positions *at* of ``matrix``, by the solver's rows and columns."""
-        rows, columns = tables.coordinates(at)
-        values = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[at]
-        return Coefficients(self._row_order.to_solver(rows), self._column_order.to_solver(columns), values)
 
     def _coefficient_diff(self, tables: SinkTables, loaded: SinkTables) -> _CoefficientDiff:
         """Where *tables*, of one structure with the *loaded* ones, has other coefficients than the solver holds."""
@@ -369,10 +266,8 @@ class Solver(ABC):
         if isinstance(given, Basis):
             self._spans('column basis', given.columns, self._columns.cost.size)
             self._spans('row basis', given.rows, self._rows.constant.size)
-            given = Basis(given.columns[self._column_order.of_model], given.rows[self._row_order.of_model])
         elif given is not None:
             self._spans('start', given, self._columns.cost.size)
-            given = given[self._column_order.of_model]
         self._start(given)
 
     def run(self, tables: SinkTables, *, basis: bool = False) -> SolveAnswer:
@@ -395,20 +290,19 @@ class Solver(ABC):
             ('dual ray', ray, tables.row_count),
         ):
             self._spans(what, values, expected)
-        of_columns, of_rows = self._column_order.in_model_order, self._row_order.in_model_order
         return SolveAnswer(
             status,
             read.objective,
-            _solver_vector(of_columns(read.primal)),
-            _solver_vector(of_rows(read.dual)),
-            _solver_vector(of_rows(read.activity)),
-            dual_ray=_solver_vector(of_rows(ray)),
+            _solver_vector(read.primal),
+            _solver_vector(read.dual),
+            _solver_vector(read.activity),
+            dual_ray=_solver_vector(ray),
             basis=None if ended_on is None else seated(tables, ended_on.columns, ended_on.rows),
             dual_bound=_finite(bound),
         )
 
     def basis(self) -> Basis | None:
-        """The basis the last [`run`][] ended on, as the library reports it, in the model's order.
+        """The basis the last [`run`][] ended on, as the library reports it.
 
         A nonbasic row may have any nonbasic code, and a column at equal bounds
         either bound's: [`seated`][] reads both off a model. ``None`` for a
@@ -423,7 +317,6 @@ class Solver(ABC):
         columns, rows = found
         self._spans('column basis', columns, self._columns.cost.size)
         self._spans('row basis', rows, self._rows.constant.size)
-        columns, rows = self._column_order.in_model_order(columns), self._row_order.in_model_order(rows)
         return Basis(columns.astype(np.int8), rows.astype(np.int8))
 
     def _solution_if_readable(self, tables: SinkTables, status: SolveStatus) -> SolutionVectors:
@@ -443,14 +336,6 @@ class Solver(ABC):
                 f'positional, so one that does not span the model describes a different one. This is an engine '
                 f'bug rather than a problem with the model — please report it.'
             )
-
-    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
-        """The rows and bounds that cannot hold together, after an infeasible solve, or ``None`` where none was proved."""
-        found = self._infeasible_subsystem()
-        if found is None:
-            return None
-        rows, columns = self._row_order.to_model, self._column_order.to_model
-        return InfeasibleSubsystemIndices(rows(found.rows), columns(found.lower), columns(found.upper))
 
     def close(self) -> None:
         """Release the loaded model, and anything outside this process with it. Idempotent.
@@ -482,10 +367,6 @@ class Solver(ABC):
     def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
         """The numbers of *tables* at the indices in *changed* onto the loaded model, which holds every other one; a basis it has stays."""
 
-    @abstractmethod
-    def _append(self, added: Appended) -> None:
-        """The columns of *added*, then its rows, after the ones the loaded model has; a basis it has stays, the new columns nonbasic and the new rows basic."""
-
     @classmethod
     @abstractmethod
     def _infinity(cls) -> float:
@@ -505,7 +386,7 @@ class Solver(ABC):
 
     @abstractmethod
     def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
-        """The [`BASIS_STATUSES`][] codes of the columns and of the rows the last solve left, in the solver's order, or ``None`` where it left none."""
+        """The [`BASIS_STATUSES`][] codes of the columns and of the rows the last solve left, or ``None`` where it left none."""
 
     @abstractmethod
     def _dual_bound(self, tables: SinkTables) -> float | None:
@@ -523,7 +404,7 @@ class Solver(ABC):
         """
 
     @abstractmethod
-    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """The rows and bounds that cannot hold together, after an infeasible solve, or ``None`` where none was proved.
 
         Integrality, and any constraint that is neither a row nor a bound, is
@@ -541,6 +422,11 @@ def _finite(bound: float | None) -> float | None:
     return bound if bound is not None and math.isfinite(bound) else None
 
 
+def _coefficients_at(tables: SinkTables, at: Ints) -> Coefficients:
+    """The coefficients at the positions *at* of ``matrix``."""
+    return Coefficients(*tables.coordinates(at), tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[at])
+
+
 def carried(basis: Basis, earlier: EarlierIndices, tables: SinkTables) -> Basis:
     """*basis*, which a solver ended on for an earlier model, laid onto *tables*.
 
@@ -553,18 +439,15 @@ def carried(basis: Basis, earlier: EarlierIndices, tables: SinkTables) -> Basis:
 
 
 def shifted(basis: Basis, earlier: EarlierIndices, tables: SinkTables) -> Basis | None:
-    """*basis* moved to where the coordinates of its columns and rows went, or ``None`` where none did or *tables* have more of them.
+    """*basis* of a model with as many columns and rows, moved to where their coordinates went, or ``None`` where none did.
 
-    A column or row only *tables* has keeps the status of the one it replaces:
-    where every label is another, as in the next day of a daily pattern, the
-    places say more than the labels.
+    One that only *tables* has keeps the status of the one it replaces: where
+    every label is another, as in the next day of a daily pattern, the places
+    say more than the labels.
     """
-    places = tuple(np.arange(had.size) for had in (earlier.columns, earlier.rows))
+    places = [np.arange(had.size) for had in (earlier.columns, earlier.rows)]
     at = [np.where(had < 0, place, had) for had, place in zip((earlier.columns, earlier.rows), places, strict=True)]
-    grew = (basis.columns.size, basis.rows.size) != tuple(place.size for place in places)
-    if grew or all(map(np.array_equal, at, places)):
-        return None
-    return carried(basis, EarlierIndices(*at), tables)
+    return None if all(map(np.array_equal, at, places)) else carried(basis, EarlierIndices(*at), tables)
 
 
 def counted(columns: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
