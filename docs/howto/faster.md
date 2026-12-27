@@ -58,7 +58,9 @@ To get a faster kind:
   pass `1 / eff` as `per_eff`.
 - **Write a square as a product**, `xbar * xbar` for `xbar ** 2`.
 - **List the rows of a table in the order you passed them before.** Rows in
-  another order build the entries that read the table.
+  another order build the entries that read the table. They can also change the
+  last digits of a coefficient summed over several of them, which the solver
+  then takes as a new number. The result stays correct.
 
 A bound, a cost or a constant at zero is a new number like any other. Only a
 coefficient that becomes zero, or stops being zero, loads the model again. So
