@@ -417,9 +417,37 @@ def _revalued(source: ReadSource, was: pl.DataFrame, changes: Mapping[str, Relab
     *was* in the same order and types. Any other shape is not looked at, but
     for the number of a parameter over no dimension.
     """
+    was = at_labels(was, changes)
+    values = _finite_values(source, was)
+    return None if values is None else was.clone().replace_column(was.width - 1, values)
+
+
+@in_memory()
+def new_values(source: ReadSource, was: pl.DataFrame, labels: Callable[[str], pl.Series]) -> pl.Series | None:
+    """A copy of the values in *source* where it differs from the tidy table *was* in finite numbers alone, else ``None``.
+
+    Unlike [`_revalued`][], it looks at every shape but a path: a lazy table is
+    collected, and one column, whose rows are in the order of the *labels* of
+    its dimension, and a mapping are read as a table.
+    """
+    if isinstance(source, pl.LazyFrame):
+        source = source.pipe(collected)
+    if was.width == 2 and isinstance(source, (pl.Series, Mapping)):
+        dim = was.columns[0]
+        if isinstance(source, Mapping):
+            keys, values = pl.Series(list(source), strict=False), pl.Series(list(source.values()), strict=False)
+        else:
+            keys, values = labels(dim), source
+        if keys.len() != values.len():
+            return None
+        source = pl.DataFrame([keys.alias(dim), values.alias(PublicColumn.VALUE)])
+    return _finite_values(source, was)
+
+
+def _finite_values(source: ReadSource, was: pl.DataFrame) -> pl.Series | None:
+    """A copy of the values in *source*, a table that lists the coordinates of *was* or the number of a parameter over no dimension, else ``None``."""
     values = None
     if isinstance(source, pl.DataFrame):
-        was = at_labels(was, changes)
         values = _values_at(source, was)
     elif isinstance(source, int | float) and was.width == 1:
         values = pl.Series(PublicColumn.VALUE, [source])
@@ -428,7 +456,7 @@ def _revalued(source: ReadSource, was: pl.DataFrame, changes: Mapping[str, Relab
     numbers = values.to_numpy().copy()
     if numbers.dtype.kind not in 'iuf' or not np.isfinite(numbers).all():
         return None
-    return was.clone().replace_column(was.width - 1, pl.Series(PublicColumn.VALUE, numbers))
+    return pl.Series(PublicColumn.VALUE, numbers)
 
 
 def _values_at(table: pl.DataFrame, was: pl.DataFrame) -> pl.Series | None:

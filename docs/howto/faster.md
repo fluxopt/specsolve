@@ -44,7 +44,10 @@ objective at a time. The kinds, fastest first:
 | **More, fewer or other rows or columns** | a new cut, or `on` in `where: on > 0`, now true at other units | builds the entries it changes | loads the model again |
 
 The first update of a parameter works out how the model's numbers follow from
-its values. Every later one only multiplies and adds.
+its values. **From the second one on, an update reads the values you pass and
+nothing else.** The next solve gives the solver the numbers that changed. An
+update that builds an entry again makes the next change of its numbers a first
+one.
 
 **Two parameters of one update can be multiplied together** where no variable
 stands beside them, as in `p <= cap * avail` or `rho * xbar * xbar`. In
@@ -56,14 +59,19 @@ To get a faster kind:
 - **Pass the inverse of a divisor.** Write `p * per_eff` for `p / eff`, and
   pass `1 / eff` as `per_eff`.
 - **Write a square as a product**, `xbar * xbar` for `xbar ** 2`.
-- **List the rows of a table in the order you passed them before.** Rows in
-  another order build the entries that read the table.
+- **List the rows of a table in the order you passed them before**, with the
+  same types. Rows in another order build the entries that read the table.
+- **Pass a table in memory.** For a path, the update checks every dimension and
+  assumption again.
+- **Keep a parameter that changes often out of `where:` and `assumptions:`.**
+  Each change of one checks them all again.
 
 A coefficient that becomes zero, as the availability of a solar plant does at
-night, is a new number like any other. A window that moves to as many other
-labels keeps the solver loaded where the model has the same rows and columns
-there, and each label both windows have keeps its place in the basis. A new
-coefficient in a quadratic constraint loads the model again.
+night, keeps the solver loaded, but the update writes out the whole table of
+coefficients. A window that moves to as many other labels keeps the solver
+loaded where the model has the same rows and columns there, and each label both
+windows have keeps its place in the basis. A new coefficient in a quadratic
+constraint loads the model again.
 
 **An LP that is loaded again starts from the basis the last solve ended on**, if
 the solver left one and the solve has the same solver and options. A model with

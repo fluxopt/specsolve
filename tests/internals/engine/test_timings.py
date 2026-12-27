@@ -261,6 +261,11 @@ class TestContract:
                 whole = _clocks(model.metrics())
                 model.update({'load': TIMINGS_GROUPED_DATA['load']})
                 again = _steps(model, 'tidy')[len(tidy) :], _steps(model, 'attach')[len(attach) :]
+                model.update({'load': TIMINGS_GROUPED_DATA['load']})
+                later = [
+                    _steps(model, 'tidy')[len(tidy) + len(again[0]) :],
+                    _steps(model, 'attach')[len(attach) + len(again[1]) :],
+                ]
                 stray = pl.DataFrame({'generator': ['g1', 'g3'], 'value': [10.0, 10.0]})
                 with pytest.raises(sps.errors.DataError):
                     model.update({'p_max': stray})
@@ -288,6 +293,7 @@ class TestContract:
             ), (
                 'what the update did not name is not read again, and `load` at the coordinates it had is not checked again'
             )
+            assert later == [[('shape', 'load')], []], 'the update after it reads the values passed and nothing else'
             assert refused == [('encode', 'p_max')], (
                 'the rows up to the refused content check, none for it or after it, and none for the kept load'
             )

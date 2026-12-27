@@ -21,7 +21,7 @@ from mathspec import to_spec
 from polars.testing import assert_frame_equal
 
 import specsolve as sps
-from tests.helpers import port_sources
+from tests.helpers import named_spec, port_sources
 from tests.models import (
     BENDERS_MASTER,
     DISPATCH_YAML,
@@ -375,6 +375,24 @@ class TestContract:
                             _answers_as(before, model, spec, solver_name)
 
         @pytest.mark.parametrize('base', BASES, ids=str)
+        def test_parameters_that_take_turns(self, base, solver_name, tmp_path) -> None:
+            """New numbers for one after the other and then the next, read by a solver and by a file only once each has had its turn."""
+            spec, now = base.spec, _tidy(*base.inputs)
+            if (answer := _solved(spec, now, solver_name)) is None:
+                pytest.skip(f'{solver_name} does not take {base}')
+            program = to_spec(spec).program
+            with sps.build(spec, now) as model:
+                _answers_as(answer, model, spec, solver_name)
+                for change in ('other-numbers', 'values-that-swap-places', 'half-of-them-zero', 'other-numbers'):
+                    for target in reversed(_targets(program, now, change)):
+                        new = _changed(program, now, change, target) if target[0] in program.parameters else {}
+                        if new and (after := _solved(spec, now | new, solver_name)):
+                            model.update(new)
+                            now, answer = now | new, after
+                    _answers_as(answer, model, spec, solver_name)
+                    _same(_seen(lambda: model, tmp_path), _fresh(spec, now, tmp_path))
+
+        @pytest.mark.parametrize('base', BASES, ids=str)
         def test_arrays_filled_again_after_they_were_passed(self, base, tmp_path) -> None:
             """A caller may write into every array it passed: the model has the numbers of those it is passed again, and no others."""
             now = _tidy(*base.inputs)
@@ -555,6 +573,32 @@ class TestRefusals:
 
 
 class TestEdgeCases:
+    class TestAZeroThatMovesToAnotherRow:
+        def test_the_coefficient_follows_it(self, solver_name, tmp_path) -> None:
+            """The rows have one column and as many coefficients as before, so only the rows they are in tell the two apart."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'a': {'dims': ['t']}, 'need': {'dims': ['t']}},
+                    'variables': {'x': {'dims': []}},
+                    'constraints': {'enough': {'dims': ['t'], 'expression': 'a * x >= need'}},
+                    'objective': {'expression': 'x'},
+                },
+            )
+
+            def given(**values: list[float]) -> Tables:
+                return {name: pl.DataFrame({'t': [0, 1, 2], 'value': of}) for name, of in values.items()}
+
+            sources = {'t': [0, 1, 2]} | given(a=[1.0, 1.0, 0.0], need=[1.0, -5.0, -5.0])
+            with sps.build(spec, sources) as model:
+                model.solve(solver_name=solver_name)
+                for a in ([2.0, 1.0, 0.0], [1.0, 0.0, 3.0], [4.0, 0.0, 5.0], [1.0, 2.0, 0.0]):
+                    want = _fresh(spec, sources | given(a=a), tmp_path)
+                    _same(_seen(partial(model.update, given(a=a)), tmp_path), want)
+                    solved = model.solve(solver_name=solver_name)
+                    assert solved.objective == pytest.approx(1 / a[0]), 'the first row alone holds x up'
+                    assert model.metrics().solver_instances == 1, 'the solver takes the coefficient where it is now'
+
     class TestASourceIsReadWhenItIsPassed:
         @pytest.mark.parametrize('name', ['cut', 'most'], ids=['labels', 'a-table'])
         def test_an_update_keeps_a_source_that_can_be_read_once(self, name) -> None:

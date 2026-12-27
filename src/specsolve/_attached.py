@@ -332,3 +332,9 @@ class AttachedSources:
             msg = f"parameter '{name}' is as tall as the product of its dimensions and does not cover it"
             raise SpecsolveError(msg)
         return placed
+
+
+def at_other_values(table: pl.DataFrame, tidy: pl.DataFrame) -> pl.DataFrame:
+    """A parameter's encoded *table* at the values in *tidy*, which lists the same coordinates in the same order."""
+    values = tidy.get_column(PublicColumn.VALUE).cast(table.schema[PublicColumn.VALUE])
+    return table.clone().replace_column(table.width - 1, values)

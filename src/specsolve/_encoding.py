@@ -16,7 +16,14 @@ import polars as pl
 from mathspec.program import Parameter, Program
 
 from specsolve._answer import ENTRIES
-from specsolve._attached import AttachedSources, Dimension, Positions, label_product, lists_the_coordinates_of
+from specsolve._attached import (
+    AttachedSources,
+    Dimension,
+    Positions,
+    at_other_values,
+    label_product,
+    lists_the_coordinates_of,
+)
 from specsolve._clock import untimed
 from specsolve._collect import collected, in_memory
 from specsolve._inputs import mapping_source
@@ -92,7 +99,7 @@ def encoded(
         if last is not None and all(dimensions[d] is last.dimensions[d] for d in p.dims):
             passed = last.given.get(name, last.parameters[name]).pipe(collected)
         if last is not None and passed is not None and name in revalued and name not in last.given:
-            table = _at_values(passed, tidy[name])
+            table = at_other_values(passed, tidy[name])
             lap('attach', 'encode', name)
         else:
             table = _encoded_parameter(name, p, tidy[name], dimensions, lap, passed)
@@ -105,12 +112,6 @@ def encoded(
         program=program,
         given=given,
     )
-
-
-def _at_values(table: pl.DataFrame, tidy: pl.DataFrame) -> pl.DataFrame:
-    """A parameter's encoded *table* at the values in *tidy*, which lists the same coordinates in the same order."""
-    values = tidy.get_column(PublicColumn.VALUE).cast(table.schema[PublicColumn.VALUE])
-    return table.clone().replace_column(table.width - 1, values)
 
 
 def _encoded_parameter(

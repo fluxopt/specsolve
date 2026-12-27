@@ -11,6 +11,7 @@ update of those parameters alone applies the map and runs no query.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import cached_property
 from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
@@ -83,13 +84,39 @@ class LinearMap:
 
     def apply(self, values: Floats) -> Floats | None:
         """Every number, those the map gives at *values*, or ``None`` where one of these is not finite."""
-        with np.errstate(over='ignore', invalid='ignore'):
-            given = np.add.reduceat(values[self.value_at] * self.scale, self.starts) + self.offset
+        given = self._given(values)
         if not np.isfinite(given).all():
             return None
+        if self._is_every and self.rounded is None:
+            return given
         numbers = self.numbers.copy()
         numbers[self.at] = given if self.rounded is None else self.rounded(given)
         return numbers
+
+    @cached_property
+    def _is_every(self) -> bool:
+        """Whether a value gives each of ``numbers``."""
+        return self.at.size == self.numbers.size
+
+    @cached_property
+    def _steps(self) -> tuple[bool, bool, bool, bool]:
+        """What [`_given`][] has to do: gather, scale, sum, offset."""
+        n = self.value_at.size
+        gathers = not np.array_equal(self.value_at, np.arange(n))
+        return gathers, bool((self.scale != 1).any()), self.starts.size != n, bool(self.offset.any())
+
+    def _given(self, values: Floats) -> Floats:
+        """What *values* give, an array no one writes into: it may be *values*."""
+        gathers, scales, sums, offsets = self._steps
+        with np.errstate(over='ignore', invalid='ignore'):
+            given = values[self.value_at] if gathers else values[: self.value_at.size]
+            if scales:
+                given = given * self.scale
+            if sums:
+                given = np.add.reduceat(given, self.starts)
+            if offsets:
+                given = given + self.offset
+        return given
 
     def holds_at(self, values: Floats) -> bool:
         """Whether *values* give the numbers there were when the map was read."""
@@ -114,7 +141,10 @@ class EntryMap:
     def values(self, tables: Mapping[str, pl.LazyFrame]) -> Floats:
         """What the maps read: the values of ``parameters`` in *tables*, attached and so finite, one's after the other's, and then each of ``products``."""
         columns = [collected(tables[name]).get_column(PublicColumn.VALUE) for name in self.parameters]
-        values = np.concatenate([column.cast(pl.Float64).to_numpy() for column in columns])
+        return self._with_products([column.cast(pl.Float64).to_numpy() for column in columns])
+
+    def _with_products(self, columns: Sequence[Floats]) -> Floats:
+        values = columns[0] if len(columns) == 1 else np.concatenate(columns)
         if self.products is None:
             return values
         one, other = self.products
@@ -126,21 +156,33 @@ class EntryMap:
 
         Coefficients come with the row and the column of each, and none for a zero.
         """
-        values = self.values(tables)
-        columns: NumberColumns = {}
+        numbers = self._numbers(self.values(tables))
+        return None if numbers is None else self.placed(numbers)
+
+    def numbers_at(self, columns: Sequence[Floats]) -> dict[InternalColumn, Floats] | None:
+        """The entry's numbers at the values in *columns*, one per parameter, a zero coefficient among them, or ``None`` where one is not finite."""
+        return self._numbers(self._with_products(columns))
+
+    def _numbers(self, values: Floats) -> dict[InternalColumn, Floats] | None:
+        columns: dict[InternalColumn, Floats] = {}
         for column, m in self.maps.items():
             if (numbers := m.apply(values)) is None:
                 return None
             columns[column] = numbers
-        if self.cells is not None:
-            numbers = columns[InternalColumn.COEFFICIENT]
-            at, (row, column) = slice(None) if numbers.all() else np.flatnonzero(numbers), self.cells
-            columns |= {
-                InternalColumn.ROW: row[at],
-                InternalColumn.COL: column[at],
-                InternalColumn.COEFFICIENT: numbers[at],
-            }
         return columns
+
+    def placed(self, columns: Mapping[InternalColumn, Floats]) -> NumberColumns:
+        """*columns* with the row and the column of each coefficient, and none for a zero."""
+        if self.cells is None:
+            return {**columns}
+        numbers, (row, column) = columns[InternalColumn.COEFFICIENT], self.cells
+        at = slice(None) if numbers.all() else np.flatnonzero(numbers)
+        return {
+            **columns,
+            InternalColumn.ROW: row[at],
+            InternalColumn.COL: column[at],
+            InternalColumn.COEFFICIENT: numbers[at],
+        }
 
     def holds_at(self, tables: Mapping[str, pl.LazyFrame]) -> bool:
         """Whether the values in *tables* give the numbers the entry had when the map was read."""

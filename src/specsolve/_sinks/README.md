@@ -38,6 +38,7 @@ ended on. The base has the tables of the last load or `take`; a member owns
 | `Solver.start(given)` | `_start`, plus the refusal of a basis or values that do not span the model; `None` starts from nothing |
 | `Solver.basis()` | `_basis`, plus the refusal of one that does not span the model; `None` for a discrete model |
 | `Solver.take(tables)` | `False` where the model has to be loaded again; else `_push` with each number that is not the one the solver has |
+| `Solver.take_numbers(new, objective_constant)` | `_push` with those of the numbers in `new` that are not the ones the solver has, where the model has no other than these |
 | `Solver.close()` | calls what `_load` handed back to release the model, and drops the handle |
 | `_load(tables)` | hand the model over: a `Loaded`, the handle and what releases it |
 | `_push(tables, changed)` | the bounds, costs, constants and coefficients at the positions `ChangedNumbers` lists |

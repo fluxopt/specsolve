@@ -35,6 +35,7 @@ from specsolve._encoding import encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
+from specsolve._engine.prepared import PreparedUpdate, base_of, new_numbers, whole
 from specsolve._engine.relabelling import relabelled
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
@@ -44,6 +45,7 @@ from specsolve._sources import (
     labels_of,
     mapping_columns,
     mapping_sources,
+    new_values,
     tidy_sources,
 )
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -58,6 +60,7 @@ if TYPE_CHECKING:
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
     from specsolve._engine.assembly import BuiltModel
+    from specsolve._engine.prepared import StandingModel
     from specsolve._inputs import Label, ReadSource, Source, SpecLike
 
 
@@ -147,7 +150,8 @@ def attach_sources(
     if last is None:
         tables, _ = tidy_sources(program, sources, lap)
         return tables, attach(program, encoded(program, tables, lap), lap), None
-    (read, standing), kept = last, _unchanged(program, changed)
+    read, standing = last
+    kept = _unchanged(program, changed)
     tables, revalued = tidy_sources(program, sources, lap, read, kept)
     labels = {d: labels_of(program, tables, d) for d, v in program.dimensions.items() if (v.alias or d) not in kept}
     standing = relabelled(standing, labels)
@@ -255,18 +259,20 @@ class Model:
         self._sources = as_sources(self._program, sources)
         self._tidied: dict[str, pl.DataFrame] = {}
         #: ``None`` once closed, or released by an update that raised.
-        self._built: BuiltModel | None = None
+        self._built: StandingModel | None = None
+        #: The update of each set of parameters that brought new values alone since the last build.
+        self._prepared: dict[frozenset[str], PreparedUpdate] = {}
         #: Outlives ``_built``.
         self._measured = Measured()
         #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
-        #: The build the solver was last given, which says where each of its columns and rows was.
-        self._loaded: BuiltModel | None = None
+        #: The model the solver was last given, which says where each of its columns and rows was.
+        self._loaded: StandingModel | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
         self._solved: SolveStatus | None = None
         self._build()
 
-    def _standing(self, doing: str) -> BuiltModel:
+    def _standing(self, doing: str) -> StandingModel:
         """The built model, or why there is not one *doing* what the caller asked."""
         if self._built is None:
             raise SpecsolveError(
@@ -284,7 +290,10 @@ class Model:
         """
         lap = self._clock.lap
         try:
-            last = None if self._built is None else (self._tidied, self._built)
+            if self._takes_new_values(frozenset(changed)):
+                return
+            last = None if self._built is None else (self._tidied, whole(self._built))
+            self._prepared = {}
             self._tidied, attached, was = attach_sources(self._program, self._sources, lap, last, changed)
             self._built = self._solved = None
             self._measured = Measured()
@@ -292,6 +301,30 @@ class Model:
         except BaseException:
             self.close()
             raise
+
+    def _takes_new_values(self, names: frozenset[str]) -> bool:
+        """Whether the sources *names* bring new values alone, which the model then has, and nothing else is looked at.
+
+        What that takes is looked up the first time after a build, in what the build knows.
+        """
+        if self._built is None or not names <= self._program.parameters.keys():
+            return False
+        if (update := self._prepared.get(names)) is None:
+            update = PreparedUpdate.of(base_of(self._built), {name: self._tidied[name] for name in names})
+            if update is None:
+                return False
+            self._prepared[names] = update
+        new: dict[str, pl.DataFrame] = {}
+        for name, was in update.tidied.items():
+            values = new_values(self._sources[name], was, lambda d: labels_of(self._program, self._tidied, d))
+            if values is None:
+                return False
+            new[name] = was.clone().replace_column(was.width - 1, values)
+            self._clock.lap('tidy', 'shape', name)
+        if (now := update.at(self._built, new, self._clock.lap)) is None:
+            return False
+        self._built, self._solved, self._tidied = now, None, self._tidied | new
+        return True
 
     def update(self, sources: Mapping[str, Source]) -> Model:
         """Put new numbers on the same model, in place.
@@ -449,7 +482,9 @@ class Model:
         solver, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
         self._clock.count_a_solve(reloaded=reloaded)
         model = self._standing('to hand over')
-        vectors = solver.run(model.tables, basis='basis' in options.outputs)
+        vectors = solver.run(
+            model.tables if 'basis' in options.outputs else solver.tables, basis='basis' in options.outputs
+        )
         self._clock.lap('solve')
         self._solved = vectors.status
         solved = readback.result(
@@ -505,9 +540,41 @@ class Model:
         model = self._standing('to hand over')
         matched = None if start is None or isinstance(start, str) else readback.matched_start(model, start, solver_name)
         lap('handoff', 'match')
+        reloaded = not self._pushes_new_numbers(solver_name, solver_options) and self._hands_over(
+            solver_name, solver_options, warm=start == 'previous'
+        )
+        solver = self._solver
+        assert solver is not None, 'a handoff leaves a solver loaded'
+        lap('handoff', 'solver_instance' if reloaded else 'push')
+        if not reloaded and start != 'previous':
+            solver.start(None)
+        if matched is not None:
+            solver.start(matched)
+        lap('handoff', 'start')
+        return solver, reloaded
+
+    def _pushes_new_numbers(self, solver_name: str, solver_options: Mapping[str, object] | None) -> bool:
+        """Whether the loaded solver has the model but for numbers of parameters updated since, which it is then given."""
+        solver, was, model = self._solver, self._loaded, self._standing('to hand over')
+        if solver is None or was is None or solver.name != solver_name or not solver.has_options(solver_options):
+            return False
+        if (new := new_numbers(was, model, solver.tables.row_starts)) is None:
+            return False
+        self._solver = self._solved = None
+        try:
+            solver.take_numbers(new, model.objective_constant)
+        except BaseException:
+            solver.close()
+            raise
+        self._solver, self._loaded = solver, model
+        return True
+
+    def _hands_over(self, solver_name: str, solver_options: Mapping[str, object] | None, *, warm: bool) -> bool:
+        """Give a solver the whole model, and say whether it was loaded again."""
+        model = self._standing('to hand over')
         self.check_sink(solver_name)
         self._solved = None
-        lap('handoff', 'capability')
+        self._clock.lap('handoff', 'capability')
         current, self._solver = self._solver, None
         was, self._loaded = self._loaded, model
         earlier = None if was is None else partial(readback.earlier_indices, was, model)
@@ -517,22 +584,16 @@ class Model:
             model.tables,
             solver_options,
             earlier,
-            warm=start == 'previous',
+            warm=warm,
             moved=was is not None and readback.has_moved(was, model),
         )
-        reloaded = self._solver is not current
-        lap('handoff', 'solver_instance' if reloaded else 'push')
-        if not reloaded and start != 'previous':
-            self._solver.start(None)
-        if matched is not None:
-            self._solver.start(matched)
-        lap('handoff', 'start')
-        return self._solver, reloaded
+        return self._solver is not current
 
     def _metrics(self, run: int | None = None) -> Metrics:
         """The last build's sizes with the clocks over the whole life or over *run*."""
         measured = self._measured
-        return self._clock.metrics(measured.columns, measured.rows, measured.nonzeros, run)
+        nonzeros = measured.nonzeros if self._built is None else self._built.nonzeros
+        return self._clock.metrics(measured.columns, measured.rows, nonzeros, run)
 
     def _with_record_fields(
         self,
@@ -762,7 +823,10 @@ class Model:
         program rewritten with them; and ``assumptions``, the spec's
         assumptions checked. An update logs a ``shape``, ``encode`` and
         ``content`` row only for a parameter it reads again, and no
-        ``content`` row for one that lists the coordinates it had. The
+        ``content`` row for one that lists the coordinates it had. From the
+        second update of the same parameters on, new numbers alone log a
+        ``shape`` row per parameter and a ``revalued`` one per entry that reads
+        one, and nothing else. The
         handoff's steps are ``match``, the ``start=`` matched to this build; ``capability``, the
         solver checked to take the model; ``push``, the loaded solver kept and the new
         numbers pushed onto it, or ``solver_instance``, a new solver instance
@@ -781,13 +845,16 @@ class Model:
         leaves the sizes at zero, since they are taken once a model is whole,
         and everything measured before it stands.
         """
-        return self._measured.diagnostics()
+        return (self._measured if self._built is None else self._built.measured).diagnostics()
 
     def close(self) -> None:
         """Release the built model, and any solver still holding it. A [`Result`][] keeps its own tables."""
         if self._solver is not None:
             self._solver.close()
             self._solver = None
+        if self._built is not None:
+            self._measured = self._built.measured
+        self._prepared = {}
         self._built = self._loaded = None
         self._solved = None
 
