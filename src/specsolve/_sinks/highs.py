@@ -191,7 +191,9 @@ class Highs(Solver):
         highspy takes a basis only as a list of ``HighsBasisStatus`` members. A
         basis marked ``alien``, as one is by default, is factorized to check it
         and again by ``run``. Unmarked, only ``run`` factorizes it, and repairs a
-        singular one (#2504).
+        singular one (#2504). HiGHS 1.13 can end a quadratic model on a wrong
+        optimum where a basis comes on top of the last solve, so that solve is
+        cleared first (#2507).
         """
         import highspy
 
@@ -209,6 +211,7 @@ class Highs(Solver):
         hint.col_status = members[given.columns].tolist()
         hint.row_status = members[given.rows].tolist()
         hint.valid, hint.alien = True, False
+        h.clearSolver()
         _accepted(h, h.setBasis(hint), 'the basis')
 
     def _solve(self, tables: SinkTables) -> SolveStatus:
