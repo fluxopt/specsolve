@@ -205,7 +205,6 @@ class SinkTables:
         return (
             (self.column_count, self.row_count) == (other.column_count, other.row_count)
             and self.objective_sense == other.objective_sense
-            and _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT)
             and _same(self.cols, other.cols, InternalColumn.DOMAIN)
             and _same(self.rows, other.rows, InternalColumn.SENSE)
             and _same(self.quad, other.quad, *pairs)
@@ -213,18 +212,17 @@ class SinkTables:
             and _same(self.qmatrix, other.qmatrix, *self.qmatrix.columns)
             and _same(self.matrix, other.matrix, InternalColumn.COL)
             and (self.matrix is other.matrix or np.array_equal(self.row_starts, other.row_starts))
-            and _same(self._quadratic_matrix, other._quadratic_matrix, InternalColumn.COEFFICIENT)
+            and self._same_quadratic_rows(other)
         )
 
-    @property
-    def _quadratic_rows(self) -> pl.DataFrame:
-        """The part of ``rows`` a sink may not load as linear constraints."""
-        return self.rows.slice(self.linear_row_count)
-
-    @property
-    def _quadratic_matrix(self) -> pl.DataFrame:
-        """The part of ``matrix`` those rows own."""
-        return self.matrix.slice(int(self.row_starts[self.linear_row_count]))
+    def _same_quadratic_rows(self, other: SinkTables) -> bool:
+        """Whether each row a sink may not load as a linear constraint has the constant and the coefficients it has in *other*, which has them at the same places."""
+        first = self.linear_row_count
+        coefficient = int(self.row_starts[first])
+        return first == self.row_count or (
+            _same(self.rows.slice(first), other.rows.slice(first), InternalColumn.CONSTANT)
+            and _same(self.matrix.slice(coefficient), other.matrix.slice(coefficient), InternalColumn.COEFFICIENT)
+        )
 
     def coefficients(self, at: Ints) -> Coefficients:
         """The coefficients at positions *at* of ``matrix``."""
