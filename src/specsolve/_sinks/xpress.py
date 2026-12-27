@@ -122,19 +122,20 @@ class Xpress(Solver):
 
     def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
         """One call per vector, by index; column ``-1`` of the objective is minus its constant."""
-        p, columns = self.handle, changed.columns
+        p, infinity = self.handle, self._infinity()
         if changed.coefficients.size:
             new = tables.coefficients(changed.coefficients)
             p.chgMCoef(new.rows, new.columns, new.values)
         if (at := changed.bounds).size:
+            columns = tables.dense_columns(infinity)
             p.chgBounds(
                 np.concatenate([at, at]),
                 ['L'] * at.size + ['U'] * at.size,
                 np.concatenate([columns.lb[at], columns.ub[at]]),
             )
-        p.chgObj(np.append(changed.costs, -1), np.append(columns.cost[changed.costs], -tables.objective_constant))
+        p.chgObj(np.append(changed.costs, -1), np.append(tables.costs[changed.costs], -tables.objective_constant))
         if (at := changed.constants).size:
-            p.chgRHS(at, changed.rows.constant[at])
+            p.chgRHS(at, tables.dense_rows(infinity).constant[at])
 
     @classmethod
     def _infinity(cls) -> float:

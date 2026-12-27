@@ -157,16 +157,14 @@ class Solver(ABC):
         It takes a model of the same
         [`structure`][specsolve._sinks.tables.SinkTables.same_structure].
         """
-        loaded, infinity = self._tables, self._infinity()
+        loaded = self._tables
         if loaded is None or not tables.same_structure(loaded):
             return False
-        rows = tables.dense_rows(infinity)
+        constants = _changed(tables.rows, loaded.rows, InternalColumn.CONSTANT)
         changed = ChangedNumbers(
-            columns=tables.dense_columns(infinity),
-            rows=rows,
-            costs=np.flatnonzero(tables.costs != loaded.costs),
+            costs=_NOWHERE if tables.obj is loaded.obj else np.flatnonzero(tables.costs != loaded.costs),
             bounds=_changed(tables.cols, loaded.cols, InternalColumn.LB, InternalColumn.UB),
-            constants=np.flatnonzero(rows.constant != loaded.dense_rows(infinity).constant),
+            constants=tables.rows[InternalColumn.ROW].to_numpy()[constants],
             coefficients=_changed(tables.matrix, loaded.matrix, InternalColumn.COEFFICIENT),
             quadratic=bool(_changed(tables.quad, loaded.quad, InternalColumn.COEFFICIENT).size),
         )
@@ -349,10 +347,14 @@ def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit
     return None if values is None else pl.Series(PublicColumn.VALUE, values, dtype=pl.Float64)
 
 
+#: What is new where nothing is.
+_NOWHERE: Ints = np.empty(0, dtype=np.int64)
+
+
 def _changed(table: pl.DataFrame, other: pl.DataFrame, *columns: str) -> Ints:
     """The rows of *table* with another number in one of *columns* than *other*, which is as tall, has there."""
     if table is other:
-        return np.empty(0, dtype=np.int64)
+        return _NOWHERE
     return np.flatnonzero(np.any([table[c].to_numpy() != other[c].to_numpy() for c in columns], axis=0))
 
 

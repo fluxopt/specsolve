@@ -30,7 +30,7 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import ChangedNumbers, SinkTables
+    from specsolve._sinks.tables import ChangedNumbers, Ints, SinkTables
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
@@ -143,20 +143,25 @@ class Gurobi(Solver):
         """
         import scipy.sparse
 
-        m, columns = self.handle, changed.columns
-        if changed.coefficients.size:
-            self._push_coefficients(tables, changed)
-        for attribute, vector, at in (
-            ('LB', columns.lb, changed.bounds),
-            ('UB', columns.ub, changed.bounds),
-            ('Obj', columns.cost, changed.costs),
-            ('RHS', changed.rows.constant[: tables.linear_row_count], changed.constants),
-        ):
+        m, infinity = self.handle, self._infinity()
+
+        def push(attribute: str, vector: np.ndarray, at: Ints) -> None:
             if at.size * 4 > vector.size:
                 m.setAttr(attribute, vector.tolist())
-            elif at.size:
+            else:
                 listed = m.getConstrs() if attribute == 'RHS' else m.getVars()
                 m.setAttr(attribute, [listed[i] for i in at.tolist()], vector[at].tolist())
+
+        if changed.coefficients.size:
+            self._push_coefficients(tables, changed)
+        if changed.bounds.size:
+            columns = tables.dense_columns(infinity)
+            push('LB', columns.lb, changed.bounds)
+            push('UB', columns.ub, changed.bounds)
+        if changed.costs.size:
+            push('Obj', tables.costs, changed.costs)
+        if changed.constants.size:
+            push('RHS', tables.dense_rows(infinity).constant[: tables.linear_row_count], changed.constants)
         m.ObjCon = tables.objective_constant
         if changed.quadratic:
             quad = tables.quad
@@ -167,7 +172,7 @@ class Gurobi(Solver):
                 ),
                 shape=(tables.column_count, tables.column_count),
             )
-            m.setMObjective(pairs, columns.cost, tables.objective_constant)
+            m.setMObjective(pairs, tables.costs, tables.objective_constant)
         m.update()
 
     def _push_coefficients(self, tables: SinkTables, changed: ChangedNumbers) -> None:
@@ -187,9 +192,9 @@ class Gurobi(Solver):
         basis: dict[str, list[int]] = {}
         with contextlib.suppress(gurobipy.GurobiError, AttributeError):
             basis = {'VBasis': m.getAttr('VBasis'), 'CBasis': m.getAttr('CBasis')}
-        linear = tables.linear_row_count
+        rows, linear = tables.dense_rows(self._infinity()), tables.linear_row_count
         m.remove(m.getConstrs())
-        m.addMConstr(_linear_rows(tables), None, _senses()[changed.rows.sense[:linear]], changed.rows.constant[:linear])
+        m.addMConstr(_linear_rows(tables), None, _senses()[rows.sense[:linear]], rows.constant[:linear])
         m.update()
         for attribute, statuses in basis.items():
             m.setAttr(attribute, statuses)

@@ -70,10 +70,8 @@ class Coefficients:
 
 @dataclass(frozen=True)
 class ChangedNumbers:
-    """Where a model's numbers differ from the ones a solver holds, each an index vector, and the vectors to read the new ones from."""
+    """Where a model's numbers differ from the ones a solver holds, each an index vector."""
 
-    columns: ColumnVectors
-    rows: RowVectors
     #: The columns with a new cost.
     costs: Ints
     #: The columns with a new lower or upper bound.
