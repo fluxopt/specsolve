@@ -93,7 +93,7 @@ def loaded(
     if current is not None:
         try:
             if type(current) is wanted and current.has_options(solver_options):
-                basis = current.basis() if moved and earlier is not None else None
+                basis = current.basis() if moved else None
                 if current.take(tables):
                     if basis is not None and earlier is not None and (at := shifted(basis, earlier(), tables)):
                         current.start(at)
