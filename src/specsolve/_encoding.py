@@ -41,33 +41,43 @@ if TYPE_CHECKING:
     from specsolve._inputs import Source
 
 
+def dimensions_of(
+    program: Program,
+    tidy: Mapping[str, pl.DataFrame],
+    standing: Mapping[str, Dimension] | None = None,
+    kept: Collection[str] = (),
+) -> dict[str, Dimension]:
+    """The dimensions of *program* over their labels in *tidy*: the one in *standing* for a source in *kept*, or for the same labels read again."""
+
+    def dimension(d: str) -> Dimension:
+        had = None if standing is None else standing[d]
+        if had is not None and (program.dimensions[d].alias or d) in kept:
+            return had
+        now = Dimension.of(d, labels_of(program, tidy, d))
+        return had if had is not None and now.has_labels_of(had) else now
+
+    return {d: dimension(d) for d in program.dimensions}
+
+
 @in_memory()
 def encoded(
     program: Program,
     tidy: Mapping[str, pl.DataFrame],
+    dimensions: Mapping[str, Dimension],
     lap: Lap = untimed,
     standing: AttachedSources | None = None,
     kept: Collection[str] = (),
     revalued: Collection[str] = (),
 ) -> AttachedSources:
-    """The tidy tables of *program* in its dimensions' own types, refused where they do not fit what it declares.
+    """The tidy tables of *program* in the types of its *dimensions*, refused where they do not fit what it declares.
 
     A source in *kept* is taken from *standing* as it left it, a parameter filled,
-    and is neither encoded nor checked again; its dimensions must hold the labels
-    they had in *standing*. A dimension read again with the labels it had is the
-    one in *standing*. A parameter in *revalued* lists the coordinates it had in the
+    and is neither encoded nor checked again; its dimensions must be those of
+    *standing*. A parameter in *revalued* lists the coordinates it had in the
     same order, so it is the table in *standing* at its new values, unless that one
     was filled. Every table it collects is whole in memory already, so it runs on
     polars' in-memory engine.
     """
-
-    def dimension(d: str) -> Dimension:
-        if standing is not None and (program.dimensions[d].alias or d) in kept:
-            return standing.dimensions[d]
-        now = Dimension.of(d, labels_of(program, tidy, d))
-        return standing.dimensions[d] if standing is not None and now.has_labels_of(standing.dimensions[d]) else now
-
-    dimensions = {d: dimension(d) for d in program.dimensions}
     tables: dict[str, pl.LazyFrame] = {}
     for name in program.dimension_tables:
         subject = program.dimensions[name].alias or name
