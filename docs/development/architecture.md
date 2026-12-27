@@ -336,8 +336,8 @@ Parameters that take turns share one map where one gives the numbers of all of
 them. A map holds each term of degree two at most in variables and changed
 parameters together (`degree_in`), so two that change may be multiplied where no
 variable stands beside them: `p <= cap * avail`, or the square of progressive
-hedging. The product of their values then counts as one value more. Before a map
-is applied, it has to give the numbers that stand from the values behind them. A
+hedging. Before a map is applied, it has to give the numbers that stand from the
+values behind them. A
 constraint has no coefficient that is zero, and the map has the row and column
 of each one, a zero one too. So the constraint's share of the matrix is written
 from the map, whichever of them are zero now.
@@ -644,8 +644,8 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Entry map**
 : The numbers of an entry as linear maps of the values of the parameters an
-  update changed: each number is a sum of values, each times its scale, plus
-  an offset (`EntryMap`, `LinearMap`, `linear_maps.py`). A bound, a constant, a
+  update changed: each number is a sum of values, or of products of two, each
+  times its scale, plus an offset (`EntryMap`, `LinearMap`, `linear_maps.py`). A bound, a constant, a
   coefficient and a cost each have their own map. That of the coefficients has
   the cell of each, its row and column, also while it is zero.
 
