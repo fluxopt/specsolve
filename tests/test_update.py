@@ -21,7 +21,7 @@ from mathspec import to_spec
 from polars.testing import assert_frame_equal
 
 import specsolve as sps
-from tests.helpers import port_sources
+from tests.helpers import named_spec, port_sources
 from tests.models import (
     BENDERS_MASTER,
     DISPATCH_YAML,
@@ -543,6 +543,31 @@ class TestRefusals:
                 with pytest.raises(sps.errors.DataError, match='capp'):
                     model.update({'capp': 1.0, 'cap': 0.0})
                 assert model.solve().objective == was, 'the `cap` beside it was not taken either'
+
+        @pytest.mark.parametrize(
+            ('labels', 'values', 'refused'),
+            [
+                pytest.param(['a', 'b'], [1.5, 2.5], "'most' is declared 'int'", id='values-of-another-type'),
+                pytest.param(['a', 'b', 'c'], [2, 4], 'no row at g=c', id='short-of-a-new-label'),
+                pytest.param(['a'], [2, 4], "not 'g' labels: 'b'", id='a-label-that-is-gone'),
+            ],
+        )
+        def test_a_table_at_the_coordinates_it_had_is_refused_as_a_build_refuses_it(
+            self, labels, values, refused
+        ) -> None:
+            """The table before passed at those coordinates, which says nothing about its values or the dimension beside it."""
+            spec = named_spec(
+                'over_g',
+                {
+                    'parameters': {'most': {'dims': ['g'], 'dtype': 'int'}},
+                    'variables': {'x': {'bounds': {'upper': 'most'}}},
+                },
+            )
+            g = ['a', 'b']
+            with sps.build(spec, {'g': g, 'most': pl.DataFrame({'g': g, 'value': [1, 2]})}) as model:
+                change = {'g': labels, 'most': pl.DataFrame({'g': g, 'value': values})}
+                with pytest.raises(sps.errors.DataError, match=refused):
+                    model.update(change)
 
         def test_a_refused_update_leaves_nothing_to_solve(self) -> None:
             """Half an update is no model, so the next call says that there is none."""

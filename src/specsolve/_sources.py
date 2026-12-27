@@ -392,16 +392,14 @@ def _at_new_values(
     A dimension with as many labels as it had counts as having them, each new
     one in the place of an old one.
     """
-    resized, changes = set[str](), dict[str, Relabelling]()
+    changes: dict[str, Relabelling] = {}
     for d, now in labels.items():
         was = labels_of(program, standing, d)
-        if was.len() != now.len():
-            resized.add(d)
-        elif not was.equals(now, check_dtypes=True):
+        if was.len() == now.len() and not was.equals(now, check_dtypes=True):
             changes[d] = Relabelling(was, now)
     revalued: dict[str, pl.DataFrame] = {}
     for name, source in data.items():
-        if name in program.parameters and resized.isdisjoint(program.parameters[name].dims):
+        if name in program.parameters:
             table = at_labels(standing[name], changes)
             if (values := _new_values(source, table)) is not None:
                 revalued[name] = table.replace_column(table.width - 1, values)
