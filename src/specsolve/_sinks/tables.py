@@ -250,8 +250,7 @@ class SinkTables:
     @property
     def cells(self) -> Ints:
         """Where each coefficient of ``matrix`` stands, as one ascending number: its row times the columns there are, plus its column."""
-        rows = np.repeat(np.arange(self.row_count, dtype=np.int64), np.diff(self.row_starts))
-        return rows * self.column_count + self.matrix[InternalColumn.COL].to_numpy()
+        return rows_of(np.diff(self.row_starts)) * self.column_count + self.matrix[InternalColumn.COL].to_numpy()
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.

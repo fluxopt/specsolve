@@ -40,7 +40,7 @@ from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
 from specsolve._names import InternalColumn
-from specsolve._sinks.tables import SENSE
+from specsolve._sinks.tables import SENSE, rows_of
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -65,13 +65,10 @@ class _ConstraintShare:
     quadratic: pl.DataFrame
 
     def numbers(self) -> NumberColumns:
-        """The columns of the share a parameter may be in, each coefficient with its row in the constraint.
-
-        ``np.repeat`` takes counts of the platform's own integer alone, which has 32 bits in Pyodide.
-        """
+        """The columns of the share a parameter may be in, each coefficient with its row in the constraint."""
         return {
             InternalColumn.CONSTANT: _numbers(self.rows, InternalColumn.CONSTANT),
-            InternalColumn.ROW: np.repeat(np.arange(self.row_sizes.size), self.row_sizes.astype(np.intp, copy=False)),
+            InternalColumn.ROW: rows_of(self.row_sizes),
             InternalColumn.COL: _numbers(self.matrix, InternalColumn.COL),
             InternalColumn.COEFFICIENT: _numbers(self.matrix, InternalColumn.COEFFICIENT),
         }
