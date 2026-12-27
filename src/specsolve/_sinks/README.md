@@ -77,14 +77,11 @@ member's `lp_values` says it takes one.
 
 The guard is `SinkTables.same_structure`: everything a re-solve may not change
 is the same in the tables the solver has and in the new ones, so a row or a
-column added, gone or moved loads the model again. `ChangedNumbers` is
-then worked out once, in the base, and a member sends only that. A linear row
-takes its new coefficients in place, a zero for one it has no more, and a
-quadratic constraint, loaded whole, is loaded again. Where many coefficients
+column added, gone or moved loads the model again, and so does a coefficient
+that becomes zero or stops being zero. `ChangedNumbers` is then worked out once,
+in the base, and a member sends only that. A linear row takes its new
+coefficients in place, and a quadratic constraint, loaded whole, is loaded again. Where many coefficients
 changed, HiGHS and Gurobi take all of them at once and get their basis back.
-HiGHS does so past 100 that became zero or stopped being zero
-(`ChangedNumbers.pattern_changes`), because each such call moves every
-coefficient behind it.
 
 The solver holds the tables of the model it was last given until it is given
 the next, so between an `update` and its solve both are in memory. They share

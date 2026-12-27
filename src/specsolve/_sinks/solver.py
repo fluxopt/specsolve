@@ -5,14 +5,14 @@ from __future__ import annotations
 import importlib.util
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers, Coefficients, EarlierIndices
+from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers, EarlierIndices
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import Floats, Ints, SinkTables
+    from specsolve._sinks.tables import Ints, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -101,38 +101,6 @@ class InfeasibleSubsystemIndices:
     upper: Ints
 
 
-@dataclass(frozen=True)
-class _CoefficientDiff:
-    """Where the coefficients of new tables differ from the ones a solver holds."""
-
-    #: The one it holds at each position of the new ``matrix``, zero where it has none.
-    before: Floats
-    #: The positions there of the ones to push.
-    changed: Ints
-    #: The positions in the ``matrix`` it holds of the ones the new tables have no more.
-    dropped: Ints
-    #: How many the new tables have where it holds none, and those dropped.
-    pattern_changes: int
-
-    @classmethod
-    def at_one_pattern(cls, tables: SinkTables, before: Floats) -> _CoefficientDiff:
-        """Where *tables* have another coefficient than *before*, which has one at each position of ``matrix``.
-
-        One within 1e-12 relative is the same: a coefficient summed over rows in
-        another order moves in its last bits. It is compared with what the
-        solver holds, so changes too small to push are pushed once they add up.
-        """
-        new = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
-        changed = np.flatnonzero(new != before)
-        changed = changed[np.abs(new[changed] - before[changed]) > 1e-12 * np.abs(before[changed])]
-        return cls(before, changed, np.empty(0, dtype=np.int64), 0)
-
-    def is_linear(self, tables: SinkTables, loaded: SinkTables) -> bool:
-        """Whether every difference is in a linear row of *tables* and of the *loaded* ones."""
-        rows = tables.linear_row_count
-        return bool((self.changed < tables.row_starts[rows]).all() and (self.dropped < loaded.row_starts[rows]).all())
-
-
 class Solver(ABC):
     """One solver holding one model, subclassed once per member of ``SOLVERS``.
 
@@ -191,58 +159,53 @@ class Solver(ABC):
         """Push the numbers of *tables* onto the loaded model, or say that it has to be loaded again.
 
         It takes a model of the same
-        [`structure`][specsolve._sinks.tables.SinkTables.same_structure]; a
-        coefficient in a new place, and one that is no more, are among the
-        numbers. A new number in a quadratic constraint needs a load, since a
-        sink loads that row whole.
+        [`structure`][specsolve._sinks.tables.SinkTables.same_structure]. A new
+        number in a quadratic constraint needs a load, since a sink loads that
+        row whole.
         """
         loaded = self._tables
         if loaded is None or not tables.same_structure(loaded):
             return False
-        diff = self._coefficient_diff(tables, loaded)
-        if not diff.is_linear(tables, loaded):
+        changed = self._changed_coefficients(tables)
+        if (changed >= tables.row_starts[tables.linear_row_count]).any():
             return False
-        self._push_changed(tables, loaded, diff)
+        self._push_changed(tables, loaded, changed)
         return True
 
-    def _push_changed(self, tables: SinkTables, loaded: SinkTables, diff: _CoefficientDiff) -> None:
-        """Push the numbers of *tables* other than the ones the solver holds, which it was given with the *loaded* ones and since."""
+    def _push_changed(self, tables: SinkTables, loaded: SinkTables, at: Ints) -> None:
+        """Push the numbers of *tables* other than the ones the solver holds, which it was given with the *loaded* ones and since: the coefficients at the positions *at*."""
         was, rows_were = self._columns, self._rows
         same_columns = tables.cols is loaded.cols and tables.obj is loaded.obj
         columns = was if same_columns else tables.dense_columns(self._infinity())
         rows = rows_were if tables.rows is loaded.rows else tables.dense_rows(self._infinity())
-        new, dropped = _coefficients_at(tables, diff.changed), _coefficients_at(loaded, diff.dropped)
+        coefficients = tables.coefficients(at)
         changed = ChangedNumbers(
             columns=columns,
             rows=rows,
             costs=np.flatnonzero(columns.cost != was.cost),
             bounds=np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)),
             constants=np.flatnonzero(rows.constant != rows_were.constant),
-            coefficients=new.and_zeros_at(dropped),
-            pattern_changes=diff.pattern_changes,
+            coefficients=coefficients,
             quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
         )
         self._push(tables, changed)
-        self._coefficients = diff.before
-        if diff.changed.size:
-            self._coefficients = diff.before.copy()
-            self._coefficients[diff.changed] = new.values
+        if at.size:
+            self._coefficients = self._coefficients.copy()
+            self._coefficients[at] = coefficients.values
         self._tables, self._columns, self._rows = tables, columns, rows
 
-    def _coefficient_diff(self, tables: SinkTables, loaded: SinkTables) -> _CoefficientDiff:
-        """Where *tables*, of one structure with the *loaded* ones, has other coefficients than the solver holds."""
-        if tables.matrix is loaded.matrix:
-            nowhere = np.empty(0, dtype=np.int64)
-            return _CoefficientDiff(self._coefficients, nowhere, nowhere, 0)
-        if tables.same_pattern(loaded):
-            return _CoefficientDiff.at_one_pattern(tables, self._coefficients)
-        _, stay, stood = np.intersect1d(tables.cells, loaded.cells, assume_unique=True, return_indices=True)
-        before, dropped = np.zeros(tables.matrix.height), np.delete(np.arange(self._coefficients.size), stood)
-        before[stay] = self._coefficients[stood]
-        added = before.size - stay.size
-        return replace(
-            _CoefficientDiff.at_one_pattern(tables, before), dropped=dropped, pattern_changes=added + dropped.size
-        )
+    def _changed_coefficients(self, tables: SinkTables) -> Ints:
+        """The positions in ``matrix`` where *tables*, of one structure with the loaded ones, have another coefficient than the solver holds.
+
+        One within 1e-12 relative is the same: a coefficient summed over rows in
+        another order moves in its last bits. It is compared with what the
+        solver holds, so changes too small to push are pushed once they add up.
+        """
+        if self._tables is not None and tables.matrix is self._tables.matrix:
+            return np.empty(0, dtype=np.int64)
+        new, before = tables.matrix[InternalColumn.COEFFICIENT].to_numpy(), self._coefficients
+        changed = np.flatnonzero(new != before)
+        return changed[np.abs(new[changed] - before[changed]) > 1e-12 * np.abs(before[changed])]
 
     @classmethod
     def is_available(cls) -> bool:
@@ -420,11 +383,6 @@ def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit
 def _finite(bound: float | None) -> float | None:
     """*bound* unless it is infinite or ``nan``: what a search reports before it has proved anything."""
     return bound if bound is not None and math.isfinite(bound) else None
-
-
-def _coefficients_at(tables: SinkTables, at: Ints) -> Coefficients:
-    """The coefficients at the positions *at* of ``matrix``."""
-    return Coefficients(*tables.coordinates(at), tables.matrix[InternalColumn.COEFFICIENT].to_numpy()[at])
 
 
 def carried(basis: Basis, earlier: EarlierIndices, tables: SinkTables) -> Basis:
