@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import ChangedNumbers, RowVectors, SinkTables
+    from specsolve._sinks.tables import ChangedNumbers, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -102,7 +102,7 @@ class Xpress(Solver):
         linear = tables.linear_row_count
         coefficients, starts = tables.row_chunk(0, linear)
         p.addRows(
-            rowtype=_row_types(rows)[:linear],
+            rowtype=np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense[:linear]].tolist(),
             rhs=rows.constant[:linear],
             start=starts,
             colind=coefficients[InternalColumn.COL].to_numpy(),
@@ -234,8 +234,3 @@ class Xpress(Solver):
             lower=columns[np.isin(sides, ['L', 'F'])],
             upper=columns[np.isin(sides, ['U', 'F'])],
         )
-
-
-def _row_types(rows: RowVectors) -> list[str]:
-    """The letter Xpress spells each row's comparison with."""
-    return np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense].tolist()
