@@ -357,7 +357,10 @@ another order takes at most one new coefficient in 16 (`SMALL_SHARE`), and none
 in a new place, as a member that takes the whole matrix gets it in the model's.
 Every other update loads the solver again. The same `EarlierIndices` then move
 the basis the last solve ended on, if it left one and the solver and its options
-are the same, to the new model (`carried`).
+are the same, to the new model (`carried`). They do so for a solver that stays
+loaded where a dimension took other labels in place (`readback.has_moved`,
+`shifted`): it has the basis by position, and an hour of a moved window is at
+another. A new hour takes the statuses of the one it replaces.
 
 ## The public API
 
@@ -672,8 +675,9 @@ The names the code uses for its own parts. The names a caller meets are in
 **Carried basis**
 : The basis a solver ended on (`Solver.basis`), moved to the next model along
   the earlier indices where that model has to be loaded again (`carried`,
-  `solver.py`). A column only the new model has starts at a bound, a row
-  basic.
+  `solver.py`), or where a dimension of it has moved to other labels
+  (`shifted`). A column only the new model has starts at a bound, a row
+  basic; in a dimension that moved, each takes the status of the one it replaces.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

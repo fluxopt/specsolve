@@ -691,6 +691,12 @@ def _refuse_an_lp_start_the_solver_cannot_take(solver_name: str, values: np.ndar
             )
 
 
+def has_moved(earlier: BuiltModel, model: BuiltModel) -> bool:
+    """Whether a dimension of *model* has as many labels as in *earlier*, a build of the same spec, and other ones."""
+    was = earlier.attached.dimensions
+    return any(now is not was[d] and now.size == was[d].size for d, now in model.attached.dimensions.items())
+
+
 def earlier_indices(earlier: BuiltModel, model: BuiltModel) -> EarlierIndices:
     """The index each column and row of *model* has in *earlier*, a build of the same spec, by its coordinate.
 

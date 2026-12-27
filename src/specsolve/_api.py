@@ -512,7 +512,13 @@ class Model:
         was, self._loaded = self._loaded, model
         earlier = None if was is None else cache(partial(readback.earlier_indices, was, model))
         self._solver = sinks.loaded(
-            current, solver_name, model.tables, solver_options, earlier, warm=start == 'previous'
+            current,
+            solver_name,
+            model.tables,
+            solver_options,
+            earlier,
+            warm=start == 'previous',
+            moved=was is not None and readback.has_moved(was, model),
         )
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')

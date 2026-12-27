@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, Appended, ChangedNumbers, Coefficients, Compressed
+from specsolve._sinks.tables import SENSE_CODES, Appended, ChangedNumbers, Coefficients, Compressed, EarlierIndices
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import ColumnVectors, EarlierIndices, Floats, Ints, RowVectors, SinkTables
+    from specsolve._sinks.tables import ColumnVectors, Floats, Ints, RowVectors, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -550,6 +550,21 @@ def carried(basis: Basis, earlier: EarlierIndices, tables: SinkTables) -> Basis:
     columns = np.append(basis.columns, AT_LOWER)[earlier.columns]
     rows = np.append(basis.rows, BASIC)[earlier.rows]
     return seated(tables, *counted(columns, rows))
+
+
+def shifted(basis: Basis, earlier: EarlierIndices, tables: SinkTables) -> Basis | None:
+    """*basis* moved to where the coordinates of its columns and rows went, or ``None`` where none did or *tables* have more of them.
+
+    A column or row only *tables* has keeps the status of the one it replaces:
+    where every label is another, as in the next day of a daily pattern, the
+    places say more than the labels.
+    """
+    places = tuple(np.arange(had.size) for had in (earlier.columns, earlier.rows))
+    at = [np.where(had < 0, place, had) for had, place in zip((earlier.columns, earlier.rows), places, strict=True)]
+    grew = (basis.columns.size, basis.rows.size) != tuple(place.size for place in places)
+    if grew or all(map(np.array_equal, at, places)):
+        return None
+    return carried(basis, EarlierIndices(*at), tables)
 
 
 def counted(columns: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

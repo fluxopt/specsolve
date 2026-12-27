@@ -22,7 +22,8 @@ that adds labels as cuts do, keeps the loaded solver. One that changes which
 coordinates a `where:` keeps, or which other coordinates exist, loads the
 solver again, and so do [a few others](faster.md#which-updates-are-fast). An LP
 then starts from the basis the last solve ended on: each variable and
-constraint both models have keeps its status. `start=None` begins from nothing
+constraint both models have keeps its status. So it does when a window moves on
+by some hours: each hour both windows have keeps its own. `start=None` begins from nothing
 every time. The answer is the same either way.
 
 ## Check that it pays
