@@ -284,8 +284,8 @@ flowchart TB
 
     subgraph HANDS["handoff, at the next solve"]
         direction TB
-        SAME{{"where a solver is loaded:<br/>the same options, and the model it has<br/>or that one with columns and rows added,<br/>every quadratic row's coefficient as it was loaded,<br/>and few other coefficients changed if the solver's order is another?"}}
-        PUSHED["<b>push</b><br/>the added columns and rows, then the bounds, costs, constants<br/>and linear coefficients that changed, onto the loaded solver"]
+        SAME{{"where a solver is loaded:<br/>the same options, the same rows and columns,<br/>and every quadratic row's coefficient as it was loaded?"}}
+        PUSHED["<b>push</b><br/>the bounds, costs, constants and linear coefficients<br/>that changed, onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>an LP started from the basis it ended on, if any"]
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
@@ -346,18 +346,12 @@ from the map, whichever of them are zero now.
 has the tables it was last given, compares the new ones with them, and takes
 only what is new. A linear coefficient the solver has no place for, or one the
 model has no more, is a new number like any other. Where the structure is
-another, one question settles it: which index each column and each row had in
-the model the solver has (`EarlierIndices`). `readback.earlier_indices` answers
-that by coordinate from the two builds alone, whatever the updates between them
-did. A model that lost none, and has those it had in their order, only gained
-some, so the solver appends the added ones after everything it has. Its order is
-then another than the model's, so the base class keeps where each one went
-(`_SolverOrder`) and hands every vector on in the model's order. A solver in
-another order takes at most one new coefficient in 16 (`SMALL_SHARE`), and none
-in a new place, as a member that takes the whole matrix gets it in the model's.
-Every other update loads the solver again. The same `EarlierIndices` then move
-the basis the last solve ended on, if it left one and the solver and its options
-are the same, to the new model (`carried`).
+another, as with a row or a column more, the solver is loaded again, so its
+indices are always the model's. It starts from the basis the last solve ended
+on, if that left one and the solver and its options are the same (`carried`).
+`readback.earlier_indices` finds the index each column and each row had in the
+model solved last (`EarlierIndices`), by coordinate from the two builds alone,
+whatever the updates between them did.
 
 ## The public API
 
@@ -662,12 +656,10 @@ The names the code uses for its own parts. The names a caller meets are in
   Where a linear row has its coefficients, the pattern, is no part of that
   structure (`SinkTables.same_pattern`).
 
-**Earlier indices** and **append**
+**Earlier indices**
 : The index each column and each row of a model had in the model the solver has,
   `-1` for an added one (`EarlierIndices`, `tables.py`, from
-  `readback.earlier_indices`). A loaded solver appends the added ones, columns
-  and then rows, before it takes the numbers that changed, where the model
-  only gained some.
+  `readback.earlier_indices`).
 
 **Carried basis**
 : The basis a solver ended on (`Solver.basis`), moved to the next model along

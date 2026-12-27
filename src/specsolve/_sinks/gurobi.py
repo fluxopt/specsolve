@@ -30,7 +30,7 @@ from specsolve._sinks.tables import SENSE_CODES
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Appended, ChangedNumbers, SinkTables
+    from specsolve._sinks.tables import ChangedNumbers, SinkTables
 
 
 #: Gurobi status -> termination condition: linopy's ``Gurobi.CONDITION_MAP``
@@ -195,27 +195,6 @@ class Gurobi(Solver):
         for attribute, statuses in basis.items():
             m.setAttr(attribute, statuses)
 
-    def _append(self, added: Appended) -> None:
-        """``addVar`` per column with its coefficients, which no bulk call takes, and ``addMConstr``, each applied by an ``update``."""
-        import gurobipy
-        import scipy.sparse
-
-        m, columns, part = self.handle, added.columns, added.in_columns
-        if columns.cost.size:
-            constraints = m.getConstrs()
-            vectors = (columns.lb, columns.ub, columns.cost, np.where(columns.integral, 'I', 'C'))
-            for i, (lb, ub, cost, kind) in enumerate(zip(*(v.tolist() for v in vectors), strict=True)):
-                own = slice(part.starts[i], part.starts[i + 1])
-                of = gurobipy.Column(part.values[own].tolist(), [constraints[row] for row in part.index[own].tolist()])
-                m.addVar(lb, ub, cost, kind, column=of)
-            m.update()
-        if added.rows.constant.size:
-            part = added.in_rows
-            shape = (added.rows.constant.size, m.NumVars)
-            matrix = scipy.sparse.csr_matrix((part.values, part.index, part.starts), shape=shape)
-            m.addMConstr(matrix, None, _senses()[added.rows.sense], added.rows.constant)
-            m.update()
-
     @classmethod
     def _infinity(cls) -> float:
         """``GRB.INFINITY``."""
@@ -327,7 +306,7 @@ class Gurobi(Solver):
         except (AttributeError, gurobipy.GurobiError):
             return None
 
-    def _infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
+    def infeasible_subsystem(self) -> InfeasibleSubsystemIndices | None:
         """``computeIIS``, kept only where Gurobi reports it minimal, which a search a limit stops is not."""
         import gurobipy
 

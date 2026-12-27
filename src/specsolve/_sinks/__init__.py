@@ -90,7 +90,7 @@ def loaded(
     if current is not None:
         try:
             if type(current) is wanted and current.has_options(solver_options):
-                if current.take(tables, earlier):
+                if current.take(tables):
                     return current
                 basis = current.basis() if warm else None
         except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit

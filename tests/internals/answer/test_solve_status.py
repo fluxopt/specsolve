@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from mathspec import Spec
 
-    from specsolve._sinks.tables import Appended, ChangedNumbers, SinkTables
+    from specsolve._sinks.tables import ChangedNumbers, SinkTables
     from tests.models import Model
 
 LIBRARY = {'highs': 'highspy', 'gurobi': 'gurobipy', 'xpress': 'xpress'}
@@ -85,9 +85,6 @@ class _Answering(Solver):
     def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
         pass
 
-    def _append(self, added: Appended) -> None:
-        pass
-
     @classmethod
     def _infinity(cls) -> float:
         return float('inf')
@@ -118,7 +115,7 @@ class _Answering(Solver):
     def _dual_ray(self) -> pl.Series:
         return self._zeros('dual_ray', self._rows.constant.size)
 
-    def _infeasible_subsystem(self) -> None:
+    def infeasible_subsystem(self) -> None:
         return None
 
 
