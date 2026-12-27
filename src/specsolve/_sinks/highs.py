@@ -254,19 +254,19 @@ class Highs(Solver):
         prices = solution.row_dual if dual and solution.dual_valid else None
         return SolutionVectors(objective, solution.col_value, solution.row_value, prices)
 
-    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+    def _basis(self, tables: SinkTables) -> tuple[np.ndarray, np.ndarray] | None:
         """``getBasicVariables``, a row as ``-1 - index``, and each other column at the bound its value is nearer.
 
         ``getBasis`` makes a Python object per status, 35 ms on 200,000 columns
         against 5 ms (#2497).
         """
-        h, lb, ub = self.handle, self._columns.lb, self._columns.ub
+        h, cols = self.handle, tables.dense_columns(self._infinity())
         if not h.getBasis().valid:
             return None
         _, basic = h.getBasicVariables()
         values = np.asarray(h.getSolution().col_value)
-        columns = np.where(np.abs(values - ub) < np.abs(values - lb), AT_UPPER, AT_LOWER)
-        rows = np.full(self._rows.constant.size, AT_LOWER)
+        columns = np.where(np.abs(values - cols.ub) < np.abs(values - cols.lb), AT_UPPER, AT_LOWER)
+        rows = np.full(tables.row_count, AT_LOWER)
         columns[basic[basic >= 0]] = BASIC
         rows[-1 - basic[basic < 0]] = BASIC
         return columns, rows

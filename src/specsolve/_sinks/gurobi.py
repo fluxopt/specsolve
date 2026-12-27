@@ -271,7 +271,7 @@ class Gurobi(Solver):
                 read = replace(read, dual=m.getAttr('Pi') + m.getAttr('QCPi'))
         return read
 
-    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+    def _basis(self, tables: SinkTables) -> tuple[np.ndarray, np.ndarray] | None:
         """``VBasis`` and ``CBasis``, or ``None`` where Gurobi refuses them, having none. A status is ``0`` or below, so negated it indexes."""
         import gurobipy
 

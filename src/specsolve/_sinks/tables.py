@@ -196,8 +196,8 @@ class SinkTables:
         Bounds, costs, a linear row's constant, its coefficients, and the
         quadratic objective's coefficients may differ. The counts, each row's
         comparison and the columns it has a coefficient for, each column's type,
-        every SOS member and the pairs and constant of each quadratic constraint
-        may not.
+        every SOS member and any number of a quadratic constraint, which a sink
+        loads whole, may not.
         Every vector compared has an order contract, so two builds of one model
         agree.
         """
@@ -213,12 +213,18 @@ class SinkTables:
             and _same(self.qmatrix, other.qmatrix, *self.qmatrix.columns)
             and _same(self.matrix, other.matrix, InternalColumn.COL)
             and (self.matrix is other.matrix or np.array_equal(self.row_starts, other.row_starts))
+            and _same(self._quadratic_matrix, other._quadratic_matrix, InternalColumn.COEFFICIENT)
         )
 
     @property
     def _quadratic_rows(self) -> pl.DataFrame:
         """The part of ``rows`` a sink may not load as linear constraints."""
         return self.rows.slice(self.linear_row_count)
+
+    @property
+    def _quadratic_matrix(self) -> pl.DataFrame:
+        """The part of ``matrix`` those rows own."""
+        return self.matrix.slice(int(self.row_starts[self.linear_row_count]))
 
     def coefficients(self, at: Ints) -> Coefficients:
         """The coefficients at positions *at* of ``matrix``."""

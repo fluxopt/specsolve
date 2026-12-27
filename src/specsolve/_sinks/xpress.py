@@ -199,7 +199,7 @@ class Xpress(Solver):
                 read = replace(read, dual=p.getDuals() if some else np.empty(0))
         return read
 
-    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+    def _basis(self, tables: SinkTables) -> tuple[np.ndarray, np.ndarray] | None:
         """``getBasis``, rows first, each status ``0`` at lower, ``1`` basic, ``2`` at upper, ``3`` superbasic; it raises after a barrier run without crossover."""
         import xpress
 

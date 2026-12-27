@@ -652,8 +652,7 @@ The names the code uses for its own parts. The names a caller meets are in
 **Push**
 : A loaded solver takes the numbers that changed pushed, in place of a reload,
   where the two models have one structure: everything a re-solve may not
-  change (`SinkTables.same_structure`), and each quadratic constraint's linear
-  part (`Solver.take`).
+  change (`SinkTables.same_structure`, `Solver.take`).
 
 **Carried basis**
 : The basis a solver ended on (`Solver.basis`), laid onto the next model by
