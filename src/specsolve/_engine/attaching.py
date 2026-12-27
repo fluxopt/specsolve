@@ -136,25 +136,17 @@ def _change(standing: AttachedSources, now: AttachedSources) -> Change:
             new, was = table.pipe(collected), standing.tables[d].pipe(collected)
             names = {m: m for m in now.program.mappings_of(d)} | dict.fromkeys(now.program.dimensions[d].over, d)
             relabelled |= {name for column, name in names.items() if not new.select(column).equals(was.select(column))}
-    reread, elsewhere, reordered = set[str](), set[str](), set[str]()
-    for name, table in now.parameters.items():
-        if table is not standing.parameters[name]:
-            reread.add(name)
-            dims = now.program.parameters[name].dims
-            new, was = table.pipe(collected), standing.parameters[name].pipe(collected)
-            if not lists_the_coordinates_of(new, was, dims):
-                (reordered if _has_the_coordinates_of(new, was, dims) else elsewhere).add(name)
-    return Change(frozenset(relabelled | reread), frozenset(relabelled | elsewhere), frozenset(reordered))
-
-
-def _has_the_coordinates_of(table: pl.DataFrame, other: pl.DataFrame, dims: tuple[str, ...]) -> bool:
-    """Whether *table* has the coordinates over *dims* that *other* has, in any order: neither repeats one, so equal heights and nothing new is the same set."""
-    here, there = table.select(*dims), other.select(*dims)
-    return (
-        table.height == other.height
-        and here.schema == there.schema
-        and not here.join(there, on=list(dims), how='anti').height
-    )
+    reread = {name for name, table in now.parameters.items() if table is not standing.parameters[name]}
+    elsewhere = {
+        name
+        for name in reread
+        if not lists_the_coordinates_of(
+            now.parameters[name].pipe(collected),
+            standing.parameters[name].pipe(collected),
+            now.program.parameters[name].dims,
+        )
+    }
+    return Change(frozenset(relabelled | reread), frozenset(relabelled | elsewhere))
 
 
 def filled_parameters(compiled: program.Program) -> frozenset[str]:

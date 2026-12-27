@@ -265,10 +265,8 @@ class Change:
 
     #: Every one read otherwise than it was.
     names: frozenset[str]
-    #: Those of them with other labels, or with rows at other coordinates. The rest have new values alone.
+    #: Those of them with other labels, or with rows at other coordinates or in another order. The rest have new values alone.
     at_other_coordinates: frozenset[str]
-    #: The parameters with rows at the coordinates they had, in another order.
-    in_other_order: frozenset[str]
 
 
 @dataclass(frozen=True)

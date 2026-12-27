@@ -446,9 +446,7 @@ class Assembly:
             entry_map = entry_map.at_columns(lambda at: at + moves[at])
         names = self.reads[key].arithmetic & change.names if change is not None and height else frozenset[str]()
         new: NumberColumns | None = {}
-        if names and change is not None:
-            if not names.isdisjoint(change.in_other_order):
-                return None
+        if names:
             if entry_map is None or not names <= {*entry_map.parameters}:
                 entry_map = self._map_of(key, names, () if entry_map is None else entry_map.parameters, had())
             new = None if entry_map is None else entry_map.apply(self.attached.parameters)
