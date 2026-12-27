@@ -19,7 +19,7 @@ from specsolve._attached import Change, at_other_values
 from specsolve._collect import collected, in_memory
 from specsolve._engine.assembly import BuiltModel, at_new_numbers
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.solver import NewNumbers
+from specsolve._sinks.solver import NewCoefficients, NewNumbers
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -35,11 +35,10 @@ if TYPE_CHECKING:
 type Numbers = Mapping[InternalColumn, Floats]
 
 #: The vector of a loaded model that has the numbers of a column of the sink tables.
-_VECTORS: Mapping[InternalColumn, Literal['lb', 'ub', 'constant', 'coefficient']] = {
+_VECTORS: Mapping[InternalColumn, Literal['lb', 'ub', 'constant']] = {
     InternalColumn.LB: 'lb',
     InternalColumn.UB: 'ub',
     InternalColumn.CONSTANT: 'constant',
-    InternalColumn.COEFFICIENT: 'coefficient',
 }
 
 
@@ -130,8 +129,8 @@ def _run(rows: slice, row_starts: Ints) -> slice:
     return slice(int(row_starts[rows.start]), int(row_starts[rows.stop]))
 
 
-def new_numbers(loaded: StandingModel, now: StandingModel, row_starts: Ints) -> list[NewNumbers] | None:
-    """The numbers of *now* that may be other than the *loaded* ones, whose matrix has *row_starts*, or ``None`` where more is, as where a coefficient is zero.
+def new_numbers(loaded: StandingModel, now: StandingModel) -> list[NewNumbers | NewCoefficients] | None:
+    """The numbers of *now* that may be other than the *loaded* ones, or ``None`` where more may be.
 
     An entry given no numbers between the two has the same vectors in both,
     and is left out without a look at them.
@@ -139,25 +138,32 @@ def new_numbers(loaded: StandingModel, now: StandingModel, row_starts: Ints) -> 
     if not isinstance(now, RevaluedModel) or now.built is not base_of(loaded):
         return None
     built = now.built
-    had: Mapping[EntryKey, Numbers] = loaded.numbers if isinstance(loaded, RevaluedModel) else {}
-    new: list[NewNumbers] = []
+    before: Mapping[EntryKey, Numbers] = loaded.numbers if isinstance(loaded, RevaluedModel) else {}
+    new: list[NewNumbers | NewCoefficients] = []
     for key, columns in now.numbers.items():
+        cells, at = built.maps[key].cells, _span_of(built, key)
         for column, numbers in columns.items():
-            if (was := had.get(key, {}).get(column)) is numbers:
+            was = before.get(key, {}).get(column)
+            if was is numbers or (key[0], column) == ('objective', InternalColumn.CONSTANT):
                 continue
+            if column != InternalColumn.COEFFICIENT:
+                new.append(NewNumbers(_VECTORS[column], at, numbers))
+                continue
+            assert cells is not None, 'a map of coefficients has the cell of each'
             if key[0] == 'objective':
-                cells = built.maps[key].cells
-                if column == InternalColumn.COEFFICIENT and cells is not None:
-                    new.append(NewNumbers('cost', cells[1], numbers))
-                continue
-            at = _span_of(built, key)
-            if column == InternalColumn.COEFFICIENT:
-                at, given = _run(at, row_starts), numbers != 0
-                if not np.array_equal(given, np.ones(at.stop - at.start) if was is None else was != 0):
-                    return None
-                numbers = numbers[given]
-            new.append(NewNumbers(_VECTORS[column], at, numbers))
+                new.append(NewNumbers('cost', cells[1], numbers))
+            else:
+                new.append(
+                    NewCoefficients(at, cells, numbers, _numbers_of(built, key) != 0 if was is None else was != 0)
+                )
     return new
+
+
+def _numbers_of(built: BuiltModel, key: EntryKey) -> Floats:
+    """The coefficients constraint *key* has in *built*, at each cell of its map."""
+    numbers = built.maps[key].numbers_in(built.attached.parameters)
+    assert numbers is not None, 'the numbers of a build are finite'
+    return numbers[InternalColumn.COEFFICIENT]
 
 
 @dataclass(frozen=True)

@@ -14,6 +14,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _api
+from specsolve._engine import prepared
 from specsolve._sinks import SOLVERS
 from specsolve._sinks.solver import Solver
 from tests.helpers import named_spec
@@ -189,6 +190,46 @@ class TestContract:
                     model.update({'need': 5.0}).solve()
             assert loaded.handle is None, 'the solver the push stopped on is closed'
             assert model.solve().objective == pytest.approx(5.0), 'the cheapest one alone, at a price of 1'
+
+        def test_zeros_that_move_in_two_constraints_at_once(self, solver_name, monkeypatch) -> None:
+            """The solver has the matrix of a build at the same numbers, though no table of the model was worked out."""
+            spec = named_spec(
+                'over_g',
+                {
+                    'parameters': {'a': {'dims': ['g']}, 'b': {'dims': ['g']}},
+                    'constraints': {
+                        'first': {'dims': ['g'], 'expression': 'a * x <= 8'},
+                        'second': {'dims': ['g'], 'expression': 'b * x <= 9'},
+                    },
+                    'objective': {'sense': 'maximize'},
+                },
+            )
+            now = {'g': LABELS, 'a': _over_g(1.0, 0.0, 2.0), 'b': _over_g(0.0, 1.0, 1.0)}
+            steps = [
+                {'b': _over_g(3.0, 0.0, 1.0)},
+                {'a': _over_g(0.0, 4.0, 2.0)},
+                {'b': _over_g(0.0, 0.0, 0.0), 'a': _over_g(5.0, 4.0, 0.0)},
+                {'a': _over_g(5.0, 6.0, 0.0)},
+                {'b': _over_g(7.0, 8.0, 9.0)},
+            ]
+            with sps.build(spec, now) as model:
+                for name in ('b', 'a'):
+                    model.update({name: now[name]})
+                model.solve(solver_name=solver_name)
+                monkeypatch.setattr(prepared, 'at_new_numbers', None)
+                for new in steps:
+                    now = now | new
+                    solved = model.update(new).solve(solver_name=solver_name)
+                    with sps.build(spec, now) as fresh:
+                        want = fresh.solve(solver_name=solver_name)
+                        for column in fresh._built.tables.matrix.columns:
+                            got = model._solver.tables.matrix[column].to_list()
+                            assert got == fresh._built.tables.matrix[column].to_list(), f'{column} of the matrix'
+                        starts = fresh._built.tables.row_starts.tolist()
+                        assert model._solver.tables.row_starts.tolist() == starts, 'the rows start elsewhere'
+                    assert solved.objective == pytest.approx(want.objective), 'what a fresh solver finds'
+                assert model.metrics().solver_instances == 1, 'the solver was loaded once'
+                monkeypatch.undo()
 
         @pytest.mark.parametrize(
             'other',

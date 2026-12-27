@@ -67,8 +67,8 @@ To get a faster kind:
   Each change of one checks them all again.
 
 A coefficient that becomes zero, as the availability of a solar plant does at
-night, keeps the solver loaded, but the update writes out the whole table of
-coefficients. A window that moves to as many other labels keeps the solver
+night, is a new number like any other. Where more than a hundred of them do,
+HiGHS is given the whole model again, and keeps its basis. A window that moves to as many other labels keeps the solver
 loaded where the model has the same rows and columns there, and each label both
 windows have keeps its place in the basis. A new coefficient in a quadratic
 constraint loads the model again.

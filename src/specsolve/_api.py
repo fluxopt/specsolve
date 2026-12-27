@@ -558,7 +558,7 @@ class Model:
         solver, was, model = self._solver, self._loaded, self._standing('to hand over')
         if solver is None or was is None or solver.name != solver_name or not solver.has_options(solver_options):
             return False
-        if (new := new_numbers(was, model, solver.tables.row_starts)) is None:
+        if (new := new_numbers(was, model)) is None:
             return False
         self._solver = self._solved = None
         try:

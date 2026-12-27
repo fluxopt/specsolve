@@ -289,7 +289,7 @@ flowchart TB
     subgraph HANDS["handoff, at the next solve"]
         direction TB
         SAME{{"where a solver is loaded:<br/>the same options, the same rows and columns,<br/>and every quadratic row's coefficient as it was loaded?"}}
-        PLACES{{"where a solver is loaded:<br/>the same options, the same build behind both models,<br/>and every coefficient zero where it was zero?"}}
+        PLACES{{"where a solver is loaded:<br/>the same options and the same build behind both models?"}}
         PUSHED["<b>push</b><br/>the bounds, costs, constants and linear coefficients<br/>that changed, onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>an LP started from the basis it ended on, if any"]
         PLACES -->|yes| PUSHED
@@ -367,8 +367,9 @@ whenever it reads them.
 **The solver takes the numbers the model has** (`new_numbers`,
 `Solver.take_numbers`). Two models of one build differ in the entries whose
 vectors are not the same object, so those alone are compared with what the
-solver holds. Where a coefficient became zero or stopped being zero, the tables
-are worked out and compared whole.
+solver holds. The map of a constraint has the cell of each coefficient, a zero one too,
+so where one became zero or stopped being zero, the solver finds its place in
+the matrix from the cells and searches for none (`NewCoefficients`).
 **The loaded solver decides the last** (`Solver.take`, `_sinks/solver.py`): it
 has the tables it was last given, compares the new ones with them, and takes
 only what is new. A linear coefficient the solver has no place for, or one the

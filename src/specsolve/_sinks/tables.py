@@ -17,7 +17,7 @@ from mathspec import program
 from specsolve._names import InternalColumn
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterator, Mapping, Sequence
 
 
 #: A solver index array.
@@ -286,6 +286,24 @@ def rows_of(sizes: Ints) -> Ints:
     has 32 bits in Pyodide.
     """
     return np.repeat(np.arange(sizes.size, dtype=np.int64), sizes.astype(np.intp, copy=False))
+
+
+#: Values in the place of the ones a slice has, as many as there are.
+type Run = tuple[slice, np.ndarray]
+
+
+def with_runs(had: np.ndarray, runs: Sequence[Run]) -> np.ndarray:
+    """*had*, each run of it in *runs*, which ascend, with other values in its place, as many as there are."""
+    pieces, end = list[np.ndarray](), 0
+    for at, values in runs:
+        pieces += [had[end : at.start], values]
+        end = at.stop
+    return np.concatenate([*pieces, had[end:]], dtype=had.dtype, casting='same_kind')
+
+
+def starts_of(sizes: Ints) -> Ints:
+    """Where the coefficients of each row start, and the last one's end, with *sizes* of them in each."""
+    return np.concatenate([np.zeros(1, dtype=np.int64), sizes]).cumsum()
 
 
 #: What [`SinkTables`][] reads off the structure alone, and keeps once read.

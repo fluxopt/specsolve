@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers, Coefficients, EarlierIndices
+from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers, Coefficients, EarlierIndices, Run, starts_of, with_runs
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -130,10 +130,22 @@ class _CoefficientDiff:
 class NewNumbers:
     """The *numbers* of one entry in one vector of the model a solver holds, in the places *at*."""
 
-    vector: Literal['lb', 'ub', 'cost', 'constant', 'coefficient']
-    #: Columns, rows, or positions in ``matrix``, as *vector* has it.
+    vector: Literal['lb', 'ub', 'cost', 'constant']
+    #: Columns or rows, as *vector* has it.
     at: slice | Ints
     numbers: Floats
+
+
+@dataclass(frozen=True)
+class NewCoefficients:
+    """The *numbers* of one constraint at each cell it may have a coefficient in, zero for none, and which of them the solver *had* one in."""
+
+    #: The rows of the constraint.
+    rows: slice
+    #: The row in the constraint and the column of each cell, in that order.
+    cells: tuple[Ints, Ints]
+    numbers: Floats
+    had: np.ndarray[tuple[int, ...], np.dtype[np.bool_]]
 
 
 class Solver(ABC):
@@ -241,7 +253,7 @@ class Solver(ABC):
         self._tables, self._columns, self._rows = tables, columns, rows
         self._owns_numbers = False
 
-    def take_numbers(self, new: Iterable[NewNumbers], objective_constant: float) -> None:
+    def take_numbers(self, new: Iterable[NewNumbers | NewCoefficients], objective_constant: float) -> None:
         """Push those of the *new* numbers that differ from the ones the solver holds onto the loaded model.
 
         It is what [`take`][] does with the tables of a model that differs in
@@ -260,28 +272,25 @@ class Solver(ABC):
             'ub': self._columns.ub,
             'cost': self._columns.cost,
             'constant': self._rows.constant,
-            'coefficient': self._coefficients,
         }
         changed: dict[str, list[Ints]] = {vector: [] for vector in vectors}
+        constraints: list[NewCoefficients] = []
         for n in new:
+            if isinstance(n, NewCoefficients):
+                constraints.append(n)
+                continue
             numbers, had = n.numbers, vectors[n.vector]
             if n.vector in ('lb', 'ub') and self._infinity() != math.inf:
                 numbers = np.clip(numbers, -self._infinity(), self._infinity())
-            was = had[n.at]
-            differs = _is_another(numbers, was) if n.vector == 'coefficient' else numbers != was
-            if (found := np.flatnonzero(differs)).size:
+            if (found := np.flatnonzero(numbers != had[n.at])).size:
                 at = found + n.at.start if isinstance(n.at, slice) else n.at[found]
                 had[at] = numbers[found]
                 changed[n.vector].append(at)
-        lower, upper, costs, constants, coefficients = (
+        lower, upper, costs, constants = (
             np.concatenate(at) if at else np.empty(0, dtype=np.int64) for at in changed.values()
         )
-        now: dict[str, object] = {'objective_constant': objective_constant}
-        if coefficients.size:
-            matrix = self._tables.matrix.clone()
-            at = matrix.get_column_index(InternalColumn.COEFFICIENT)
-            now['matrix'] = matrix.replace_column(at, pl.Series(InternalColumn.COEFFICIENT, self._coefficients))
-        self._tables = self._tables.at_other_numbers(now)
+        coefficients, pattern_changes, now = self._taken_coefficients(self._tables, constraints)
+        self._tables = self._tables.at_other_numbers({**now, 'objective_constant': objective_constant})
         self._push(
             self._tables,
             ChangedNumbers(
@@ -290,11 +299,54 @@ class Solver(ABC):
                 costs=costs,
                 bounds=np.union1d(lower, upper),
                 constants=constants,
-                coefficients=_coefficients_at(self._tables, coefficients),
-                pattern_changes=0,
+                coefficients=coefficients,
+                pattern_changes=pattern_changes,
                 quadratic=False,
             ),
         )
+
+    def _taken_coefficients(
+        self, tables: SinkTables, new: Sequence[NewCoefficients]
+    ) -> tuple[Coefficients, int, dict[str, object]]:
+        """The *new* coefficients other than the ones the solver holds, how many of them are in a new place or in none, and the fields of *tables* with them.
+
+        ``_coefficients`` has them after it. Each constraint's cells say where
+        its coefficients are, so none is searched for.
+        """
+        changed: list[Coefficients] = []
+        numbers, columns, sizes = list[Run](), list[Run](), list[Run]()
+        pattern_changes = 0
+        for n in sorted(new, key=lambda n: n.rows.start):
+            run = slice(int(tables.row_starts[n.rows.start]), int(tables.row_starts[n.rows.stop]))
+            (row, column), given = n.cells, n.numbers != 0
+            if np.array_equal(given, n.had):
+                values = n.numbers[given]
+                found = np.flatnonzero(_is_another(values, self._coefficients[run]))
+                self._coefficients[run.start + found] = values[found]
+                at = np.flatnonzero(given)[found]
+            else:
+                holds = np.zeros(n.numbers.size)
+                holds[n.had] = self._coefficients[run]
+                at = np.flatnonzero(_is_another(n.numbers, holds))
+                holds[at] = n.numbers[at]
+                pattern_changes += int(np.count_nonzero(given != n.had))
+                numbers.append((run, holds[given]))
+                columns.append((run, column[given]))
+                sizes.append((n.rows, np.bincount(row[given], minlength=n.rows.stop - n.rows.start)))
+            changed.append(Coefficients(n.rows.start + row[at], column[at].astype(np.int64), n.numbers[at]))
+        if not changed:
+            nowhere = np.empty(0, dtype=np.int64)
+            return Coefficients(nowhere, nowhere, np.empty(0)), 0, {}
+        if numbers:
+            self._coefficients = with_runs(self._coefficients, numbers)
+        now = {InternalColumn.COL: tables.matrix[InternalColumn.COL], InternalColumn.COEFFICIENT: self._coefficients}
+        fields: dict[str, object] = {}
+        if columns:
+            now[InternalColumn.COL] = with_runs(tables.matrix[InternalColumn.COL].to_numpy(), columns)
+            fields['row_starts'] = starts_of(with_runs(np.diff(tables.row_starts), sizes))
+        fields['matrix'] = pl.DataFrame([pl.Series(name, now[InternalColumn(name)]) for name in tables.matrix.columns])
+        coordinates = (np.concatenate([getattr(c, part) for c in changed]) for part in ('rows', 'columns', 'values'))
+        return Coefficients(*coordinates), pattern_changes, fields
 
     def _coefficient_diff(self, tables: SinkTables, loaded: SinkTables) -> _CoefficientDiff:
         """Where *tables*, of one structure with the *loaded* ones, has other coefficients than the solver holds."""

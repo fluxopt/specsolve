@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(solver): an update in which coefficients become zero or stop being zero, as solar availability does at night, takes about half the time ([#PRNUM](https://github.com/fluxopt/specsolve/pull/PRNUM))
 - perf(engine): from the second update of the same parameters on, new numbers go straight to the loaded solver, and nothing else of the model is read or built ([#2532](https://github.com/fluxopt/specsolve/pull/2532))
 - docs(howto): making a solve faster says which updates are fast, and how to write a model so that more of them are ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(engine): an update of two parameters that are multiplied together, such as the penalty term of progressive hedging or a capacity times its availability, writes the new numbers into the model rather than building it again ([#2507](https://github.com/fluxopt/specsolve/pull/2507))

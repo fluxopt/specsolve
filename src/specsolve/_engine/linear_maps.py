@@ -156,8 +156,12 @@ class EntryMap:
 
         Coefficients come with the row and the column of each, and none for a zero.
         """
-        numbers = self._numbers(self.values(tables))
+        numbers = self.numbers_in(tables)
         return None if numbers is None else self.placed(numbers)
+
+    def numbers_in(self, tables: Mapping[str, pl.LazyFrame]) -> dict[InternalColumn, Floats] | None:
+        """[`numbers_at`][] the values in *tables*."""
+        return self._numbers(self.values(tables))
 
     def numbers_at(self, columns: Sequence[Floats]) -> dict[InternalColumn, Floats] | None:
         """The entry's numbers at the values in *columns*, one per parameter, a zero coefficient among them, or ``None`` where one is not finite."""

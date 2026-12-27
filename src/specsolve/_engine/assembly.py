@@ -40,7 +40,7 @@ from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
 from specsolve._names import InternalColumn
-from specsolve._sinks.tables import SENSE, rows_of
+from specsolve._sinks.tables import SENSE, rows_of, starts_of, with_runs
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
@@ -269,11 +269,11 @@ def at_new_numbers(
             parts[InternalColumn.COEFFICIENT].append((run, coefficients))
             measured.coefficients[name] = magnitude_range(coefficients)
     if InternalColumn.ROW in parts:
-        sizes = _with_runs(np.diff(tables.row_starts), parts.pop(InternalColumn.ROW))
-        new_tables['row_starts'] = _starts(sizes)
+        sizes = with_runs(np.diff(tables.row_starts), parts.pop(InternalColumn.ROW))
+        new_tables['row_starts'] = starts_of(sizes)
     for kind in ('cols', 'rows', 'matrix'):
         table: pl.DataFrame = getattr(tables, kind)
-        columns = {c: _with_runs(_numbers(table, c), parts[c]) for c in table.columns if c in parts}
+        columns = {c: with_runs(_numbers(table, c), parts[c]) for c in table.columns if c in parts}
         if columns:
             new_tables[kind] = _with_columns(table, columns)
     return tables.at_other_numbers(new_tables)
@@ -397,7 +397,7 @@ class Assembly:
                 'rows': _stack([share.rows for share in shares], 'rows').rechunk(),
                 'matrix': _stack([share.matrix for share in shares], 'matrix').rechunk(),
                 'qmatrix': _stack([share.quadratic for share in shares], 'qmatrix').rechunk(),
-                'row_starts': _starts(np.concatenate([share.row_sizes for share in shares])),
+                'row_starts': starts_of(np.concatenate([share.row_sizes for share in shares])),
                 'row_count': self.n_rows,
             }
         self.lap('build', 'matrix', None)
@@ -1385,20 +1385,6 @@ def _with_columns(table: pl.DataFrame, columns: Mapping[InternalColumn, np.ndarr
     return pl.DataFrame(
         [pl.Series(c, columns[InternalColumn(c)]) if c in columns else table.get_column(c) for c in table.columns]
     )
-
-
-def _with_runs(had: np.ndarray, runs: Sequence[tuple[slice, np.ndarray]]) -> np.ndarray:
-    """*had*, each run of it in *runs*, which ascend, with other values in its place, as many as there are."""
-    pieces, end = list[np.ndarray](), 0
-    for at, values in runs:
-        pieces += [had[end : at.start], values]
-        end = at.stop
-    return np.concatenate([*pieces, had[end:]], dtype=had.dtype, casting='same_kind')
-
-
-def _starts(sizes: Ints) -> Ints:
-    """Where the coefficients of each row start, and the last one's end, with *sizes* of them in each."""
-    return np.concatenate([np.zeros(1, dtype=np.int64), sizes]).cumsum()
 
 
 def _coefficients(new: NumberColumns) -> pl.DataFrame:
