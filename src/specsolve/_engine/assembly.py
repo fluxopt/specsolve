@@ -394,12 +394,18 @@ class Assembly:
         return _ConstraintShare(rows, self._at_new_columns(matrix), np.diff(starts), self._at_new_columns(quadratic))
 
     def _objective(self) -> _ObjectiveShare:
-        """The objective's share: kept, revalued or built."""
+        """The objective's share: kept, revalued or built.
+
+        A build leaves the linear part in no order, and the first update sorts
+        it: at 1.2 million variables a later change of costs then takes 50 ms,
+        and 350 ms without (#2535).
+        """
         o, key = self.program.objective, ('objective', '')
         if o is None:
             return _ObjectiveShare.empty()
         if (standing := self._standing_with(key, o)) is not None:
             linear, quadratic = (self._at_new_columns(t) for t in (standing.tables.obj, standing.tables.quad))
+            linear = conditions.in_position_order(linear, InternalColumn.COL)
             share = _ObjectiveShare(linear, quadratic, standing.tables.objective_constant)
             new = self._new_numbers(key, 1, share.numbers)
             if new is not None:
@@ -890,8 +896,7 @@ class Assembly:
         quadratic = collapsed.get(
             (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL), _CollapsedShare(_stack([], 'quad'), None)
         )
-        ordered = conditions.in_position_order(linear.table, InternalColumn.COL)
-        return _ObjectiveShare(ordered, quadratic.table, constant)
+        return _ObjectiveShare(linear.table, quadratic.table, constant)
 
     def _objective_queries(self, terms: ExpressionTerms) -> dict[tuple[str, ...], pl.LazyFrame]:
         """The objective's quadratic part sorted by its pair, and its linear part in no order, each only where it has a term."""
