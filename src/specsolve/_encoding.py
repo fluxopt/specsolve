@@ -301,6 +301,8 @@ def _refuse_unknown_or_repeated_coordinates(
     if not dims or not table.height:
         return
     _refuse_unknown_labels(f"{kind} '{name}'", [(d, d) for d in dims], tidy, table, dimensions)
+    if table.height == 1:
+        return
     positions = _coordinate_positions(dims, table, dimensions)
     repeated = table.select(dims).is_duplicated().any() if positions is None else positions.n_unique() < table.height
     if not repeated:
