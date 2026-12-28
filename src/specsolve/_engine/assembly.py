@@ -954,7 +954,7 @@ def _blocks[T: np.generic](
 def magnitude_range(*numbers: Floats) -> tuple[float, float] | None:
     """The smallest and largest finite nonzero magnitude in *numbers*, as a solver prints them, or ``None``.
 
-    Read in blocks: two columns of 10 million numbers take 32 ms so, and 122 ms whole (#2507).
+    Read in blocks: 10 million upper bounds take 23 ms so, and 72 ms whole (#2537).
     """
     low, high = np.inf, 0.0
     for column in numbers:
@@ -1053,7 +1053,7 @@ def _collapsed(
 def _row_sizes(coefficients: pl.DataFrame, placement: Placement) -> Ints:
     """How many of *coefficients*, which ascend in ``InternalColumn.ROW``, each row of *placement* owns.
 
-    Counted in blocks: on 8 million coefficients that takes 20 to 27 ms, and 47 to 64 ms whole (#2507).
+    Counted in blocks: on 8 million coefficients that takes 19 to 21 ms, and 31 to 44 ms whole (#2537).
     """
     sizes = np.zeros(placement.height, dtype=np.int64)
     for piece in coefficients.get_column(InternalColumn.ROW).get_chunks():
