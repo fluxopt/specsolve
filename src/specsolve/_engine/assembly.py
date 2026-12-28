@@ -398,7 +398,7 @@ class Assembly:
 
         A build leaves the linear part in no order, and the first update sorts
         it: at 1.2 million variables a later change of costs then takes 50 ms,
-        and 350 ms without (#2535).
+        and 350 ms without (#2507).
         """
         o, key = self.program.objective, ('objective', '')
         if o is None:
@@ -1128,7 +1128,7 @@ def _given(maps: Mapping[InternalColumn, LinearMap | None]) -> dict[InternalColu
 def magnitude_range(*numbers: Floats) -> tuple[float, float] | None:
     """The smallest and largest finite nonzero magnitude in *numbers*, as a solver prints them, or ``None``.
 
-    Read in blocks: two columns of 10 million numbers take 32 ms so, and 122 ms whole (#2535).
+    Read in blocks: two columns of 10 million numbers take 32 ms so, and 122 ms whole (#2507).
     """
     low, high = np.inf, 0.0
     for column in numbers:
