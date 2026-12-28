@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
+from functools import cache, partial
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -91,7 +92,7 @@ def _plan(compiled: program.Program) -> AttachPlan:
         conditions,
         assumptions,
         filled_parameters(compiled),
-        compared_dimensions(compiled),
+        cache(partial(compared_dimensions, compiled)),
         _shared_expressions(compiled),
         _variable_order(compiled.variables),
     )

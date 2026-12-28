@@ -44,6 +44,7 @@ class TestEdgeCases:
             assert int(highspy.HighsVarType.kInteger) == 1, 'an integer column is what a True widens to'
 
     class TestTheBoundsOfAnIntegerVariable:
+        @pytest.mark.parametrize('written', ['in-the-data', 'in-the-spec'])
         @pytest.mark.parametrize(
             ('sense', 'lo', 'hi', 'objective'),
             [
@@ -55,11 +56,16 @@ class TestEdgeCases:
             ],
         )
         def test_an_integer_variable_reads_its_bounds_as_whole_numbers(
-            self, sense: str, lo: float, hi: float, objective: float
+            self, sense: str, lo: float, hi: float, objective: float, written: str
         ) -> None:
             """HiGHS answered a lower bound of -0.5 as optimal with no feasible values, and the linopy lane as -0.5 (#2048)."""
-            spec = named_spec('over_g', ONE_INTEGER, {'objective': {'sense': sense}})
+            bounds = {'lower': lo, 'upper': hi} if written == 'in-the-spec' else {}
+            spec = named_spec(
+                'over_g', ONE_INTEGER, {'objective': {'sense': sense}, 'variables': {'x': {'bounds': bounds}}}
+            )
             with differential(spec, {'g': ['g3'], 'lo': lo, 'hi': hi}, lp=True) as run:
                 assert run.result.objective == pytest.approx(objective, rel=1e-9, abs=1e-9), (
                     'the bounds of x are the whole numbers inside them'
                 )
+                fractional = {repr(bound) for bound in (lo, hi) if bound % 1}
+                assert fractional.isdisjoint(run.lp.read_text().split()), 'a solver is given them as whole numbers'

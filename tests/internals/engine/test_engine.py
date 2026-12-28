@@ -1090,6 +1090,7 @@ class TestEdgeCases:
                 pytest.param([[3, 3, 5, 5, 5, 8]], 7, [2, 0, 3, 0, 0, 1, 0], id='rows-without-a-coefficient'),
                 pytest.param([[3, 3, 5], [5, 5, 8]], 7, [2, 0, 3, 0, 0, 1, 0], id='a-row-across-two-chunks'),
                 pytest.param([[]], 3, [0, 0, 0], id='no-coefficient'),
+                pytest.param([[3] * 65_535 + [5] * 3], 3, [65_535, 0, 3], id='a-row-across-two-blocks'),
             ],
         )
         def test_each_row_owns_its_coefficients(self, chunks, height, sizes):
