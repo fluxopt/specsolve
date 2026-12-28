@@ -104,7 +104,7 @@ class Gurobi(Solver):
         with contextlib.ExitStack() as started:
             environment = gurobipy.Env(params={'OutputFlag': 0, **self._options})
             started.callback(environment.dispose)
-            cols, rows = tables.dense_columns(grb.INFINITY), tables.dense_rows(grb.INFINITY)
+            cols, rows = self._columns, self._rows
             spelling = _senses()
             linear = tables.linear_row_count
             matrix = _linear_rows(tables).tocsc()

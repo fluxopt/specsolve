@@ -94,12 +94,9 @@ class Highs(Solver):
 
     def _load(self, tables: SinkTables) -> Loaded:
         """``passModel``, then ``passHessian``."""
-        import highspy
-
         _refuse_quadratic_rows(tables)
         h = _configured(self._options)
-        inf = highspy.kHighsInf
-        self._pass_model(h, tables, tables.dense_columns(inf), tables.dense_rows(inf))
+        self._pass_model(h, tables, self._columns, self._rows)
         return Loaded(h, h.clear)
 
     def _pass_model(self, h: Any, tables: SinkTables, columns: ColumnVectors, rows: RowVectors) -> None:

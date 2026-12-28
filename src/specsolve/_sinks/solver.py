@@ -136,13 +136,13 @@ class Solver(ABC):
 
     def __init__(self, tables: SinkTables, solver_options: Mapping[str, Any] | None = None) -> None:
         self._options = dict(solver_options or {})
+        #: The numbers of each column and of each row the solver holds, which [`_load`][] hands it.
+        self._columns, self._rows = tables.dense_columns(self._infinity()), tables.dense_rows(self._infinity())
         loaded = self._load(tables)
         self.handle = loaded.handle
         self._release: Callable[[], object] | None = loaded.release
         #: The model the solver holds, let go of by [`close`][], and its numbers in memory no caller can write into.
         self._tables: SinkTables | None = tables
-        #: The numbers of each column and of each row.
-        self._columns, self._rows = tables.dense_columns(self._infinity()), tables.dense_rows(self._infinity())
 
     @property
     def _is_discrete(self) -> bool:
@@ -296,7 +296,7 @@ class Solver(ABC):
 
     @abstractmethod
     def _load(self, tables: SinkTables) -> Loaded:
-        """Hand *tables* to the solver.
+        """Hand *tables* to the solver, their bounds, costs, senses and constants as ``_columns`` and ``_rows`` have them.
 
         A member whose library does not release on collection hands back a
         ``weakref.finalize`` on this solver over the native objects, never over

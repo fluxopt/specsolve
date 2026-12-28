@@ -85,7 +85,7 @@ class Xpress(Solver):
 
         p = xpress.problem()
         p.setControl({'outputlog': 0, **self._options})
-        cols = tables.dense_columns(xpress.infinity)
+        cols, rows = self._columns, self._rows
         p.addCols(
             objcoef=cols.cost,
             start=np.zeros(tables.column_count + 1, dtype=np.int64),
@@ -98,7 +98,6 @@ class Xpress(Solver):
             at = np.flatnonzero(cols.integral)
             p.chgColType(at, ['I'] * at.size)
 
-        rows = tables.dense_rows(xpress.infinity)
         linear = tables.linear_row_count
         coefficients, starts = tables.row_chunk(0, linear)
         p.addRows(
