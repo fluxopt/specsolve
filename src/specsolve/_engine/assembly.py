@@ -94,7 +94,7 @@ class _ObjectiveShare:
     @classmethod
     def empty(cls) -> _ObjectiveShare:
         """The share of a spec that declares no objective."""
-        return cls(_stack([], 'obj'), _stack([], 'quad'), 0.0)
+        return cls(_EMPTY['obj'], _EMPTY['quad'], 0.0)
 
 
 @dataclass(frozen=True)
@@ -133,6 +133,9 @@ _DTYPES = {
     InternalColumn.SOS_SET: pl.Int32, InternalColumn.SOS_TYPE: pl.UInt8, InternalColumn.SOS_WEIGHT: pl.Int32,
     InternalColumn.SMALLER_COL: pl.Int32, InternalColumn.LARGER_COL: pl.Int32,
 }  # fmt: skip
+
+#: Each of those tables with no row, built once, since a small build would spend its time on them.
+_EMPTY = {kind: pl.DataFrame(schema={name: _DTYPES[name] for name in names}) for kind, names in _SCHEMAS.items()}
 
 
 @dataclass
@@ -537,7 +540,7 @@ class Assembly:
         write it out as an array.
         """
         if not placement.height:
-            return _stack([], 'cols')
+            return _EMPTY['cols']
         with in_memory():
             bounds = self.builder.bounds(placement.table, name, v).select(
                 InternalColumn.COL, *(pl.col(c).cast(pl.Float64) for c in _BOUNDS)
@@ -809,9 +812,7 @@ class Assembly:
             keys: _collapsed(share, fact, keys, divisors, subject)
             for keys, share, fact in zip(asked, shares, facts, strict=True)
         }
-        coefficients = collapsed.get(
-            (InternalColumn.ROW, InternalColumn.COL), _CollapsedShare(_stack([], 'matrix'), None)
-        )
+        coefficients = collapsed.get((InternalColumn.ROW, InternalColumn.COL), _CollapsedShare(_EMPTY['matrix'], None))
         matrix, row_sizes = computed or (
             coefficients.table.select(InternalColumn.COL, InternalColumn.COEFFICIENT),
             _row_sizes(coefficients.table, placement),
@@ -822,7 +823,7 @@ class Assembly:
             rows,
             matrix,
             row_sizes,
-            collapsed[pairs].table if quadratic else _stack([], 'qmatrix'),
+            collapsed[pairs].table if quadratic else _EMPTY['qmatrix'],
         )
 
     def _linear_query(self, placement: Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
@@ -941,10 +942,10 @@ class Assembly:
             keys: _collapsed(share, fact, keys, divisors, 'objective', space)
             for keys, share, fact, space in zip(asked, shares, facts, spaces, strict=True)
         }
-        linear = collapsed.get((InternalColumn.COL,), _CollapsedShare(_stack([], 'obj'), None))
+        linear = collapsed.get((InternalColumn.COL,), _CollapsedShare(_EMPTY['obj'], None))
         self.measured.objective_range = linear.magnitude_range
         quadratic = collapsed.get(
-            (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL), _CollapsedShare(_stack([], 'quad'), None)
+            (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL), _CollapsedShare(_EMPTY['quad'], None)
         )
         return _ObjectiveShare(linear.table, quadratic.table, constant)
 
@@ -1379,17 +1380,15 @@ def _row_starts(sizes: Sequence[Ints]) -> Ints:
 
 def _stack(tables: Sequence[pl.DataFrame], kind: str) -> pl.DataFrame:
     """Concatenate *tables*, or an empty table of sink table *kind* when there are none."""
-    if tables:
-        return pl.concat(tables)
-    return pl.DataFrame(schema={name: _DTYPES[name] for name in _SCHEMAS[kind]})
+    return pl.concat(tables) if tables else _EMPTY[kind]
 
 
 #: The share of a constraint with no row.
 _NO_ROWS = _ConstraintShare(
-    _stack([], 'rows'),
-    _stack([], 'matrix').drop(InternalColumn.ROW),
+    _EMPTY['rows'],
+    _EMPTY['matrix'].drop(InternalColumn.ROW),
     np.zeros(0, dtype=np.int64),
-    _stack([], 'qmatrix'),
+    _EMPTY['qmatrix'],
 )
 
 #: The objective as a constraint of one row, for its map.
