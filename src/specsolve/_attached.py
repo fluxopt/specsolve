@@ -34,8 +34,8 @@ class AttachPlan:
     assumptions: list[tuple[str, frozenset[str]]]
     #: The parameters read under a divisor or a power.
     filled: frozenset[str]
-    #: The dimensions whose labels a comparison reads, where the others are read by position alone.
-    compared: frozenset[str]
+    #: The dimensions whose labels a comparison reads, where the others are read by position alone. Worked out at the first call, as only an update asks.
+    compared: Callable[[], frozenset[str]]
 
 
 @dataclass(frozen=True)

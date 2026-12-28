@@ -28,7 +28,7 @@ def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltMo
     """
     attached = standing.attached
     program, plan, was = attached.program, attached.plan, attached.dimensions
-    compared = frozenset[str]() if plan is None else plan.compared
+    compared = frozenset[str]() if plan is None else plan.compared()
     dimensions = {
         d: now
         for d, series in labels.items()

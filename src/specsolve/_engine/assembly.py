@@ -21,7 +21,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from dataclasses import dataclass, field, is_dataclass, replace
-from functools import partial
+from functools import cached_property, partial
 from typing import TYPE_CHECKING, get_args
 
 import numpy as np
@@ -441,7 +441,7 @@ class Assembly:
     def _standing_with(self, key: EntryKey, entry: object) -> BuiltModel | None:
         """The standing build where it holds *entry* as this one would build it but for its numbers: defined as it was, its structure as it was."""
         had = None if self.standing is None else self.standing.reads.get(key)
-        reads = self.reads[key] = had if had is not None and had.entry is entry else Reads.of(entry)
+        reads = self.reads[key] = had if had is not None and had.entry is entry else Reads(entry)
         is_same = had is not None and (had.entry is entry or had.entry == entry)
         return self.standing if is_same and reads.structure_stands(self.changed, self.changed_coordinates) else None
 
@@ -964,17 +964,23 @@ class Assembly:
 
 @dataclass(frozen=True)
 class Reads:
-    """The names an *entry* of a program reads, by what a change of one does to it."""
+    """The names an *entry* of a program reads, by what a change of one does to it; only an update asks for them."""
 
     entry: object
-    #: Those that may decide its structure, the coordinates it is built at and the places of its coefficients: everything but `arithmetic`.
-    structure: frozenset[str]
-    #: The parameters it only does arithmetic with, so new values at the same coordinates change numbers alone.
-    arithmetic: frozenset[str]
 
-    @classmethod
-    def of(cls, entry: object) -> Reads:
-        """What *entry*, a part of a program, reads.
+    @property
+    def structure(self) -> frozenset[str]:
+        """Those that may decide its structure, the coordinates it is built at and the places of its coefficients: everything but `arithmetic`."""
+        return self._names[0]
+
+    @property
+    def arithmetic(self) -> frozenset[str]:
+        """The parameters it only does arithmetic with, so new values at the same coordinates change numbers alone."""
+        return self._names[1]
+
+    @cached_property
+    def _names(self) -> tuple[frozenset[str], frozenset[str]]:
+        """The names in `structure` and in `arithmetic`.
 
         Every string anywhere in it counts, so a name cannot be missed. One
         that names nothing, such as a label a condition compares with, costs
@@ -997,8 +1003,8 @@ class Reads:
                 for part in vars(node).values():
                     visit(part, in_condition or isinstance(node, program.Mask))
 
-        visit(entry, False)
-        return cls(entry, frozenset(structure), frozenset(arithmetic))
+        visit(self.entry, False)
+        return frozenset(structure), frozenset(arithmetic)
 
     def structure_stands(self, changed: Collection[str], changed_coordinates: Collection[str]) -> bool:
         """Whether an entry with these reads has the structure it had, once those *changed* read otherwise, some with other labels or with rows at other coordinates."""

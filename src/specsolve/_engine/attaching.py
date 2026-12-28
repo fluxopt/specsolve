@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
+from functools import cache, partial
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -86,7 +87,9 @@ def _plan(compiled: program.Program) -> AttachPlan:
     """What attaching data to *compiled*, as written, takes."""
     conditions = [(c, _names_in(c)) for c in _conditions(compiled)]
     assumptions = [(name, _names_in(a)) for name, a in compiled.assumptions.items()]
-    return AttachPlan(conditions, assumptions, filled_parameters(compiled), compared_dimensions(compiled))
+    return AttachPlan(
+        conditions, assumptions, filled_parameters(compiled), cache(partial(compared_dimensions, compiled))
+    )
 
 
 def compared_dimensions(compiled: program.Program) -> frozenset[str]:
