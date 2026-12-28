@@ -533,7 +533,9 @@ class Assembly:
 
         Collected in memory: polars 2.0's streaming engine runs that ordered
         join 4.6 to 5.5 times slower on the nodal benchmark at sizes m and l
-        (#1857). A bound on an integer column is a [`whole_bound`][].
+        (#1857). A bound on an integer column is a [`whole_bound`][]. A bound
+        that is one number is read once and not at each column, which would
+        write it out as an array.
         """
         if not placement.height:
             return _stack([], 'cols')
@@ -542,9 +544,17 @@ class Assembly:
                 InternalColumn.COL, *(pl.col(c).cast(pl.Float64) for c in _BOUNDS)
             )
             bounded = conditions.in_position_order(bounds.pipe(collected), InternalColumn.COL)
+        is_one_number = {
+            c: e is None or isinstance(e, program.Constant) for c, e in zip(_BOUNDS, (v.lower, v.upper), strict=True)
+        }
+        numbers = {c: _numbers(bounded.head(1) if one else bounded, c) for c, one in is_one_number.items()}
         if v.domain != 'continuous':
-            bounded = bounded.with_columns(pl.Series(c, whole_bound(c, _numbers(bounded, c))) for c in _BOUNDS)
-        self.measured.bounds[name] = magnitude_range(*(_numbers(bounded, c) for c in _BOUNDS))
+            numbers = {c: whole_bound(c, n) for c, n in numbers.items()}
+            bounded = bounded.with_columns(
+                (pl.lit(numbers[c].item()) if one else pl.Series(numbers[c])).alias(c)
+                for c, one in is_one_number.items()
+            )
+        self.measured.bounds[name] = magnitude_range(*numbers.values())
         return bounded.select(
             InternalColumn.LB,
             InternalColumn.UB,
@@ -888,7 +898,8 @@ class Assembly:
                 InternalColumn.COEFFICIENT: np.full(placement.height, sign),
             }
         )
-        return coefficients, np.full(math.prod(sizes[d] for d in dims), math.prod(sizes[d] for d in over))
+        per_row = np.int64(math.prod(sizes[d] for d in over))
+        return coefficients, np.broadcast_to(per_row, math.prod(sizes[d] for d in dims))
 
     def _placed(self, placement: Placement, p: Term) -> pl.LazyFrame:
         """*p*'s nonzero coefficients beside the row of *placement* each lands on.
