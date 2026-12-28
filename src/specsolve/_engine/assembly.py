@@ -322,7 +322,13 @@ class Assembly:
         return model
 
     def _stacked(self, shares: Sequence[pl.DataFrame], kind: str) -> pl.DataFrame:
-        """Sink table *kind*: *shares* stacked, or the standing build's, the same object, where none of them is new."""
+        """Sink table *kind*: *shares* stacked, or the standing build's, the same object, where none of them is new.
+
+        A build from the start leaves all but the matrix in the pieces they
+        came in, as a solver reads them once.
+        """
+        if self.standing is None and kind != 'matrix':
+            return _stack(shares, kind)
         if self.standing is not None and kind not in self.new_tables:
             return getattr(self.standing.tables, kind)
         return _stack(shares, kind).rechunk()
@@ -331,7 +337,8 @@ class Assembly:
         """Where the coefficients of each row start in the matrix of *shares*."""
         if self.standing is not None and 'matrix' not in self.new_tables:
             return self.standing.tables.row_starts
-        return np.concatenate([np.zeros(1, dtype=np.int64), *(share.row_sizes for share in shares)]).cumsum()
+        sizes = np.concatenate([np.zeros(1, dtype=np.int64), *(share.row_sizes for share in shares)])
+        return sizes.cumsum(out=sizes)
 
     def _variable(self, name: str, v: program.Variable) -> pl.DataFrame:
         """Variable *name*'s share of ``cols``: kept, revalued or built.
