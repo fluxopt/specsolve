@@ -1126,10 +1126,18 @@ def _given(maps: Mapping[InternalColumn, LinearMap | None]) -> dict[InternalColu
 
 
 def magnitude_range(*numbers: Floats) -> tuple[float, float] | None:
-    """The smallest and largest finite nonzero magnitude in *numbers*, as a solver prints them, or ``None``."""
-    kept = [m[np.isfinite(m) & (m != 0)] for m in map(np.abs, numbers)]
-    extremes = [(float(m.min()), float(m.max())) for m in kept if m.size]
-    return (min(low for low, _ in extremes), max(high for _, high in extremes)) if extremes else None
+    """The smallest and largest finite nonzero magnitude in *numbers*, as a solver prints them, or ``None``.
+
+    Read in blocks: two columns of 10 million numbers take 32 ms so, and 122 ms whole (#2535).
+    """
+    low, high = np.inf, 0.0
+    for column in numbers:
+        for start in range(0, column.size, 65_536):
+            magnitudes = np.abs(column[start : start + 65_536])
+            magnitudes = magnitudes[np.isfinite(magnitudes) & (magnitudes != 0)]
+            if magnitudes.size:
+                low, high = min(low, float(magnitudes.min())), max(high, float(magnitudes.max()))
+    return (low, high) if high else None
 
 
 def _magnitude_extremes(column: str) -> list[pl.Expr]:
