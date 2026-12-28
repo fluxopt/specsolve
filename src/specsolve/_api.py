@@ -761,7 +761,8 @@ class Model:
         program rewritten with them; and ``assumptions``, the spec's
         assumptions checked. An update logs a ``shape``, ``encode`` and
         ``content`` row only for a parameter it reads again, and no
-        ``content`` row for one that lists the coordinates it had. The
+        ``content`` row for one that lists the coordinates it had, with
+        values of the type it had. The
         handoff's steps are ``match``, the ``start=`` matched to this build; ``capability``, the
         solver checked to take the model; ``push``, the loaded solver kept and the new
         numbers pushed onto it, or ``solver_instance``, a new solver instance
