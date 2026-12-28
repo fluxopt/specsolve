@@ -44,7 +44,7 @@ from specsolve._sinks.tables import SENSE, rows_of
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 
     from polars._typing import PolarsDataType
 
@@ -796,14 +796,16 @@ class Assembly:
         coefficients = collapsed.get(
             (InternalColumn.ROW, InternalColumn.COL), _CollapsedShare(_stack([], 'matrix'), None)
         )
-        if computed is not None:
-            coefficients = _CollapsedShare(computed, (1.0, 1.0))
-        self.measured.coefficients[name] = coefficients.magnitude_range
+        matrix, row_sizes = computed or (
+            coefficients.table.select(InternalColumn.COL, InternalColumn.COEFFICIENT),
+            _row_sizes(coefficients.table, placement),
+        )
+        self.measured.coefficients[name] = coefficients.magnitude_range if computed is None else (1.0, 1.0)
         pairs = (InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
         return _ConstraintShare(
             rows,
-            coefficients.table.select(InternalColumn.COL, InternalColumn.COEFFICIENT),
-            _row_sizes(coefficients.table, placement),
+            matrix,
+            row_sizes,
             collapsed[pairs].table if quadratic else _stack([], 'qmatrix'),
         )
 
@@ -842,8 +844,8 @@ class Assembly:
 
     def _computed_coefficients(
         self, c: program.Constraint, rows: Placement, linear: Sequence[Term]
-    ) -> pl.DataFrame | None:
-        """The coefficients of *c*, built at every coordinate of *rows*, whose one *linear* term is a signed variable or a sum of one, computed in row order.
+    ) -> tuple[pl.DataFrame, Ints] | None:
+        """The coefficients of *c*, built at every coordinate of *rows*, whose one *linear* term is a signed variable or a sum of one, computed in row order, and how many each row owns.
 
         ``None`` unless that term has *c*'s dimensions and the variable's
         columns list in row order under the sum ([`_sums_in_row_order`][]).
@@ -857,10 +859,10 @@ class Assembly:
         placement = self.variables[name]
         if not _sums_in_row_order(placement, c.dims):
             return None
-        return self._coefficient_grid(placement, c.dims, rows.start, sign)
+        return self._coefficient_grid(placement, c.dims, sign)
 
-    def _coefficient_grid(self, placement: Placement, dims: tuple[str, ...], start: int, sign: float) -> pl.DataFrame:
-        """Each column of *placement* beside the row over *dims* it sums into, from *start*, at coefficient *sign*.
+    def _coefficient_grid(self, placement: Placement, dims: tuple[str, ...], sign: float) -> tuple[pl.DataFrame, Ints]:
+        """Each column of *placement* at coefficient *sign*, in the order of the rows over *dims* they sum into, and how many each row owns.
 
         A row and a column are both row-major positions, listed by
         [`Positions.grid`][specsolve._attached.Positions.grid] with no join
@@ -872,15 +874,14 @@ class Assembly:
         sizes = {d: self.attached.dimensions[d].size for d in placement.dims}
         kept = placement.height // math.prod(sizes[d] for d in placement.dims if d not in condition_dims)
         sizes |= dict.fromkeys(condition_dims[1:], 1) | dict.fromkeys(condition_dims[:1], kept)
-        rows = np.arange(start, start + math.prod(sizes[d] for d in dims))
-        return pl.DataFrame(
+        columns = Positions(placement.dims, tuple(sizes[d] for d in placement.dims)).grid((*dims, *over))
+        coefficients = pl.DataFrame(
             {
-                InternalColumn.ROW: np.repeat(rows, math.prod(sizes[d] for d in over)),
-                InternalColumn.COL: placement.start
-                + Positions(placement.dims, tuple(sizes[d] for d in placement.dims)).grid((*dims, *over)),
+                InternalColumn.COL: placement.start + columns,
                 InternalColumn.COEFFICIENT: np.full(placement.height, sign),
             }
         )
+        return coefficients, np.full(math.prod(sizes[d] for d in dims), math.prod(sizes[d] for d in over))
 
     def _placed(self, placement: Placement, p: Term) -> pl.LazyFrame:
         """*p*'s nonzero coefficients beside the row of *placement* each lands on.
@@ -1212,6 +1213,14 @@ def _given(maps: Mapping[InternalColumn, LinearMap | None]) -> dict[InternalColu
     return {column: m for column, m in maps.items() if m is not None}
 
 
+def _blocks[T: np.generic](
+    numbers: np.ndarray[tuple[int, ...], np.dtype[T]],
+) -> Iterator[np.ndarray[tuple[int, ...], np.dtype[T]]]:
+    """*numbers* in pieces small enough that what is computed of one stays in the processor's cache."""
+    for start in range(0, numbers.size, 65_536):
+        yield numbers[start : start + 65_536]
+
+
 def magnitude_range(*numbers: Floats) -> tuple[float, float] | None:
     """The smallest and largest finite nonzero magnitude in *numbers*, as a solver prints them, or ``None``.
 
@@ -1219,8 +1228,8 @@ def magnitude_range(*numbers: Floats) -> tuple[float, float] | None:
     """
     low, high = np.inf, 0.0
     for column in numbers:
-        for start in range(0, column.size, 65_536):
-            magnitudes = np.abs(column[start : start + 65_536])
+        for block in _blocks(column):
+            magnitudes = np.abs(block)
             magnitudes = magnitudes[np.isfinite(magnitudes) & (magnitudes != 0)]
             if magnitudes.size:
                 low, high = min(low, float(magnitudes.min())), max(high, float(magnitudes.max()))
@@ -1326,9 +1335,17 @@ def _coefficients(new: NumberColumns) -> pl.DataFrame:
 
 
 def _row_sizes(coefficients: pl.DataFrame, placement: Placement) -> Ints:
-    """How many of *coefficients*, which ascend in ``InternalColumn.ROW``, each row of *placement* owns."""
-    rows = coefficients.get_column(InternalColumn.ROW).to_numpy()
-    return np.bincount(rows - placement.start, minlength=placement.height)
+    """How many of *coefficients*, which ascend in ``InternalColumn.ROW``, each row of *placement* owns.
+
+    Counted in blocks: on 8 million coefficients that takes 20 to 27 ms, and 47 to 64 ms whole (#2507).
+    """
+    sizes = np.zeros(placement.height, dtype=np.int64)
+    for piece in coefficients.get_column(InternalColumn.ROW).get_chunks():
+        for rows in _blocks(piece.to_numpy()):
+            first = int(rows[0]) - placement.start
+            counts = np.bincount(rows - rows[0])
+            sizes[first : first + counts.size] += counts
+    return sizes
 
 
 def _stack(tables: Sequence[pl.DataFrame], kind: str) -> pl.DataFrame:
