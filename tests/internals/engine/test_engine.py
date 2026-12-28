@@ -16,6 +16,7 @@ from mathspec import program as mp
 import specsolve as sps
 from specsolve import _api as api
 from specsolve._engine import assembly, queries, readback
+from specsolve._engine.conditions import Placement
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS, solver
@@ -1089,19 +1090,27 @@ class TestEdgeCases:
                     'the emptied set left a gap, so a set number is a position rather than an index'
                 )
 
-    class TestTheRowStarts:
+    class TestTheRowSizes:
         @pytest.mark.parametrize(
-            ('chunks', 'row_count', 'starts'),
+            ('chunks', 'height', 'sizes'),
             [
-                pytest.param([[0, 0, 2, 2, 2, 5]], 7, [0, 2, 2, 5, 5, 5, 6, 6], id='rows-without-a-coefficient'),
-                pytest.param([[0, 0, 2], [2, 2, 5]], 7, [0, 2, 2, 5, 5, 5, 6, 6], id='a-row-across-two-chunks'),
-                pytest.param([[]], 3, [0, 0, 0, 0], id='no-coefficient'),
+                pytest.param([[3, 3, 5, 5, 5, 8]], 7, [2, 0, 3, 0, 0, 1, 0], id='rows-without-a-coefficient'),
+                pytest.param([[3, 3, 5], [5, 5, 8]], 7, [2, 0, 3, 0, 0, 1, 0], id='a-row-across-two-chunks'),
+                pytest.param([[]], 3, [0, 0, 0], id='no-coefficient'),
+                pytest.param([[3] * 65_535 + [5] * 3], 3, [65_535, 0, 3], id='a-row-across-two-blocks'),
             ],
         )
-        def test_each_row_starts_at_its_first_coefficient(self, chunks, row_count, starts):
-            """A row with no coefficient starts where the next one does, whatever chunks the matrix arrived in."""
-            matrix = pl.concat(
+        def test_each_row_owns_its_coefficients(self, chunks, height, sizes):
+            """A row with no coefficient owns none, whatever chunks the share arrived in, counted from the constraint's first row."""
+            share = pl.concat(
                 [pl.DataFrame({InternalColumn.ROW: rows}, schema={InternalColumn.ROW: pl.Int64}) for rows in chunks],
                 rechunk=False,
             )
-            assert assembly._row_starts(matrix, row_count).tolist() == starts, 'one start per row and one past the last'
+            placement = Placement(('t',), pl.LazyFrame(), 3, height, None)
+            assert assembly._row_sizes(share, placement).tolist() == sizes, 'one count per row'
+
+    class TestTheRowStarts:
+        def test_the_rows_of_each_constraint_start_after_those_before(self):
+            """A row with no coefficient starts where the next one does, and a constraint without a row adds no start."""
+            sizes = [np.array(owned, dtype=np.int64) for owned in ([2, 0], [], [3])]
+            assert assembly._row_starts(sizes).tolist() == [0, 2, 2, 5], 'one start per row and one past the last'
