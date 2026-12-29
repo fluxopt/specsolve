@@ -45,8 +45,7 @@ objective at a time. The kinds, fastest first:
 | **Which coefficients are zero** | `avail` in `p <= avail * size`, with `size` a variable, for a solar plant at night | writes the new numbers in | loads the model again |
 
 The first update of a parameter works out how the model's numbers follow from
-its values. Every later one only multiplies and adds. **An update that brings
-new values alone reads those and nothing else.**
+its values. Every later one only multiplies and adds.
 
 **Two parameters of one update can be multiplied together** where no variable
 stands beside them, as in `p <= cap * avail` or `rho * xbar * xbar`. In
@@ -62,8 +61,8 @@ To get a faster kind:
   same types. Rows in another order build the entries that read the table. They
   can also change the last digits of a coefficient summed over several of them,
   which the solver then takes as a new number. The result stays correct.
-- **Pass the values in memory**, as a table, a list, an array or a mapping. A
-  path is read, and its coordinates are checked, at every update.
+- **Pass the values in memory**, as a table, a list, an array or a mapping. The
+  file at a path is read again at every update that names it.
 - **Keep a parameter that changes often out of `where:` and `assumptions:`.**
   Each change of one checks the ones that read it again.
 

@@ -660,6 +660,18 @@ class TestEdgeCases:
                 change = {'eff': sources['eff'].with_columns(value=pl.col('value') * 2)}
                 assert model.update(change).solve().objective == same.update(change).solve().objective
 
+        @pytest.mark.parametrize('order', [['a', 'b'], ['b', 'a']], ids=['the-rows-it-had', 'in-another-order'])
+        def test_a_lazy_table_is_collected_once(self, order, tmp_path) -> None:
+            """An update may find its rows in another order, and has no second reading of a source that can be read once (#2532)."""
+            spec, sources = KINDS_OF_UPDATE.inputs
+            cap = pl.DataFrame({'unit': order, 'value': [1.0, 2.0]})
+            reads: list[pl.DataFrame] = []
+            lazy = pl.defer(lambda: reads.append(cap) or cap, schema=cap.schema)
+            with sps.build(spec, sources) as model:
+                want = _fresh(spec, {**sources, 'cap': cap}, tmp_path)
+                _same(_seen(partial(model.update, {'cap': lazy}), tmp_path), want)
+            assert len(reads) == 1, 'the update collects the table it is passed once'
+
         @pytest.mark.parametrize('labels', [[2, 1], [1]], ids=['reordered', 'short-of-a-label'])
         def test_a_file_written_again_is_read_once_its_name_is_passed(self, labels, tmp_path) -> None:
             """The path is the one the model was built from, and `most` over its labels was not passed."""

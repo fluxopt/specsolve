@@ -10,14 +10,13 @@ where the spec refuses that. [`read_start`][] reads a start's values the same wa
 from __future__ import annotations
 
 import math
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import polars as pl
 from mathspec.program import Parameter, Program
 
 from specsolve._answer import ENTRIES
-from specsolve._attached import AttachedSources, Change, Dimension, Positions, label_product
+from specsolve._attached import AttachedSources, Dimension, Positions, label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected, in_memory
 from specsolve._inputs import mapping_source
@@ -117,22 +116,6 @@ def encoded(
         program=program,
         given=given,
     )
-
-
-@in_memory()
-def encoded_at_new_values(
-    standing: AttachedSources, tidy: Mapping[str, pl.DataFrame], lap: Lap = untimed
-) -> AttachedSources:
-    """*standing* at the values in *tidy*, the table of each parameter that changed.
-
-    Each lists the coordinates it had, and nothing but an entry's numbers reads
-    it, so every condition and every assumption stands as it did.
-    """
-    parameters = dict(standing.parameters)
-    for name, table in tidy.items():
-        parameters[name] = _at_values(parameters[name].pipe(collected), table).lazy()
-        lap('attach', 'encode', name)
-    return replace(standing, parameters=parameters, change=Change(frozenset(tidy), frozenset()))
 
 
 def _at_values(table: pl.DataFrame, tidy: pl.DataFrame) -> pl.DataFrame:

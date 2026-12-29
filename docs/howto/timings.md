@@ -107,9 +107,6 @@ refuses to lack one. Each table and parameter has one row of each. `fill`,
 or a power reads written in, the program rewritten with the conditions the
 data decides, and the spec's assumptions checked.
 
-An update that brings new values alone logs one `shape` and one `encode` row for
-each parameter it names, and no other row of the two phases.
-
 ## The entry a build spends
 
 Filter the log to the build, and sort it, to find the entry that took the

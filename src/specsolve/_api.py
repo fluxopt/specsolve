@@ -31,8 +31,7 @@ from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
-from specsolve._collect import in_memory
-from specsolve._encoding import dimensions_of, encoded, encoded_at_new_values, read_start
+from specsolve._encoding import dimensions_of, encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
@@ -42,8 +41,6 @@ from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import (
     as_sources,
-    at_new_values,
-    labels_of,
     mapping_columns,
     mapping_sources,
     tidy_sources,
@@ -149,43 +146,12 @@ def attach_sources(
     if standing is None:
         tables, _ = tidy_sources(program, sources, lap)
         return tables, attach(program, encoded(program, tables, dimensions_of(program, tables), lap), lap), None
-    read, model = standing
-    if new := _new_values_alone(program, sources, read, model.attached, frozenset(changed), lap):
-        return {**read, **new}, encoded_at_new_values(model.attached, new, lap), model
-    kept = _unchanged(program, changed)
+    (read, model), kept = standing, _unchanged(program, changed)
     tables, revalued = tidy_sources(program, sources, lap, read, kept)
     dimensions = dimensions_of(program, tables, model.attached.dimensions, kept)
     model = relabelled(model, dimensions)
     attached = encoded(program, tables, dimensions, lap, model.attached, kept, revalued)
     return tables, attach(program, attached, lap, model.attached), model
-
-
-@in_memory()
-def _new_values_alone(
-    program: Program,
-    sources: Mapping[str, ReadSource],
-    read: Mapping[str, pl.DataFrame],
-    attached: AttachedSources,
-    changed: frozenset[str],
-    lap: Lap,
-) -> dict[str, pl.DataFrame] | None:
-    """The new tidy tables of the sources *changed*, where nothing else has to be read or checked for them, else ``None``.
-
-    That is where each is a parameter that brings new values alone, as
-    [`at_new_values`][] finds, and that no condition, assumption or missing row reads.
-    """
-    plan = attached.plan
-    assert plan is not None, 'the data of a build has been attached'
-    checked = (attached.given, *(names for _, names in (*plan.conditions, *plan.assumptions)))
-    if not changed <= program.parameters.keys() or any(not changed.isdisjoint(names) for names in checked):
-        return None
-    labels = {d: labels_of(program, read, d) for name in changed for d in program.parameters[name].dims}
-    new = at_new_values(program, read, {name: sources[name] for name in changed}, labels)
-    if new.keys() != changed:
-        return None
-    for name in new:
-        lap('tidy', 'shape', name)
-    return new
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
@@ -796,8 +762,7 @@ class Model:
         assumptions checked. An update logs a ``shape``, ``encode`` and
         ``content`` row only for a parameter it reads again, and no
         ``content`` row for one that lists the coordinates it had, with
-        values of the type it had. Where it brings such values alone, it logs
-        no other row of the tidy and the attach. The
+        values of the type it had. The
         handoff's steps are ``match``, the ``start=`` matched to this build; ``capability``, the
         solver checked to take the model; ``push``, the loaded solver kept and the new
         numbers pushed onto it, or ``solver_instance``, a new solver instance

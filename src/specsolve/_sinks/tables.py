@@ -154,13 +154,15 @@ class SinkTables:
         at, numbers = (self.obj[c].to_numpy() for c in (InternalColumn.COL, InternalColumn.COEFFICIENT))
         return _scattered(self.column_count, at, numbers, 0.0)
 
-    def at_other_numbers(self, tables: Mapping[str, object]) -> SinkTables:
-        """These with the fields in *tables*, which have other numbers and coefficients in other places, but one structure.
+    def with_numbers(self, tables: Mapping[str, object]) -> SinkTables:
+        """These with the fields in *tables*, where only bounds, costs, constants and linear coefficients are new.
 
-        What was read off the structure is not read again.
+        A coefficient may have become zero and left ``matrix``, or entered it,
+        so the two need not have the [`same_structure`][]. What was read off
+        the columns that hold no number is not read again.
         """
         made = replace(self, **tables)
-        vars(made).update({name: read for name, read in vars(self).items() if name in _OF_THE_STRUCTURE})
+        vars(made).update({name: read for name, read in vars(self).items() if name in _READ_OFF_NO_NUMBER})
         return made
 
     @cached_property
@@ -263,8 +265,8 @@ def rows_of(sizes: Ints) -> Ints:
     return np.repeat(np.arange(sizes.size, dtype=np.int64), sizes.astype(np.intp, copy=False))
 
 
-#: What [`SinkTables`][] reads off the structure alone, and keeps once read.
-_OF_THE_STRUCTURE = ('has_integral', '_integral', '_senses', 'is_discrete', 'linear_row_count')
+#: The properties of [`SinkTables`][] that no bound, cost, constant or linear coefficient decides.
+_READ_OFF_NO_NUMBER = ('has_integral', '_integral', '_senses', 'is_discrete', 'linear_row_count')
 
 
 def _same(table: pl.DataFrame, other: pl.DataFrame, *columns: str) -> bool:

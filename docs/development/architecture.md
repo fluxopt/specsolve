@@ -253,8 +253,6 @@ flowchart TB
     accTitle: An update, fork by fork
     accDescr: An update passes through tidy and attach, build, and handoff. At each it asks what changed, and one branch keeps what the standing build or the loaded solver already holds.
     UPDATE["Model.update<br/>the names it is passed are the sources that changed"]
-    ALONE{{"are they all parameters that bring finite numbers alone,<br/>and that no condition, assumption<br/>or missing row reads?"}}
-    ONLY["their values put in place of the old, and nothing else read<br/>a <b>shape</b> and an <b>encode</b> lap for each"]
 
     subgraph READS["tidy and attach"]
         direction TB
@@ -270,9 +268,7 @@ flowchart TB
         LISTS -->|no| AGAIN --> EVERY
         KEPT --> EVERY
     end
-    UPDATE --> ALONE
-    ALONE -->|yes| ONLY --> STRUCTURE
-    ALONE -->|no| TOUCHED
+    UPDATE --> TOUCHED
 
     subgraph BUILDS["build"]
         direction TB
@@ -296,7 +292,7 @@ flowchart TB
     end
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class ALONE,TOUCHED,LISTS,STRUCTURE,SAME fork
+    class TOUCHED,LISTS,STRUCTURE,SAME fork
 ```
 
 **What an update is passed decides the first forks** (`_api.attach_sources`): a
@@ -304,13 +300,8 @@ parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed. One
 whose new table lists the coordinates of the table before, in the same order,
 with finite numbers of the same type, passes every check that table passed, so
-its values alone are read
-(`at_new_values`, `_sources.py`).
-**Where every source passed is such a parameter, nothing else is read or
-checked** (`_api._new_values_alone`), unless a condition, an assumption or the
-filling of a missing row reads one of them. Then every condition and assumption
-stands as it did, and the build goes on from the data it had at the new values
-(`encoded_at_new_values`, `_encoding.py`).
+its values alone are read, whether they come as a table, a list, an array or a
+mapping (`_revalued_parameters`, `_sources.py`).
 **A dimension with as many labels as before takes the new ones first**
 (`relabelled`, `_engine/relabelling.py`). The build reads a label by its
 place, so the standing build is put at the new labels, place by place, and what
@@ -338,7 +329,7 @@ and the entries that read that variable, and the rest are kept, whatever their
 new indices. A changed mapping counts under its own name, so an entry that is
 over its subject and does not read it is kept.
 **A revalued entry gets its new numbers from a linear map**
-(`Assembly._numbers_now`). The first change of a parameter reads the entry with that
+(`Assembly._take_over`). The first change of a parameter reads the entry with that
 parameter as a variable, one column a value. Its coefficients are then the map
 from the values to the entry's numbers (`EntryMap`, `linear_maps.py`). The map
 gives the new numbers, and the next change applies it again and runs no query.
@@ -351,9 +342,9 @@ values behind them. A constraint has no coefficient that is zero, and the map ha
 the row and column of each one, a zero one too. So the constraint's share of the
 matrix is written from the map, whichever of them are zero now.
 **New numbers go into the sink tables in one step, once every entry is decided**
-(`Assembly._at_new_numbers`). The tables are the standing build's own where no
-entry was built, and one without a new number stays the same object, so the
-handoff has nothing to compare there.
+(`Assembly._revalued`). The tables are the standing build's own where no entry
+was built, and one without a new number stays the same object, so the handoff
+has nothing to compare there.
 **The loaded solver decides the last** (`Solver.take`, `_sinks/solver.py`): it
 has the tables it was last given, compares the new ones with them, and takes
 only what is new. Where the structure is another, as with a row or a column

@@ -364,11 +364,11 @@ def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: st
 
     The message shows *coefficients*, the model's own: a Hessian holds a
     diagonal twice. One lazy query, so a matrix of tens of millions of entries
-    is read in parallel and without a copy; but fewer than four million are
-    looked at first, as that takes less time than the query (#2513, #2532).
+    is read in parallel and without a copy; but a few entries are looked at
+    first, as a query takes longer than HiGHS does to take them (#2513).
     """
     _, cut = h.getOptionValue('small_matrix_value')
-    if compared.len() < 1 << 22:
+    if compared.len() < 1 << 16:
         sizes = np.abs(compared.to_numpy())
         if not ((sizes > 0) & (sizes <= cut)).any():
             return

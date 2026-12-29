@@ -133,15 +133,16 @@ class TestContract:
                 ),
             ],
         )
-        def test_new_values_alone_are_all_it_reads(
+        def test_new_values_are_taken_unchecked_in_every_shape(
             self, dispatch, monkeypatch, given: Callable[[pl.DataFrame], Any]
         ) -> None:
-            """Whatever shape they come in, no other source is read or checked for them."""
+            """A parameter at the coordinates it had needs no check again, whatever shape its values come in."""
 
-            def refused(*_: object) -> None:
-                raise AssertionError('an update of values alone went through every source')
+            def refused(name: str, *_: object) -> None:
+                raise AssertionError(f'the update checked {name} again')
 
-            monkeypatch.setattr(_api, 'tidy_sources', refused)
+            monkeypatch.setattr(_sources, 'checked_parameter', refused)
+            monkeypatch.setattr(_encoding, '_refuse_unknown_or_repeated_coordinates', refused)
             solved = dispatch.update({'load': given(_load(10.0, 20.0, 30.0, 40.0)['load'])}).solve()
             assert solved.objective == pytest.approx(100.0), 'wind serves all of the new load at a cost of 1'
 
@@ -200,7 +201,7 @@ class TestEdgeCases:
                 raise KeyboardInterrupt
 
             with monkeypatch.context() as patched:
-                patched.setattr(_api, '_new_values_alone', interrupted)
+                patched.setattr(_api, '_unchanged', interrupted)
                 with pytest.raises(KeyboardInterrupt):
                     dispatch.update(load)
             got = dispatch.update({'cost': pl.DataFrame(cost)}).solve().objective
