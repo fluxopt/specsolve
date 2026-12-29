@@ -192,7 +192,7 @@ class TestContract:
         def test_an_expression_is_evaluated_on_the_engine_its_own_size_picks(
             self, engines, monkeypatch, expression, rows
         ):
-            """A small expression of a large model pays the streaming engine's fixed time per query for nothing."""
+            """A small expression of a large model pays the streaming engine's fixed time per query for nothing (#2543)."""
             solved = sps.solve(DISPATCH_YAML, dispatch_table_inputs())
             named = {}
             for limit in (rows, rows - 1):
@@ -210,7 +210,7 @@ class TestContract:
         def test_a_start_is_matched_on_the_engine_the_size_of_the_model_picks(
             self, engines, monkeypatch, limit, engine
         ):
-            """A start is joined to every column of the model, so the columns decide."""
+            """A start is joined to every column of the model, so the columns decide (#2543)."""
             earlier = sps.solve(DISPATCH_YAML, dispatch_table_inputs(), outputs={'basis'})
             with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
                 monkeypatch.setattr(collect, 'IN_MEMORY_REACH', limit)
@@ -219,7 +219,7 @@ class TestContract:
             assert set(engines) == {engine}, 'the size of the model picks the engine of every collect'
 
         def test_a_sweep_of_a_small_model_leaves_only_the_cut_of_its_sources_to_polars(self, engines):
-            """A sweep reads the whole answer of each slice and evaluates every expression in it."""
+            """A sweep reads the whole answer of each slice and evaluates every expression in it (#2543)."""
             spec = override(
                 DISPATCH_YAML, [{'expressions': {'spend': {'expression': 'sum(p * cost, over=generator)'}}}]
             )
