@@ -160,6 +160,8 @@ class QueryBuilder:
     shared: frozenset[str] = frozenset()
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _collected_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
+    _parameter_terms: dict[str, Term] = field(default_factory=dict, compare=False, repr=False)
+    _named_terms: dict[tuple[str, bool, bool], ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
 
     def bounds(self, table: pl.LazyFrame, variable: str, v: program.Variable) -> pl.LazyFrame:
         """*table* with ``lb``/``ub`` columns for *variable*, declared as *v*.
@@ -235,6 +237,12 @@ class QueryBuilder:
         No join maintains order; a table's reader verifies it.
         """
         return _ExpressionQuery(self, context, admits_quadratic, reported).terms(expr)
+
+    def parameter_term(self, name: str) -> Term:
+        """[`_parameter_term`][] of *name*, the same term at every read, so its values are collected once."""
+        if name not in self._parameter_terms:
+            self._parameter_terms[name] = self._parameter_term(name)
+        return self._parameter_terms[name]
 
     def _parameter_term(self, name: str) -> Term:
         """A parameter as a constant term, present only at its rows under ``missing: absent``.
@@ -436,7 +444,7 @@ class _ExpressionQuery:
             )
             return ExpressionTerms((Term((), table, 'constant', literal=True),))
         if isinstance(e, program.ParameterReference):
-            return ExpressionTerms((self.builder._parameter_term(e.name),))
+            return ExpressionTerms((self.builder.parameter_term(e.name),))
         if isinstance(e, program.VariableReference):
             return ExpressionTerms((self.builder._variable_term(e.name),))
         if isinstance(e, program.Dual):
@@ -604,7 +612,10 @@ class _ExpressionQuery:
         down into it.
         """
         if e.name not in self.builder.shared:
-            return self.terms(e.body)
+            key = (e.name, self.admits_quadratic, self.reported)
+            if key not in self.builder._named_terms:
+                self.builder._named_terms[key] = self.terms(e.body)
+            return self.builder._named_terms[key]
         if e.name not in self.builder._collected_terms:
             self.builder._collected_terms[e.name] = _collected_in_memory(self.terms(e.body))
         return self.builder._collected_terms[e.name]

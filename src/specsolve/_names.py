@@ -147,8 +147,14 @@ class InternalColumn(enum.StrEnum):
     FACTOR_ROW = f'{RESERVED_PREFIX}factor_row'
     """The row of a factor's values a coefficient is multiplied or divided by, each factor's by its number (``.of(i)``)."""
 
-    TERM = f'{RESERVED_PREFIX}term'
-    """Which of an entry's terms a coefficient came from, by the term's number."""
+    SCALE = f'{RESERVED_PREFIX}scale'
+    """A coefficient as its term gave it, before the values of its factors."""
+
+    TIMES = f'{RESERVED_PREFIX}times'
+    """The place, in the values of a share's factors, of a value a coefficient is multiplied by, one column by its number (``.of(i)``) for each factor a term holds."""
+
+    OVER = f'{RESERVED_PREFIX}over'
+    """The place of a value a coefficient is divided by, as [`TIMES`][specsolve._names.InternalColumn.TIMES] is of one it is multiplied by; null where the divisor has no row."""
 
     CONSTANT_TERM = f'{RESERVED_PREFIX}constant_term'
     """A constant term's value at a coordinate: bare in one term's table, by the term's number (``.of(i)``) where several are joined side by side."""

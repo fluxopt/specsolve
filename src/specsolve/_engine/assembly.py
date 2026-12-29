@@ -34,7 +34,7 @@ from specsolve._attached import Positions, nodes_in
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
-from specsolve._engine.factored import Factored
+from specsolve._engine.factored import Factored, coefficient_columns, factors_of
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
     from specsolve._engine.factored import NumberColumns
+    from specsolve._engine.terms import Factor
     from specsolve._sinks.tables import Floats, Ints
 
 
@@ -266,6 +267,10 @@ class Assembly:
         self.column_moves: Ints | None = None
         self.reads = _reads_of(self.program, standing)
         self.factored: dict[EntryKey, Mapping[tuple[str, ...], Factored]] = {}
+        #: What each pair of a factor's values now and in the standing build came to, as entries share factors.
+        self._compared_factors: dict[tuple[int, int], Factor | None] = {}
+        #: The new share of products of two variables of each revalued entry that has one.
+        self.new_products: dict[EntryKey, pl.DataFrame] = {}
         self.standing = standing
         #: The kinds with an entry that is built, so every kind without a standing build.
         self.kinds_built = {'variable', 'constraint', 'objective'} if standing is None else set[str]()
@@ -350,8 +355,15 @@ class Assembly:
 
     def _revalued(self, tables: sinks.SinkTables) -> sinks.SinkTables:
         """*tables* with the new numbers of each revalued entry in the place of the ones it had."""
-        if not self.new_numbers:
+        if not self.new_numbers and not self.new_products:
             return tables
+        products: dict[str, object] = {}
+        if ('objective', '') in self.new_products:
+            products['quad'] = self.new_products['objective', '']
+        if any(kind == 'constraint' for kind, _ in self.new_products):
+            products['qmatrix'] = self._with_new_products(tables.qmatrix)
+        if products:
+            tables = replace(tables, **products)
         new: dict[str, object] = {}
         if bounds := {c: runs for c in _BOUNDS if (runs := self._new_runs('variable', c))}:
             new['cols'] = _with_columns(tables.cols, bounds)
@@ -365,6 +377,17 @@ class Assembly:
         if InternalColumn.CONSTANT in objective:
             new['objective_constant'] = float(objective[InternalColumn.CONSTANT][0])
         return tables.with_numbers(new)
+
+    def _with_new_products(self, qmatrix: pl.DataFrame) -> pl.DataFrame:
+        """*qmatrix* with the new share of each revalued constraint in the place of the one it had."""
+        rows = qmatrix.get_column(InternalColumn.ROW).to_numpy()
+        pieces, end = list[pl.DataFrame](), 0
+        for name, placement in self.constraints.items():
+            if ('constraint', name) in self.new_products:
+                first, last = np.searchsorted(rows, [placement.start, placement.start + placement.height]).tolist()
+                pieces += [qmatrix.slice(end, first - end), self.new_products['constraint', name].select(qmatrix.columns)]
+                end = last
+        return pl.concat([*pieces, qmatrix.slice(end)]).rechunk()
 
     def _new_runs(self, kind: str, column: InternalColumn) -> list[tuple[slice, np.ndarray]]:
         """The new numbers in *column* of each entry of *kind* that has some, at the run of solver indices it takes."""
@@ -535,7 +558,7 @@ class Assembly:
         if new:
             self.new_numbers[key] = new
         kind, name = key
-        self.lap('build', 'revalued' if new else 'kept', name or kind)
+        self.lap('build', 'revalued' if new or key in self.new_products else 'kept', name or kind)
         return new
 
     def _numbers_now(self, key: EntryKey, factored: dict[tuple[str, ...], Factored]) -> NumberColumns | None:
@@ -570,18 +593,23 @@ class Assembly:
             divisors = divisor_parameters(entry.lhs, entry.rhs)
         new: NumberColumns = {} if np.array_equal(constant, had) else {InternalColumn.CONSTANT: constant}
         for keys, of_share in shares.items():
-            now = [p.factors for p in of_share if p.factors]
-            share = factored[keys].with_factors(now) if keys in factored else None
+            now = factors_of(of_share)
+            share = factored[keys].with_factors(now, self._compared_factors) if keys in factored else None
             if share is None:
                 if now or keys in factored:
                     return None
                 continue
             if share is factored[keys]:
                 continue
-            if keys in (_PAIR, _ROW_PAIR):
-                return None
             factored[keys] = share
-            coefficients = _factored_share(share, divisors, subject).table
+            given = share.coefficients()
+            counts = {InternalColumn.NULLS: [given.null_count()], InternalColumn.NON_FINITE: [given.is_finite().not_().sum()]}
+            refuse_undefined([pl.DataFrame(counts)], divisors, subject)
+            if keys in (_PAIR, _ROW_PAIR):
+                start = self.constraints[name].start if keys == _ROW_PAIR else 0
+                self.new_products[key] = _factored_share(share, given.to_numpy(), start).table
+                continue
+            coefficients = _factored_share(share, given.to_numpy()).table
             new[InternalColumn.COL] = _numbers(coefficients, InternalColumn.COL)
             new[InternalColumn.COEFFICIENT] = _numbers(coefficients, InternalColumn.COEFFICIENT)
             if keys == _CELL:
@@ -833,21 +861,18 @@ class Assembly:
         """
         spaces = spaces or {}
         start = self.constraints[key[1]].start if key[0] == 'constraint' else 0
-        plain = [keys for keys, of_share in terms.items() if not _hold_factors(of_share)]
-        by_keys = dict(zip(terms, shares, strict=True))
-        facts = collected_all(_share_facts(by_keys[keys], keys, spaces.get(keys)) for keys in plain)
-        collapsed = {
-            keys: _collapsed(by_keys[keys], fact, keys, divisors, subject, spaces.get(keys))
-            for keys, fact in zip(plain, facts, strict=True)
-        }
-        factored = {}
-        for keys, of_share in terms.items():
-            if keys not in collapsed:
-                share = by_keys[keys]
-                if start:
-                    share = share.with_columns(pl.col(InternalColumn.ROW) - start)
-                factored[keys] = Factored.read(share, keys, of_share)
-                collapsed[keys] = _factored_share(factored[keys], divisors, subject, start)
+        facts = collected_all(_share_facts(share, keys, spaces.get(keys)) for keys, share in zip(terms, shares, strict=True))
+        collapsed, factored = {}, {}
+        for (keys, of_share), share, fact in zip(terms.items(), shares, facts, strict=True):
+            if not _hold_factors(of_share):
+                collapsed[keys] = _collapsed(share, fact, keys, divisors, subject, spaces.get(keys))
+                continue
+            refuse_undefined([fact], divisors, subject)
+            if start:
+                share = share.with_columns(pl.col(InternalColumn.ROW) - start)
+            factored[keys] = Factored.read(share, keys, of_share, spaces.get(keys))
+            coefficients = _numbers(share, InternalColumn.COEFFICIENT)
+            collapsed[keys] = _factored_share(factored[keys], coefficients, start)
         if factored:
             self.factored[key] = factored
         return collapsed
@@ -860,13 +885,12 @@ class Assembly:
             self._placed(placement, p).select(
                 InternalColumn.ROW,
                 pl.col(InternalColumn.COL).cast(_DTYPES[InternalColumn.COL]).alias(InternalColumn.COL),
-                pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64),
-                *beside,
+                *coefficient,
             )
-            for p, beside in zip(linear, _factor_columns(linear), strict=True)
+            for p, coefficient in zip(linear, coefficient_columns(linear), strict=True)
         ]
         return _sorted_query(
-            _stacked_terms(tables, linear),
+            pl.concat(tables),
             (InternalColumn.ROW, InternalColumn.COL),
             (placement.start + placement.height, self.n_cols),
         )
@@ -875,14 +899,9 @@ class Assembly:
         """*quadratic* placed on *placement*'s rows as ``(ROW, SMALLER_COL, LARGER_COL, COEFFICIENT)``, one row per unordered pair, sorted in its query; ``None`` without a term."""
         if not quadratic:
             return None
-        stacked = _stacked_terms(
-            [
-                self._placed(placement, p).select(
-                    InternalColumn.ROW, *_ordered_pair(), pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64), *beside
-                )
-                for p, beside in zip(quadratic, _factor_columns(quadratic), strict=True)
-            ],
-            quadratic,
+        stacked = pl.concat(
+            self._placed(placement, p).select(InternalColumn.ROW, *_ordered_pair(), *coefficient)
+            for p, coefficient in zip(quadratic, coefficient_columns(quadratic), strict=True)
         )
         sizes = (placement.start + placement.height, self.n_cols, self.n_cols)
         return _sorted_query(
@@ -997,22 +1016,22 @@ class Assembly:
             _PAIR: (
                 terms.quadratic,
                 [
-                    _without_zeros(p.table).select(*_ordered_pair(), pl.col(InternalColumn.COEFFICIENT), *beside)
-                    for p, beside in zip(terms.quadratic, _factor_columns(terms.quadratic), strict=True)
+                    _without_zeros(p.table).select(*_ordered_pair(), *coefficient)
+                    for p, coefficient in zip(terms.quadratic, coefficient_columns(terms.quadratic), strict=True)
                 ],
             ),
             _COLUMN: (
                 terms.linear,
                 [
-                    _without_zeros(p.table).select(column, pl.col(InternalColumn.COEFFICIENT), *beside)
-                    for p, beside in zip(terms.linear, _factor_columns(terms.linear), strict=True)
+                    _without_zeros(p.table).select(column, *coefficient)
+                    for p, coefficient in zip(terms.linear, coefficient_columns(terms.linear), strict=True)
                 ],
             ),
         }
         return {
-            keys: _stacked_terms(tables, of_share)
-            if keys == _COLUMN and not _hold_factors(of_share)
-            else _sorted_query(_stacked_terms(tables, of_share), keys, (self.n_cols,) * len(keys))
+            keys: pl.concat(tables)
+            if keys == _COLUMN
+            else _sorted_query(pl.concat(tables), keys, (self.n_cols,) * len(keys))
             for keys, (of_share, tables) in parts.items()
             if tables
         }
@@ -1215,37 +1234,12 @@ def _hold_factors(terms: Sequence[Term]) -> bool:
     return any(p.factors for p in terms)
 
 
-def _factor_columns(terms: Sequence[Term]) -> list[list[pl.Expr]]:
-    """What each of *terms* carries into a factored share beside its coefficients: its number and the rows of its factors; nothing where none holds a factor."""
-    if not _hold_factors(terms):
-        return [[] for _ in terms]
-    return [
-        [pl.lit(i, dtype=pl.UInt32).alias(InternalColumn.TERM), *(factor.column for factor in p.factors)]
-        for i, p in enumerate(terms)
-    ]
-
-
-def _stacked_terms(tables: Sequence[pl.LazyFrame], terms: Sequence[Term]) -> pl.LazyFrame:
-    """The *tables* of a share's *terms* as one, a factor's rows null beside the other terms."""
-    return pl.concat(tables, how='diagonal' if _hold_factors(terms) else 'vertical')
-
-
-def _factored_share(factored: Factored, divisors: Collection[str], subject: str, start: int = 0) -> _CollapsedShare:
-    """*factored* at the values its factors hold, its zeros dropped and its rows counted from *start*.
-
-    Raises:
-        DataError: A coefficient without a value or not finite ([`refuse_undefined`][]).
-    """
-    numbers, nulls, non_finite = factored.numbers()
-    counts = pl.DataFrame({InternalColumn.NULLS: [nulls], InternalColumn.NON_FINITE: [non_finite]})
-    refuse_undefined([counts], divisors, subject)
-    keys, kept = factored.keys, numbers != 0
-    if not kept.all():
-        keys, numbers = keys.filter(pl.Series(kept)), numbers[kept]
+def _factored_share(factored: Factored, coefficients: Floats, start: int = 0) -> _CollapsedShare:
+    """*factored* at the *coefficients* its terms gave, collapsed, its rows counted from *start*."""
+    table = factored.collapsed(coefficients)
     if start:
-        keys = keys.with_columns(pl.col(InternalColumn.ROW) + start)
-    table = keys.with_columns(pl.Series(InternalColumn.COEFFICIENT, numbers, dtype=pl.Float64))
-    return _CollapsedShare(table, magnitude_range(numbers))
+        table = table.with_columns(pl.col(InternalColumn.ROW) + start)
+    return _CollapsedShare(table, magnitude_range(_numbers(table, InternalColumn.COEFFICIENT)))
 
 
 def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:

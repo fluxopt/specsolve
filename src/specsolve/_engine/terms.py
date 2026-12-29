@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass, replace
+from functools import cached_property
 from itertools import count
 from typing import TYPE_CHECKING, Literal, assert_never
 
@@ -135,8 +136,10 @@ class Factor:
 
     def at_the_rows_of(self, had: Factor) -> Factor | None:
         """This factor with its values in the order *had* has them, or ``None`` where it is over other coordinates."""
-        if self.dims != had.dims or self.divides != had.divides or self.values.height != had.values.height:
+        if self.dims != had.dims or self.values.height != had.values.height:
             return None
+        if self.values is had.values:
+            return self
         keys = list(self.dims)
         if any(self.values.schema[k] != had.values.schema[k] for k in keys):
             return None
@@ -189,6 +192,11 @@ class Term:
     """Whether a constant term is a number the model writes, which no data changes."""
 
     _signed_variable: tuple[pl.LazyFrame, str, float] | None = None
+
+    @cached_property
+    def values(self) -> pl.DataFrame:
+        """A constant term's values, ``(dims…, CONSTANT_TERM)``, collected once for every term that holds them as a factor."""
+        return self.table.select(*self.dims, InternalColumn.CONSTANT_TERM).pipe(collected)
 
     @property
     def value_column(self) -> str:
@@ -452,7 +460,7 @@ def _with_factor(a: Term, b: Term, op: Literal['*', '/', '**']) -> Term:
     """
     assert op != '**', 'a power over a variable reached the query builder'
     column = InternalColumn.FACTOR_ROW.of(next(_FACTOR_NUMBERS))
-    values = b.table.select(*b.dims, InternalColumn.CONSTANT_TERM).pipe(collected)
+    values = b.values
     rows = values.lazy().with_row_index(column).select(*b.dims, column)
     joined = join_on(a.table, rows, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
     if op == '/':
