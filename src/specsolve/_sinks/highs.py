@@ -258,11 +258,16 @@ class Highs(Solver):
         """``getBasicVariables``, a row as ``-1 - index``, and each other column at the bound its value is nearer.
 
         ``getBasis`` makes a Python object per status, 35 ms on 200,000 columns
-        against 5 ms (#2497).
+        against 5 ms (#2497). A basis still ``alien``, as crossover leaves one, is
+        given back first, which has HiGHS check it: up to 1.16.1,
+        ``getBasicVariables`` crashes the process on it (ERGO-Code/HiGHS#4043).
         """
         h, cols = self.handle, tables.dense_columns(self._infinity())
-        if not h.getBasis().valid:
+        reported = h.getBasis()
+        if not reported.valid:
             return None
+        if reported.alien:
+            h.setBasis(reported)
         _, basic = h.getBasicVariables()
         values = np.asarray(h.getSolution().col_value)
         columns = np.where(np.abs(values - cols.ub) < np.abs(values - cols.lb), AT_UPPER, AT_LOWER)

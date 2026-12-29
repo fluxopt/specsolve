@@ -580,6 +580,29 @@ class TestRefusals:
 
 
 class TestEdgeCases:
+    class TestABasisHighsHasNotCheckedIsCarriedOver:
+        @pytest.mark.parametrize(
+            ('share', 'options'),
+            [
+                pytest.param([1.0, 0.0], {'solver': 'ipm', 'presolve': 'off'}, id='interior-point'),
+                pytest.param([0.0, 0.0], {}, id='every-coefficient-zero'),
+            ],
+        )
+        def test_a_coefficient_stops_being_zero(self, share, options) -> None:
+            """HiGHS loads the model again from the basis of the last solve, which crashed the process (#2507)."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'share': {'dims': ['t']}},
+                    'constraints': {'capped': {'dims': ['t'], 'expression': 'share * x <= 4'}},
+                    'objective': {'sense': 'maximize'},
+                },
+            )
+            with sps.build(spec, {'t': [0, 1], 'share': share}) as model:
+                model.solve(solver_options=options)
+                got = model.update({'share': [1.0, 1.0]}).solve(solver_options=options).objective
+            assert got == pytest.approx(8.0), 'both steps are capped at 4'
+
     class TestASourceIsReadWhenItIsPassed:
         @pytest.mark.parametrize('name', ['cut', 'most'], ids=['labels', 'a-table'])
         def test_an_update_keeps_a_source_that_can_be_read_once(self, name) -> None:

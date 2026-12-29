@@ -198,11 +198,14 @@ class TestEdgeCases:
                 solver.close()
                 assert solver.basis() is None
 
-        def test_the_basis_read_off_highs_is_the_one_it_reports(self):
+        @pytest.mark.parametrize(
+            'options', [{}, {'solver': 'ipm', 'presolve': 'off'}], ids=['simplex', 'crossover-alone']
+        )
+        def test_the_basis_read_off_highs_is_the_one_it_reports(self, options):
             """`getBasicVariables` and the values say what `getBasis` says, one Python object per status; with fuel to spare the row of `g0` is slack, so basic."""
             ample = pl.when(pl.col('g') == 'g0').then(1000.0).otherwise('value').alias('value')
             with sps.build(MASKED.spec, BASE | {'fuel': BASE['fuel'].with_columns(ample)}) as model:
-                solver, _ = model._handoff('highs', None)
+                solver, _ = model._handoff('highs', options)
                 read = solver.run(model._built.tables, basis=True).basis
                 reported = solver.handle.getBasis()
                 codes = np.array([AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC])
