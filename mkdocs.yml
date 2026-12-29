@@ -68,6 +68,7 @@ nav:
   - About:
       - about/index.md
       - Coming from linopy: about/linopy.md
+      - Decomposing a model: about/decomposition.md
       - Benchmarks: about/benchmarks.md
       - Prior art and credit: about/prior-art.md
   # What a user does not need: how the package is built, and the PyPSA models
