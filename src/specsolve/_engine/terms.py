@@ -118,43 +118,43 @@ class Values:
     term that reads them is run.
 
     Attributes:
-        frame: ``(dims…, CONSTANT_TERM)``, one row per coordinate.
-        dims: The dimensions *frame* is over.
-        parameter: The parameter whose table *frame* is, row for row, so an
+        table: ``(dims…, CONSTANT_TERM)``, one row per coordinate.
+        dims: The dimensions *table* is over.
+        parameter: The parameter whose table *table* is, row for row, so an
             update reads the values it has then with no query; ``None`` of
             values a query of the model derived.
     """
 
-    frame: pl.DataFrame
+    table: pl.DataFrame
     dims: tuple[str, ...]
     parameter: str | None = None
 
     def at_the_rows_of(self, had: Values) -> Values | None:
         """These values in the order *had* has them, or ``None`` where they are over other coordinates."""
-        if self.dims != had.dims or self.frame.height != had.frame.height:
+        if self.dims != had.dims or self.table.height != had.table.height:
             return None
         keys = list(self.dims)
-        if any(self.frame.schema[k] != had.frame.schema[k] for k in keys):
+        if any(self.table.schema[k] != had.table.schema[k] for k in keys):
             return None
-        if not keys or self.frame.select(keys).equals(had.frame.select(keys)):
+        if not keys or self.table.select(keys).equals(had.table.select(keys)):
             return self
-        ordered = had.frame.select(keys).join(self.frame, on=keys, how='left', maintain_order='left', nulls_equal=True)
-        if not ordered.select(keys).equals(had.frame.select(keys)):
+        ordered = had.table.select(keys).join(self.table, on=keys, how='left', maintain_order='left', nulls_equal=True)
+        if not ordered.select(keys).equals(had.table.select(keys)):
             return None
-        present = self.frame.select(pl.col(InternalColumn.CONSTANT_TERM).is_not_null().sum()).item()
+        present = self.table.select(pl.col(InternalColumn.CONSTANT_TERM).is_not_null().sum()).item()
         if ordered.select(pl.col(InternalColumn.CONSTANT_TERM).is_not_null().sum()).item() != present:
             return None
-        return replace(self, frame=ordered)
+        return replace(self, table=ordered)
 
     def are_those_of(self, had: Values) -> bool:
         """Whether these values, in *had*'s order, are the same at every row."""
         value = InternalColumn.CONSTANT_TERM
-        return self.frame.get_column(value).equals(had.frame.get_column(value))
+        return self.table.get_column(value).equals(had.table.get_column(value))
 
 
 @dataclass(frozen=True)
 class Factor:
-    """Values a term's numbers are multiplied or divided by, held beside the term rather than in its numbers.
+    """Values a term's numbers are multiplied or divided by, kept beside the term rather than in its numbers.
 
     Attributes:
         column: The column of the term's table that names, for each of its
@@ -227,9 +227,11 @@ class Term:
     def read_by_row(self, parameter: str | None = None) -> Term:
         """This constant term as the number one and one factor: its own values, collected, read by row; *parameter* names the one whose table they are."""
         column = InternalColumn.FACTOR_ROW.of(next(_FACTOR_NUMBERS))
-        frame = self.table.select(*self.dims, InternalColumn.CONSTANT_TERM).pipe(collected)
-        table = frame.lazy().with_row_index(column).with_columns(pl.lit(1.0).alias(InternalColumn.SCALE))
-        return replace(self, table=table).with_factors((Factor(column, Values(frame, self.dims, parameter)),))
+        values = Values(
+            self.table.select(*self.dims, InternalColumn.CONSTANT_TERM).pipe(collected), self.dims, parameter
+        )
+        table = values.table.lazy().with_row_index(column).with_columns(pl.lit(1.0).alias(InternalColumn.SCALE))
+        return replace(self, table=table).with_factors((Factor(column, values),))
 
     @property
     def scale_column(self) -> str:

@@ -248,7 +248,7 @@ class QueryBuilder:
         return _ExpressionQuery(self, context, admits_quadratic, reported).terms(expr)
 
     def parameter_term(self, name: str) -> Term:
-        """[`_parameter_term`][] of *name* read by row, the same term at every read, so its values are held once."""
+        """[`_parameter_term`][] of *name* read by row, the same term at every read, so its values are collected once."""
         if name not in self._parameter_terms:
             self._parameter_terms[name] = self._parameter_term(name).read_by_row(name)
         return self._parameter_terms[name]

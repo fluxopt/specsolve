@@ -610,7 +610,7 @@ class Assembly:
             if at is not share:
                 factored[keys] = at
                 changed = [
-                    i for i, (had, held) in enumerate(zip(share.values, at.values, strict=True)) if had is not held
+                    i for i, (had, has) in enumerate(zip(share.values, at.values, strict=True)) if had is not has
                 ]
                 self._take_numbers(key, keys, at, changed, new)
         if constants not in factored:
@@ -664,7 +664,7 @@ class Assembly:
         """Put into *new* the numbers *share*, keyed by *keys*, gives entry *key* at the values it holds now; a share of products goes to ``new_products``.
 
         *changed* are the positions of the values that are not the ones the
-        standing build held. Coefficients that read none of them are taken
+        standing build had. Coefficients that read none of them are taken
         from it ([`_coefficients_now`][specsolve._engine.assembly.Assembly._coefficients_now]).
 
         Raises:

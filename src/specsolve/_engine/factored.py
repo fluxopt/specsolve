@@ -3,7 +3,7 @@
 A build collects such a share of an entry once: of each number its terms give,
 the number the model wrote and the place of every value of the data it is
 multiplied or divided by. The numbers are those places read at the values
-held, in the build and in every update after it, so an update that gives the
+it has, in the build and in every update after it, so an update that gives the
 data other values at the same coordinates runs no query of the entry.
 """
 
@@ -36,17 +36,17 @@ def holds_factors(terms: Sequence[Term]) -> bool:
 
 def values_of(terms: Sequence[Term]) -> tuple[Values, ...]:
     """The values the factors of *terms* read, each once, in the order the terms name them."""
-    held: dict[int, Values] = {}
+    read: dict[int, Values] = {}
     for p in terms:
         for factor in p.factors:
-            held.setdefault(id(factor.values), factor.values)
-    return tuple(held.values())
+            read.setdefault(id(factor.values), factor.values)
+    return tuple(read.values())
 
 
 def _as_one(values: Sequence[Values]) -> pl.Series:
     """*values* as one vector: the number one, then each of them in turn, in one piece, as a read by row of many is slow."""
     value = InternalColumn.CONSTANT_TERM
-    return pl.concat([pl.Series(value, [1.0]), *(v.frame.get_column(value).cast(pl.Float64) for v in values)]).rechunk()
+    return pl.concat([pl.Series(value, [1.0]), *(v.table.get_column(value).cast(pl.Float64) for v in values)]).rechunk()
 
 
 def places_of(terms: Sequence[Term]) -> list[list[pl.Expr]]:
@@ -64,7 +64,7 @@ def places_of(terms: Sequence[Term]) -> list[list[pl.Expr]]:
     first, starts = 1, dict[int, int]()
     for v in values_of(terms):
         starts[id(v)] = first
-        first += v.frame.height
+        first += v.table.height
     widths = [
         max((sum(f.divides is divides for f in p.factors) for p in terms), default=0) for divides in (False, True)
     ]
@@ -137,7 +137,7 @@ class Factored:
         return self.keys.height if self.runs is None else self.runs.size
 
     def numbers(self, at: Ints | None = None) -> pl.Series:
-        """Each number the terms gave at the values held now, or only those *at* the given indices, as ``COEFFICIENT``: null where a value it reads is."""
+        """Each number the terms gave at the values it has now, or only those *at* the given indices, as ``COEFFICIENT``: null where a value it reads is."""
         values, number = pl.lit(_as_one(self.values)), pl.col(InternalColumn.SCALE)
         for column in self.places.columns[1:]:
             value = values.gather(pl.col(column))
@@ -150,8 +150,8 @@ class Factored:
         first, ranges = 1, []
         for i, v in enumerate(self.values):
             if i in changed:
-                ranges.append((first, first + v.frame.height))
-            first += v.frame.height
+                ranges.append((first, first + v.table.height))
+            first += v.table.height
         read = [pl.col(c).is_between(lo, hi, closed='left') for c in self.places.columns[1:] for lo, hi in ranges]
         return self.places.lazy().select(pl.any_horizontal(read).arg_true()).pipe(collected).to_series().to_numpy()
 
