@@ -241,20 +241,3 @@ class TestEdgeCases:
             assert [table.columns for table in pair] == [['b'], ['c']], (
                 'the last group holds its two, in the order asked'
             )
-
-    class TestTheEngineACollectRunsOn:
-        def test_the_bounds_are_collected_in_memory(self, monkeypatch):
-            """Streaming them is faster on some models above the limit and slower on others, so they keep one engine (#2541)."""
-            monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
-            engines = {}
-            original = pl.LazyFrame.collect
-
-            def recording(self, *args, **kwargs):
-                engines.setdefault(tuple(self.collect_schema().names()), set()).add(kwargs.get('engine'))
-                return original(self, *args, **kwargs)
-
-            monkeypatch.setattr(pl.LazyFrame, 'collect', recording)
-            sps.solve(DISPATCH_YAML, dispatch_table_inputs())
-            assert engines[(InternalColumn.COL, InternalColumn.LB, InternalColumn.UB)] == {'in-memory'}, (
-                f'every bounds collect names the in-memory engine: {engines}'
-            )

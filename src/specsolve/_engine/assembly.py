@@ -534,18 +534,16 @@ class Assembly:
     def _bounds(self, name: str, v: program.Variable, placement: Placement) -> pl.DataFrame:
         """Variable *name*'s share of ``cols``: its bounds read off the data attached now, and its domain.
 
-        Collected in memory at any size: the streaming engine is faster on some
-        models and slower on others, by at most 5% of a build (#2541). A bound
-        on an integer column is a [`whole_bound`][]. A bound that is one number
-        is read once and not at each column, which would write it out as an array.
+        A bound on an integer column is a [`whole_bound`][]. A bound that is one
+        number is read once and not at each column, which would write it out as
+        an array.
         """
         if not placement.height:
             return _EMPTY['cols']
-        with in_memory():
-            bounds = self.builder.bounds(placement.table, name, v).select(
-                InternalColumn.COL, *(pl.col(c).cast(pl.Float64) for c in _BOUNDS)
-            )
-            bounded = conditions.in_position_order(bounds.pipe(collected), InternalColumn.COL)
+        bounds = self.builder.bounds(placement.table, name, v).select(
+            InternalColumn.COL, *(pl.col(c).cast(pl.Float64) for c in _BOUNDS)
+        )
+        bounded = conditions.in_position_order(bounds.pipe(collected), InternalColumn.COL)
         is_one_number = {
             c: e is None or isinstance(e, program.Constant) for c, e in zip(_BOUNDS, (v.lower, v.upper), strict=True)
         }
