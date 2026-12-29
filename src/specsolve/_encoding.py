@@ -16,7 +16,7 @@ import polars as pl
 from mathspec.program import Parameter, Program
 
 from specsolve._answer import ENTRIES
-from specsolve._attached import AttachedSources, Dimension, Positions, label_product
+from specsolve._attached import AttachedSources, AttachPlan, Dimension, Positions, label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected, in_memory
 from specsolve._inputs import mapping_source
@@ -114,6 +114,7 @@ def encoded(
         tables=tables,
         parameter_rows=rows_of,
         program=program,
+        plan=AttachPlan(program) if standing is None else standing.plan,
         given=given,
     )
 
