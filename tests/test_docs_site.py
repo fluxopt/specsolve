@@ -16,10 +16,13 @@ from typing import Any, get_args
 import pytest
 import yaml
 
+from tools.mathspec_links import dead
+
 REPO = Path(__file__).resolve().parent.parent
 DOCS = REPO / 'docs'
 REPO_URL = 'https://github.com/fluxopt/specsolve'
 BLOB = f'{REPO_URL}/blob/main'
+MATHSPEC = 'https://mathspec.readthedocs.io/en/latest'
 
 #: `](target)` and `[label]: target`, the two ways markdown names a destination.
 _TARGETS = re.compile(r'\]\(\s*([^)\s]+)|^\[[^\]]+\]:\s+(\S+)', re.MULTILINE)
@@ -86,6 +89,31 @@ class TestLinksAndTheNav:
         assert pages == nav, (
             f'pages with no nav item in mkdocs.yml: {sorted(pages - nav)}; nav items with no page: {sorted(nav - pages)}'
         )
+
+
+class TestLinksIntoMathspec:
+    @pytest.mark.parametrize(
+        ('path', 'lands'),
+        [
+            pytest.param('', True, id='the-home-page'),
+            pytest.param('reference/language/', True, id='a-folder'),
+            pytest.param('reference/glossary/#where', True, id='a-heading-in-code'),
+            pytest.param('reference/glossary/#a-linked-heading', True, id='a-heading-that-is-a-link'),
+            pytest.param('reference/glossary/#gone', False, id='a-heading-renamed'),
+            pytest.param('reference/glossary/#a-comment', False, id='a-comment-in-a-code-block'),
+            pytest.param('reference/gone/', False, id='a-page-moved'),
+        ],
+    )
+    def test_a_link_whose_page_or_heading_is_gone_is_dead(self, tmp_path, path, lands):
+        """The nightly canary runs this over mathspec's docs, whose headings change with no change here."""
+        (tmp_path / 'reference' / 'language').mkdir(parents=True)
+        (tmp_path / 'index.md').write_text('# mathspec\n')
+        (tmp_path / 'reference' / 'language' / 'index.md').write_text('# The language\n')
+        (tmp_path / 'reference' / 'glossary.md').write_text(
+            '# Glossary\n\n## `where:`\n\n## [A linked heading](x.md)\n\n```yaml\n# a comment\n```\n'
+        )
+        url = f'{MATHSPEC}/{path}'
+        assert dead(f'one\n([two]({url})).\n', tmp_path) == ([] if lands else [f'2: {url}']), 'the line and the link'
 
 
 class TestTheTablesThePagesPrint:

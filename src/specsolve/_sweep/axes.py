@@ -260,7 +260,7 @@ class EachWindow:
     in whichever window holds it.
 
     Whether the model *can* be cut this way is asked before a slice is taken
-    ([separability](https://mathspec.readthedocs.io/en/latest/reference/reading/#asking-whether-an-axis-can-be-cut)):
+    ([separability](https://mathspec.readthedocs.io/en/latest/reference/reading/#separability)):
     a coupling along *dim* is refused, naming the entry and the change
     that would lift it, and ``lookahead`` has to cover what the rows read
     ahead. What the rows read *behind* is the rolling-horizon seed, met by the

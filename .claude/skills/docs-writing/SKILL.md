@@ -105,7 +105,7 @@ argument unreadable. Most rationale belongs in the PR, per `AGENTS.md`; what
 survives into an explanation page is the part a user needs to make decisions.
 
 The language is not documented here. What a model file may contain is
-mathspec's to state, and the nav links to its
+mathspec's to state, in its
 [language reference](https://mathspec.readthedocs.io/en/latest/reference/language/).
 A page here documents what this package does with a spec: the data it
 attaches, the verbs that attach it, and the models that do both.
@@ -191,7 +191,8 @@ not
   a word, change the glossary. The names of the package's parts are in
   `docs/development/architecture.md`.
 - **Gloss where the term is used**, and link
-  `docs/reference/glossary.md` rather than redefine it.
+  `docs/reference/glossary.md` rather than redefine it, or for a word of the
+  spec, [mathspec's glossary](https://mathspec.readthedocs.io/en/latest/reference/glossary/).
   The glossary holds the one definition; a second copy drifts.
 - **Link the reference section at a construct's first mention** on the page.
   A language construct links to mathspec's reference; a verb links to

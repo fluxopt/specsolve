@@ -142,7 +142,7 @@ Every error is rooted at `SpecsolveError`. A spec the language accepts and
 specsolve cannot build raises `SpecsolveError` itself. `LanguageError`,
 `SchemaError` and `DimensionError` are faults in the spec, and the language's
 own:
-[which error you get](https://mathspec.readthedocs.io/en/latest/reference/language/errors/#which-error-you-get).
+[which error reports what](https://mathspec.readthedocs.io/en/latest/reference/language/errors/#error-classes).
 
 ::: specsolve.errors.SpecsolveError
     options:
