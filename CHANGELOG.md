@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- feat(archive): an archive reads back with your own files in it, such as checksums or notes ([#2544](https://github.com/fluxopt/specsolve/pull/2544))
 - fix(archive): an archived answer short of a column is refused by name, and a column you add to it is ignored ([#2542](https://github.com/fluxopt/specsolve/pull/2542))
 - docs(archive): an archive still reads back when its inputs are rewritten or shared between runs ([#2540](https://github.com/fluxopt/specsolve/pull/2540))
 - perf(engine): a small model builds about 5% faster, and one with ten million variables about 10% ([#2537](https://github.com/fluxopt/specsolve/pull/2537))

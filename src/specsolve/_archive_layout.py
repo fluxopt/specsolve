@@ -25,7 +25,6 @@ from specsolve import _parquet as parquet
 from specsolve._answer import ENTRIES
 from specsolve._answer.layout import (
     ANSWER_LAYOUT,
-    FORMAT_FILE,
     HORIZON_FILE,
     KEYS_FILE,
     MANIFEST_FILE,
@@ -41,7 +40,7 @@ from specsolve._sources import table_sources
 from specsolve.errors import LayoutError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Generator, Iterator, Mapping
 
     from mathspec.program import Program
     from mathspec.spec import Spec
@@ -412,8 +411,8 @@ def _pack(tree: Path, into: Path) -> None:
 def opened(path: Path, into: str | Path | None) -> Generator[Path, None, None]:
     """Where an archive's members are on disk for the block: *path* for a directory, else a zip unpacked to *into*, or to scratch removed at the end.
 
-    Anything outside the layout is refused before a byte is unpacked, and so
-    is *into* for a directory, which is read where it lies.
+    One with no spec is refused before a byte is unpacked, and so is *into*
+    for a directory, which is read where it lies.
     """
     parquet.require('reading an archive')
     if path.is_dir() and into is not None:
@@ -421,7 +420,7 @@ def opened(path: Path, into: str | Path | None) -> Generator[Path, None, None]:
             f'{str(path)!r} is a directory archive, so it is read where it lies and into= has nothing to '
             f'do. Drop into=; it is for unpacking a .zip.'
         )
-    _refuse_stray_or_missing_members(path, _members(path))
+    _refuse_without_a_spec(path)
     if path.is_dir():
         yield path
         return
@@ -430,27 +429,16 @@ def opened(path: Path, into: str | Path | None) -> Generator[Path, None, None]:
         yield Path(scratch if into is None else into)
 
 
-def _members(path: Path) -> list[str]:
-    """The files of the archive at *path*, a directory or a zip, as paths from its root."""
+def _refuse_without_a_spec(path: Path) -> None:
+    """Refuse a directory or a zip at *path* with no ``spec.yaml``, before a byte is unpacked; any file of the caller's own is left alone."""
     if path.is_dir():
-        return sorted(file.relative_to(path).as_posix() for file in path.rglob('*') if file.is_file())
-    with zipfile.ZipFile(path) as zipped:
-        return sorted(name for name in zipped.namelist() if not name.endswith('/'))
-
-
-def _refuse_stray_or_missing_members(path: Path, found: Sequence[str]) -> None:
-    """Refuse anything that is not this layout, before a byte is unpacked."""
-    strays = [
-        member
-        for member in found
-        if member not in {SPEC_MEMBER, AXIS_MEMBER, CATALOG_MEMBER, FORMAT_FILE}
-        and not member.startswith(f'{ANSWER_DIR}/')
-        and not (member.startswith(f'{SOURCES_DIR}/') and member.endswith('.parquet') and member.count('/') == 1)
-    ]
-    if strays or SPEC_MEMBER not in found:
-        what = f'holds {strays}' if strays else f'has no {SPEC_MEMBER!r}'
+        found = (path / SPEC_MEMBER).is_file()
+    else:
+        with zipfile.ZipFile(path) as zipped:
+            found = SPEC_MEMBER in zipped.namelist()
+    if not found:
         raise LayoutError(
-            f'{path} is not an archive: it {what}. One that archive= writes holds exactly '
+            f'{path} is not an archive: it has no {SPEC_MEMBER!r}. One that archive= writes holds '
             f"'spec.yaml', one 'sources/<key>.parquet' per key the file declares, "
             f"'catalog.parquet' saying what each file holds, 'answer/' holding what the solve returned, "
             f"'axis.json' where its sources are sliced, and 'format.json' stamping its layout."

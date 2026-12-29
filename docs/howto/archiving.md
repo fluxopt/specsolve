@@ -80,6 +80,23 @@ carries its `axis` whether or not it was archived.
 **`read_inputs` reads the spec and the data, and never the answer.** It still
 reads an archive whose answer layout `read_archive` refuses.
 
+## Keep your own files in it
+
+**You may add files to an archive once it is written**, such as checksums or
+notes. Every reader ignores a file that specsolve did not write:
+
+```text
+case/
+    spec.yaml
+    sources/cost.parquet
+    ...
+    SHA256SUMS                    yours
+    notes/assumptions.md          yours
+```
+
+**The exception is a new parquet file in `sources/`.** It is read as one more
+source, so a solve from the archive refuses it by name.
+
 ## Read one too big to hold
 
 **`scan_archive` reads nothing until asked:**

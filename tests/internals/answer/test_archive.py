@@ -437,27 +437,36 @@ class TestContract:
                 'nothing staged or unpacked'
             )
 
-        @pytest.mark.parametrize(
-            ('members', 'says'),
-            [
-                pytest.param({'sources/load.parquet': b''}, "has no 'spec.yaml'", id='no-spec'),
-                pytest.param(
-                    {'spec.yaml': b'', 'load.parquet': b''}, "holds ['load.parquet']", id='member-outside-sources'
-                ),
-                pytest.param(
-                    {'spec.yaml': b'', 'sources/load.csv': b''}, "holds ['sources/load.csv']", id='not-parquet'
-                ),
-            ],
-        )
-        def test_a_zip_outside_the_layout_is_refused(self, members, says, tmp_path):
-            path = tmp_path / 'other.zip'
-            with zipfile.ZipFile(path, 'w') as zipped:
-                for name, data in members.items():
-                    zipped.writestr(name, data)
-            with pytest.raises(sps.errors.LayoutError) as excinfo:
-                sps.read_archive(path, tmp_path / 'out')
-            assert says in str(excinfo.value), 'the message names what was found, and the layout archive= writes'
+        @pytest.mark.parametrize('suffix', ['', '.zip'], ids=['a directory', 'a zip'])
+        def test_one_with_no_spec_is_refused(self, suffix: str, tmp_path: Path) -> None:
+            path = tmp_path / f'other{suffix}'
+            if suffix:
+                with zipfile.ZipFile(path, 'w') as zipped:
+                    zipped.writestr('sources/load.parquet', b'')
+            else:
+                path.mkdir()
+            with pytest.raises(sps.errors.LayoutError, match=r"is not an archive: it has no 'spec\.yaml'"):
+                sps.read_archive(path, tmp_path / 'out' if suffix else None)
             assert not (tmp_path / 'out').exists(), 'nothing is extracted from a zip that is not an archive'
+
+        @pytest.mark.parametrize('zipped', [False, True], ids=['a directory', 'a zip'])
+        @pytest.mark.parametrize(
+            'mine',
+            ['SHA256SUMS', 'notes/readme.md', 'more.parquet', 'sources/load.csv', 'sources/old/load.parquet'],
+        )
+        def test_a_file_it_does_not_name_is_ignored(self, mine: str, zipped: bool, tmp_path: Path) -> None:
+            """A checksum file or a note beside the archive's own refused the whole archive."""
+            sources, out = dispatch_table_inputs(), tmp_path / 'case'
+            solved = sps.solve(DISPATCH_YAML, sources, archive=out)
+            (out / mine).parent.mkdir(exist_ok=True)
+            (out / mine).write_text('mine')
+            if zipped:
+                shutil.make_archive(str(out), 'zip', out)
+                out = tmp_path / 'case.zip'
+            result = sps.read_archive(out)
+            assert result.primal('p').equals(solved.primal('p'))
+            assert result.sources.keys() == sources.keys(), 'no source but the ones the solve read'
+            assert sps.solve(result.spec, result.sources).objective == solved.objective, 'and it solves again'
 
         @pytest.mark.parametrize(
             ('read', 'suffix', 'into', 'says'),
