@@ -772,6 +772,15 @@ class TestContract:
                     slice(-1, None), lambda t: t.with_columns(project=pl.lit('north')), id='added to the last'
                 ),
                 pytest.param(slice(0, 1), lambda t: t.with_columns(project=pl.lit('north')), id='added to the first'),
+                pytest.param(
+                    slice(None),
+                    lambda t: t.with_columns(
+                        pl.lit('wind').alias(name)
+                        for name in ('generator', 'snapshot', 'scenario', 'snapshot_start')
+                        if name not in t.columns
+                    ),
+                    id='columns named after dimensions and axes',
+                ),
                 pytest.param(slice(None), lambda t: t.drop(InternalColumn.RUN), id='the run column gone'),
                 pytest.param(slice(None), lambda t: t.select(reversed(t.columns)), id='the columns in another order'),
             ],

@@ -218,27 +218,29 @@ with `specsolve_run` added, and each goes back into `sources` as it is.
 
 A table read back from an archive attaches as the original did.
 
-### Columns an archive is read by
+### Columns an answer is read by
 
-**specsolve reads each file of an archive by the columns it needs, and ignores
-any other.** So you may add a column, such as the name of a project:
+**specsolve reads each file under `answer/` by the columns it needs, and
+ignores any other.** The spec names a table's dimensions, so a column you add
+is never taken for one, whatever its name:
 
 | File | Needed columns |
 |---|---|
-| `sources/<key>.parquet` | the ones in the table under [the tables a solve reads](#the-tables-a-solve-reads) |
-| a table of the answer, such as `answer/primal/p.parquet` | its dimensions and `value`, and in a sweep the sweep's key |
+| a table, such as `answer/primal/p.parquet` | its dimensions and `value`, and in a sweep the sweep's key |
 | `answer/record.parquet` and `answer/metrics.parquet` | every column but `specsolve_run` |
 
-**A file without a needed column is refused by name.** A file of the answer is
-refused when you read the archive, and a source when you solve it again:
+**A file without a needed column is refused by name:**
 
 ```text
 LayoutError: 'case/answer/primal/p.parquet' is short of ['value'], which specsolve needs to read this archive. Put the missing column back, or solve the model again and archive it.
 ```
 
-**specsolve checks that the columns are there, not that their values are
-unchanged.** A sweep that resumes compares its sources whole, so add a column
-to a source only once the sweep has finished.
+specsolve checks that the columns are there, not that their values are
+unchanged.
+
+**Do not add a column to a file under `sources/`.** There a column can have a
+meaning: a sweep [cuts every source](sweeps.md) that has a column named after
+its axis. An added `scenario` column can change the answer.
 
 ## Growing or replacing the data
 
