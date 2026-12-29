@@ -31,6 +31,7 @@ from specsolve._engine.terms import (
     ExpressionTerms,
     Presence,
     Term,
+    Values,
     acted_along,
     combined,
     constant_scalar,
@@ -251,6 +252,12 @@ class QueryBuilder:
         if name not in self._parameter_terms:
             self._parameter_terms[name] = self._parameter_term(name).read_by_row(name)
         return self._parameter_terms[name]
+
+    def parameter_values(self, name: str) -> Values:
+        """The values of parameter *name* as attached, as a term that reads it by row holds them."""
+        dims = self.scope.program.parameters[name].dims
+        value = pl.col(PublicColumn.VALUE).cast(pl.Float64).alias(InternalColumn.CONSTANT_TERM)
+        return Values(self.scope.attached.parameters[name].select(*dims, value).pipe(collected), dims, name)
 
     def _parameter_term(self, name: str) -> Term:
         """A parameter as a constant term, present only at its rows under ``missing: absent``.

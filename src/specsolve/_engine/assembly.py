@@ -271,6 +271,8 @@ class Assembly:
         self.factored: dict[EntryKey, dict[tuple[str, ...], Factored]] = {}
         #: What each pair of a factor's values now and in the standing build came to, as entries share factors.
         self._compared_values: dict[tuple[int, int], Values | None] = {}
+        #: The values of each parameter an update read off its table, as attached now.
+        self._values_now: dict[str, Values] = {}
         #: The new share of products of two variables of each revalued entry that has one.
         self.new_products: dict[EntryKey, pl.DataFrame] = {}
         self.standing = standing
@@ -408,7 +410,9 @@ class Assembly:
         """The matrix and its row starts, a constraint's new coefficients in the place of all it had.
 
         A coefficient that became zero leaves the matrix, and one that was zero
-        enters it, so each comes with its column, and the rows are counted again.
+        enters it, so a constraint with either gives each with its column, and
+        the rows are counted again. Where none has, the matrix keeps its
+        columns and its rows.
         """
         starts = tables.row_starts
 
@@ -417,6 +421,9 @@ class Assembly:
             of_each = [(slice(int(starts[at.start]), int(starts[at.stop])), new) for at, new in runs]
             return _with_runs(_numbers(tables.matrix, column), of_each)
 
+        if not self._new_runs('constraint', InternalColumn.COL):
+            coefficients = pl.Series(InternalColumn.COEFFICIENT, at_new_coefficients(InternalColumn.COEFFICIENT))
+            return tables.matrix.with_columns(coefficients), starts
         columns = {c: at_new_coefficients(c) for c in (InternalColumn.COL, InternalColumn.COEFFICIENT)}
         rows = self._new_runs('constraint', InternalColumn.ROW)
         sizes = [(at, np.bincount(row, minlength=at.stop - at.start)) for at, row in rows]
@@ -602,7 +609,10 @@ class Assembly:
                 return None
             if at is not share:
                 factored[keys] = at
-                self._take_numbers(key, keys, at, new)
+                changed = [
+                    i for i, (had, held) in enumerate(zip(share.values, at.values, strict=True)) if had is not held
+                ]
+                self._take_numbers(key, keys, at, changed, new)
         if constants not in factored:
             assert of_share is not None, 'an entry with no constants read by row has its terms formed'
             self._take_constants(key, self._constants_now(key, entry, of_share), new)
@@ -636,7 +646,9 @@ class Assembly:
         assert had.parameter is not None, 'only values no query derived are read off a parameter'
         if had.parameter not in self.changed:
             return had
-        return self._aligned(self.reader.parameter_term(had.parameter).factors[0].values, had)
+        if had.parameter not in self._values_now:
+            self._values_now[had.parameter] = self.reader.parameter_values(had.parameter)
+        return self._aligned(self._values_now[had.parameter], had)
 
     def _aligned(self, new: Values, had: Values) -> Values | None:
         """*new* at the rows of *had*: *had* itself where every value stands, ``None`` where they are over other coordinates; a pair is compared once, as entries read the same values."""
@@ -646,8 +658,14 @@ class Assembly:
             self._compared_values[pair] = had if ordered is not None and ordered.are_those_of(had) else ordered
         return self._compared_values[pair]
 
-    def _take_numbers(self, key: EntryKey, keys: tuple[str, ...], share: Factored, new: NumberColumns) -> None:
+    def _take_numbers(
+        self, key: EntryKey, keys: tuple[str, ...], share: Factored, changed: Sequence[int], new: NumberColumns
+    ) -> None:
         """Put into *new* the numbers *share*, keyed by *keys*, gives entry *key* at the values it holds now; a share of products goes to ``new_products``.
+
+        *changed* are the positions of the values that are not the ones the
+        standing build held. Coefficients that read none of them are taken
+        from it ([`_coefficients_now`][specsolve._engine.assembly.Assembly._coefficients_now]).
 
         Raises:
             DataError: A divisor without a value where the model divided, or a number that is not finite.
@@ -662,7 +680,10 @@ class Assembly:
             height = None if is_objective else self.constraints[name].height
             self._take_constants(key, _constants_by_row(share, height, divisors, subject), new)
             return
-        table = _factored_share(share, keys, divisors, subject, self.n_cols if keys == _COLUMN else None).table
+        if keys in (_CELL, _COLUMN) and (now := self._coefficients_now(key, share, changed, divisors, subject)):
+            new |= now
+            return
+        table = _factored_share(share, divisors, subject).table
         if keys == _ROW_PAIR:
             moved = pl.col(InternalColumn.ROW) + (self.constraints[name].start - share.start)
             self.new_products[key] = table.with_columns(moved)
@@ -673,6 +694,41 @@ class Assembly:
             new[InternalColumn.COEFFICIENT] = _numbers(table, InternalColumn.COEFFICIENT)
             if keys == _CELL:
                 new[InternalColumn.ROW] = _numbers(table, InternalColumn.ROW) - share.start
+
+    def _coefficients_now(
+        self, key: EntryKey, share: Factored, changed: Sequence[int], divisors: Collection[str], subject: str
+    ) -> NumberColumns | None:
+        """The coefficients of entry *key* with only those read again that *share* gives off the values at the positions *changed*, the others as the standing build has them.
+
+        ``None`` where the standing build does not hold one coefficient for
+        each of the share's, or one read again is zero: a coefficient then
+        enters or leaves the tables, so all of them are read again. So is a
+        share most of whose values changed, which reads no faster in parts.
+
+        Raises:
+            DataError: A divisor without a value where the model divided, or a coefficient that is not finite.
+        """
+        tables = self._standing_build.tables
+        if key[0] == 'objective':
+            had = tables.obj
+        else:
+            was = self._standing_build.constraints[key[1]]
+            had = tables.row_chunk(was.start, was.start + was.height)[0]
+        if had.height != share.size or 2 * len(changed) > len(share.values):
+            return None
+        runs, of_runs, firsts = share.runs_with(share.reading(changed))
+        given = share.numbers(of_runs)
+        _refuse_undefined_numbers(given, divisors, subject)
+        numbers = given.to_numpy()
+        if firsts is not None:
+            numbers = np.add.reduceat(numbers, firsts) if firsts.size else numbers[:0]
+        if not numbers.all():
+            return None
+        coefficients = _numbers(had, InternalColumn.COEFFICIENT).copy()
+        coefficients[runs] = numbers
+        if key[0] == 'objective':
+            return {InternalColumn.COL: _numbers(had, InternalColumn.COL), InternalColumn.COEFFICIENT: coefficients}
+        return {InternalColumn.COEFFICIENT: coefficients}
 
     def _take_constants(self, key: EntryKey, constants: Floats, new: NumberColumns) -> None:
         """Put *constants* of entry *key* into *new* where they are not the ones the standing build has."""
@@ -944,9 +1000,9 @@ class Assembly:
         }
         for keys, of_share in terms.items():
             if keys not in collapsed:
-                share = Factored.read(by_keys[keys], keys, of_share, start)
+                share = Factored.read(by_keys[keys], keys, of_share, start, in_key_order=True)
                 self.factored.setdefault(key, {})[keys] = share
-                collapsed[keys] = _factored_share(share, keys, divisors, subject, spaces.get(keys))
+                collapsed[keys] = _factored_share(share, divisors, subject)
         return collapsed
 
     def _constant_places(self, constant: Sequence[Term], placement: Placement | None = None) -> pl.LazyFrame | None:
@@ -1130,7 +1186,7 @@ class Assembly:
         }
         return {
             keys: pl.concat(tables)
-            if keys == _COLUMN
+            if keys == _COLUMN and not holds_factors(of_share)
             else _sorted_query(pl.concat(tables), keys, (self.n_cols,) * len(keys))
             for keys, (of_share, tables) in parts.items()
             if tables
@@ -1329,16 +1385,31 @@ def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:
     )
 
 
-def _factored_share(
-    factored: Factored, keys: tuple[str, ...], divisors: Collection[str], subject: str, space: int | None = None
-) -> _CollapsedShare:
-    """*factored*, keyed by *keys*, at the values it holds, collapsed as a share of plain coefficients is: what a build and an update both make its coefficients of.
+def _refuse_undefined_numbers(given: pl.Series, divisors: Collection[str], subject: str) -> None:
+    """Refuse *given*, the numbers a factored share gives, where one is null or not finite ([`refuse_undefined`][]).
+
+    Raises:
+        DataError: A divisor without a value where the model divided, or a number that is not finite.
+    """
+    counts = {InternalColumn.NULLS: [given.null_count()], InternalColumn.NON_FINITE: [given.is_finite().not_().sum()]}
+    refuse_undefined([pl.DataFrame(counts)], divisors, subject)
+
+
+def _factored_share(factored: Factored, divisors: Collection[str], subject: str) -> _CollapsedShare:
+    """*factored*, in key order, at the values it holds, collapsed: each run of tied keys summed, a zero left out; what a build and an update both make its coefficients of.
 
     Raises:
         DataError: A divisor without a value where the model divided, or a coefficient that is not finite.
     """
-    given = factored.keys.with_columns(factored.numbers())
-    return _collapsed(given, _share_facts(given, keys, space).pipe(collected), keys, divisors, subject, space)
+    given = factored.numbers()
+    _refuse_undefined_numbers(given, divisors, subject)
+    keys, numbers = factored.keys, given.to_numpy()
+    if factored.runs is not None:
+        keys, numbers = keys[factored.runs], np.add.reduceat(numbers, factored.runs)
+    if not numbers.all():
+        keys, numbers = keys.filter(pl.Series(numbers != 0)), numbers[numbers != 0]
+    coefficients = pl.Series(InternalColumn.COEFFICIENT, numbers, dtype=pl.Float64)
+    return _CollapsedShare(keys.with_columns(coefficients), magnitude_range(numbers))
 
 
 def _constants_by_row(
@@ -1354,11 +1425,7 @@ def _constants_by_row(
     """
     given = factored.numbers()
     if divisors:
-        counts = {
-            InternalColumn.NULLS: [given.null_count()],
-            InternalColumn.NON_FINITE: [given.is_finite().not_().sum()],
-        }
-        refuse_undefined([pl.DataFrame(counts)], divisors, subject)
+        _refuse_undefined_numbers(given, divisors, subject)
     numbers = given.fill_null(0.0).to_numpy()
     if height is None:
         return np.array([-numbers.sum()])

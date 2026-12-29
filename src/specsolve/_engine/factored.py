@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import polars as pl
 
 from specsolve._collect import collected
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from specsolve._engine.terms import Term, Values
+    from specsolve._sinks.tables import Ints
 
 
 #: An entry's part of columns of the sink tables, each a vector: numbers, and the row and the column of each coefficient.
@@ -101,25 +103,74 @@ class Factored:
             after the other behind the number one.
         start: The row of the model the entry's first row was when *keys*
             were collected, which the rows in *keys* count from.
+        runs: Of a share in key order, where each run of tied keys starts,
+            or ``None`` where no two tie; ``None`` of a share in no order.
     """
 
     keys: pl.DataFrame
     places: pl.DataFrame
     values: tuple[Values, ...]
     start: int = 0
+    runs: Ints | None = None
 
     @classmethod
-    def read(cls, share: pl.DataFrame, keys: tuple[str, ...], terms: Sequence[Term], start: int = 0) -> Factored:
+    def read(
+        cls,
+        share: pl.DataFrame,
+        keys: tuple[str, ...],
+        terms: Sequence[Term],
+        start: int = 0,
+        *,
+        in_key_order: bool = False,
+    ) -> Factored:
         """The factored share *share* holds: the [`places_of`][] *terms* beside *keys*, its rows counted from *start*."""
-        return cls(share.select(*keys), share.drop(*keys), values_of(terms), start)
+        runs = None
+        if in_key_order:
+            tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys]).fill_null(value=False)
+            first = share.lazy().select(tied.not_().arg_true()).pipe(collected).to_series()
+            runs = None if first.len() == share.height else first.to_numpy()
+        return cls(share.select(*keys), share.drop(*keys), values_of(terms), start, runs)
 
-    def numbers(self) -> pl.Series:
-        """Each number the terms gave at the values held now, as ``COEFFICIENT``: null where a value it reads is."""
+    @property
+    def size(self) -> int:
+        """How many numbers the share is of, a run of tied keys being one."""
+        return self.keys.height if self.runs is None else self.runs.size
+
+    def numbers(self, at: Ints | None = None) -> pl.Series:
+        """Each number the terms gave at the values held now, or only those *at* the given indices, as ``COEFFICIENT``: null where a value it reads is."""
         values, number = pl.lit(_as_one(self.values)), pl.col(InternalColumn.SCALE)
         for column in self.places.columns[1:]:
             value = values.gather(pl.col(column))
             number = number / value if column.startswith(InternalColumn.OVER) else number * value
-        return self.places.lazy().select(number.alias(InternalColumn.COEFFICIENT)).pipe(collected).to_series()
+        places = self.places if at is None else self.places[at]
+        return places.lazy().select(number.alias(InternalColumn.COEFFICIENT)).pipe(collected).to_series()
+
+    def reading(self, changed: Sequence[int]) -> Ints:
+        """The index of each number that reads one of the values at the positions *changed* of ``values``, ascending."""
+        first, ranges = 1, []
+        for i, v in enumerate(self.values):
+            if i in changed:
+                ranges.append((first, first + v.frame.height))
+            first += v.frame.height
+        read = [pl.col(c).is_between(lo, hi, closed='left') for c in self.places.columns[1:] for lo, hi in ranges]
+        return self.places.lazy().select(pl.any_horizontal(read).arg_true()).pipe(collected).to_series().to_numpy()
+
+    def runs_with(self, at: Ints) -> tuple[Ints, Ints, Ints | None]:
+        """The runs of tied keys the numbers *at* the given indices are in.
+
+        Returns:
+            Which runs they are, ascending, counted as the share's numbers
+            are; the index of every number in them, run after run; and where
+            each run starts in those, ``None`` where no two keys of the share
+            tie.
+        """
+        if self.runs is None:
+            return at, at, None
+        runs = np.unique(np.searchsorted(self.runs, at, side='right') - 1)
+        ends = np.append(self.runs, self.keys.height)
+        lengths = ends[runs + 1] - ends[runs]
+        firsts = np.cumsum(lengths) - lengths
+        return runs, np.repeat(ends[runs] - firsts, lengths) + np.arange(lengths.sum()), firsts
 
     def with_each(self, rewrite: Callable[[Values], Values]) -> Factored:
         """This share with *rewrite* of each of its values, which has them at the same rows."""
