@@ -117,6 +117,35 @@ class TestContract:
             dispatch.update(change)
             assert seen == checked, f'the update checked {sorted(seen)} again'
 
+        @pytest.mark.parametrize(
+            'given',
+            [
+                pytest.param(lambda t: t, id='a-table'),
+                pytest.param(lambda t: t.lazy(), id='a-lazy-table'),
+                pytest.param(
+                    lambda t: t.with_columns(note=pl.lit('x')).select('note', 'value', 'snapshot'), id='more-columns'
+                ),
+                pytest.param(lambda t: t['value'].to_list(), id='a-list'),
+                pytest.param(lambda t: t['value'].to_numpy(), id='an-array'),
+                pytest.param(lambda t: dict(t.iter_rows()), id='a-mapping'),
+                pytest.param(
+                    lambda t: pytest.importorskip('pandas').DataFrame(t.to_dict(as_series=False)), id='pandas'
+                ),
+            ],
+        )
+        def test_new_values_are_taken_unchecked_in_every_shape(
+            self, dispatch, monkeypatch, given: Callable[[pl.DataFrame], Any]
+        ) -> None:
+            """A parameter at the coordinates it had needs no check again, whatever shape its values come in."""
+
+            def refused(name: str, *_: object) -> None:
+                raise AssertionError(f'the update checked {name} again')
+
+            monkeypatch.setattr(_sources, 'checked_parameter', refused)
+            monkeypatch.setattr(_encoding, '_refuse_unknown_or_repeated_coordinates', refused)
+            solved = dispatch.update({'load': given(_load(10.0, 20.0, 30.0, 40.0)['load'])}).solve()
+            assert solved.objective == pytest.approx(100.0), 'wind serves all of the new load at a cost of 1'
+
     class TestHowLongASolverAndABuildLive:
         def test_a_solve_with_other_options_loads_the_model_again(self, dispatch, solver_name):
             """Options are recorded at the load, so they are part of what may be kept."""

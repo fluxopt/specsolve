@@ -360,7 +360,9 @@ def tidy_sources(
         sources[source] = _in_own_memory(rows)
         lap('tidy', 'shape', source)
     revalued = (
-        dict[str, pl.DataFrame]() if standing is None else _at_new_values(program, standing, data, labels_by_dimension)
+        dict[str, pl.DataFrame]()
+        if standing is None
+        else _revalued_parameters(program, standing, data, labels_by_dimension)
     )
     shaped = _shaped_parameters(program, data, labels_by_dimension, {*kept, *revalued})
     for name, p in program.parameters.items():
@@ -379,16 +381,17 @@ def tidy_sources(
     return sources, frozenset(revalued)
 
 
-def _at_new_values(
+def _revalued_parameters(
     program: Program,
     standing: Mapping[str, pl.DataFrame],
     data: Mapping[str, ReadSource],
     labels: Mapping[str, pl.Series],
 ) -> dict[str, pl.DataFrame]:
-    """The parameters in *data* that bring new finite values alone, each as its table in *standing* at those: that passed every check the new one would.
+    """Each parameter in *data* that differs from *standing* in finite values alone, as its table there with the new values.
 
-    A dimension with as many labels as it had counts as having them, each new
-    one in the place of an old one.
+    Such a table passes every check the one in *standing* passed. A dimension
+    with as many labels as it had counts as having them, each new one in the
+    place of an old one.
     """
     changes: dict[str, Relabelling] = {}
     for d, now in labels.items():
@@ -399,6 +402,8 @@ def _at_new_values(
     for name, source in data.items():
         if name in program.parameters:
             table = at_labels(standing[name], changes)
+            if isinstance(source, (pl.Series, Mapping)):
+                source = parameter_table(name, program.parameters[name], source, labels).pipe(collected)
             if (values := _new_values(source, table)) is not None:
                 revalued[name] = table.replace_column(table.width - 1, values)
     return revalued

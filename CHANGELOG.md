@@ -15,6 +15,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 - fix(archive): an archived answer short of a column is refused by name, and a column you add to it is ignored ([#2542](https://github.com/fluxopt/specsolve/pull/2542))
 - docs(archive): an archive still reads back when its inputs are rewritten or shared between runs ([#2540](https://github.com/fluxopt/specsolve/pull/2540))
 - perf(engine): a small model builds about 5% faster, and one with ten million variables about 10% ([#2537](https://github.com/fluxopt/specsolve/pull/2537))
+- perf(engine): an update that only changes numbers takes about a third less time on a small model ([#2532](https://github.com/fluxopt/specsolve/pull/2532))
 - docs(howto): making a solve faster says which updates are fast, and how to write a model so that more of them are ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(engine): an update of two parameters that are multiplied together, such as the penalty term of progressive hedging or a capacity times its availability, writes the new numbers into the model rather than building it again ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(solver): an update that has to load the solver again, such as one that adds or drops rows or columns or turns a coefficient to zero, starts the next solve of an LP from the basis the last one ended on ([#2508](https://github.com/fluxopt/specsolve/pull/2508))

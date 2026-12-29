@@ -273,9 +273,9 @@ flowchart TB
     subgraph BUILDS["build"]
         direction TB
         STRUCTURE{{"for each entry:<br/>does its structure stand, its coordinates<br/>and what its coefficients are made from,<br/>and does a map give its new numbers, if any?"}}
-        TAKEN["taken from the standing build, renumbered:<br/>a <b>kept</b> lap, or with the numbers<br/>its map gives a <b>revalued</b> lap"]
+        TAKEN["taken from the standing build, renumbered:<br/>a <b>kept</b> lap, or a <b>revalued</b> one<br/>where its map gives new numbers"]
         BUILT["built, its own lap"]
-        STACKED["<b>matrix</b> and <b>sink_tables</b><br/>every share stacked, but for a table<br/>no share of which is new"]
+        STACKED["<b>matrix</b> and <b>sink_tables</b><br/>the shares of a table with a built one stacked,<br/>then the new numbers written into the tables"]
         STRUCTURE -->|yes| TAKEN --> STACKED
         STRUCTURE -->|no| BUILT --> STACKED
     end
@@ -300,8 +300,8 @@ parameter's checks read its own source and the labels of each of its
 dimensions, so a parameter is kept only where none of them was passed. One
 whose new table lists the coordinates of the table before, in the same order,
 with finite numbers of the same type, passes every check that table passed, so
-its values alone are read
-(`_at_new_values`, `_sources.py`).
+its values alone are read, whether they come as a table, a list, an array or a
+mapping (`_revalued_parameters`, `_sources.py`).
 **A dimension with as many labels as before takes the new ones first**
 (`relabelled`, `_engine/relabelling.py`). The build reads a label by its
 place, so the standing build is put at the new labels, place by place, and what
@@ -329,7 +329,7 @@ and the entries that read that variable, and the rest are kept, whatever their
 new indices. A changed mapping counts under its own name, so an entry that is
 over its subject and does not read it is kept.
 **A revalued entry gets its new numbers from a linear map**
-(`Assembly._new_numbers`). The first change of a parameter reads the entry with that
+(`Assembly._take_over`). The first change of a parameter reads the entry with that
 parameter as a variable, one column a value. Its coefficients are then the map
 from the values to the entry's numbers (`EntryMap`, `linear_maps.py`). The map
 gives the new numbers, and the next change applies it again and runs no query.
@@ -341,6 +341,10 @@ hedging. Before a map is applied, it has to give the numbers that stand from the
 values behind them. A constraint has no coefficient that is zero, and the map has
 the row and column of each one, a zero one too. So the constraint's share of the
 matrix is written from the map, whichever of them are zero now.
+**New numbers go into the sink tables in one step, once every entry is decided**
+(`Assembly._revalued`). The tables are the standing build's own where no entry
+was built, and one without a new number stays the same object, so the handoff
+has nothing to compare there.
 **The loaded solver decides the last** (`Solver.take`, `_sinks/solver.py`): it
 has the tables it was last given, compares the new ones with them, and takes
 only what is new. Where the structure is another, as with a row or a column

@@ -6,7 +6,7 @@ disagree about the model they loaded.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -154,6 +154,17 @@ class SinkTables:
         at, numbers = (self.obj[c].to_numpy() for c in (InternalColumn.COL, InternalColumn.COEFFICIENT))
         return _scattered(self.column_count, at, numbers, 0.0)
 
+    def with_numbers(self, tables: Mapping[str, object]) -> SinkTables:
+        """These with the fields in *tables*, where only bounds, costs, constants and linear coefficients are new.
+
+        A coefficient may have become zero and left ``matrix``, or entered it,
+        so the two need not have the [`same_structure`][]. What was read off
+        the columns that hold no number is not read again.
+        """
+        made = replace(self, **tables)
+        vars(made).update({name: read for name, read in vars(self).items() if name in _READ_OFF_NO_NUMBER})
+        return made
+
     @cached_property
     def is_discrete(self) -> bool:
         """Whether the model is discrete: a column is integral, or a set restricts one."""
@@ -252,6 +263,10 @@ def rows_of(sizes: Ints) -> Ints:
     has 32 bits in Pyodide.
     """
     return np.repeat(np.arange(sizes.size, dtype=np.int64), sizes.astype(np.intp, copy=False))
+
+
+#: The properties of [`SinkTables`][] that no bound, cost, constant or linear coefficient decides.
+_READ_OFF_NO_NUMBER = ('has_integral', '_integral', '_senses', 'is_discrete', 'linear_row_count')
 
 
 def _same(table: pl.DataFrame, other: pl.DataFrame, *columns: str) -> bool:

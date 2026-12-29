@@ -375,6 +375,24 @@ class TestContract:
                             _answers_as(before, model, spec, solver_name)
 
         @pytest.mark.parametrize('base', BASES, ids=str)
+        def test_parameters_that_take_turns(self, base, solver_name, tmp_path) -> None:
+            """New numbers for one after the other and then the next, read by a solver and by a file only once each has had its turn."""
+            spec, now = base.spec, _tidy(*base.inputs)
+            if (answer := _solved(spec, now, solver_name)) is None:
+                pytest.skip(f'{solver_name} does not take {base}')
+            program = to_spec(spec).program
+            with sps.build(spec, now) as model:
+                _answers_as(answer, model, spec, solver_name)
+                for change in ('other-numbers', 'values-that-swap-places', 'half-of-them-zero', 'other-numbers'):
+                    for target in reversed(_targets(program, now, change)):
+                        new = _changed(program, now, change, target) if target[0] in program.parameters else {}
+                        if new and (after := _solved(spec, now | new, solver_name)):
+                            model.update(new)
+                            now, answer = now | new, after
+                    _answers_as(answer, model, spec, solver_name)
+                    _same(_seen(lambda: model, tmp_path), _fresh(spec, now, tmp_path))
+
+        @pytest.mark.parametrize('base', BASES, ids=str)
         def test_arrays_filled_again_after_they_were_passed(self, base, tmp_path) -> None:
             """A caller may write into every array it passed: the model has the numbers of those it is passed again, and no others."""
             now = _tidy(*base.inputs)
@@ -569,6 +587,29 @@ class TestRefusals:
                 with pytest.raises(sps.errors.DataError, match=refused):
                     model.update(change)
 
+        @pytest.mark.parametrize(
+            'cap',
+            [
+                pytest.param([1.0], id='a-value-short'),
+                pytest.param([1.0, None], id='a-value-missing'),
+                pytest.param([1.0, float('nan')], id='not-a-number'),
+                pytest.param([1.0, float('inf')], id='infinite'),
+                pytest.param([True, False], id='booleans'),
+                pytest.param(['1', '2'], id='words'),
+                pytest.param([1, 2], id='whole-numbers'),
+                pytest.param({'a': 1.0}, id='a-label-short'),
+                pytest.param({'a': 1.0, 'z': 2.0}, id='a-label-the-dimension-lacks'),
+                pytest.param({'b': 2.0, 'a': 1.0}, id='labels-in-another-order'),
+                pytest.param(3.0, id='one-number'),
+            ],
+        )
+        def test_values_without_a_table_are_read_as_a_build_reads_them(self, cap, tmp_path) -> None:
+            """A list, a mapping or a number in the place of the table before is refused, or taken, as a build does."""
+            spec, sources = KINDS_OF_UPDATE.inputs
+            with sps.build(spec, sources) as model:
+                want = _fresh(spec, {**sources, 'cap': cap}, tmp_path)
+                _same(_seen(partial(model.update, {'cap': cap}), tmp_path), want)
+
         def test_a_refused_update_leaves_nothing_to_solve(self) -> None:
             """Half an update is no model, so the next call says that there is none."""
             with sps.build(*KINDS_OF_UPDATE.inputs) as model:
@@ -580,6 +621,35 @@ class TestRefusals:
 
 
 class TestEdgeCases:
+    class TestAZeroThatMovesToAnotherRow:
+        def test_the_coefficient_follows_it(self, solver_name, tmp_path) -> None:
+            """The rows have one column and as many coefficients as before, so only the rows they are in tell the two apart."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'a': {'dims': ['t']}, 'need': {'dims': ['t']}},
+                    'variables': {'x': {'dims': []}},
+                    'constraints': {'enough': {'dims': ['t'], 'expression': 'a * x >= need'}},
+                    'objective': {'expression': 'x'},
+                },
+            )
+
+            def given(**values: list[float]) -> Tables:
+                return {name: pl.DataFrame({'t': [0, 1, 2], 'value': of}) for name, of in values.items()}
+
+            sources = {'t': [0, 1, 2]} | given(a=[1.0, 1.0, 0.0], need=[1.0, -5.0, -5.0])
+            with sps.build(spec, sources) as model:
+                model.solve(solver_name=solver_name)
+                steps = (([2.0, 1.0, 0.0], 1), ([1.0, 0.0, 3.0], 2), ([4.0, 0.0, 5.0], 2), ([1.0, 2.0, 0.0], 3))
+                for a, loads in steps:
+                    want = _fresh(spec, sources | given(a=a), tmp_path)
+                    _same(_seen(partial(model.update, given(a=a)), tmp_path), want)
+                    solved = model.solve(solver_name=solver_name)
+                    assert solved.objective == pytest.approx(1 / a[0]), 'the first row alone holds x up'
+                    assert model.metrics().solver_instances == loads, (
+                        'the solver is loaded again only where the zero moved'
+                    )
+
     class TestASourceIsReadWhenItIsPassed:
         @pytest.mark.parametrize('name', ['cut', 'most'], ids=['labels', 'a-table'])
         def test_an_update_keeps_a_source_that_can_be_read_once(self, name) -> None:
@@ -589,6 +659,18 @@ class TestEdgeCases:
             with sps.build(spec, {**sources, name: once()}) as model, sps.build(spec, sources) as same:
                 change = {'eff': sources['eff'].with_columns(value=pl.col('value') * 2)}
                 assert model.update(change).solve().objective == same.update(change).solve().objective
+
+        @pytest.mark.parametrize('order', [['a', 'b'], ['b', 'a']], ids=['the-rows-it-had', 'in-another-order'])
+        def test_a_lazy_table_is_collected_once(self, order, tmp_path) -> None:
+            """An update may find its rows in another order, and has no second reading of a source that can be read once (#2532)."""
+            spec, sources = KINDS_OF_UPDATE.inputs
+            cap = pl.DataFrame({'unit': order, 'value': [1.0, 2.0]})
+            reads: list[pl.DataFrame] = []
+            lazy = pl.defer(lambda: reads.append(cap) or cap, schema=cap.schema)
+            with sps.build(spec, sources) as model:
+                want = _fresh(spec, {**sources, 'cap': cap}, tmp_path)
+                _same(_seen(partial(model.update, {'cap': lazy}), tmp_path), want)
+            assert len(reads) == 1, 'the update collects the table it is passed once'
 
         @pytest.mark.parametrize('labels', [[2, 1], [1]], ids=['reordered', 'short-of-a-label'])
         def test_a_file_written_again_is_read_once_its_name_is_passed(self, labels, tmp_path) -> None:

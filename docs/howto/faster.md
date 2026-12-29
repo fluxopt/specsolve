@@ -56,10 +56,14 @@ To get a faster kind:
 - **Pass the inverse of a divisor.** Write `p * per_eff` for `p / eff`, and
   pass `1 / eff` as `per_eff`.
 - **Write a square as a product**, `xbar * xbar` for `xbar ** 2`.
-- **List the rows of a table in the order you passed them before.** Rows in
-  another order build the entries that read the table. They can also change the
-  last digits of a coefficient summed over several of them, which the solver
-  then takes as a new number. The result stays correct.
+- **List the rows of a table in the order you passed them before**, with the
+  same types. Rows in another order build the entries that read the table. They
+  can also change the last digits of a coefficient summed over several of them,
+  which the solver then takes as a new number. The result stays correct.
+- **Pass the values in memory**, as a table, a list, an array or a mapping. The
+  file at a path is read again at every update that names it.
+- **Keep a parameter that changes often out of `where:` and `assumptions:`.**
+  Each change of one checks the ones that read it again.
 
 A bound, a cost or a constant at zero is a new number like any other. Only a
 coefficient that becomes zero, or stops being zero, loads the model again. So

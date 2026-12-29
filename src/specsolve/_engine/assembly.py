@@ -22,7 +22,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
-from typing import TYPE_CHECKING, get_args
+from typing import TYPE_CHECKING, Any, get_args
 
 import numpy as np
 import polars as pl
@@ -222,7 +222,8 @@ class Assembly:
     The index tables fill as it goes, because an entry built later reads what
     earlier ones produced. Given the *standing* build of an update, it takes
     from that each entry whose structure stands, *kept* as it is or *revalued*
-    with the numbers it has now, and builds the others.
+    with the numbers it has now, and builds the others. The new numbers of the
+    revalued ones go into the stacked tables in one step.
     """
 
     def __init__(
@@ -253,11 +254,13 @@ class Assembly:
         self._empty_tables = {}
         #: How far each column of the standing build moves in this one, or `None` where none does.
         self.column_moves: Ints | None = None
-        self.reads: dict[EntryKey, Reads] = {}
+        self.reads = _reads_of(self.program, standing)
         self.maps: dict[EntryKey, EntryMap] = {}
-        #: The sink tables with a share that is not the standing build's.
-        self.new_tables = set[str]()
         self.standing = standing
+        #: The kinds with an entry that is built, so every kind without a standing build.
+        self.kinds_built = {'variable', 'constraint', 'objective'} if standing is None else set[str]()
+        #: The columns with new numbers of each revalued entry, in the order the entries have in the tables.
+        self.new_numbers: dict[EntryKey, NumberColumns] = {}
         #: The sets of [`Change`][specsolve._attached.Change]. A variable built at other coordinates than it had joins both.
         self.changed, self.changed_coordinates = set[str](), set[str]()
         if attached.change is not None:
@@ -276,152 +279,171 @@ class Assembly:
         variables = self.program.variables
         cols = {name: self._variable(name, variables[name]) for name in self.attached.plan.variable_order}
         self.column_moves = self._column_moves()
-        if self.column_moves is not None:
-            self.new_tables |= {'matrix', 'qmatrix'}
         sos = self._sos()
         constraints = self.program.constraints
-        built = {name: self._constraint(name, constraints[name]) for name in self.attached.plan.constraint_order}
+        shares = {name: self._constraint(name, constraints[name]) for name in self.attached.plan.constraint_order}
         objective = self._objective()
 
-        shares = list(built.values()) or [_NO_ROWS]
-        rows = self._stacked([share.rows for share in shares], 'rows')
-        matrix = self._stacked([share.matrix for share in shares], 'matrix')
-        self.lap('build', 'matrix', None)
+        tables = self._revalued(self._stacked(cols, sos, shares, objective))
         self.measured.columns = self.n_cols
         self.measured.rows = self.n_rows
-        self.measured.nonzeros = matrix.height
-        o = self.program.objective
-        tables = sinks.SinkTables(
-            cols=self._stacked(list(cols.values()), 'cols'),
-            obj=objective.linear,
-            quad=objective.quadratic,
-            qmatrix=self._stacked([share.quadratic for share in shares], 'qmatrix'),
-            rows=rows,
-            matrix=matrix,
-            sos=sos,
-            row_starts=self._row_starts(shares),
-            column_count=self.n_cols,
-            row_count=self.n_rows,
-            objective_sense=None if o is None else o.sense,
-            objective_constant=objective.constant,
-        )
+        self.measured.nonzeros = tables.matrix.height
         model = BuiltModel(
             self.attached, self.variables, self.constraints, tables, self.measured, self.reads, self.maps
         )
         self.lap('build', 'sink_tables', None)
         return model
 
-    def _stacked(self, shares: Sequence[pl.DataFrame], kind: str) -> pl.DataFrame:
-        """Sink table *kind*: *shares* stacked, or the standing build's, the same object, where none of them is new.
+    def _stacked(
+        self,
+        cols: Mapping[str, pl.DataFrame | None],
+        sos: pl.DataFrame | None,
+        constraints: Mapping[str, _ConstraintShare | None],
+        objective: _ObjectiveShare | None,
+    ) -> sinks.SinkTables:
+        """The sink tables of these shares, ``None`` for one taken from the standing build, at the numbers it has there.
 
-        A build from the start leaves all but the matrix in the pieces they
-        came in, as a solver reads them once.
+        A table none of whose shares is new is the standing build's, the same
+        object. A build from the start leaves all but the matrix in the pieces
+        they came in, as a solver reads them once.
         """
-        if self.standing is None and kind != 'matrix':
-            return _stack(shares, kind)
-        if self.standing is not None and kind not in self.new_tables:
-            return getattr(self.standing.tables, kind)
-        return _stack(shares, kind).rechunk()
 
-    def _row_starts(self, shares: Sequence[_ConstraintShare]) -> Ints:
-        """Where the coefficients of each row start in the matrix of *shares*."""
-        if self.standing is not None and 'matrix' not in self.new_tables:
-            return self.standing.tables.row_starts
-        return _row_starts([share.row_sizes for share in shares])
+        def whole(shares: Sequence[pl.DataFrame], kind: str) -> pl.DataFrame:
+            table = _stack(shares, kind)
+            return table if self.standing is None and kind != 'matrix' else table.rechunk()
 
-    def _variable(self, name: str, v: program.Variable) -> pl.DataFrame:
-        """Variable *name*'s share of ``cols``: kept, revalued or built.
+        moved = self.column_moves is not None
+        tables = dict[str, Any]()  # pyrefly: ignore[explicit-any] — each a field's own type
+        if 'constraint' in self.kinds_built or moved:
+            shares = [share or self._standing_constraint(name) for name, share in constraints.items()] or [_NO_ROWS]
+            tables |= {
+                'rows': whole([share.rows for share in shares], 'rows'),
+                'matrix': whole([share.matrix for share in shares], 'matrix'),
+                'qmatrix': whole([share.quadratic for share in shares], 'qmatrix'),
+                'row_starts': _row_starts([share.row_sizes for share in shares]),
+                'row_count': self.n_rows,
+            }
+        self.lap('build', 'matrix', None)
+        if 'variable' in self.kinds_built:
+            columns = [self._standing_cols(name) if share is None else share for name, share in cols.items()]
+            tables |= {'cols': whole(columns, 'cols'), 'column_count': self.n_cols}
+        if sos is not None:
+            tables['sos'] = sos
+        if 'objective' in self.kinds_built or moved:
+            share = objective or self._standing_objective()
+            tables |= {'obj': share.linear, 'quad': share.quadratic, 'objective_constant': share.constant}
+        if self.standing is None:
+            o = self.program.objective
+            return sinks.SinkTables(**tables, objective_sense=None if o is None else o.sense)
+        return replace(self.standing.tables, **tables) if tables else self.standing.tables
+
+    def _revalued(self, tables: sinks.SinkTables) -> sinks.SinkTables:
+        """*tables* with the new numbers of each revalued entry in the place of the ones it had."""
+        if not self.new_numbers:
+            return tables
+        new: dict[str, object] = {}
+        if bounds := {c: runs for c in _BOUNDS if (runs := self._new_runs('variable', c))}:
+            new['cols'] = _with_columns(tables.cols, bounds)
+        if constants := self._new_runs('constraint', InternalColumn.CONSTANT):
+            new['rows'] = _with_columns(tables.rows, {InternalColumn.CONSTANT: constants})
+        if self._new_runs('constraint', InternalColumn.COEFFICIENT):
+            new['matrix'], new['row_starts'] = self._revalued_matrix(tables)
+        objective = self.new_numbers.get(('objective', ''), {})
+        if InternalColumn.COEFFICIENT in objective:
+            new['obj'] = _coefficients(objective)
+        if InternalColumn.CONSTANT in objective:
+            new['objective_constant'] = float(objective[InternalColumn.CONSTANT][0])
+        return tables.with_numbers(new)
+
+    def _new_runs(self, kind: str, column: InternalColumn) -> list[tuple[slice, np.ndarray]]:
+        """The new numbers in *column* of each entry of *kind* that has some, at the run of solver indices it takes."""
+        placements = self.variables if kind == 'variable' else self.constraints
+        new = {
+            name: numbers[column]
+            for (of, name), numbers in self.new_numbers.items()
+            if of == kind and column in numbers
+        }
+        return [(slice(p.start, p.start + p.height), new[name]) for name, p in placements.items() if name in new]
+
+    def _revalued_matrix(self, tables: sinks.SinkTables) -> tuple[pl.DataFrame, Ints]:
+        """The matrix and its row starts, a constraint's new coefficients in the place of all it had.
+
+        A coefficient that became zero leaves the matrix, and one that was zero
+        enters it, so each comes with its column, and the rows are counted again.
+        """
+        starts = tables.row_starts
+
+        def at_new_coefficients(column: InternalColumn) -> np.ndarray:
+            runs = self._new_runs('constraint', column)
+            of_each = [(slice(int(starts[at.start]), int(starts[at.stop])), new) for at, new in runs]
+            return _with_runs(_numbers(tables.matrix, column), of_each)
+
+        columns = {c: at_new_coefficients(c) for c in (InternalColumn.COL, InternalColumn.COEFFICIENT)}
+        rows = self._new_runs('constraint', InternalColumn.ROW)
+        sizes = [(at, np.bincount(row, minlength=at.stop - at.start)) for at, row in rows]
+        return _coefficients(columns), _row_starts([_with_runs(np.diff(starts), sizes)])
+
+    def _variable(self, name: str, v: program.Variable) -> pl.DataFrame | None:
+        """Variable *name*'s share of ``cols``, built, or ``None`` where it is taken from the standing build.
 
         One built again at the coordinates it had counts as unchanged for the entries that read it.
         """
         key = 'variable', name
-        if (standing := self._standing_with(key, v)) is not None:
-            was = standing.variables[name]
-            self.variables[name] = _renumbered(was, InternalColumn.COL, self.n_cols)
-            cols = standing.tables.cols.slice(was.start, was.height)
-            new = self._new_numbers(key, was.height, lambda: {c: _numbers(cols, c) for c in _BOUNDS})
+        if self._structure_stands(key):
+            placement = _renumbered(self._standing_build.variables[name], InternalColumn.COL, self.n_cols)
+            self.variables[name] = placement
+            new = self._take_over(key, placement.height)
             if new is not None:
-                self.n_cols += was.height
+                self.n_cols += placement.height
                 if new:
-                    self.new_tables.add('cols')
-                    cols = _with_columns(cols, new)
-                    self.measured.bounds[name] = magnitude_range(*(_numbers(cols, c) for c in _BOUNDS))
-                self.lap('build', 'revalued' if new else 'kept', name)
-                return cols
-        self.new_tables.add('cols')
+                    bounds = self._standing_numbers(key) | new
+                    self.measured.bounds[name] = magnitude_range(*(bounds[c] for c in _BOUNDS))
+                return None
+        self.kinds_built.add('variable')
         share = self._timed('variables', name, self.scope.most_rows(v.dims), self._build_variable, name, v)
-        before = self.standing
-        if before is not None and not self.variables[name].holds_the_coordinates_of(before.variables[name]):
+        standing = self.standing
+        if standing is not None and not self.variables[name].holds_the_coordinates_of(standing.variables[name]):
             self.changed.add(name)
             self.changed_coordinates.add(name)
         return share
 
-    def _constraint(self, name: str, c: program.Constraint) -> _ConstraintShare:
-        """Constraint *name*'s share: kept, revalued or built."""
+    def _constraint(self, name: str, c: program.Constraint) -> _ConstraintShare | None:
+        """Constraint *name*'s share, built, or ``None`` where it is taken from the standing build."""
         key = 'constraint', name
-        if (standing := self._standing_with(key, c)) is not None:
-            was = standing.constraints[name]
-            now = self.constraints[name] = _renumbered(was, InternalColumn.ROW, self.n_rows)
-            share = self._standing_constraint(standing.tables, was, now)
-            new = self._new_numbers(key, was.height, share.numbers)
+        if self._structure_stands(key):
+            placement = _renumbered(self._standing_build.constraints[name], InternalColumn.ROW, self.n_rows)
+            self.constraints[name] = placement
+            new = self._take_over(key, placement.height)
             if new is not None:
-                self.n_rows += was.height
+                self.n_rows += placement.height
                 if InternalColumn.CONSTANT in new:
-                    self.new_tables.add('rows')
-                    constants = new[InternalColumn.CONSTANT]
-                    share = replace(share, rows=_with_columns(share.rows, {InternalColumn.CONSTANT: constants}))
-                    self.measured.constant[name] = magnitude_range(constants)
+                    self.measured.constant[name] = magnitude_range(new[InternalColumn.CONSTANT])
                 if InternalColumn.COEFFICIENT in new:
-                    self.new_tables.add('matrix')
-                    sizes = np.bincount(new[InternalColumn.ROW], minlength=was.height)
-                    share = replace(share, matrix=_coefficients(new), row_sizes=sizes)
                     self.measured.coefficients[name] = magnitude_range(new[InternalColumn.COEFFICIENT])
-                self.lap('build', 'revalued' if new else 'kept', name)
-                return share
-        self.new_tables |= {'rows', 'matrix', 'qmatrix'}
+                return None
+        self.kinds_built.add('constraint')
         return self._timed(
             'constraints', name, self.scope.most_rows(c.dims, c.lhs, c.rhs), self._build_constraint, name, c
         )
 
-    def _standing_constraint(self, tables: sinks.SinkTables, was: Placement, now: Placement) -> _ConstraintShare:
-        """The share in *tables* of the constraint built at *was*, its rows and columns numbered as this build has them."""
-        lo, hi, move = was.start, was.start + was.height, now.start - was.start
-        matrix, starts = tables.row_chunk(lo, hi)
-        first, last = np.searchsorted(tables.qmatrix.get_column(InternalColumn.ROW).to_numpy(), [lo, hi]).tolist()
-        rows, quadratic = tables.rows.slice(lo, was.height), tables.qmatrix.slice(first, last - first)
-        if move:
-            rows, quadratic = (t.with_columns(pl.col(InternalColumn.ROW) + move) for t in (rows, quadratic))
-        return _ConstraintShare(rows, self._at_new_columns(matrix), np.diff(starts), self._at_new_columns(quadratic))
-
-    def _objective(self) -> _ObjectiveShare:
-        """The objective's share: kept, revalued or built.
-
-        A build leaves the linear part in no order, and the first update sorts
-        it: at 1.2 million variables a later change of costs then takes 50 ms,
-        and 350 ms without (#2507).
-        """
+    def _objective(self) -> _ObjectiveShare | None:
+        """The objective's share, built, or ``None`` where it is taken from the standing build."""
         o, key = self.program.objective, ('objective', '')
         if o is None:
             return _ObjectiveShare.empty()
-        if (standing := self._standing_with(key, o)) is not None:
-            linear, quadratic = (self._at_new_columns(t) for t in (standing.tables.obj, standing.tables.quad))
-            linear = conditions.in_position_order(linear, InternalColumn.COL)
-            share = _ObjectiveShare(linear, quadratic, standing.tables.objective_constant)
-            new = self._new_numbers(key, 1, share.numbers)
+        if self._structure_stands(key):
+            new = self._take_over(key, 1)
             if new is not None:
-                if InternalColumn.CONSTANT in new:
-                    share = replace(share, constant=float(new[InternalColumn.CONSTANT][0]))
                 if InternalColumn.COEFFICIENT in new:
-                    share = replace(share, linear=_coefficients(new))
                     self.measured.objective_range = magnitude_range(new[InternalColumn.COEFFICIENT])
-                self.lap('build', 'revalued' if new else 'kept', 'objective')
-                return share
+                return None
+        self.kinds_built.add('objective')
         return self._timed('objective', None, self.scope.most_rows((), o.expression), self._build_objective, o)
 
-    def _sos(self) -> pl.DataFrame:
-        """Every set: the standing build's where no column moved, else built."""
+    def _sos(self) -> pl.DataFrame | None:
+        """Every set, built, or ``None`` where no column moved, so the standing build has them."""
         if self.standing is not None and self.column_moves is None and not self.changed_coordinates:
-            return self.standing.tables.sos
+            return None
         return _stack(
             [
                 self._timed('sos', name, self.variables[s.variable].height, self._build_sos, s)
@@ -430,55 +452,101 @@ class Assembly:
             'sos',
         )
 
-    def _standing_with(self, key: EntryKey, entry: Entry) -> BuiltModel | None:
-        """The standing build where it holds *entry* as this one would build it but for its numbers: defined as it was, its structure as it was."""
-        had = None if self.standing is None else self.standing.reads[key]
-        if had is None or had.entry != entry:
-            self.reads[key] = Reads(entry)
-            return None
-        self.reads[key] = had
-        return self.standing if had.structure_stands(self.changed, self.changed_coordinates) else None
+    @property
+    def _standing_build(self) -> BuiltModel:
+        """The standing build, where an entry's structure stands in it."""
+        assert self.standing is not None, 'no structure stands without a standing build'
+        return self.standing
+
+    def _standing_cols(self, name: str) -> pl.DataFrame:
+        """Variable *name*'s share of ``cols`` in the standing build."""
+        placement = self._standing_build.variables[name]
+        return self._standing_build.tables.cols.slice(placement.start, placement.height)
+
+    def _standing_constraint(self, name: str) -> _ConstraintShare:
+        """Constraint *name*'s share in the standing build, its rows and columns numbered as this build has them."""
+        tables, placement = self._standing_build.tables, self._standing_build.constraints[name]
+        lo, hi = placement.start, placement.start + placement.height
+        matrix, starts = tables.row_chunk(lo, hi)
+        first, last = np.searchsorted(tables.qmatrix.get_column(InternalColumn.ROW).to_numpy(), [lo, hi]).tolist()
+        rows, quadratic = tables.rows.slice(lo, placement.height), tables.qmatrix.slice(first, last - first)
+        if move := self.constraints[name].start - lo:
+            rows, quadratic = (t.with_columns(pl.col(InternalColumn.ROW) + move) for t in (rows, quadratic))
+        return _ConstraintShare(rows, self._at_new_columns(matrix), np.diff(starts), self._at_new_columns(quadratic))
+
+    def _standing_objective(self) -> _ObjectiveShare:
+        """The objective's share in the standing build, its columns numbered as this build has them.
+
+        A build leaves the linear part in no order, and this sorts it: at 1.2
+        million variables a later change of costs then takes 50 ms, and 350 ms
+        without (#2507).
+        """
+        tables = self._standing_build.tables
+        linear, quadratic = (self._at_new_columns(t) for t in (tables.obj, tables.quad))
+        linear = conditions.in_position_order(linear, InternalColumn.COL)
+        return _ObjectiveShare(linear, quadratic, tables.objective_constant)
+
+    def _standing_numbers(self, key: EntryKey) -> NumberColumns:
+        """The numbers entry *key* has in the standing build, in the columns a parameter may be in."""
+        kind, name = key
+        if kind == 'variable':
+            cols = self._standing_cols(name)
+            return {c: _numbers(cols, c) for c in _BOUNDS}
+        return (self._standing_objective() if kind == 'objective' else self._standing_constraint(name)).numbers()
+
+    def _structure_stands(self, key: EntryKey) -> bool:
+        """Whether the standing build holds entry *key* as this one would build it but for its numbers: defined as it was, its structure as it was."""
+        reads = self.reads[key]
+        return (
+            self.standing is not None
+            and reads is self.standing.reads[key]
+            and reads.structure_stands(self.changed, self.changed_coordinates)
+        )
 
     @in_memory()
-    def _new_numbers(self, key: EntryKey, height: int, had: Callable[[], NumberColumns]) -> NumberColumns | None:
-        """The columns of an entry of *height* rows or columns whose structure stands that have new numbers, or ``None`` where it is to be built for them.
+    def _take_over(self, key: EntryKey, height: int) -> NumberColumns | None:
+        """Take an entry of *height* rows or columns whose structure stands from the standing build, or return ``None`` where no map gives its new numbers, so it is to be built.
 
-        The first change of a parameter reads the entry, which *had* the
-        numbers it gives, for its map, and later changes apply that map. What
-        the standing build knew of the entry carries over to this one. It
-        collects in memory at any size, since the values it reads are there.
+        Returns the columns with new numbers, none for an entry that is kept.
+        The first change of a parameter reads the entry for its map, and later
+        changes apply that map. What the standing build knew of the entry
+        carries over to this one. It collects in memory at any size, since the
+        values it reads are there.
         """
-        assert self.standing is not None, 'only an entry built before is kept'
-        entry_map = self.standing.maps.get(key)
+        standing = self._standing_build
+        entry_map = standing.maps.get(key)
         if entry_map is not None and self.column_moves is not None:
             entry_map = entry_map.at_columns(self.column_moves)
         names = self.reads[key].arithmetic & self.changed if height else frozenset[str]()
         new: NumberColumns | None = {}
         if names:
             if entry_map is None or not names <= {*entry_map.parameters}:
-                entry_map = self._map_of(key, names, () if entry_map is None else entry_map.parameters, had())
+                entry_map = self._map_of(key, names, () if entry_map is None else entry_map.parameters)
             new = None if entry_map is None else entry_map.apply(self.attached.parameters)
-        if new is not None:
-            self.measured.keep(self.standing.measured, *key)
-            if entry_map is not None:
-                self.maps[key] = entry_map
+        if new is None:
+            return None
+        self.measured.keep(standing.measured, *key)
+        if entry_map is not None:
+            self.maps[key] = entry_map
+        if new:
+            self.new_numbers[key] = new
+        kind, name = key
+        self.lap('build', 'revalued' if new else 'kept', name or kind)
         return new
 
-    def _map_of(
-        self, key: EntryKey, names: frozenset[str], known: tuple[str, ...], had: NumberColumns
-    ) -> EntryMap | None:
+    def _map_of(self, key: EntryKey, names: frozenset[str], known: tuple[str, ...]) -> EntryMap | None:
         """The map of *names* to the numbers of the entry *key*, or ``None`` where none gives them.
 
         The parameters *known* from its last map join them where one map gives
         the numbers of all, so parameters that take turns share one map. A map
-        that does not give what the entry *had* from the values behind it is
+        that does not give what the entry had from the values behind it is
         none either.
         """
-        assert self.standing is not None, 'only an entry built before has values behind it'
+        had = self._standing_numbers(key)
         for together in dict.fromkeys((tuple(sorted(names.union(known))), tuple(sorted(names)))):
             entry_map = self.entry_map(key, together, had)
             if entry_map is not None:
-                return entry_map if entry_map.gives(had, self.standing.attached.parameters) else None
+                return entry_map if entry_map.gives(had, self._standing_build.attached.parameters) else None
         return None
 
     def _column_moves(self) -> np.ndarray | None:
@@ -969,6 +1037,16 @@ class Reads:
         return self.structure.isdisjoint(changed) and self.arithmetic.isdisjoint(changed_coordinates)
 
 
+def _reads_of(compiled: program.Program, standing: BuiltModel | None) -> dict[EntryKey, Reads]:
+    """What each entry of *compiled* reads: the *standing* build's own for one defined as it was there, as its names are worked out once."""
+    entries: dict[EntryKey, Entry] = {('variable', name): v for name, v in compiled.variables.items()}
+    entries |= {('constraint', name): c for name, c in compiled.constraints.items()}
+    if compiled.objective is not None:
+        entries['objective', ''] = compiled.objective
+    known: Mapping[EntryKey, Reads] = {} if standing is None else standing.reads
+    return {key: known[key] if key in known and known[key].entry == e else Reads(e) for key, e in entries.items()}
+
+
 def _renumbered(was: Placement, index: str, start: int) -> Placement:
     """*was* with its *index* running from *start*."""
     if was.start == start:
@@ -1227,12 +1305,24 @@ def _collapsed(
     return _CollapsedShare(share, None if low is None else (low, high))
 
 
-def _with_columns(table: pl.DataFrame, columns: Mapping[InternalColumn, Floats]) -> pl.DataFrame:
-    """*table* with other numbers in *columns* it has, without the query that ``DataFrame.with_columns`` runs."""
+def _with_columns(
+    table: pl.DataFrame, runs_by_column: Mapping[InternalColumn, Sequence[tuple[slice, np.ndarray]]]
+) -> pl.DataFrame:
+    """*table* with other numbers in the runs given of some columns, without the query that ``DataFrame.with_columns`` runs."""
     table = table.clone()
-    for column, numbers in columns.items():
+    for column, runs in runs_by_column.items():
+        numbers = _with_runs(_numbers(table, column), runs)
         table.replace_column(table.get_column_index(column), pl.Series(column, numbers))
     return table
+
+
+def _with_runs(numbers: np.ndarray, runs: Sequence[tuple[slice, np.ndarray]]) -> np.ndarray:
+    """*numbers* with others in the place of each run, however many; the *runs* ascend."""
+    pieces, end = list[np.ndarray](), 0
+    for at, new in runs:
+        pieces += [numbers[end : at.start], new]
+        end = at.stop
+    return np.concatenate([*pieces, numbers[end:]], dtype=numbers.dtype, casting='same_kind')
 
 
 def _coefficients(new: NumberColumns) -> pl.DataFrame:
