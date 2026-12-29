@@ -31,7 +31,7 @@ from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
-from specsolve._encoding import encoded, read_start
+from specsolve._encoding import dimensions_of, encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
@@ -136,27 +136,26 @@ def attach_sources(
     program: Program,
     sources: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: tuple[Mapping[str, pl.DataFrame], BuiltModel] | None = None,
+    standing: tuple[Mapping[str, pl.DataFrame], BuiltModel] | None = None,
     changed: Collection[str] = (),
 ) -> tuple[dict[str, pl.DataFrame], AttachedSources, BuiltModel | None]:
     """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
 
-    *last* is the tables of the standing build and that build. A source that
+    *standing* is the tables the standing build read, and that build. A source that
     those named *changed* leave alone, with the labels it is over, is taken from
     it unread and unchecked, and so is a condition or an assumption that reads
     nothing that changed. The standing build comes back
     [`relabelled`][specsolve._engine.relabelling.relabelled] with the labels the data has now.
     """
-    if last is None:
+    if standing is None:
         tables, _ = tidy_sources(program, sources, lap)
-        return tables, attach(program, encoded(program, tables, lap), lap), None
-    read, standing = last
-    kept = _unchanged(program, changed)
+        return tables, attach(program, encoded(program, tables, dimensions_of(program, tables), lap), lap), None
+    (read, model), kept = standing, _unchanged(program, changed)
     tables, revalued = tidy_sources(program, sources, lap, read, kept)
-    labels = {d: labels_of(program, tables, d) for d, v in program.dimensions.items() if (v.alias or d) not in kept}
-    standing = relabelled(standing, labels)
-    attached = encoded(program, tables, lap, standing.attached, kept, revalued)
-    return tables, attach(program, attached, lap, standing.attached), standing
+    dimensions = dimensions_of(program, tables, model.attached.dimensions, kept)
+    model = relabelled(model, dimensions)
+    attached = encoded(program, tables, dimensions, lap, model.attached, kept, revalued)
+    return tables, attach(program, attached, lap, model.attached), model
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
@@ -292,9 +291,9 @@ class Model:
         try:
             if self._takes_new_values(frozenset(changed)):
                 return
-            last = None if self._built is None else (self._tidied, whole(self._built))
+            standing = None if self._built is None else (self._tidied, whole(self._built))
             self._prepared = {}
-            self._tidied, attached, was = attach_sources(self._program, self._sources, lap, last, changed)
+            self._tidied, attached, was = attach_sources(self._program, self._sources, lap, standing, changed)
             self._built = self._solved = None
             self._measured = Measured()
             self._built = Assembly(attached, self._measured, lap, was).run()
@@ -483,9 +482,7 @@ class Model:
         solver, reloaded = self._handoff(options.solver_name, options.solver_options, start=read)
         self._clock.count_a_solve(reloaded=reloaded)
         model = self._standing('to hand over')
-        vectors = solver.run(
-            model.tables if 'basis' in options.outputs else solver.tables, basis='basis' in options.outputs
-        )
+        vectors = solver.run(solver.tables, basis='basis' in options.outputs)
         self._clock.lap('solve')
         self._solved = vectors.status
         solved = readback.result(
@@ -578,15 +575,14 @@ class Model:
         self._clock.lap('handoff', 'capability')
         current, self._solver = self._solver, None
         was, self._loaded = self._loaded, model
-        earlier = None if was is None else partial(readback.earlier_indices, was, model)
+        moved = was is not None and was.attached.dimensions != model.attached.dimensions
         self._solver = sinks.loaded(
             current,
             solver_name,
             model.tables,
             solver_options,
-            earlier,
-            warm=warm,
-            moved=was is not None and readback.has_moved(was, model),
+            partial(readback.carried_basis, was, model) if was is not None and warm else None,
+            moved=moved,
         )
         return self._solver is not current
 
@@ -824,10 +820,8 @@ class Model:
         program rewritten with them; and ``assumptions``, the spec's
         assumptions checked. An update logs a ``shape``, ``encode`` and
         ``content`` row only for a parameter it reads again, and no
-        ``content`` row for one that lists the coordinates it had. From the
-        second update of the same parameters on, new numbers alone log a
-        ``shape`` row per parameter and a ``revalued`` one per entry that reads
-        one, and nothing else. The
+        ``content`` row for one that lists the coordinates it had, with
+        values of the type it had. The
         handoff's steps are ``match``, the ``start=`` matched to this build; ``capability``, the
         solver checked to take the model; ``push``, the loaded solver kept and the new
         numbers pushed onto it, or ``solver_instance``, a new solver instance

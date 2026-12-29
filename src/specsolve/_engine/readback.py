@@ -16,7 +16,7 @@ from specsolve import _sinks as sinks
 from specsolve._answer import WHOLE, Answer, kinds_of
 from specsolve._answer.records import Record
 from specsolve._answer.result import ConstraintRow, Expressions, InfeasibleSubsystem, Result
-from specsolve._collect import collected, collected_all
+from specsolve._collect import collected, collected_all, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.assembly import (
     declares_quadratic,
@@ -24,14 +24,13 @@ from specsolve._engine.assembly import (
     refuse_undefined,
     undefined_constant_counts,
 )
-from specsolve._engine.linear_maps import positions_among
 from specsolve._engine.queries import QueryBuilder, Solution
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, counted, seated
-from specsolve._sinks.tables import SENSE_CODES, EarlierIndices, rows_of
+from specsolve._sinks.tables import SENSE_CODES, rows_of
 from specsolve._sinks.writers import Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
@@ -391,25 +390,26 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
     return _as_labels(ordered, builder.scope.attached, dims)
 
 
+type _Placements = Mapping[str, conditions.Placement]
+
+
 @dataclass(frozen=True)
 class _StartTarget:
     """Where a start lands: one solver array, the placements that index it, and the tables given for them."""
 
     into: np.ndarray
-    placements: Mapping[str, conditions.Placement]
+    placements: _Placements
     given: Mapping[str, pl.LazyFrame]
 
 
-def _place(attached: AttachedSources, value: pl.Expr, *targets: _StartTarget) -> None:
-    """*value* off each table a target is given, written into its array at the same coordinate's solver index.
+def _place(attached: AttachedSources, value: pl.Expr, *targets: _StartTarget) -> int:
+    """*value* off each table a target is given, written into its array at the same coordinate's solver index; how many land.
 
     Both sides join as strings, so ``3`` and ``'3'`` are one label. A table
     whose columns are not its entry's dimensions and ``value`` is skipped.
-
-    Raises:
-        SpecsolveError: Nothing lands, which would read as a start taken.
     """
-    placed = 0
+    arrays: list[np.ndarray] = []
+    queries: list[pl.LazyFrame] = []
     for target in targets:
         into = target.into
         positions = pl.Series(PublicColumn.VALUE, np.arange(len(into), dtype=np.int64))
@@ -423,14 +423,13 @@ def _place(attached: AttachedSources, value: pl.Expr, *targets: _StartTarget) ->
                 pl.col(PublicColumn.VALUE).alias(InternalColumn.INDEX_ORDER),
             )
             given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
-            found = (here.join(given, on=dims, how='inner') if dims else here.join(given, how='cross')).pipe(collected)
-            into[found[InternalColumn.INDEX_ORDER].to_numpy()] = found[PublicColumn.VALUE].to_numpy()
-            placed += found.height
-    if not placed:
-        raise SpecsolveError(
-            'start= gives no value at any coordinate this model holds, so it would start nothing. Name the '
-            'entries as the spec declares them, and their coordinates as the readers return them.'
-        )
+            queries.append(here.join(given, on=dims, how='inner') if dims else here.join(given, how='cross'))
+            arrays.append(into)
+    placed = 0
+    for into, found in zip(arrays, collected_all(queries), strict=True):
+        into[found[InternalColumn.INDEX_ORDER].to_numpy()] = found[PublicColumn.VALUE].to_numpy()
+        placed += found.height
+    return placed
 
 
 def result(
@@ -612,9 +611,9 @@ def matched_start(
     """*start* laid onto *model* by coordinate: a basis for an LP given one, else a value per column, NaN where none is given.
 
     *start* is an earlier answer, or a [`Start`][specsolve.types.Start]
-    already read. A basis is laid on by [`_matched_basis`][]. A mixed-integer
-    model starts from values alone. A start of values for an LP that
-    *solver_name* takes with no known gain is warned of.
+    already read. A column with no status given starts at a bound, a row basic.
+    A mixed-integer model starts from values alone. A start of values for an LP
+    that *solver_name* takes with no known gain is warned of.
 
     Raises:
         SpecsolveError: A start that gives this model nothing it starts
@@ -624,38 +623,75 @@ def matched_start(
     given = start._start() if isinstance(start, Result) else start
     discrete = model.tables.is_discrete
     if not discrete and (given.get('variable_basis') or given.get('constraint_basis')):
-        return _matched_basis(model, given.get('variable_basis', {}), given.get('constraint_basis', {}))
+        basis = _slack_basis(model)
+        placed = _place(
+            model.attached,
+            pl.col(PublicColumn.VALUE).cast(BASIS_STATUSES).to_physical(),
+            _StartTarget(basis.columns, model.variables, given.get('variable_basis', {})),
+            _StartTarget(basis.rows, model.constraints, given.get('constraint_basis', {})),
+        )
+        _refuse_a_start_that_lands_nowhere(placed)
+        return seated(model.tables, *counted(basis.columns, basis.rows))
     if not given.get('primal'):
         raise SpecsolveError(_nothing_to_start_message(discrete))
     values = np.full(model.tables.column_count, np.nan)
-    _place(
+    placed = _place(
         model.attached,
         pl.col(PublicColumn.VALUE).cast(pl.Float64),
         _StartTarget(values, model.variables, given['primal']),
     )
+    _refuse_a_start_that_lands_nowhere(placed)
     if not discrete:
         _refuse_an_lp_start_the_solver_cannot_take(solver_name, values)
     return values
 
 
-def _matched_basis(
-    model: StandingModel, columns: Mapping[str, pl.LazyFrame], rows: Mapping[str, pl.LazyFrame]
-) -> Basis:
-    """A basis given by coordinate laid onto *model*: a column only this build holds starts at a bound, a row basic.
+@in_memory()
+def carried_basis(earlier: StandingModel, model: StandingModel, basis: Basis) -> Basis:
+    """*basis* of *earlier*, an earlier build of the spec, laid onto *model* by coordinate.
 
-    A row gained enters without moving the vertex; the basis is [`counted`][specsolve._sinks.solver.counted]
-    and [`seated`][specsolve._sinks.solver.seated].
+    Where the two have as many columns and rows, a coordinate only *model* has
+    keeps the status in its place: where every label is another, as in the next
+    day of a daily pattern, the places say more than the labels. An entry at the
+    coordinates it had is copied, which takes no join.
     """
     tables = model.tables
-    column_statuses = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
-    row_statuses = np.full(tables.row_count, BASIC, dtype=np.int8)
+    same_size = (basis.columns.size, basis.rows.size) == (tables.column_count, tables.row_count)
+    into = Basis(basis.columns.copy(), basis.rows.copy()) if same_size else _slack_basis(model)
+
+    def target(into: np.ndarray, codes: np.ndarray, now: _Placements, was: _Placements) -> _StartTarget:
+        given: dict[str, pl.LazyFrame] = {}
+        for name, placement in now.items():
+            had = was[name]
+            if placement.holds_the_coordinates_of(had):
+                into[placement.start :][: placement.height] = codes[had.start :][: had.height]
+            else:
+                statuses = had.by_coordinate(pl.Series(PublicColumn.VALUE, codes))
+                given[name] = _as_labels(statuses, earlier.attached, had.dims)
+        return _StartTarget(into, now, given)
+
     _place(
         model.attached,
-        pl.col(PublicColumn.VALUE).cast(BASIS_STATUSES).to_physical(),
-        _StartTarget(column_statuses, model.variables, columns),
-        _StartTarget(row_statuses, model.constraints, rows),
+        pl.col(PublicColumn.VALUE),
+        target(into.columns, basis.columns, model.variables, earlier.variables),
+        target(into.rows, basis.rows, model.constraints, earlier.constraints),
     )
-    return seated(tables, *counted(column_statuses, row_statuses))
+    return seated(tables, *counted(into.columns, into.rows))
+
+
+def _slack_basis(model: StandingModel) -> Basis:
+    """Every column of *model* at a bound and every row basic: a row so added to a basis enters without moving the vertex."""
+    tables = model.tables
+    return Basis(np.full(tables.column_count, AT_LOWER, dtype=np.int8), np.full(tables.row_count, BASIC, dtype=np.int8))
+
+
+def _refuse_a_start_that_lands_nowhere(placed: int) -> None:
+    """Refuse a start of which no value is *placed*, which would read as a start taken."""
+    if not placed:
+        raise SpecsolveError(
+            'start= gives no value at any coordinate this model holds, so it would start nothing. Name the '
+            'entries as the spec declares them, and their coordinates as the readers return them.'
+        )
 
 
 def _nothing_to_start_message(discrete: bool) -> str:
@@ -691,43 +727,3 @@ def _refuse_an_lp_start_the_solver_cannot_take(solver_name: str, values: np.ndar
                 SpecsolveWarning,
                 skip_file_prefixes=(str(Path(__file__).parents[1]),),
             )
-
-
-def has_moved(earlier: StandingModel, model: StandingModel) -> bool:
-    """Whether a dimension of *model* has as many labels as in *earlier*, a build of the same spec, and other ones."""
-    was = earlier.attached.dimensions
-    return any(now is not was[d] and now.size == was[d].size for d, now in model.attached.dimensions.items())
-
-
-def earlier_indices(earlier: StandingModel, model: StandingModel) -> EarlierIndices:
-    """The index each column and row of *model* has in *earlier*, a build of the same spec, by its coordinate.
-
-    An entry that is the same one, or at every coordinate of dimensions that are
-    as they were, is counted off, and any other is matched on the positions its
-    labels had.
-    """
-    was, now = earlier.attached.dimensions, model.attached.dimensions
-    places = {d: dimension.positions_in(was[d]) for d, dimension in now.items()}
-
-    def index_in_earlier(entry: conditions.Placement, had: conditions.Placement) -> Ints:
-        dims = entry.dims
-        if not had.height:
-            return np.full(entry.height, -1)
-        if entry is had or not dims or (entry.dense and had.dense and all(now[d] is was[d] for d in dims)):
-            return np.arange(had.start, had.start + entry.height)
-        sizes = tuple(was[d].size for d in dims)
-        at = [places[d][position] for d, position in zip(dims, entry.label_positions(now), strict=True)]
-        is_new, position = np.any([place < 0 for place in at], axis=0), np.ravel_multi_index(at, sizes, mode='wrap')
-        if not had.dense:
-            position, found = positions_among(np.ravel_multi_index(had.label_positions(was), sizes), position)
-            is_new |= ~found
-        return np.where(is_new, -1, had.start + position)
-
-    def of_every(entries: Mapping[str, conditions.Placement], had: Mapping[str, conditions.Placement]) -> Ints:
-        return np.concatenate(
-            [np.empty(0, dtype=np.int64), *(index_in_earlier(entry, had[name]) for name, entry in entries.items())]
-        )
-
-    return EarlierIndices(
-        of_every(model.variables, earlier.variables), of_every(model.constraints, earlier.constraints)
-    )

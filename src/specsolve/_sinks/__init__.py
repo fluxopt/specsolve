@@ -9,7 +9,7 @@ from specsolve._messages import unknown_name_message
 from specsolve._sinks.capabilities import CAPABILITIES, Capabilities, Refusal, required
 from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
-from specsolve._sinks.solver import Solver, carried, shifted
+from specsolve._sinks.solver import Solver
 from specsolve._sinks.tables import SinkTables
 from specsolve._sinks.writers import write_lp_file, write_mps_file
 from specsolve._sinks.xpress import Xpress
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from specsolve._sinks.capabilities import Capability
-    from specsolve._sinks.tables import EarlierIndices
+    from specsolve._sinks.solver import Basis
     from specsolve._sinks.writers import Names
 
 __all__ = ['SOLVERS', 'WRITERS', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
@@ -74,38 +74,36 @@ def loaded(
     name: str,
     tables: SinkTables,
     solver_options: Mapping[str, Any] | None = None,
-    earlier: Callable[[], EarlierIndices] | None = None,
+    carry: Callable[[Basis], Basis] | None = None,
     *,
-    warm: bool = True,
     moved: bool = False,
 ) -> Solver:
     """The solver to run *tables* on: *current*, where it can [`take`][specsolve._sinks.solver.Solver.take] them, or a new one.
 
-    *earlier* gives the index each column and row had in the model *current*
-    holds. A new solver of the same class and options starts from the basis
-    *current* had, [`carried`][specsolve._sinks.solver.carried] over by them,
-    unless not *warm*. One that stays loaded has its basis by position, so where
-    a dimension has *moved* to other labels the basis is moved along
-    ([`shifted`][specsolve._sinks.solver.shifted]). *current* is closed, after
-    *name* is resolved, where it is not the one returned.
+    *carry* lays a basis of the model *current* has onto *tables*, and without
+    it no basis is carried over. A new solver of the same class and options
+    starts from the basis *current* had. One that stays loaded has its basis by
+    position, so it is laid on again only where a dimension has *moved* to
+    other labels. *current* is closed, after *name* is resolved, where it is
+    not the one returned.
     """
     wanted, basis = solver(name), None
     if current is not None:
         try:
             if type(current) is wanted and current.has_options(solver_options):
-                basis = current.basis() if warm and moved else None
+                basis = current.basis() if moved else None
                 if current.take(tables):
-                    if basis is not None and earlier is not None and (at := shifted(basis, earlier(), tables)):
-                        current.start(at)
+                    if basis is not None and carry is not None:
+                        current.start(carry(basis))
                     return current
-                basis = basis or (current.basis() if warm else None)
+                basis = basis or (None if carry is None else current.basis())
         except BaseException:  # an interrupt part-way leaves a stale solver too, so it is closed on every exit
             current.close()
             raise
         current.close()
     new = wanted(tables, solver_options)
-    if basis is not None and earlier is not None:
-        new.start(carried(basis, earlier(), tables))
+    if basis is not None and carry is not None:
+        new.start(carry(basis))
     return new
 
 

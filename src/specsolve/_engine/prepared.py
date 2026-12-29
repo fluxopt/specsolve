@@ -77,7 +77,7 @@ class RevaluedModel:
             name: at_other_values(attached.parameters[name].pipe(collected), table).lazy()
             for name, table in self.new.items()
         }
-        change = Change(frozenset(new), frozenset(), frozenset())
+        change = Change(frozenset(new), frozenset())
         return replace(attached, parameters={**attached.parameters, **new}, change=change)
 
     @property

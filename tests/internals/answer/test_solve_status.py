@@ -104,16 +104,16 @@ class _Answering(Solver):
             self._zeros('dual', tables.row_count) if dual else None,
         )
 
-    def _basis(self) -> tuple[np.ndarray, np.ndarray]:
+    def _basis(self, tables: SinkTables) -> tuple[np.ndarray, np.ndarray]:
         self.asked.append('basis')
-        return np.zeros(self._columns.cost.size, dtype=np.int8), np.zeros(self._rows.constant.size, dtype=np.int8)
+        return np.zeros(tables.column_count, dtype=np.int8), np.zeros(tables.row_count, dtype=np.int8)
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         self.asked.append('dual_bound')
         return self._bound
 
     def _dual_ray(self) -> pl.Series:
-        return self._zeros('dual_ray', self._rows.constant.size)
+        return self._zeros('dual_ray', self._tables.row_count)
 
     def infeasible_subsystem(self) -> None:
         return None

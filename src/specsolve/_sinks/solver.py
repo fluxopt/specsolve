@@ -5,14 +5,15 @@ from __future__ import annotations
 import importlib.util
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from collections import defaultdict
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers, EarlierIndices
+from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -103,12 +104,22 @@ class InfeasibleSubsystemIndices:
 
 @dataclass(frozen=True)
 class NewNumbers:
-    """The *numbers* of one entry in one vector of the model a solver holds, in the places *at*."""
+    """The *numbers* of one entry in one column of the sink tables a solver holds, in the places *at*."""
 
     vector: Literal['lb', 'ub', 'cost', 'constant', 'coefficient']
     #: Columns, rows, or positions in ``matrix``, as *vector* has it.
     at: slice | Ints
     numbers: Floats
+
+
+#: The sink table each vector of [`NewNumbers`][] is in, and its column there; ``obj`` lists the costs that are not zero.
+_COLUMNS: Mapping[str, tuple[Literal['cols', 'obj', 'rows', 'matrix'], InternalColumn]] = {
+    'lb': ('cols', InternalColumn.LB),
+    'ub': ('cols', InternalColumn.UB),
+    'cost': ('obj', InternalColumn.COEFFICIENT),
+    'constant': ('rows', InternalColumn.CONSTANT),
+    'coefficient': ('matrix', InternalColumn.COEFFICIENT),
+}
 
 
 class Solver(ABC):
@@ -149,19 +160,13 @@ class Solver(ABC):
         loaded = self._load(tables)
         self.handle = loaded.handle
         self._release: Callable[[], object] | None = loaded.release
-        #: The model the solver holds, let go of by [`close`][], and its numbers in memory no caller can write into.
+        #: The model the solver holds, let go of by [`close`][].
         self._tables: SinkTables | None = tables
-        #: The coefficients the solver holds, in the order of ``matrix``, less the changes too small to push.
-        self._coefficients = tables.matrix[InternalColumn.COEFFICIENT].to_numpy()
-        #: The numbers of each column and of each row.
-        self._columns, self._rows = tables.dense_columns(self._infinity()), tables.dense_rows(self._infinity())
-        #: Whether the vectors of these numbers are this solver's alone, so that it may write into them.
-        self._owns_numbers = False
 
     @property
     def tables(self) -> SinkTables:
-        """What [`run`][] reads of the loaded model."""
-        assert self._tables is not None, 'a closed solver runs nothing'
+        """The model the solver holds."""
+        assert self._tables is not None, 'a closed solver holds no model'
         return self._tables
 
     @property
@@ -177,101 +182,59 @@ class Solver(ABC):
         """Push the numbers of *tables* onto the loaded model, or say that it has to be loaded again.
 
         It takes a model of the same
-        [`structure`][specsolve._sinks.tables.SinkTables.same_structure]. A new
-        number in a quadratic constraint needs a load, since a sink loads that
-        row whole.
+        [`structure`][specsolve._sinks.tables.SinkTables.same_structure].
         """
         loaded = self._tables
         if loaded is None or not tables.same_structure(loaded):
             return False
-        changed = self._changed_coefficients(tables)
-        if (changed >= tables.row_starts[tables.linear_row_count]).any():
-            return False
-        self._push_changed(tables, loaded, changed)
-        return True
-
-    def _push_changed(self, tables: SinkTables, loaded: SinkTables, at: Ints) -> None:
-        """Push the numbers of *tables* other than the ones the solver holds, which it was given with the *loaded* ones and since: the coefficients at the positions *at*."""
-        was, rows_were = self._columns, self._rows
-        same_columns = tables.cols is loaded.cols and tables.obj is loaded.obj
-        columns = was if same_columns else tables.dense_columns(self._infinity())
-        rows = rows_were if tables.rows is loaded.rows else tables.dense_rows(self._infinity())
-        coefficients = tables.coefficients(at)
+        constants = _changed(tables.rows, loaded.rows, InternalColumn.CONSTANT)
         changed = ChangedNumbers(
-            columns=columns,
-            rows=rows,
-            costs=np.flatnonzero(columns.cost != was.cost),
-            bounds=np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)),
-            constants=np.flatnonzero(rows.constant != rows_were.constant),
-            coefficients=coefficients,
-            quadratic=not tables.quad[InternalColumn.COEFFICIENT].equals(loaded.quad[InternalColumn.COEFFICIENT]),
+            costs=_NOWHERE if tables.obj is loaded.obj else np.flatnonzero(tables.costs != loaded.costs),
+            bounds=_changed(tables.cols, loaded.cols, InternalColumn.LB, InternalColumn.UB),
+            constants=tables.rows[InternalColumn.ROW].to_numpy()[constants],
+            coefficients=_changed(tables.matrix, loaded.matrix, InternalColumn.COEFFICIENT),
+            quadratic=bool(_changed(tables.quad, loaded.quad, InternalColumn.COEFFICIENT).size),
         )
         self._push(tables, changed)
-        if at.size:
-            self._coefficients = self._coefficients.copy()
-            self._coefficients[at] = coefficients.values
-        self._tables, self._columns, self._rows = tables, columns, rows
-        self._owns_numbers = False
+        self._tables = tables
+        return True
 
     def take_numbers(self, new: Iterable[NewNumbers], objective_constant: float) -> None:
         """Push those of the *new* numbers that differ from the ones the solver holds onto the loaded model.
 
         It is what [`take`][] does with the tables of a model that differs in
-        these alone. [`tables`][] then has the new coefficients and objective
-        constant, and the bounds, costs and row constants it had.
+        these alone, and no other number is looked at.
         """
-        assert self._tables is not None, 'a closed solver takes no numbers'
-        if not self._owns_numbers:
-            columns, rows = self._columns, self._rows
-            self._columns = replace(columns, lb=columns.lb.copy(), ub=columns.ub.copy(), cost=columns.cost.copy())
-            self._rows = replace(rows, constant=rows.constant.copy())
-            self._coefficients = self._coefficients.copy()
-            self._owns_numbers = True
-        vectors = {
-            'lb': self._columns.lb,
-            'ub': self._columns.ub,
-            'cost': self._columns.cost,
-            'constant': self._rows.constant,
-            'coefficient': self._coefficients,
-        }
-        changed: dict[str, list[Ints]] = {vector: [] for vector in vectors}
+        loaded = self.tables
+        now: dict[str, Floats] = {}
+        changed: defaultdict[str, list[Ints]] = defaultdict(list)
         for n in new:
-            numbers, had = n.numbers, vectors[n.vector]
-            if n.vector in ('lb', 'ub') and self._infinity() != math.inf:
-                numbers = np.clip(numbers, -self._infinity(), self._infinity())
-            was = had[n.at]
-            differs = _is_another(numbers, was) if n.vector == 'coefficient' else numbers != was
-            if (found := np.flatnonzero(differs)).size:
-                at = found + n.at.start if isinstance(n.at, slice) else n.at[found]
-                had[at] = numbers[found]
-                changed[n.vector].append(at)
-        lower, upper, costs, constants, coefficients = (
-            np.concatenate(at) if at else np.empty(0, dtype=np.int64) for at in changed.values()
+            had = now[n.vector] if n.vector in now else _vector(loaded, n.vector)
+            found = np.flatnonzero(n.numbers != had[n.at])
+            if not found.size:
+                continue
+            if n.vector not in now:
+                now[n.vector] = had.copy()
+            at = found + n.at.start if isinstance(n.at, slice) else n.at[found]
+            now[n.vector][at] = n.numbers[found]
+            changed[n.vector].append(at)
+        tables: dict[str, pl.DataFrame] = {}
+        for vector, numbers in now.items():
+            table, column = _COLUMNS[vector]
+            of = tables.get(table, getattr(loaded, table)).clone()
+            if vector == 'cost':
+                at = np.flatnonzero(numbers)
+                of = pl.DataFrame({InternalColumn.COL: at, column: numbers[at]}, schema=of.schema)
+            else:
+                of.replace_column(of.get_column_index(column), pl.Series(column, numbers))
+            tables[table] = of
+        costs, lower, upper, constants, coefficients = (
+            np.concatenate(changed[vector]) if vector in changed else _NOWHERE
+            for vector in ('cost', 'lb', 'ub', 'constant', 'coefficient')
         )
-        now: dict[str, object] = {'objective_constant': objective_constant}
-        if coefficients.size:
-            matrix = self._tables.matrix.clone()
-            at = matrix.get_column_index(InternalColumn.COEFFICIENT)
-            now['matrix'] = matrix.replace_column(at, pl.Series(InternalColumn.COEFFICIENT, self._coefficients))
-        self._tables = self._tables.at_other_numbers(now)
-        self._push(
-            self._tables,
-            ChangedNumbers(
-                columns=self._columns,
-                rows=self._rows,
-                costs=costs,
-                bounds=np.union1d(lower, upper),
-                constants=constants,
-                coefficients=self._tables.coefficients(coefficients),
-                quadratic=False,
-            ),
-        )
-
-    def _changed_coefficients(self, tables: SinkTables) -> Ints:
-        """The positions in ``matrix`` where *tables*, of one structure with the loaded ones, have another coefficient than the solver holds."""
-        if self._tables is not None and tables.matrix is self._tables.matrix:
-            return np.empty(0, dtype=np.int64)
-        return np.flatnonzero(_is_another(tables.matrix[InternalColumn.COEFFICIENT].to_numpy(), self._coefficients))
+        model = loaded.at_other_numbers({**tables, 'objective_constant': objective_constant})
+        self._push(model, ChangedNumbers(costs, np.union1d(lower, upper), constants, coefficients, quadratic=False))
+        self._tables = model
 
     @classmethod
     def is_available(cls) -> bool:
@@ -292,11 +255,12 @@ class Solver(ABC):
         Raises:
             SpecsolveError: A start that does not span the loaded model.
         """
+        assert self._tables is not None, 'a solver is started before it is closed'
         if isinstance(given, Basis):
-            self._spans('column basis', given.columns, self._columns.cost.size)
-            self._spans('row basis', given.rows, self._rows.constant.size)
+            self._spans('column basis', given.columns, self._tables.column_count)
+            self._spans('row basis', given.rows, self._tables.row_count)
         elif given is not None:
-            self._spans('start', given, self._columns.cost.size)
+            self._spans('start', given, self._tables.column_count)
         self._start(given)
 
     def run(self, tables: SinkTables, *, basis: bool = False) -> SolveAnswer:
@@ -341,11 +305,12 @@ class Solver(ABC):
         Raises:
             SpecsolveError: A basis that does not span the model.
         """
-        if self._tables is None or self._is_discrete or (found := self._basis()) is None:
+        tables = self._tables
+        if tables is None or tables.is_discrete or (found := self._basis(tables)) is None:
             return None
         columns, rows = found
-        self._spans('column basis', columns, self._columns.cost.size)
-        self._spans('row basis', rows, self._rows.constant.size)
+        self._spans('column basis', columns, tables.column_count)
+        self._spans('row basis', rows, tables.row_count)
         return Basis(columns.astype(np.int8), rows.astype(np.int8))
 
     def _solution_if_readable(self, tables: SinkTables, status: SolveStatus) -> SolutionVectors:
@@ -414,7 +379,7 @@ class Solver(ABC):
         """What the solve left, read only after one that left a primal; the dual only where asked."""
 
     @abstractmethod
-    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+    def _basis(self, tables: SinkTables) -> tuple[np.ndarray, np.ndarray] | None:
         """The [`BASIS_STATUSES`][] codes of the columns and of the rows the last solve left, or ``None`` where it left none."""
 
     @abstractmethod
@@ -446,42 +411,28 @@ def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit
     return None if values is None else pl.Series(PublicColumn.VALUE, values, dtype=pl.Float64)
 
 
+#: What is new where nothing is.
+_NOWHERE: Ints = np.empty(0, dtype=np.int64)
+
+
+def _vector(tables: SinkTables, vector: str) -> Floats:
+    """*vector* of [`NewNumbers`][], whole, as *tables* have it."""
+    if vector == 'cost':
+        return tables.costs
+    table, column = _COLUMNS[vector]
+    return getattr(tables, table).get_column(column).to_numpy()
+
+
+def _changed(table: pl.DataFrame, other: pl.DataFrame, *columns: str) -> Ints:
+    """The rows of *table* with another number in one of *columns* than *other*, which is as tall, has there."""
+    if table is other:
+        return _NOWHERE
+    return np.flatnonzero(np.any([table[c].to_numpy() != other[c].to_numpy() for c in columns], axis=0))
+
+
 def _finite(bound: float | None) -> float | None:
     """*bound* unless it is infinite or ``nan``: what a search reports before it has proved anything."""
     return bound if bound is not None and math.isfinite(bound) else None
-
-
-def _is_another(coefficients: Floats, had: Floats) -> np.ndarray[tuple[int], np.dtype[np.bool_]]:
-    """Whether each of *coefficients* is another one than the solver holds.
-
-    One within 1e-12 relative is the same: a coefficient summed over rows in
-    another order moves in its last bits. It is compared with what the
-    solver holds, so changes too small to push are pushed once they add up.
-    """
-    return np.abs(coefficients - had) > 1e-12 * np.abs(had)
-
-
-def carried(basis: Basis, earlier: EarlierIndices, tables: SinkTables) -> Basis:
-    """*basis*, which a solver ended on for an earlier model, laid onto *tables*.
-
-    A column only *tables* has starts at a bound and a row basic, which enters
-    without moving the vertex.
-    """
-    columns = np.append(basis.columns, AT_LOWER)[earlier.columns]
-    rows = np.append(basis.rows, BASIC)[earlier.rows]
-    return seated(tables, *counted(columns, rows))
-
-
-def shifted(basis: Basis, earlier: EarlierIndices, tables: SinkTables) -> Basis | None:
-    """*basis* of a model with as many columns and rows, moved to where their coordinates went, or ``None`` where none did.
-
-    One that only *tables* has keeps the status of the one it replaces: where
-    every label is another, as in the next day of a daily pattern, the places
-    say more than the labels.
-    """
-    places = [np.arange(had.size) for had in (earlier.columns, earlier.rows)]
-    at = [np.where(had < 0, place, had) for had, place in zip((earlier.columns, earlier.rows), places, strict=True)]
-    return None if all(map(np.array_equal, at, places)) else carried(basis, EarlierIndices(*at), tables)
 
 
 def counted(columns: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

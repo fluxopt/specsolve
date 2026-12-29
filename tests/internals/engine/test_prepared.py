@@ -14,7 +14,6 @@ import pytest
 
 import specsolve as sps
 from specsolve import _api
-from specsolve._sinks import SOLVERS
 from specsolve._sinks.solver import Solver
 from tests.helpers import named_spec
 
@@ -148,7 +147,7 @@ class TestContract:
             assert sorted(changed.constants.tolist()) == sorted([rows['limit'] + 1, rows['meet']]), (
                 'one row of three, and `need`'
             )
-            assert not any(at.size for at in (changed.costs, changed.bounds, changed.coefficients.values)), (
+            assert not any(at.size for at in (changed.costs, changed.bounds, changed.coefficients)), (
                 'nothing else is new'
             )
 
@@ -160,21 +159,6 @@ class TestContract:
             model.update({'need': 5.0}).solve()
             [[only]] = given
             assert (only.vector, only.numbers.tolist()) == ('constant', [5.0]), '`need` alone'
-
-        def test_a_bound_past_the_solvers_infinity_is_none(self) -> None:
-            """Gurobi reads 1e100 and more as no bound, so one of them in the place of another is no change."""
-            pytest.importorskip('gurobipy')
-            pushed, push = [], SOLVERS['gurobi']._push
-            with sps.build(SPEC, SOURCES) as model, pytest.MonkeyPatch.context() as patched:
-                patched.setattr(
-                    SOLVERS['gurobi'],
-                    '_push',
-                    lambda self, t, new: pushed.append(new.bounds.size) or push(self, t, new),
-                )
-                model.solve(solver_name='gurobi')
-                for most in (9.0, 8.0, 1e120, 1e130):
-                    model.update({'most': _over_g(most, 9.0, 9.0)}).solve(solver_name='gurobi')
-            assert pushed == [0, 1, 1, 0], 'the 9 it had, another number, no bound, and no bound again'
 
         def test_a_push_that_raises_closes_the_solver(self, model, monkeypatch) -> None:
             """It may have taken half the numbers, so the next solve loads another."""

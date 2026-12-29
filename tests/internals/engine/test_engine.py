@@ -1090,6 +1090,7 @@ class TestEdgeCases:
                 pytest.param([[3, 3, 5, 5, 5, 8]], 7, [2, 0, 3, 0, 0, 1, 0], id='rows-without-a-coefficient'),
                 pytest.param([[3, 3, 5], [5, 5, 8]], 7, [2, 0, 3, 0, 0, 1, 0], id='a-row-across-two-chunks'),
                 pytest.param([[]], 3, [0, 0, 0], id='no-coefficient'),
+                pytest.param([[3] * 65_535 + [5] * 3], 3, [65_535, 0, 3], id='a-row-across-two-blocks'),
             ],
         )
         def test_each_row_owns_its_coefficients(self, chunks, height, sizes):
@@ -1100,3 +1101,9 @@ class TestEdgeCases:
             )
             placement = Placement(('t',), pl.LazyFrame(), 3, height, None)
             assert assembly._row_sizes(share, placement).tolist() == sizes, 'one count per row'
+
+    class TestTheRowStarts:
+        def test_the_rows_of_each_constraint_start_after_those_before(self):
+            """A row with no coefficient starts where the next one does, and a constraint without a row adds no start."""
+            sizes = [np.array(owned, dtype=np.int64) for owned in ([2, 0], [], [3])]
+            assert assembly._row_starts(sizes).tolist() == [0, 2, 2, 5], 'one start per row and one past the last'

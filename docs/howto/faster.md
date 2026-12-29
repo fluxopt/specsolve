@@ -61,7 +61,9 @@ To get a faster kind:
   pass `1 / eff` as `per_eff`.
 - **Write a square as a product**, `xbar * xbar` for `xbar ** 2`.
 - **List the rows of a table in the order you passed them before**, with the
-  same types. Rows in another order build the entries that read the table.
+  same types. Rows in another order build the entries that read the table. They
+  can also change the last digits of a coefficient summed over several of them,
+  which the solver then takes as a new number. The result stays correct.
 - **Pass a table in memory.** For a path, the update checks every dimension and
   assumption again.
 - **Keep a parameter that changes often out of `where:` and `assumptions:`.**

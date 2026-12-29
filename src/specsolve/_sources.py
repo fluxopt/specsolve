@@ -18,7 +18,7 @@ import polars as pl
 import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
-from specsolve._attached import Relabelling, at_labels
+from specsolve._attached import Relabelling, at_labels, lists_the_coordinates_of
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._inputs import (
@@ -309,20 +309,20 @@ def tidy_sources(
     program: Program,
     data: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: Mapping[str, pl.DataFrame] | None = None,
+    standing: Mapping[str, pl.DataFrame] | None = None,
     kept: Collection[str] = (),
 ) -> tuple[dict[str, pl.DataFrame], frozenset[str]]:
     """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
     Every read holds one table whole, so it runs on polars' in-memory engine.
-    A source in *kept* is taken from *last* unread, with no lap. The
+    A source in *kept* is taken from the *standing* build's tables unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap. A parameter read off a path is in no memory a caller can write
     into, so it is not copied, and keeps the chunks its encoding runs in parallel over.
 
     Returns:
         The tables, and the names of the parameters among them that list the
-        coordinates they do in *last*, each new label in the place of an old
+        coordinates they do in *standing*, each new label in the place of an old
         one, so that their values alone were read.
     """
     data = {name: source for name, source in data.items() if name not in kept} if kept else data
@@ -332,10 +332,10 @@ def tidy_sources(
     lap('tidy', 'read', None)
     sources: dict[str, pl.DataFrame] = {}
     labels_by_dimension: dict[str, pl.Series] = {}
-    if last is not None:
-        sources |= {name: last[name] for name in kept if name not in program.parameters}
+    if standing is not None:
+        sources |= {name: standing[name] for name in kept if name not in program.parameters}
         labels_by_dimension |= {
-            dim: labels_of(program, last, dim) for dim, d in program.dimensions.items() if (d.alias or dim) in kept
+            dim: labels_of(program, standing, dim) for dim, d in program.dimensions.items() if (d.alias or dim) in kept
         }
     for dim, declared in program.dimensions.items():
         if dim in data and not declared.over:
@@ -362,12 +362,12 @@ def tidy_sources(
         sources[source] = _in_own_memory(rows)
         lap('tidy', 'shape', source)
     revalued = (
-        dict[str, pl.DataFrame]() if last is None else _at_new_values(program, last, data, labels_by_dimension, kept)
+        dict[str, pl.DataFrame]() if standing is None else _at_new_values(program, standing, data, labels_by_dimension)
     )
     shaped = _shaped_parameters(program, data, labels_by_dimension, {*kept, *revalued})
     for name, p in program.parameters.items():
         if name in kept:
-            sources[name] = (last or {})[name]
+            sources[name] = (standing or {})[name]
             continue
         if name in revalued:
             sources[name] = revalued[name]
@@ -383,50 +383,51 @@ def tidy_sources(
 
 def _at_new_values(
     program: Program,
-    last: Mapping[str, pl.DataFrame],
+    standing: Mapping[str, pl.DataFrame],
     data: Mapping[str, ReadSource],
     labels: Mapping[str, pl.Series],
-    kept: Collection[str],
 ) -> dict[str, pl.DataFrame]:
-    """The parameters in *data* that bring new finite values alone, each as its table in *last* at those: that passed every check the new one would.
+    """The parameters in *data* that bring new finite values alone, each as its table in *standing* at those: that passed every check the new one would.
 
     A dimension with as many labels as it had counts as having them, each new
     one in the place of an old one.
     """
     changes: dict[str, Relabelling] = {}
-    stands = set[str]()
     for d, now in labels.items():
-        was = labels_of(program, last, d)
-        if (program.dimensions[d].alias or d) in kept or was.equals(now, check_dtypes=True):
-            stands.add(d)
-        elif was.len() == now.len():
+        was = labels_of(program, standing, d)
+        if was.len() == now.len() and not was.equals(now, check_dtypes=True):
             changes[d] = Relabelling(was, now)
     revalued: dict[str, pl.DataFrame] = {}
     for name, source in data.items():
-        if name in program.parameters and {*program.parameters[name].dims} <= stands | {*changes}:
-            table = _revalued(source, last[name], changes)
-            if table is not None:
-                revalued[name] = table
+        if name in program.parameters:
+            table = at_labels(standing[name], changes)
+            if (values := _new_values(source, table)) is not None:
+                revalued[name] = table.replace_column(table.width - 1, values)
     return revalued
 
 
-def _revalued(source: ReadSource, was: pl.DataFrame, changes: Mapping[str, Relabelling]) -> pl.DataFrame | None:
-    """*was*, its labels at *changes*, at the values in *source*, or ``None`` where that may differ from it in more than finite numbers.
+def _new_values(source: ReadSource, was: pl.DataFrame) -> pl.Series | None:
+    """The values of *source* where it may differ from *was* in finite numbers alone, else ``None``.
 
-    A table in memory differs in them alone where it lists the coordinates of
-    *was* in the same order and types. Any other shape is not looked at, but
-    for the number of a parameter over no dimension.
+    That is a table in memory that lists the coordinates of *was* in the same
+    order and types, or the number of a parameter over no dimension.
     """
-    was = at_labels(was, changes)
-    values = _finite_values(source, was)
-    return None if values is None else was.clone().replace_column(was.width - 1, values)
+    if isinstance(source, int | float) and was.width == 1:
+        source = pl.DataFrame({PublicColumn.VALUE: [source]})
+    if not isinstance(source, pl.DataFrame) or not was.schema.items() <= source.schema.items():
+        return None
+    numbers = source.get_column(PublicColumn.VALUE).to_numpy().copy()
+    is_finite = numbers.dtype.kind in 'iuf' and np.isfinite(numbers).all()
+    if not is_finite or not lists_the_coordinates_of(source, was, was.columns[:-1]):
+        return None
+    return pl.Series(PublicColumn.VALUE, numbers)
 
 
 @in_memory()
 def new_values(source: ReadSource, was: pl.DataFrame, labels: Callable[[str], pl.Series]) -> pl.Series | None:
-    """A copy of the values in *source* where it differs from the tidy table *was* in finite numbers alone, else ``None``.
+    """The values of *source* where it may differ from the tidy table *was* in finite numbers alone, else ``None``.
 
-    Unlike [`_revalued`][], it looks at every shape but a path: a lazy table is
+    Unlike [`_new_values`][], it looks at every shape but a path: a lazy table is
     collected, and one column, whose rows are in the order of the *labels* of
     its dimension, and a mapping are read as a table.
     """
@@ -441,30 +442,7 @@ def new_values(source: ReadSource, was: pl.DataFrame, labels: Callable[[str], pl
         if keys.len() != values.len():
             return None
         source = pl.DataFrame([keys.alias(dim), values.alias(PublicColumn.VALUE)])
-    return _finite_values(source, was)
-
-
-def _finite_values(source: ReadSource, was: pl.DataFrame) -> pl.Series | None:
-    """A copy of the values in *source*, a table that lists the coordinates of *was* or the number of a parameter over no dimension, else ``None``."""
-    values = None
-    if isinstance(source, pl.DataFrame):
-        values = _values_at(source, was)
-    elif isinstance(source, int | float) and was.width == 1:
-        values = pl.Series(PublicColumn.VALUE, [source])
-    if values is None or values.dtype != was.schema[PublicColumn.VALUE]:
-        return None
-    numbers = values.to_numpy().copy()
-    if numbers.dtype.kind not in 'iuf' or not np.isfinite(numbers).all():
-        return None
-    return pl.Series(PublicColumn.VALUE, numbers)
-
-
-def _values_at(table: pl.DataFrame, was: pl.DataFrame) -> pl.Series | None:
-    """The values of *table* where it lists the coordinates *was* does, in the same order and types, else ``None``."""
-    if table.height != was.height or not set(was.columns) <= set(table.columns):
-        return None
-    listed = all(table.get_column(d).equals(was.get_column(d), check_dtypes=True) for d in was.columns[:-1])
-    return table.get_column(PublicColumn.VALUE) if listed else None
+    return _new_values(source, was)
 
 
 def _read_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:
@@ -902,8 +880,7 @@ def _members_typed(
     """
     for dim in dims:
         listed = labels_by_dimension.get(dim)
-        given = table.schema[dim]
-        if listed is None or not isinstance(listed.dtype, pl.Struct) or given == listed.dtype:
+        if listed is None or not isinstance(listed.dtype, pl.Struct) or (given := table.schema[dim]) == listed.dtype:
             continue
         if table.height == 0 or given == pl.Null:
             table = table.with_columns(pl.col(dim).cast(listed.dtype))

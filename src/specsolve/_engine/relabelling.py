@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from specsolve._attached import Dimension, Relabelling, at_labels
+from specsolve._attached import Relabelling, at_labels
 from specsolve._collect import collected, in_memory
 
 if TYPE_CHECKING:
@@ -13,13 +13,14 @@ if TYPE_CHECKING:
 
     import polars as pl
 
+    from specsolve._attached import Dimension
     from specsolve._engine.assembly import BuiltModel
     from specsolve._engine.conditions import Placement
 
 
 @in_memory()
-def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltModel:
-    """*standing* with the *labels* of each dimension that has as many as it had, one in the place of another.
+def relabelled(standing: BuiltModel, dimensions: Mapping[str, Dimension]) -> BuiltModel:
+    """*standing* with each of the *dimensions* that has as many labels as it had, one in the place of another.
 
     Every index and every number stays. A dimension whose labels a comparison
     reads keeps its own
@@ -28,17 +29,14 @@ def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltMo
     """
     attached = standing.attached
     program, plan, was = attached.program, attached.plan, attached.dimensions
-    compared = frozenset[str]() if plan is None else plan.compared
-    dimensions = {
-        d: now
-        for d, series in labels.items()
-        if (program.dimensions[d].alias or d) not in compared
-        and series.len() == was[d].size
-        and not (now := Dimension.of(d, series)).has_labels_of(was[d])
+    assert plan is not None, 'a standing build has its data attached'
+    changes = {
+        d: Relabelling(was[d].labels, now.labels)
+        for d, now in dimensions.items()
+        if now is not was[d] and now.size == was[d].size and (program.dimensions[d].alias or d) not in plan.compared()
     }
-    if not dimensions:
+    if not changes:
         return standing
-    changes = {d: Relabelling(was[d].labels, now.labels) for d, now in dimensions.items()}
 
     def table(old: pl.LazyFrame, columns: Mapping[str, str]) -> pl.LazyFrame:
         """*old*, each of its *columns* over the dimension beside it, at the new labels."""
@@ -58,7 +56,7 @@ def relabelled(standing: BuiltModel, labels: Mapping[str, pl.Series]) -> BuiltMo
         standing,
         attached=replace(
             attached,
-            dimensions={**was, **dimensions},
+            dimensions={**was, **{d: dimensions[d] for d in changes}},
             parameters={name: parameter(name, old) for name, old in attached.parameters.items()},
             given={name: parameter(name, old) for name, old in attached.given.items()},
             tables={
