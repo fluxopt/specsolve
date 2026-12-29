@@ -9,37 +9,151 @@ builds of one model agree on every index.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass, field, is_dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
+from mathspec import program
 
 from specsolve._collect import collected
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
-
-    from mathspec import program
+    from collections.abc import Callable, Iterable, Iterator
 
 
 @dataclass(frozen=True)
 class AttachPlan:
-    """What attaching data to a program and building it take, worked out once, as no data changes it: its conditions and assumptions, each with every name in it."""
+    """What attaching data to the program *compiled*, as written, and building it take: each worked out once, when first asked for, as no data changes it."""
 
-    conditions: list[tuple[program.Mask, frozenset[str]]]
-    assumptions: list[tuple[str, frozenset[str]]]
-    #: The parameters read under a divisor or a power.
-    filled: frozenset[str]
-    #: The dimensions whose labels a comparison reads, where the others are read by position alone.
-    compared: frozenset[str]
-    #: The named expressions the math reads more than once.
-    shared: frozenset[str]
-    #: The variables, each after those its ``where:`` reads.
-    variable_order: list[str]
+    compiled: program.Program
+
+    @cached_property
+    def conditions(self) -> list[tuple[program.Mask, frozenset[str]]]:
+        """Each condition with every name in it, which only an update asks for."""
+        return [(c, _names_in(c)) for c in conditions_of(self.compiled)]
+
+    @cached_property
+    def assumptions(self) -> list[tuple[str, frozenset[str]]]:
+        """The name of each assumption with every name in it, which only an update asks for."""
+        return [(name, _names_in(a)) for name, a in self.compiled.assumptions.items()]
+
+    @cached_property
+    def filled(self) -> frozenset[str]:
+        """The parameters read under a divisor or a power."""
+        return filled_parameters(self.compiled)
+
+    @cached_property
+    def compared(self) -> frozenset[str]:
+        """The dimensions whose labels a comparison reads, where the others are read by position alone; only an update asks for them."""
+        return compared_dimensions(self.compiled)
+
+    @cached_property
+    def shared(self) -> frozenset[str]:
+        """The named expressions the math reads more than once."""
+        nodes = program.walk(*self.compiled.roots)
+        reads = Counter(n.name for n in nodes if isinstance(n, program.ExpressionReference))
+        return frozenset(name for name, count in reads.items() if count > 1)
+
+    @cached_property
+    def variable_order(self) -> list[str]:
+        """The variables, each after those its ``where:`` reads."""
+        return _variable_order(self.compiled.variables)
+
+
+def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
+    """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
+
+    A ``where:`` that names a variable reads the coordinates it was built at,
+    so it cannot build first. A name is placed once, so a cycle ends the ordering.
+    """
+    seen, order = set[str](), list[str]()
+
+    def place(name: str) -> None:
+        if name not in seen:
+            seen.add(name)
+            where = variables[name].where
+            reads = frozenset[str]() if where is None else where.names_read
+            for read in [n for n in variables if n in reads]:
+                place(read)
+            order.append(name)
+
+    for name in variables:
+        place(name)
+    return order
+
+
+def compared_dimensions(compiled: program.Program) -> frozenset[str]:
+    """The dimensions whose labels *compiled* compares, each alias as the dimension it stands for.
+
+    Everything else reads a label's position, so other labels in their places
+    give the same model.
+    """
+    compared = set[str]()
+    for node in nodes_in(compiled):
+        if isinstance(node, program.DimensionComparison):
+            compared.add(node.name)
+        elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
+            compared.add(dict(compiled.dimension_tables[node.name].columns)[node.column])
+    return frozenset(compiled.dimensions[d].alias or d for d in compared)
+
+
+def filled_parameters(compiled: program.Program) -> frozenset[str]:
+    """The parameters read under a divisor or a power, where a missing 0 is a number: ``x / (1 + d)``, ``g ** d``."""
+    named = tuple(e.expression for e in compiled.expressions.values())
+    nodes = program.walk(*compiled.roots, *named)
+    under = [
+        n.divisor if isinstance(n, program.Divide) else n
+        for n in nodes
+        if isinstance(n, program.Divide | program.Power)
+    ]
+    return program.parameters_of(*under)
+
+
+def conditions_of(compiled: program.Program) -> list[program.Mask]:
+    """Every ``where``, and every ``cases:`` region the rows and bounds read."""
+    entries = [*compiled.variables.values(), *compiled.constraints.values(), *compiled.assumptions.values()]
+    bounds = [b for v in compiled.variables.values() for b in (v.lower, v.upper) if b is not None]
+    regions = [
+        r.when
+        for node in program.walk(*compiled.roots, *bounds)
+        if isinstance(node, program.Cases)
+        for r in node.regions
+    ]
+    return [*(e.where for e in entries if e.where is not None), *regions]
+
+
+def _names_in(node: object) -> frozenset[str]:
+    """Every string anywhere in *node*, so no name it reads is missed."""
+    return frozenset(part for part in nodes_in(node) if isinstance(part, str))
+
+
+def nodes_in(node: object) -> Iterator[object]:
+    """*node*, a part of a program, and every part of it, in no order.
+
+    A program shares its parts: a named expression is one object wherever its
+    name stands. Such an object is given once, with what it holds, so the time
+    this takes grows with the size of the program and not with the number of
+    ways to a part.
+    """
+    seen, parts = set[int](), [node]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, Mapping):
+            parts.extend(part.values())
+        elif isinstance(part, tuple):
+            parts.extend(part)
+        elif is_dataclass(part):
+            if id(part) in seen:
+                continue
+            seen.add(id(part))
+            parts.extend(vars(part).values())
+        yield part
 
 
 @dataclass(frozen=True)

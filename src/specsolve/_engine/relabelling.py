@@ -23,7 +23,7 @@ def relabelled(standing: BuiltModel, dimensions: Mapping[str, Dimension]) -> Bui
 
     Every index and every number stays. A dimension whose labels a comparison
     reads keeps its own
-    ([`compared_dimensions`][specsolve._engine.attaching.compared_dimensions]),
+    ([`compared_dimensions`][specsolve._attached.compared_dimensions]),
     and *standing* itself comes back where no label differs.
     """
     attached = standing.attached
