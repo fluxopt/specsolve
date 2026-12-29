@@ -109,54 +109,59 @@ class Presence:
         return Presence(pl.concat(parts, how='vertical_relaxed').unique(), columns)
 
 
+@dataclass(frozen=True, eq=False)
+class Values:
+    """The values of a constant term, collected, which coefficients read by row.
+
+    The rows stand for as long as the structure of the model does, so other
+    values at the same coordinates are other coefficients, and no query of the
+    term that reads them is run.
+
+    Attributes:
+        frame: ``(dims…, CONSTANT_TERM)``, one row per coordinate.
+        dims: The dimensions *frame* is over.
+    """
+
+    frame: pl.DataFrame
+    dims: tuple[str, ...]
+
+    def at_the_rows_of(self, had: Values) -> Values | None:
+        """These values in the order *had* has them, or ``None`` where they are over other coordinates."""
+        if self.dims != had.dims or self.frame.height != had.frame.height:
+            return None
+        keys = list(self.dims)
+        if any(self.frame.schema[k] != had.frame.schema[k] for k in keys):
+            return None
+        if not keys or self.frame.select(keys).equals(had.frame.select(keys)):
+            return self
+        ordered = had.frame.select(keys).join(self.frame, on=keys, how='left', maintain_order='left', nulls_equal=True)
+        if not ordered.select(keys).equals(had.frame.select(keys)):
+            return None
+        present = self.frame.select(pl.col(InternalColumn.CONSTANT_TERM).is_not_null().sum()).item()
+        if ordered.select(pl.col(InternalColumn.CONSTANT_TERM).is_not_null().sum()).item() != present:
+            return None
+        return replace(self, frame=ordered)
+
+    def are_those_of(self, had: Values) -> bool:
+        """Whether these values, in *had*'s order, are the same at every row."""
+        value = InternalColumn.CONSTANT_TERM
+        return self.frame.get_column(value).equals(had.frame.get_column(value))
+
+
 @dataclass(frozen=True)
 class Factor:
-    """Values a term's coefficients are multiplied or divided by, held beside the term rather than in its coefficients.
-
-    A coefficient is its term's own number times the value each factor has at
-    the row the term names, so other values at the same coordinates give other
-    coefficients and run no query of the term.
+    """Values a term's numbers are multiplied or divided by, held beside the term rather than in its numbers.
 
     Attributes:
         column: The column of the term's table that names, for each of its
             rows, the row of *values* it reads; null where a divisor has none.
-        values: ``(dims…, CONSTANT_TERM)``, one row per coordinate.
-        dims: The dimensions *values* is over.
-        divides: Whether the coefficient is divided by the value.
+        values: The values read.
+        divides: Whether the number is divided by the value.
     """
 
     column: str
-    values: pl.DataFrame
-    dims: tuple[str, ...]
-    divides: bool
-
-    def read(self, rows: pl.Series) -> pl.Series:
-        """The value at each of *rows*, null where the row is null or the value is."""
-        return self.values.get_column(InternalColumn.CONSTANT_TERM).cast(pl.Float64).gather(rows)
-
-    def at_the_rows_of(self, had: Factor) -> Factor | None:
-        """This factor with its values in the order *had* has them, or ``None`` where it is over other coordinates."""
-        if self.dims != had.dims or self.values.height != had.values.height:
-            return None
-        if self.values is had.values:
-            return self
-        keys = list(self.dims)
-        if any(self.values.schema[k] != had.values.schema[k] for k in keys):
-            return None
-        if not keys or self.values.select(keys).equals(had.values.select(keys)):
-            return self
-        ordered = had.values.select(keys).join(self.values, on=keys, how='left', maintain_order='left', nulls_equal=True)
-        if not ordered.select(keys).equals(had.values.select(keys)):
-            return None
-        present = self.values.select(pl.col(InternalColumn.CONSTANT_TERM).is_not_null().sum()).item()
-        if ordered.select(pl.col(InternalColumn.CONSTANT_TERM).is_not_null().sum()).item() != present:
-            return None
-        return replace(self, values=ordered)
-
-    def has_the_values_of(self, had: Factor) -> bool:
-        """Whether this factor, in *had*'s order, reads the same value at every row."""
-        value = InternalColumn.CONSTANT_TERM
-        return self.values.get_column(value).equals(had.values.get_column(value))
+    values: Values
+    divides: bool = False
 
 
 #: Numbers each factor of a process, so no two columns of a term's table share a name.
@@ -185,18 +190,47 @@ class Term:
     parameters: frozenset[str] = frozenset()
     """The parameters the coverage check asks of: none under a variable, where a gap is a zero coefficient."""
 
-    factors: tuple[Factor, ...] = ()
-    """What the coefficients of a term under a variable are multiplied or divided by, in that order; none of a constant term."""
-
     literal: bool = False
     """Whether a constant term is a number the model writes, which no data changes."""
 
     _signed_variable: tuple[pl.LazyFrame, str, float] | None = None
 
+    _factors: tuple[pl.LazyFrame | None, tuple[Factor, ...]] = (None, ())
+
+    @property
+    def factors(self) -> tuple[Factor, ...]:
+        """What the numbers of this term are multiplied or divided by, each read by row, in that order.
+
+        A term under a variable holds its coefficients as the model wrote them
+        and every value of the data as a factor. A constant term holds its
+        values, and may hold beside them the same values as a number and its
+        factors, in ``SCALE`` and one column each: known beside the table it
+        had then, so a term whose rows or values were rewritten stops holding
+        them without being told.
+        """
+        table, factors = self._factors
+        return factors if self.kind != 'constant' or table is self.table else ()
+
+    def with_factors(self, factors: tuple[Factor, ...]) -> Term:
+        """This term holding *factors*, for as long as a constant one holds its table."""
+        return replace(self, _factors=(self.table, factors))
+
+    def with_the_factors_of(self, p: Term) -> Term:
+        """This term, which carries what *p* carried, holding *p*'s factors; a constant one left their columns behind."""
+        return self if self.kind == 'constant' else self.with_factors(p.factors)
+
     @cached_property
-    def values(self) -> pl.DataFrame:
-        """A constant term's values, ``(dims…, CONSTANT_TERM)``, collected once for every term that holds them as a factor."""
-        return self.table.select(*self.dims, InternalColumn.CONSTANT_TERM).pipe(collected)
+    def by_row(self) -> Term:
+        """This constant term as the number one and one factor: its own values, collected once, read by row."""
+        column = InternalColumn.FACTOR_ROW.of(next(_FACTOR_NUMBERS))
+        frame = self.table.select(*self.dims, InternalColumn.CONSTANT_TERM).pipe(collected)
+        table = frame.lazy().with_row_index(column).with_columns(pl.lit(1.0).alias(InternalColumn.SCALE))
+        return replace(self, table=table).with_factors((Factor(column, Values(frame, self.dims)),))
+
+    @property
+    def by_row_columns(self) -> list[str]:
+        """The columns in which a constant term holds its factors: ``SCALE``, then each factor's."""
+        return [InternalColumn.SCALE, *(factor.column for factor in self.factors)] if self.factors else []
 
     @property
     def value_column(self) -> str:
@@ -220,7 +254,8 @@ class Term:
 
     def __neg__(self) -> Term:
         """This term negated; a signed variable stays one, at the opposite sign."""
-        negated = replace(self, table=self.table.with_columns(-pl.col(self.value_column)))
+        values = [self.value_column, *self.by_row_columns[:1]] if self.kind == 'constant' else [self.value_column]
+        negated = replace(self, table=self.table.with_columns(-pl.col(c) for c in values)).with_factors(self.factors)
         signed = self.signed_variable
         return negated if signed is None else negated.as_signed_variable(signed[0], -signed[1])
 
@@ -232,6 +267,8 @@ class Term:
             'quadratic': [InternalColumn.COL, InternalColumn.SECOND_COL],
             'constant': [],
         }[self.kind]
+        if self.kind == 'constant':
+            return [self.value_column]
         return [*indices, self.value_column, *(factor.column for factor in self.factors)]
 
 
@@ -262,7 +299,8 @@ def spread_term(scope: Scope, p: Term, dims: Sequence[str]) -> Term:
     if not missing:
         return p
     out = scope.in_dimension_order((*p.dims, *missing))
-    return replace(p, dims=out, table=scope.widen(p.table, p.dims, out, p.carried))
+    spread = replace(p, dims=out, table=scope.widen(p.table, p.dims, out, [*p.carried, *p.by_row_columns]))
+    return spread.with_factors(p.factors)
 
 
 @dataclass(frozen=True)
@@ -419,9 +457,16 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
     power joins inner, as a null would poison the coefficient rather than
     report. Both sides' presences travel out: at a read *b* may be a variable
     at its primal.
+
+    Under a variable a value of the data is never multiplied in: it is a
+    factor of the term ([`_by_row`][]). So is one under a constant term that
+    holds its factors.
     """
-    if a.kind != 'constant' and b.kind == 'constant' and not b.literal:
-        return _with_factor(a, b, op)
+    if op != '**' and b.kind == 'constant':
+        if a.kind != 'constant' and not b.literal:
+            return _by_row(a, b if b.factors else b.by_row, op)
+        if a.kind == 'constant' and (a.factors or b.factors) and all(p.factors or p.literal for p in (a, b)):
+            return _by_row(a, b, op)
     quadratic, operand = b.kind == 'linear', InternalColumn.RIGHT_OPERAND
     right = b.table.rename(
         {InternalColumn.COL: InternalColumn.SECOND_COL, InternalColumn.COEFFICIENT: operand}
@@ -440,39 +485,65 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
         if quadratic
         else a.carried
     )
-    return Term(
+    out = Term(
         dims,
         joined.with_columns(result.alias(a.value_column)).select(*dims, *columns),
         'quadratic' if quadratic else a.kind,
         presences=a.presences + b.presences,
         regions=a.regions + b.regions if a.kind == 'constant' else (),
         parameters=_parameters_to_cover(a, b, op),
-        factors=factors,
         literal=a.literal and b.literal,
     )
+    return out if out.kind == 'constant' else out.with_factors(factors)
 
 
-def _with_factor(a: Term, b: Term, op: Literal['*', '/', '**']) -> Term:
-    """*a*, under a variable, times or divided by the constant *b*, as a [`Factor`][] beside *a*'s coefficients.
+def _by_row(a: Term, b: Term, op: Literal['*', '/']) -> Term:
+    """``a * b`` or ``a / b`` with the values of the data left where they are: the numbers the model wrote multiplied, each factor's row beside them.
 
-    *b* is collected, so the row each coefficient reads is a row of a table
-    that stands; *a* joins its coordinates and never its values.
+    *b* is a constant term that holds its factors, or a number the model
+    wrote. *a* joins *b*'s coordinates, and of its values only the number that
+    is no data's, so what either reads of the data is a row that stands.
     """
-    assert op != '**', 'a power over a variable reached the query builder'
-    column = InternalColumn.FACTOR_ROW.of(next(_FACTOR_NUMBERS))
-    values = b.values
-    rows = values.lazy().with_row_index(column).select(*b.dims, column)
-    joined = join_on(a.table, rows, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
+    scale, operand, right_scale = InternalColumn.SCALE, InternalColumn.RIGHT_OPERAND, InternalColumn.RIGHT_SCALE
+    constant = a.kind == 'constant'
+    taken, factors, named = {f.column for f in a.factors}, list(a.factors), []
+    for factor in b.factors:
+        column = factor.column
+        if column in taken:
+            column = InternalColumn.FACTOR_ROW.of(next(_FACTOR_NUMBERS))
+        taken.add(column)
+        named.append(pl.col(factor.column).alias(column))
+        factors.append(Factor(column, factor.values, factor.divides != (op == '/')))
+    right = b.table.select(
+        *b.dims,
+        pl.col(InternalColumn.CONSTANT_TERM).alias(operand),
+        pl.col(scale if b.factors else InternalColumn.CONSTANT_TERM).alias(right_scale),
+        *named,
+    )
+    joined = join_on(a.table, right, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
     if op == '/':
         joined = where_present(joined, b.presences)
     dims = a.dims + tuple(d for d in b.dims if d not in a.dims)
+
+    def result(left: str, right: str) -> pl.Expr:
+        return (pl.col(left) / pl.col(right) if op == '/' else pl.col(left) * pl.col(right)).alias(left)
+
+    if constant:
+        own = scale if a.factors else InternalColumn.CONSTANT_TERM
+        numbers = [result(InternalColumn.CONSTANT_TERM, operand), result(own, right_scale).alias(scale)]
+        kept = [InternalColumn.CONSTANT_TERM, scale]
+    else:
+        numbers = [result(InternalColumn.COEFFICIENT, right_scale)]
+        kept = [c for c in a.carried if c not in {f.column for f in a.factors}]
+    table = joined.with_columns(numbers).select(*dims, *kept, *(f.column for f in factors))
     return Term(
         dims,
-        joined.select(*dims, *a.carried, column),
+        table,
         a.kind,
         presences=a.presences + b.presences,
-        factors=(*a.factors, Factor(column, values, b.dims, op == '/')),
-    )
+        regions=a.regions + b.regions if constant else (),
+        parameters=_parameters_to_cover(a, b, op),
+    ).with_factors(tuple(factors))
 
 
 def _parameters_to_cover(a: Term, b: Term, op: Literal['*', '/', '**']) -> frozenset[str]:

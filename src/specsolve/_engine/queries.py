@@ -239,9 +239,9 @@ class QueryBuilder:
         return _ExpressionQuery(self, context, admits_quadratic, reported).terms(expr)
 
     def parameter_term(self, name: str) -> Term:
-        """[`_parameter_term`][] of *name*, the same term at every read, so its values are collected once."""
+        """[`_parameter_term`][] of *name* read by row, the same term at every read, so its values are held once."""
         if name not in self._parameter_terms:
-            self._parameter_terms[name] = self._parameter_term(name)
+            self._parameter_terms[name] = self._parameter_term(name).by_row
         return self._parameter_terms[name]
 
     def _parameter_term(self, name: str) -> Term:
@@ -717,7 +717,7 @@ class _ExpressionQuery:
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
-        summed = Term(keep, table, p.kind, parameters=p.parameters, factors=p.factors)
+        summed = Term(keep, table, p.kind, parameters=p.parameters).with_the_factors_of(p)
         return self.builder._empty_sums(
             summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable)
         )
@@ -738,7 +738,7 @@ class _ExpressionQuery:
         """Trade the dimensions *columns* drops for the ones it adds, through its table."""
         mapped = mapping(self.scope.attached.tables, columns)
         table, dims = table_join(p.table, mapped, columns, p.dims, p.carried)
-        return Term(dims, table, p.kind, parameters=p.parameters, factors=p.factors)
+        return Term(dims, table, p.kind, parameters=p.parameters).with_the_factors_of(p)
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept where the region applies; the regions are disjoint.

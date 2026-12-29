@@ -144,6 +144,9 @@ class InternalColumn(enum.StrEnum):
     RIGHT_OPERAND = f'{RESERVED_PREFIX}right_operand'
     """The right operand's value while a join holds both operands of a product, a quotient or a power."""
 
+    RIGHT_SCALE = f'{RESERVED_PREFIX}right_scale'
+    """The right operand's ``SCALE`` while a join holds both operands of a product or a quotient read by row."""
+
     FACTOR_ROW = f'{RESERVED_PREFIX}factor_row'
     """The row of a factor's values a coefficient is multiplied or divided by, each factor's by its number (``.of(i)``)."""
 

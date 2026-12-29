@@ -34,7 +34,7 @@ from specsolve._attached import Positions, nodes_in
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
-from specsolve._engine.factored import Factored, coefficient_columns, factors_of
+from specsolve._engine.factored import Factored, coefficient_columns, values_of
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
@@ -52,7 +52,7 @@ if TYPE_CHECKING:
     from specsolve._clock import Lap, Step
     from specsolve._engine.conditions import Placement
     from specsolve._engine.factored import NumberColumns
-    from specsolve._engine.terms import Factor
+    from specsolve._engine.terms import Values
     from specsolve._sinks.tables import Floats, Ints
 
 
@@ -268,7 +268,7 @@ class Assembly:
         self.reads = _reads_of(self.program, standing)
         self.factored: dict[EntryKey, Mapping[tuple[str, ...], Factored]] = {}
         #: What each pair of a factor's values now and in the standing build came to, as entries share factors.
-        self._compared_factors: dict[tuple[int, int], Factor | None] = {}
+        self._compared_values: dict[tuple[int, int], Values | None] = {}
         #: The new share of products of two variables of each revalued entry that has one.
         self.new_products: dict[EntryKey, pl.DataFrame] = {}
         self.standing = standing
@@ -593,8 +593,8 @@ class Assembly:
             divisors = divisor_parameters(entry.lhs, entry.rhs)
         new: NumberColumns = {} if np.array_equal(constant, had) else {InternalColumn.CONSTANT: constant}
         for keys, of_share in shares.items():
-            now = factors_of(of_share)
-            share = factored[keys].with_factors(now, self._compared_factors) if keys in factored else None
+            now = values_of(of_share)
+            share = factored[keys].at(now, self._compared_values) if keys in factored else None
             if share is None:
                 if now or keys in factored:
                     return None
@@ -602,14 +602,11 @@ class Assembly:
             if share is factored[keys]:
                 continue
             factored[keys] = share
-            given = share.coefficients()
-            counts = {InternalColumn.NULLS: [given.null_count()], InternalColumn.NON_FINITE: [given.is_finite().not_().sum()]}
-            refuse_undefined([pl.DataFrame(counts)], divisors, subject)
             if keys in (_PAIR, _ROW_PAIR):
                 start = self.constraints[name].start if keys == _ROW_PAIR else 0
-                self.new_products[key] = _factored_share(share, given.to_numpy(), start).table
+                self.new_products[key] = _factored_share(share, divisors, subject, start).table
                 continue
-            coefficients = _factored_share(share, given.to_numpy()).table
+            coefficients = _factored_share(share, divisors, subject).table
             new[InternalColumn.COL] = _numbers(coefficients, InternalColumn.COL)
             new[InternalColumn.COEFFICIENT] = _numbers(coefficients, InternalColumn.COEFFICIENT)
             if keys == _CELL:
@@ -861,18 +858,22 @@ class Assembly:
         """
         spaces = spaces or {}
         start = self.constraints[key[1]].start if key[0] == 'constraint' else 0
-        facts = collected_all(_share_facts(share, keys, spaces.get(keys)) for keys, share in zip(terms, shares, strict=True))
-        collapsed, factored = {}, {}
-        for (keys, of_share), share, fact in zip(terms.items(), shares, facts, strict=True):
-            if not _hold_factors(of_share):
-                collapsed[keys] = _collapsed(share, fact, keys, divisors, subject, spaces.get(keys))
+        by_keys = dict(zip(terms, shares, strict=True))
+        plain = [keys for keys, of_share in terms.items() if not _hold_factors(of_share)]
+        facts = collected_all(_share_facts(by_keys[keys], keys, spaces.get(keys)) for keys in plain)
+        collapsed = {
+            keys: _collapsed(by_keys[keys], fact, keys, divisors, subject, spaces.get(keys))
+            for keys, fact in zip(plain, facts, strict=True)
+        }
+        factored = {}
+        for keys, of_share in terms.items():
+            if keys in collapsed:
                 continue
-            refuse_undefined([fact], divisors, subject)
+            share = by_keys[keys]
             if start:
                 share = share.with_columns(pl.col(InternalColumn.ROW) - start)
             factored[keys] = Factored.read(share, keys, of_share, spaces.get(keys))
-            coefficients = _numbers(share, InternalColumn.COEFFICIENT)
-            collapsed[keys] = _factored_share(factored[keys], coefficients, start)
+            collapsed[keys] = _factored_share(factored[keys], divisors, subject, start)
         if factored:
             self.factored[key] = factored
         return collapsed
@@ -1234,9 +1235,16 @@ def _hold_factors(terms: Sequence[Term]) -> bool:
     return any(p.factors for p in terms)
 
 
-def _factored_share(factored: Factored, coefficients: Floats, start: int = 0) -> _CollapsedShare:
-    """*factored* at the *coefficients* its terms gave, collapsed, its rows counted from *start*."""
-    table = factored.collapsed(coefficients)
+def _factored_share(factored: Factored, divisors: Collection[str], subject: str, start: int = 0) -> _CollapsedShare:
+    """*factored* at the values it holds, collapsed, its rows counted from *start*: what a build and an update both make its coefficients of.
+
+    Raises:
+        DataError: A divisor without a value where the model divided, or a coefficient that is not finite.
+    """
+    given = factored.coefficients()
+    counts = {InternalColumn.NULLS: [given.null_count()], InternalColumn.NON_FINITE: [given.is_finite().not_().sum()]}
+    refuse_undefined([pl.DataFrame(counts)], divisors, subject)
+    table = factored.collapsed(given.to_numpy())
     if start:
         table = table.with_columns(pl.col(InternalColumn.ROW) + start)
     return _CollapsedShare(table, magnitude_range(_numbers(table, InternalColumn.COEFFICIENT)))
