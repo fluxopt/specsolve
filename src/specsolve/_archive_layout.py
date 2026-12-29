@@ -395,7 +395,7 @@ def _declared_files(program: Program) -> Iterator[_Cataloged]:
 
 def _rows(head: tuple[object, ...], file: Path, dims: Mapping[str, str]) -> list[tuple[object, ...]]:
     """*head* once per column of labels *file* is written with, and once with no column where it has none."""
-    written = parquet.scan(min(file.glob('*.parquet')) if file.is_dir() else file).collect_schema().names()
+    written = parquet.columns_of(min(file.glob('*.parquet')) if file.is_dir() else file)
     labels = [column for column in written if column != PublicColumn.VALUE and not column.startswith(RESERVED_PREFIX)]
     return [(*head, column, dims.get(column)) for column in labels] or [(*head, None, None)]
 

@@ -166,7 +166,7 @@ def solve_over(
         sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, write))
         sweep = replace(sweep, sources=carried_sources(out, tables))
         if out.suffix == '.zip':
-            sweep = replace(sweep, _slices=slice_tables(answer, eager=True))
+            sweep = replace(sweep, _slices=slice_tables(answer, program, keys.name, eager=True))
     return sweep
 
 
@@ -211,7 +211,7 @@ def _swept(
     if on_disk is None:
         per_name = _collected_per_name(tables)
     else:
-        per_name = slice_tables(on_disk.directory, eager=False)
+        per_name = slice_tables(on_disk.directory, slicing.program, keys.name, eager=False)
         reasons = read_reasons(on_disk.directory)
     return Sweep(
         key_name=keys.name,

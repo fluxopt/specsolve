@@ -130,6 +130,29 @@ def _solved(how: str, spec: Path, sources: dict, tmp_path: Path) -> sps.types.Re
     return sps.read_archive(tmp_path / 'case')
 
 
+def archive_answered(how: str, out: Path) -> Path:
+    """The dispatch model's archive at *out*: one solve, a sweep over scenarios, or one over windows."""
+    if how == 'solve':
+        return archive_written(DISPATCH_YAML, dispatch_table_inputs(), out)
+    axis = sps.EachLabel('scenario') if how == 'sweep' else sps.EachWindow('snapshot', horizon=2, lookahead=1)
+    load = load_by_scenario(['low', 'high']) if how == 'sweep' else dispatch_table_inputs()['load']
+    sps.solve_over(DISPATCH_YAML, {**dispatch_table_inputs(), 'load': load}, axis, archive=out)
+    return out
+
+
+def archive_tables(answer: sps.types.Result | sps.types.Sweep) -> dict[str, pl.DataFrame]:
+    """Every table *answer* gives, by name: its values, and its rows without the run, which no answer is read by."""
+    if isinstance(answer, sps.types.Sweep):
+        rows = {'records': answer.records, 'metrics': answer.metrics}
+    else:
+        rows = {'records': pl.DataFrame([answer.record]), 'metrics': pl.DataFrame([answer.metrics])}
+    return {
+        'p': answer.primal('p'),
+        'power_balance': answer.dual('power_balance'),
+        **{name: table.drop(InternalColumn.RUN) for name, table in rows.items()},
+    }
+
+
 def _held_files(archive):
     """Every source, and every table of the answer, as its path inside *archive*: a file, or a sweep's directory."""
     held = [*(archive / 'sources').glob('*.parquet')]
@@ -739,6 +762,101 @@ class TestContract:
             assert base.spec == to_spec(DISPATCH_YAML), 'an answer read back carries the spec it answered'
             assert base.spec != capped.spec, 'and two models are not comparing like with like'
 
+    class TestTheColumnsAnAnswerIsReadBy:
+        """An answer is read by the columns it needs: a file short of one is refused, and any other column is ignored."""
+
+        @pytest.mark.parametrize('read', [sps.read_archive, sps.scan_archive], ids=['read', 'scanned'])
+        @pytest.mark.parametrize(
+            ('how', 'member', 'column'),
+            [
+                pytest.param('solve', 'primal/p.parquet', 'value', id='the values of a variable'),
+                pytest.param('solve', 'dual/power_balance.parquet', 'snapshot', id='a dimension of a dual'),
+                pytest.param('solve', 'record.parquet', 'objective', id='a column of the record'),
+                pytest.param('sweep', 'primal/p/000000.parquet', 'value', id="the values of a sweep's slice"),
+                pytest.param('sweep', 'primal/p/000000.parquet', 'scenario', id="the key of a sweep's slice"),
+                pytest.param('sweep', 'record/000001.parquet', 'slice', id="a column of a later slice's record"),
+                pytest.param('sweep', 'metrics/000001.parquet', 'solves', id="a column of a later slice's metrics"),
+                pytest.param('sweep', 'keys.parquet', 'scenario', id="a sweep's keys"),
+                pytest.param('windows', 'horizon.parquet', 'snapshot', id='the dimension of a horizon'),
+            ],
+        )
+        def test_an_answer_short_of_a_column_is_refused_by_the_file_and_the_column(
+            self, read: Callable[[Path], object], how: str, member: str, column: str, tmp_path: Path
+        ) -> None:
+            """A table short of its values read back without them, and a sweep's file raised polars' own error."""
+            out = archive_answered(how, tmp_path / 'case')
+            _damaged(out / 'answer' / member, column)
+            with pytest.raises(sps.errors.LayoutError) as refused:
+                read(out)
+            assert str(out / 'answer' / member) in str(refused.value), 'the refusal names the file'
+            assert f"short of ['{column}']" in str(refused.value), 'and the column it lost'
+
+        def test_a_later_slice_short_of_a_column_is_refused_as_its_table_is_read(self, tmp_path: Path) -> None:
+            """A read opens every slice; a scan opens the first of each table, so polars refuses a later one at the collect."""
+            out = archive_answered('sweep', tmp_path / 'case')
+            _damaged(out / 'answer' / 'primal' / 'p' / '000001.parquet', 'value')
+            with pytest.raises(sps.errors.LayoutError, match=r"000001\.parquet' is short of \['value'\]"):
+                sps.read_archive(out)
+            scanned = sps.scan_archive(out)
+            with pytest.raises(pl.exceptions.PolarsError, match='value'):
+                scanned.scan('p').collect()
+
+        @pytest.mark.parametrize('read', [sps.read_archive, sps.scan_archive], ids=['read', 'scanned'])
+        @pytest.mark.parametrize('how', ['solve', 'sweep', 'windows'])
+        @pytest.mark.parametrize(
+            ('files', 'change'),
+            [
+                pytest.param(
+                    slice(None), lambda t: t.with_columns(project=pl.lit('north')), id='a column added to all'
+                ),
+                pytest.param(
+                    slice(-1, None), lambda t: t.with_columns(project=pl.lit('north')), id='added to the last'
+                ),
+                pytest.param(slice(0, 1), lambda t: t.with_columns(project=pl.lit('north')), id='added to the first'),
+                pytest.param(
+                    slice(None),
+                    lambda t: t.with_columns(
+                        pl.lit('wind').alias(name)
+                        for name in ('generator', 'snapshot', 'scenario', 'snapshot_start')
+                        if name not in t.columns
+                    ),
+                    id='columns named after dimensions and axes',
+                ),
+                pytest.param(slice(None), lambda t: t.drop(InternalColumn.RUN), id='the run column gone'),
+                pytest.param(slice(None), lambda t: t.select(reversed(t.columns)), id='the columns in another order'),
+            ],
+        )
+        def test_a_column_the_answer_is_not_read_by_changes_nothing(
+            self,
+            read: Callable[[Path], sps.types.Result | sps.types.Sweep],
+            how: str,
+            files: slice,
+            change: Callable[[pl.DataFrame], pl.DataFrame],
+            tmp_path: Path,
+        ) -> None:
+            """An added column came back in every table and refused the record, and one in some slices alone refused the sweep."""
+            out = archive_answered(how, tmp_path / 'case')
+            before = archive_tables(sps.read_archive(out))
+            for held in {file.parent for file in (out / 'answer').rglob('*.parquet')}:
+                for file in sorted(held.glob('*.parquet'))[files]:
+                    change(pl.read_parquet(file)).write_parquet(file)
+
+            after = archive_tables(read(out))
+            assert after.keys() == before.keys(), 'the same tables are read'
+            for name, table in before.items():
+                assert after[name].equals(table), f'{name} is the table it was, its columns in the order they were'
+
+        @pytest.mark.parametrize(('how', 'mine'), [('solve', 'mine.parquet'), ('sweep', 'mine/000000.parquet')])
+        def test_a_table_the_spec_does_not_declare_is_ignored(self, how: str, mine: str, tmp_path: Path) -> None:
+            """A file added beside the answer's own was read back as one more variable."""
+            out = archive_answered(how, tmp_path / 'case')
+            (out / 'answer' / 'primal' / mine).parent.mkdir(exist_ok=True)
+            pl.DataFrame({'note': ['checked']}).write_parquet(out / 'answer' / 'primal' / mine)
+            answer = sps.read_archive(out)
+            assert answer.primal('p').height, 'the answer reads back'
+            with pytest.raises(sps.errors.SpecsolveError, match="variable 'mine'"):
+                answer.primal('mine')
+
     class TestAnArchiveInAnotherLayout:
         @pytest.mark.parametrize(
             ('swept', 'member', 'damage', 'says'),
@@ -748,7 +866,7 @@ class TestContract:
                     False,
                     'answer/metrics.parquet',
                     'write_seconds',
-                    ["Metrics row that is short of ['write_seconds']", 'solve the model again'],
+                    ["metrics.parquet' is short of ['write_seconds']", 'solve the model again'],
                     id='metrics-short-of-a-column',
                 ),
                 pytest.param(
