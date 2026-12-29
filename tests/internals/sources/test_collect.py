@@ -169,6 +169,9 @@ class TestContract:
                 pytest.param(lambda load, _: {'load': load.filter(pl.col('snapshot') > 0)}, id='a-row-gone'),
                 pytest.param(lambda load, _: {'load': load.reverse()}, id='rows-in-another-order'),
                 pytest.param(
+                    lambda load, snapshot: {'load': load.head(12), 'snapshot': snapshot.head(12)}, id='fewer-labels'
+                ),
+                pytest.param(
                     lambda load, snapshot: {
                         'load': load.with_columns(pl.col('snapshot') + 1),
                         'snapshot': snapshot.with_columns(pl.col('snapshot') + 1),
