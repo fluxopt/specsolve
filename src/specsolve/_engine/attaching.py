@@ -66,7 +66,11 @@ def attach(
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
     change = None if standing is None else _change(standing, attached)
 
-    conditions = [c for c, names in plan.conditions if change is None or not change.names.isdisjoint(names)]
+    conditions = (
+        _conditions(program)
+        if change is None
+        else [c for c, names in plan.conditions() if not change.names.isdisjoint(names)]
+    )
     settled = settle(conditions, Scope(program, attached, {}))
     if standing is not None:
         again = {atom for condition in conditions for atom in condition.atoms}
@@ -78,7 +82,9 @@ def attach(
     check_assumptions(
         program,
         attached,
-        [name for name, names in plan.assumptions if change is None or not change.names.isdisjoint(names)],
+        program.assumptions
+        if change is None
+        else [name for name, names in plan.assumptions() if not change.names.isdisjoint(names)],
     )
     lap('attach', 'assumptions', None)
     return attached
@@ -86,11 +92,9 @@ def attach(
 
 def _plan(compiled: program.Program) -> AttachPlan:
     """What attaching data to *compiled*, as written, takes."""
-    conditions = [(c, _names_in(c)) for c in _conditions(compiled)]
-    assumptions = [(name, _names_in(a)) for name, a in compiled.assumptions.items()]
     return AttachPlan(
-        conditions,
-        assumptions,
+        cache(lambda: [(c, _names_in(c)) for c in _conditions(compiled)]),
+        cache(lambda: [(name, _names_in(a)) for name, a in compiled.assumptions.items()]),
         filled_parameters(compiled),
         cache(partial(compared_dimensions, compiled)),
         _shared_expressions(compiled),
@@ -116,7 +120,8 @@ def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
         if name not in seen:
             seen.add(name)
             where = variables[name].where
-            for read in [n for n in variables if where is not None and n in where.names_read]:
+            reads = frozenset[str]() if where is None else where.names_read
+            for read in [n for n in variables if n in reads]:
                 place(read)
             order.append(name)
 
@@ -146,16 +151,26 @@ def _names_in(node: object) -> frozenset[str]:
 
 
 def nodes_in(node: object) -> Iterator[object]:
-    """*node*, a part of a program, and every part of it."""
-    yield node
-    if isinstance(node, Mapping):
-        parts = node.values()
-    elif isinstance(node, tuple):
-        parts = node
-    else:
-        parts = vars(node).values() if is_dataclass(node) else ()
-    for part in parts:
-        yield from nodes_in(part)
+    """*node*, a part of a program, and every part of it, in no order.
+
+    A program shares its parts: a named expression is one object wherever its
+    name stands. Such an object is given once, with what it holds, so the time
+    this takes grows with the size of the program and not with the number of
+    ways to a part.
+    """
+    seen, parts = set[int](), [node]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, Mapping):
+            parts.extend(part.values())
+        elif isinstance(part, tuple):
+            parts.extend(part)
+        elif is_dataclass(part):
+            if id(part) in seen:
+                continue
+            seen.add(id(part))
+            parts.extend(vars(part).values())
+        yield part
 
 
 @in_memory()
