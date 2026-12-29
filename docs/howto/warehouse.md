@@ -20,6 +20,10 @@ sps.solve_over(spec, longer, sps.EachWindow('t', horizon=4, lookahead=0), archiv
 `scenario`, or `t_start` for a rolling horizon. To compare a base run with a
 sweep, solve the base as a sweep of one slice.
 
+**Solve cases that you know up front as one sweep.** Its archive stores each
+input once, and ten single solves store it ten times. See
+[solving many scenarios](scenarios.md).
+
 **Write a directory, not a `.zip`.** No query engine reads inside a zip.
 
 ## The three tables
