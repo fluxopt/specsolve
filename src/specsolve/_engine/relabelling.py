@@ -32,7 +32,7 @@ def relabelled(standing: BuiltModel, dimensions: Mapping[str, Dimension]) -> Bui
     changes = {
         d: Relabelling(was[d].labels, now.labels)
         for d, now in dimensions.items()
-        if now is not was[d] and now.size == was[d].size and (program.dimensions[d].alias or d) not in plan.compared()
+        if now is not was[d] and now.size == was[d].size and (program.dimensions[d].alias or d) not in plan.compared
     }
     if not changes:
         return standing
