@@ -2755,7 +2755,7 @@ packages:
 - pypi: ./
   name: specsolve
   requires_dist:
-  - highspy>=1.13,!=1.16.0
+  - highspy>=1.13,!=1.16.0,<2
   - mathspec>=0.5.0a2,<0.6
   - numpy>=1.26
   - polars>=1.33.1
