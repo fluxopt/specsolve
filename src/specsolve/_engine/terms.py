@@ -526,7 +526,7 @@ def _by_row(a: Term, b: Term, op: Literal['*', '/']) -> Term:
     """
     scale, operand, right_scale = InternalColumn.SCALE, InternalColumn.RIGHT_OPERAND, InternalColumn.RIGHT_SCALE
     constant = a.kind == 'constant'
-    taken, factors, named = {f.column for f in a.factors}, list(a.factors), []
+    taken, factors, named = {f.column for f in a.factors}, list(a.factors), list[pl.Expr]()
     for factor in b.factors:
         column = factor.column
         if column in taken:

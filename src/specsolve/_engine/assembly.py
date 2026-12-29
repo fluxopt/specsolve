@@ -361,13 +361,10 @@ class Assembly:
         """*tables* with the new numbers of each revalued entry in the place of the ones it had."""
         if not self.new_numbers and not self.new_products:
             return tables
-        products: dict[str, object] = {}
         if ('objective', '') in self.new_products:
-            products['quad'] = self.new_products['objective', '']
+            tables = replace(tables, quad=self.new_products['objective', ''])
         if any(kind == 'constraint' for kind, _ in self.new_products):
-            products['qmatrix'] = self._with_new_products(tables.qmatrix)
-        if products:
-            tables = replace(tables, **products)
+            tables = replace(tables, qmatrix=self._with_new_products(tables.qmatrix))
         new: dict[str, object] = {}
         if bounds := {c: runs for c in _BOUNDS if (runs := self._new_runs('variable', c))}:
             new['cols'] = _with_columns(tables.cols, bounds)
@@ -1145,7 +1142,7 @@ class Assembly:
         if by_row is not None:
             constants = Factored.read(shares.pop(), _NO_KEY, terms.constant)
             self._hold_constants(('objective', ''), _NO_KEY, constants, np.array([-constant]))
-        of_share = {_COLUMN: terms.linear, _PAIR: terms.quadratic}
+        of_share: dict[tuple[str, ...], tuple[Term, ...]] = {_COLUMN: terms.linear, _PAIR: terms.quadratic}
         collapsed = self._collapsed_shares(
             ('objective', ''),
             {keys: of_share[keys] for keys in asked},
@@ -1451,7 +1448,7 @@ def _constants_by_row(
     numbers = given.fill_null(0.0).to_numpy()
     if height is None:
         return np.array([-numbers.sum()])
-    rows = _numbers(factored.keys, InternalColumn.ROW) - factored.start
+    rows = factored.keys.get_column(InternalColumn.ROW).to_numpy().astype(np.intp) - factored.start
     return -np.bincount(rows, weights=numbers, minlength=height)
 
 

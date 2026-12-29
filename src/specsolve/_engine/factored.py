@@ -70,9 +70,9 @@ def places_of(terms: Sequence[Term]) -> list[list[pl.Expr]]:
     ]
     kinds = tuple(zip((False, True), widths, (InternalColumn.TIMES, InternalColumn.OVER), strict=True))
     names = [column.of(i) for _, width, column in kinds for i in range(width)]
-    columns = []
+    columns = list[list[pl.Expr]]()
     for p in terms:
-        places = []
+        places = list[pl.Expr]()
         for divides, width, _ in kinds:
             named = [pl.col(f.column) + starts[id(f.values)] for f in p.factors if f.divides is divides]
             places += named + [pl.lit(0)] * (width - len(named))
@@ -147,7 +147,7 @@ class Factored:
 
     def reading(self, changed: Sequence[int]) -> Ints:
         """The index of each number that reads one of the values at the positions *changed* of ``values``, ascending."""
-        first, ranges = 1, []
+        first, ranges = 1, list[tuple[int, int]]()
         for i, v in enumerate(self.values):
             if i in changed:
                 ranges.append((first, first + v.table.height))
