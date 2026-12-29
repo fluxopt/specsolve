@@ -167,7 +167,7 @@ class Factored:
         if self.runs is None:
             return at, at, None
         of_each = np.searchsorted(self.runs, at, side='right') - 1
-        runs = of_each[np.append(of_each[1:] != of_each[:-1], [True] * bool(of_each.size))]
+        runs = of_each[np.diff(of_each, append=-1) != 0]
         ends = np.append(self.runs, self.keys.height)
         lengths = ends[runs + 1] - ends[runs]
         firsts = np.cumsum(lengths) - lengths

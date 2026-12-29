@@ -173,11 +173,11 @@ flowchart TB
 
     subgraph BUILD["build · Assembly, _engine/assembly.py"]
         direction TB
-        ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py</i>"]
+        ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/>a share whose terms have factors read at their values<br/><i>queries.py, conditions.py, terms.py, factored.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         KEPT["<b>kept</b> · in an update, one lap per entry it leaves alone<br/>its share of the standing build, its rows and columns renumbered"]
-        REVALUED["<b>revalued</b> · in an update, one lap per entry with new numbers<br/>its share of the standing build, with the numbers its map gives<br/><i>linear_maps.py</i>"]
+        REVALUED["<b>revalued</b> · in an update, one lap per entry with new numbers<br/>its share of the standing build, its numbers read at the values attached now<br/><i>factored.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -251,7 +251,7 @@ branch laps, as in [the diagram of a build](#the-phases).
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 flowchart TB
     accTitle: An update, fork by fork
-    accDescr: An update passes through tidy and attach, build, and handoff. At each it asks what changed, and one branch keeps what the standing build or the loaded solver already holds.
+    accDescr: An update passes through tidy and attach, build, and handoff. At each it asks what changed, and one branch keeps what the standing build or the loaded solver already holds. In the build, an entry whose structure stands is kept, or its numbers are read again at the values attached now, and any other entry is built.
     UPDATE["Model.update<br/>the names it is passed are the sources that changed"]
 
     subgraph READS["tidy and attach"]
@@ -272,12 +272,19 @@ flowchart TB
 
     subgraph BUILDS["build"]
         direction TB
-        STRUCTURE{{"for each entry:<br/>does its structure stand, its coordinates<br/>and what its coefficients are made from,<br/>and does a map give its new numbers, if any?"}}
-        TAKEN["taken from the standing build, renumbered:<br/>a <b>kept</b> lap, or a <b>revalued</b> one<br/>where its map gives new numbers"]
+        STRUCTURE{{"for each entry:<br/>does its structure stand, its coordinates<br/>and what its coefficients are made from?"}}
+        ARITHMETIC{{"did a parameter change<br/>that it does arithmetic with?"}}
+        ROWS{{"are the values its factors read<br/>at the rows they were at?"}}
+        TAKEN["taken from the standing build, renumbered:<br/>a <b>kept</b> lap"]
+        READ["taken from the standing build, renumbered,<br/>its numbers read at the values attached now,<br/>of a factored share only those a changed value is in:<br/>a <b>revalued</b> lap, or a <b>kept</b> one where no number is new"]
         BUILT["built, its own lap"]
         STACKED["<b>matrix</b> and <b>sink_tables</b><br/>the shares of a table with a built one stacked,<br/>then the new numbers written into the tables"]
-        STRUCTURE -->|yes| TAKEN --> STACKED
-        STRUCTURE -->|no| BUILT --> STACKED
+        STRUCTURE -->|yes| ARITHMETIC
+        STRUCTURE -->|no| BUILT
+        ARITHMETIC -->|no| TAKEN --> STACKED
+        ARITHMETIC -->|yes| ROWS
+        ROWS -->|yes| READ --> STACKED
+        ROWS -->|no| BUILT --> STACKED
     end
     EVERY --> STRUCTURE
     STACKED --> SAME
@@ -292,7 +299,7 @@ flowchart TB
     end
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class TOUCHED,LISTS,STRUCTURE,SAME fork
+    class TOUCHED,LISTS,STRUCTURE,ARITHMETIC,ROWS,SAME fork
 ```
 
 **What an update is passed decides the first forks** (`_api.attach_sources`): a
@@ -304,17 +311,18 @@ its values alone are read, whether they come as a table, a list, an array or a
 mapping (`_revalued_parameters`, `_sources.py`).
 **A dimension with as many labels as before takes the new ones first**
 (`relabelled`, `_engine/relabelling.py`). The build reads a label by its
-place, so the standing build is put at the new labels, place by place, and what
-follows sees no change of labels. The next time window of a rolling horizon is
-then an update of numbers, and `solve_over` passes it the cut and the carried
-sources alone. A dimension whose labels a condition compares is left out
-(`compared_dimensions`), and what reads it is built again. So is what reads a
-dimension whose new labels have members in other places.
+place, so the standing build is put at the new labels, place by place, the
+values of its factored shares with it, and what follows sees no change of
+labels. The next time window of a rolling horizon is then an update of numbers,
+and `solve_over` passes it the cut and the carried sources alone. A dimension
+whose labels a condition compares is left out (`compared_dimensions`), and what
+reads it is built again. So is what reads a dimension whose new labels have
+members in other places.
 **What changed is found once, in `attach`** (`Change`, `_attached.py`): the names
 that read otherwise than they did, and those of them with other labels or rows
 at other coordinates. A condition, an assumption and an entry are each decided
 from it.
-**What an entry reads decides the next two.** `Reads.of` (`assembly.py`) collects
+**What an entry reads decides the next two.** `Reads` (`assembly.py`) collects
 every name found anywhere in an entry, in two sets: the parameters it only does
 arithmetic with, and every other name, which may decide its structure. The
 structure stands where no name of the second set changed and no parameter of the
@@ -322,25 +330,43 @@ first has a row at other coordinates than before.
 **An `Assembly` given the standing build keeps, revalues or builds each entry**
 (`assembly.py`), in the order a first build takes them. One whose structure
 stands is kept, or revalued where a parameter it does arithmetic with changed.
-Any other is built, and so is one whose numbers no map gives, as where a changed
-parameter divides. A variable built at the coordinates it had counts as
+Any other is built, and so is one whose factors read values that are not at the
+rows they were at. A variable built at the coordinates it had counts as
 unchanged for the entries that read it. So a changed mask builds its variable
 and the entries that read that variable, and the rest are kept, whatever their
 new indices. A changed mapping counts under its own name, so an entry that is
 over its subject and does not read it is kept.
-**A revalued entry gets its new numbers from a linear map**
-(`Assembly._take_over`). The first change of a parameter reads the entry with that
-parameter as a variable, one column a value. Its coefficients are then the map
-from the values to the entry's numbers (`EntryMap`, `linear_maps.py`). The map
-gives the new numbers, and the next change applies it again and runs no query.
-Parameters that take turns share one map where one gives the numbers of all of
-them. A map holds each term of degree two at most in variables and changed
-parameters together (`degree_in`), so two that change may be multiplied where no
-variable stands beside them: `p <= cap * avail`, or the square of progressive
-hedging. Before a map is applied, it has to give the numbers that stand from the
-values behind them. A constraint has no coefficient that is zero, and the map has
-the row and column of each one, a zero one too. So the constraint's share of the
-matrix is written from the map, whichever of them are zero now.
+**A term keeps each value of the data it reads as a factor** (`Term.factors`,
+`terms.py`). The coefficient of a term under a variable is the number the model
+wrote. Each factor names, row by row, the row of the values that number is
+multiplied or divided by (`Factor`, `Values`). The values are a parameter's own
+tidy table, or what a query derives, collected. A power is derived, and so is a
+sum added up before it is multiplied or divided by. A constant term keeps its
+factors beside its values through a sum, an `at`, a `cases:` condition, a named
+expression and a shift without a fill.
+**A build collects each share whose terms have factors once, as a factored
+share** (`Factored`, `factored.py`), and keeps it (`BuiltModel.factored`). Beside
+the row and column of each number, the share has the number the model wrote and
+the place of each value that number reads. Its numbers are the numbers the model
+wrote, multiplied and divided by the values at those places. Those of one row
+and column add up. A first build makes the coefficients of such a share this
+way, so a build and an update make a number by one function. The query of a
+build then reads no value. An entry has up to three factored shares: its
+coefficients, its products of two variables and its constants. A build writes
+the constants its constant query gives. It keeps the factored constants for an
+update only where they are the same to 1e-9.
+**A revalued entry gets its numbers from its factored shares, put at the values
+attached now.** Values derived from no parameter that changed stand. Where every
+other is a parameter's own table and the constants are among the shares, that
+table is read and no query of the entry is formed. Otherwise a second query
+builder forms the entry's terms again. It collects the values a query derives,
+and reads the constants as a build reads them. A share of coefficients reads
+again only those a changed value is in, where they are no more than a quarter of
+its numbers. A coefficient that becomes zero, or stops being zero, leaves or enters
+the matrix. All of the entry's are then read again, and a constraint's rows
+counted again. A variable's bounds are read as a build reads them. So every way
+an entry does arithmetic with a parameter is revalued: a product of several
+parameters, a divisor, a power.
 **New numbers go into the sink tables in one step, once every entry is decided**
 (`Assembly._revalued`). The tables are the standing build's own where no entry
 was built, and one without a new number stays the same object, so the handoff
@@ -411,13 +437,13 @@ absence is pushed into the operand first
 | program node | the file writes | fan-in | the relational query |
 | --- | --- | --- | --- |
 | `Constant` | a number | one-to-one | a one-row constant term |
-| `ParameterReference` | a declared name | one-to-one | its table as `(dims…, cval)` |
+| `ParameterReference` | a declared name | one-to-one | its table as `(dims…, cval)`, read by row: the number one and one factor, the table its values |
 | `VariableReference` | a declared name | one-to-one | `(dims…, col_index, coeff=1)`, plus where it exists; at a read, its primal as a constant term with the same presence, a zero at every absent coordinate under `missing: 0` |
 | `Dual` | `dual(c)` | one-to-one | at a read only: the constraint's rows beside its share of the dual vector, a constant term present exactly where a row stands |
 | `Negate` | `-x` | one-to-one | the value column negated |
 | `Add` | `x + y`, `x - y` | one-to-one | the two lists of terms concatenated |
-| `Multiply` | `x * y` | one-to-one | a join on the shared dimensions, a constant factor with a reduction under it added up to one value per coordinate first; two variable factors pair into a quadratic term |
-| `Divide` | `x / p` | one-to-one | a **left** join, so a divisor parameter with no row leaves a null to report; where the divisor is absent, so is the quotient; a divisor with a reduction under it is added up to one value per coordinate first; at a read, a divisor that is zero makes the quotient absent |
+| `Multiply` | `x * y` | one-to-one | a join on the shared dimensions, a constant operand with a reduction under it added up to one value per coordinate first; two variable operands pair into a quadratic term; a value of the data beside a variable is not multiplied in, and stays a factor of the term |
+| `Divide` | `x / p` | one-to-one | a **left** join, so a divisor parameter with no row leaves a null to report; where the divisor is absent, so is the quotient; a divisor with a reduction under it is added up to one value per coordinate first; at a read, a divisor that is zero makes the quotient absent; a divisor under a variable is a factor of the term |
 | `Power` | `p ** q` | one-to-one | an inner join and `pow`, each side with a reduction under it added up to one value per coordinate first |
 | `Sum` | `sum(x)`, `sum(x, over=d)`, `sum(x, over=c, by=t[m])` | many-to-one | the summed dimensions projected away — no aggregate; over the axes of a `Join` under it, one inner join with the dimension's table on the columns the join matches, the dropped dimensions traded for the added ones, and a dimension with members fans a label out to every group |
 | `Join` | `at(x, by=t[m])` | one-to-one | the dimension's table joined on the columns read, the key coming back, fanning out; a `Join` that opens axes stands only under the `Sum` over them |
@@ -496,13 +522,13 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_messages.py` | a wording two modules raise |
 | `_engine/scope.py` | the program, its attached data, and the variables' index tables built so far |
 | `_engine/queries.py` | program → lazy queries, as terms |
-| `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant, and where each is present |
+| `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant, where each is present, and the factors each keeps |
 | `_engine/tables.py` | a dimension table as a join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and which entries an update keeps, revalues or builds |
 | `_engine/relabelling.py` | the standing build at other labels, each in the place of an old one |
-| `_engine/linear_maps.py` | the numbers of an entry as a linear map of parameter values, which an update applies |
+| `_engine/factored.py` | a share of an entry whose terms have factors: the place of each value its numbers read, and the numbers those give in a build and in an update |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
 | `_sinks/tables.py` | what every sink reads |
 | `_sinks/capabilities.py` | what a sink can ingest |
@@ -642,16 +668,39 @@ The names the code uses for its own parts. The names a caller meets are in
 : What an update does with each entry. The structure of an entry is the
   coordinates it is built at and what its coefficients are made from. Where that
   stands, the entry is taken from the standing build and renumbered: kept where
-  none of its numbers changed (the step `kept`), revalued where its entry map
-  gives it new ones (the step `revalued`). Any other entry is built (`Assembly`).
+  none of its numbers changed (the step `kept`), revalued where the values
+  attached now give it new ones (the step `revalued`). Any other entry is built
+  (`Assembly`).
 
-**Entry map**
-: The numbers of an entry as linear maps of the values of the parameters an
-  update changed: each number is a sum of values, or of products of two, each
-  times its scale, plus an offset (`EntryMap`, `LinearMap`, `linear_maps.py`). A
-  bound, a constant, a coefficient and a cost each have their own map. That of
-  the coefficients has the cell of each, its row and column, also while it is
-  zero.
+**Factor** and **values**
+: A factor is what the numbers of a term are multiplied or divided by, kept
+  beside the term and not in its numbers (`Factor`, `Term.factors`,
+  `terms.py`). It is a column of the term's table that names, for each row, the
+  row of the factor's values. The values are a collected table with one row per
+  coordinate (`Values`). They are a parameter's own tidy table, under that
+  parameter's name, or what a query derived, such as a power or a sum added up
+  before a product. Either names the parameters it reads, and stands through an
+  update that changes none of them.
+
+**Read by row**
+: How a number reads a value of the data it is multiplied or divided by: its
+  term names the row of the values. The rows stand while the structure of the
+  model does. So other values at the same coordinates are other numbers, and no
+  query of the term runs. A constant term read by row is the number one and
+  one factor, its own values, collected.
+
+**Factored share** and **place**
+: One part of an entry's share whose terms have factors, as a build collects it
+  once (`Factored`, `factored.py`). The parts are a constraint's coefficients,
+  its products of two variables and its constants, and the same three of the
+  objective. A build keeps each by entry and by what the part is keyed by
+  (`BuiltModel.factored`). A factored share has the row and column of each
+  number its terms gave, the number the model wrote, and the place of each
+  value that number reads. A place is the index of a value in the share's
+  values, which stand one after the other behind the number one. A number with
+  a factor fewer than another reads the number one there. The share's numbers
+  are the numbers the model wrote, multiplied and divided by the values at
+  their places. Those with one row and column add up.
 
 **Push**
 : A loaded solver takes the numbers that changed pushed, in place of a reload,

@@ -442,10 +442,8 @@ class TestContract:
                     2,
                     id='a coefficient at zero',
                 ),
-                pytest.param(
-                    KINDS_OF_UPDATE, ['eff'], 'other-numbers', {'constraints': ['divided']}, 1, id='a divisor'
-                ),
-                pytest.param(KINDS_OF_UPDATE, ['dev'], 'other-numbers', {'objective': ['']}, 1, id='a power'),
+                pytest.param(KINDS_OF_UPDATE, ['eff'], 'other-numbers', {'revalued': ['divided']}, 1, id='a divisor'),
+                pytest.param(KINDS_OF_UPDATE, ['dev'], 'other-numbers', {'revalued': ['objective']}, 1, id='a power'),
                 pytest.param(
                     KINDS_OF_UPDATE,
                     ['cap'],
@@ -490,7 +488,7 @@ class TestContract:
                     id='a label less',
                 ),
                 pytest.param(
-                    STORAGE, ['snapshot'], 'other-labels', {'revalued': ['balance']}, 1, id='a window that moves'
+                    STORAGE, ['snapshot'], 'other-labels', {}, 1, id='a window that moves to the numbers it had'
                 ),
                 pytest.param(
                     SCALED_SQUARE,

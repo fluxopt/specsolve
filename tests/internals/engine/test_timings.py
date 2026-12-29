@@ -12,6 +12,7 @@ import specsolve as sps
 from specsolve import _attached, _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
 from specsolve._engine import assembly, attaching, readback
+from specsolve._engine.factored import Factored
 from specsolve._sinks.highs import Highs
 from specsolve.types import Model
 from tests.helpers import named_spec
@@ -158,13 +159,13 @@ class TestContract:
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly.entry_map
+                real = assembly.Assembly._numbers_now
 
                 def slow(self, *args):
                     added[0] += 10.0
                     return real(self, *args)
 
-                monkeypatch.setattr(assembly.Assembly, 'entry_map', slow)
+                monkeypatch.setattr(assembly.Assembly, '_numbers_now', slow)
                 model.update(NUMBERS)
                 took = model.timings().filter(phase='build', run=0).tail(len(READ_AGAIN))
             rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
@@ -186,20 +187,21 @@ class TestContract:
             with sps.build(spec, TIMINGS_DATA | {'eff': eff}) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly._products
+                real = Factored.numbers
 
                 def slow(self, *args, **kwargs):
                     added[0] += 10.0
                     return real(self, *args, **kwargs)
 
-                monkeypatch.setattr(assembly.Assembly, '_products', slow)
+                monkeypatch.setattr(Factored, 'numbers', slow)
                 model.update({'eff': eff.with_columns(pl.col('value') * 0.5)})
                 took = model.timings().filter(phase='build', run=0).tail(len(READ_AGAIN))
             assert took.select('step', 'entry').rows() == READ_AGAIN, (
                 'the coefficients are read again within the one constraint they scale'
             )
             rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
-            assert rows['balance'] >= 10.0, 'the slowed coefficients carry their delay in their constraint row'
+            assert rows.pop('balance') >= 10.0, 'the slowed coefficients carry their delay in their constraint row'
+            assert max(rows.values()) < 10.0, 'and the matrix step, which writes them in, reads none again'
 
         @pytest.mark.parametrize(
             ('module', 'slowed', 'row'),

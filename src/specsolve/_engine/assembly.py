@@ -1023,15 +1023,16 @@ class Assembly:
 
         ``None`` where a term holds neither its factors nor a number the model
         wrote: its values are read by no row, so an update reads them as a
-        build does. A number the model wrote as zero adds nothing and has no
-        row here, an empty sum's among them.
+        build does. The zero of an empty sum reads no value and has no row
+        here; any other zero the model wrote has, as the value beside it may
+        make it a number to refuse.
         """
         if not all(p.factors or p.literal for p in constant):
             return None
         keys = {} if placement is None else {InternalColumn.ROW: _DTYPES[InternalColumn.ROW]}
         if not constant:
             return pl.LazyFrame(schema={**keys, InternalColumn.SCALE: pl.Float64})
-        written = [p.table.filter(pl.col(p.scale_column).ne_missing(0.0)) for p in constant]
+        written = [p.table.filter(_reads_a_value(p)) for p in constant]
         return pl.concat(
             (table if placement is None else join_on(placement.table, table, p.dims, 'inner')).select(*keys, *places)
             for p, table, places in zip(constant, written, places_of(constant), strict=True)
@@ -1122,7 +1123,7 @@ class Assembly:
         its row-major position, as [`table`][specsolve._engine.conditions.table]
         numbers it; any other joins the index table.
         """
-        terms = _without_zeros(p.table)
+        terms = _stacked_rows(p)
         if placement.dense and set(p.dims) == set(placement.dims):
             position = self.attached.positions(placement.dims).of(self.scope.position_of)
             return terms.with_columns((pl.lit(placement.start, dtype=pl.Int64) + position).alias(InternalColumn.ROW))
@@ -1185,14 +1186,14 @@ class Assembly:
             _PAIR: (
                 terms.quadratic,
                 [
-                    _without_zeros(p.table).select(*_ordered_pair(), *coefficient)
+                    _stacked_rows(p).select(*_ordered_pair(), *coefficient)
                     for p, coefficient in zip(terms.quadratic, coefficient_columns(terms.quadratic), strict=True)
                 ],
             ),
             _COLUMN: (
                 terms.linear,
                 [
-                    _without_zeros(p.table).select(column, *coefficient)
+                    _stacked_rows(p).select(column, *coefficient)
                     for p, coefficient in zip(terms.linear, coefficient_columns(terms.linear), strict=True)
                 ],
             ),
@@ -1460,9 +1461,25 @@ def _are_close(given: Floats, had: Floats) -> bool:
     return given.shape == had.shape and np.allclose(given, had, rtol=1e-9, atol=1e-9 * largest)
 
 
+def _reads_a_value(p: Term) -> pl.Expr:
+    """Where a row of constant term *p* is not a zero with no value beside it, as an empty sum's is."""
+    unread = [pl.col(factor.column).is_null() for factor in p.factors] or [pl.lit(value=True)]
+    return (pl.col(p.scale_column).eq_missing(0.0) & pl.any_horizontal(unread)).not_()
+
+
 def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
     """*terms* without an exactly zero coefficient; a null or a NaN stays for the refusals to see."""
     return terms.filter(pl.col(InternalColumn.COEFFICIENT).ne_missing(0.0))
+
+
+def _stacked_rows(p: Term) -> pl.LazyFrame:
+    """The rows of *p* a share stacks: all of a term that holds a factor, else those [`_without_zeros`][].
+
+    Zero times a value that is not finite, or over one that is zero, is a
+    number to refuse, and a factored share leaves its zeros out once its
+    values are read.
+    """
+    return p.table if p.factors else _without_zeros(p.table)
 
 
 def _numbers(table: pl.DataFrame, column: str) -> Floats:

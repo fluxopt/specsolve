@@ -202,7 +202,7 @@ def _folded(row: str, objective: str | None = None, **expressions: Any) -> Any:
 
 
 def _zeros(constraints: str | dict, objective: str | None = None) -> Any:
-    """`ZERO_TERMS_SPEC` with *constraints*, for `_without_zeros` switched off."""
+    """`ZERO_TERMS_SPEC` with *constraints*, for `_without_zeros` switched off: each holds a zero the model wrote, the one zero the shortcut meets."""
     rows = {'row': {'dims': ['i'], 'expression': constraints}} if isinstance(constraints, str) else constraints
     spec = override(
         ZERO_TERMS_SPEC,
@@ -223,18 +223,17 @@ SHORTCUTS = {
     'folded-a-constant-beside-the-variable-reads-each-term': _folded('(x + s) * (a + e) <= 10'),
     'folded-a-constant-beside-the-variable-keeps-each-region': _folded('x + (x + s) * k <= 10', **REGION_K),
     'folded-a-quadratic-times-a-folded-sum': _folded('x >= 1', 'sum(x * x * (a - b))'),
-    'zero-a-row-held-by-its-own-variable': _zeros('x >= a * v'),
-    'zero-a-factor-zero-at-every-row': _zeros('x >= z * v'),
-    'zero-a-factor-zero-at-every-row-it-has-keeps-its-presence': _zeros('x >= za * v'),
-    'zero-a-row-of-only-zeros-with-no-variable-of-its-own': _zeros('a * v >= 1'),
-    'zero-a-variable-that-reads-zero-where-it-is-absent': _zeros('w + a * v >= 1'),
+    'zero-a-row-held-by-its-own-variable': _zeros('x >= 0 * v'),
+    'zero-beside-a-factor-keeps-the-presence-of-the-factor': _zeros('x >= 0 * za * v'),
+    'zero-a-row-of-only-zeros-with-no-variable-of-its-own': _zeros('0 * v >= 1'),
+    'zero-a-variable-that-reads-zero-where-it-is-absent': _zeros('w + 0 * v >= 1'),
     'zero-a-named-product-the-row-it-holds-built-first': _zeros(
-        {'held': {'dims': ['i'], 'expression': 'x >= av'}, 'unheld': {'dims': ['i'], 'expression': 'av >= 1'}}
+        {'held': {'dims': ['i'], 'expression': 'x >= 0 * av'}, 'unheld': {'dims': ['i'], 'expression': '0 * av >= 1'}}
     ),
-    'zero-an-objective': _zeros('x >= 1', 'sum(x * x * z) + sum(v * a)'),
-    'zero-over-a-zero-divisor': _zeros('x >= (v * a) / d'),
-    'zero-an-infinite-coefficient-times-zero': _zeros('x >= (v / d) * a'),
-    'zero-a-region-zero-times-an-infinity-then-zero': _zeros('x >= k * a'),
+    'zero-an-objective': _zeros('x >= 1', 'sum(x * x * 0) + sum(v * 0)'),
+    'zero-over-a-zero-divisor': _zeros('x >= (v * 0) / d'),
+    'zero-an-infinite-coefficient-times-zero': _zeros('x >= (v / d) * 0'),
+    'zero-a-region-zero-times-an-infinity-then-zero': _zeros('x >= k * 0'),
 }
 
 
@@ -676,16 +675,21 @@ class TestEdgeCases:
             assert not left, f'the build reads {left}, where the data settled every region of it'
 
     class TestWhatABuildStacks:
-        @pytest.mark.parametrize(('expression', 'terms'), [
-            pytest.param('x >= a * v', 5, id='held-by-x-the-zero-at-1-left-out'),
-            pytest.param('x >= z * v', 3, id='held-by-x-a-zero-factor-stacks-nothing'),
-            pytest.param('a * v >= 1', 2, id='no-bare-variable-the-zero-left-out-too'),
+        @pytest.mark.parametrize(('expression', 'terms', 'coefficients'), [
+            pytest.param('x >= 0 * v', 3, 3, id='held-by-x-a-zero-the-model-wrote-stacks-nothing'),
+            pytest.param('x >= a * v', 6, 5, id='held-by-x-the-zero-at-1-left-out'),
+            pytest.param('x >= z * v', 6, 3, id='held-by-x-a-zero-factor-leaves-nothing'),
+            pytest.param('a * v >= 1', 3, 2, id='no-bare-variable-the-zero-left-out-too'),
         ])  # fmt: skip
-        def test_a_zero_term_is_not_stacked(self, monkeypatch, expression, terms):
-            """The matrix share stacks the terms a row is built from; a zero left out is one fewer."""
+        def test_a_zero_term_is_not_in_the_matrix(self, monkeypatch, expression, terms, coefficients):
+            """A zero the model wrote is not stacked; one a value of the data makes is, as an update may give it a number, and is left out of the matrix."""
             spec = override(ZERO_TERMS_SPEC, [{'constraints': {'row': {'dims': ['i'], 'expression': expression}}}])
             stacked = _stacked(monkeypatch, spec, ZERO_TERMS_SOURCES, rows=True)
             assert stacked == [terms], f'{expression} stacked {stacked} terms, not {terms}'
+            with sps.build(spec, ZERO_TERMS_SOURCES) as model:
+                matrix = model._built.tables.matrix
+            assert matrix.height == coefficients, f'{expression} wrote {matrix.height} coefficients'
+            assert matrix.get_column(InternalColumn.COEFFICIENT).ne(0.0).all(), 'none of them a zero'
 
         def test_only_an_exact_zero_leaves_a_term(self):
             """A null and a NaN are coefficients the refusals read, so they stay; no spec here reaches a null, so this asks the filter."""
