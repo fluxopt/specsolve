@@ -706,17 +706,19 @@ class Assembly:
         ``None`` where one read again is zero and the standing build has it,
         or is not and the standing build left it out: a coefficient then
         enters or leaves the tables, so all of them are read again. So is a
-        share most of whose values changed, which reads no faster in parts.
+        share more than a quarter of whose numbers read a changed value,
+        which reads no faster in parts.
 
         Raises:
             DataError: A divisor without a value where the model divided, or a coefficient that is not finite.
         """
-        if 2 * len(changed) > len(share.values):
+        at = share.reading(changed)
+        if 4 * at.size > share.keys.height:
             return None
         tables, is_objective = self._standing_build.tables, key[0] == 'objective'
         was = None if is_objective else self._standing_build.constraints[key[1]]
         had = tables.obj if was is None else tables.row_chunk(was.start, was.start + was.height)[0]
-        runs, of_runs, firsts = share.runs_with(share.reading(changed))
+        runs, of_runs, firsts = share.runs_with(at)
         given = share.numbers(of_runs)
         _refuse_undefined_numbers(given, divisors, subject)
         numbers = given.to_numpy()

@@ -156,7 +156,7 @@ class Factored:
         return self.places.lazy().select(pl.any_horizontal(read).arg_true()).pipe(collected).to_series().to_numpy()
 
     def runs_with(self, at: Ints) -> tuple[Ints, Ints, Ints | None]:
-        """The runs of tied keys the numbers *at* the given indices are in.
+        """The runs of tied keys the numbers *at* the given indices, which ascend, are in.
 
         Returns:
             Which runs they are, ascending, counted as the share's numbers
@@ -166,7 +166,8 @@ class Factored:
         """
         if self.runs is None:
             return at, at, None
-        runs = np.unique(np.searchsorted(self.runs, at, side='right') - 1)
+        of_each = np.searchsorted(self.runs, at, side='right') - 1
+        runs = of_each[np.append(of_each[1:] != of_each[:-1], [True] * bool(of_each.size))]
         ends = np.append(self.runs, self.keys.height)
         lengths = ends[runs + 1] - ends[runs]
         firsts = np.cumsum(lengths) - lengths
