@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- docs(archive): an archive still reads back when its inputs are rewritten or shared between runs ([#2540](https://github.com/fluxopt/specsolve/pull/2540))
 - perf(engine): a small model builds about 5% faster, and one with ten million variables about 10% ([#2537](https://github.com/fluxopt/specsolve/pull/2537))
 - fix(engine): in the browser, a constraint may name a variable twice, and a model gives reduced costs and writes .lp and .mps files ([#2530](https://github.com/fluxopt/specsolve/pull/2530))
 - fix(solver): a HiGHS time limit is for each solve, so a long loop of updates or a sweep keeps solving ([#2488](https://github.com/fluxopt/specsolve/pull/2488))

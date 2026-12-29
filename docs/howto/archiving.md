@@ -116,6 +116,16 @@ slice in memory. Run the same call at the same directory again and the slices
 already there are read back rather than solved, which is how a sweep that
 stopped resumes. A `.zip` is packed once the sweep ends, and is not resumed.
 
+## Store the inputs your own way
+
+**You may rewrite or link the files under `sources/`**, as long as each one
+keeps its name and its table. specsolve does not need their `specsolve_run`
+column: every reader takes a source without it, and so does a sweep that
+resumes. Without that column, runs with the same input can share one file.
+
+Keep the column if you join values to their inputs across runs. Those
+[joins](warehouse.md#keys-across-runs) match on it.
+
 ## What an archive will not take
 
 - **A directory that already holds something**, unless it is the sweep
