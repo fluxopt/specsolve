@@ -783,14 +783,21 @@ class Assembly:
 
         The column *one*, after every other, stands for a factor there is not.
         A pair of the model's own columns has no parameter, and is left out.
+        Where no term is a product, no parameter is in a coefficient, so the
+        terms of the model's own columns are left out before they are placed
+        on the rows.
         """
         dtype = _DTYPES[InternalColumn.COL]
         column = pl.col(InternalColumn.COL).cast(dtype).alias(InternalColumn.SMALLER_COL)
         smaller, larger = (pl.lit(one, dtype).alias(c) for c in (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL))
         row, number = InternalColumn.ROW, pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64)
+        linear = terms.linear
+        if not terms.quadratic:
+            of_a_value = pl.col(InternalColumn.COL) >= self.n_cols
+            linear = tuple(replace(p, table=p.table.filter(of_a_value)) for p in linear)
         products = pl.concat(
             [
-                *(self._placed(rows, p).select(row, column, larger, number) for p in terms.linear),
+                *(self._placed(rows, p).select(row, column, larger, number) for p in linear),
                 *(self._placed(rows, p).select(row, *_ordered_pair(), number) for p in terms.quadratic),
                 *(table.select(row, smaller, larger, number) for table in constants),
             ]

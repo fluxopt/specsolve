@@ -88,6 +88,39 @@ class TestContract:
             assert now.rows is not before.rows, 'the constants are new'
             assert now.matrix is before.matrix, 'no coefficient is written again'
 
+        @pytest.mark.parametrize(
+            ('changed', 'own'),
+            [
+                pytest.param('need', 0, id='a-parameter-in-the-constants-alone'),
+                pytest.param('price', 6, id='a-parameter-in-a-coefficient'),
+            ],
+        )
+        def test_the_columns_of_the_model_are_read_only_for_a_parameter_in_a_coefficient(
+            self, monkeypatch, changed, own
+        ):
+            """The first change of a parameter reads the entry for its map, and joins the terms of `x` to the rows only where the map has a coefficient to give: there it needs both, `price * x` and `2 * x`."""
+            spec = named_spec(
+                'over_g',
+                {
+                    'parameters': {'price': {'dims': ['g']}, 'need': {'dims': ['g']}},
+                    'constraints': {'enough': {'dims': ['g'], 'expression': 'price * x + 2 * x >= need'}},
+                },
+            )
+            read, real = [], Assembly._products
+
+            def counted(self, *args):
+                row, one, other, number = real(self, *args)
+                read.append(int((one < self.n_cols).sum()))
+                return row, one, other, number
+
+            monkeypatch.setattr(Assembly, '_products', counted)
+            g = pl.DataFrame({'g': [*'abc']})
+            given = {name: g.with_columns(value=pl.lit(number)) for name, number in (('price', 2.0), ('need', 1.0))}
+            with sps.build(spec, {'g': g, **given}) as model:
+                model.update({changed: given[changed].with_columns(pl.col('value') * 3)})
+                assert model._built.maps.keys() == {('constraint', 'enough')}, 'the entry has its map'
+            assert read == [own], f'the map of `{changed}` read {read} products of a column of the model, one read'
+
 
 class TestEdgeCases:
     class TestAMapThatIsReadWrongly:
