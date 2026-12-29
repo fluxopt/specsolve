@@ -41,7 +41,8 @@ sources = {
 }
 folder = Path(tempfile.mkdtemp())
 path = sps.write('blocks/storage.yaml', sources, folder / 'storage.pips', blocks=('snapshot', 3))
-print(*sorted(file.name for file in folder.iterdir()), sep='\n')
+for file in sorted(folder.iterdir()):
+    print(file.name)
 ```
 
 The five files are one model, in version 1 of the
