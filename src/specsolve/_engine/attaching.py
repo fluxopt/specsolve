@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
-from functools import cache, partial
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -86,13 +85,11 @@ def attach(
 
 def _plan(compiled: program.Program) -> AttachPlan:
     """What attaching data to *compiled*, as written, takes."""
-    conditions = [(c, _names_in(c)) for c in _conditions(compiled)]
-    assumptions = [(name, _names_in(a)) for name, a in compiled.assumptions.items()]
     return AttachPlan(
-        conditions,
-        assumptions,
+        [(c, _names_in(c)) for c in _conditions(compiled)],
+        [(name, _names_in(a)) for name, a in compiled.assumptions.items()],
         filled_parameters(compiled),
-        cache(partial(compared_dimensions, compiled)),
+        compared_dimensions(compiled),
         _shared_expressions(compiled),
         _variable_order(compiled.variables),
     )
@@ -116,7 +113,8 @@ def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
         if name not in seen:
             seen.add(name)
             where = variables[name].where
-            for read in [n for n in variables if where is not None and n in where.names_read]:
+            reads = frozenset[str]() if where is None else where.names_read
+            for read in [n for n in variables if n in reads]:
                 place(read)
             order.append(name)
 
@@ -146,16 +144,26 @@ def _names_in(node: object) -> frozenset[str]:
 
 
 def nodes_in(node: object) -> Iterator[object]:
-    """*node*, a part of a program, and every part of it."""
-    yield node
-    if isinstance(node, Mapping):
-        parts = node.values()
-    elif isinstance(node, tuple):
-        parts = node
-    else:
-        parts = vars(node).values() if is_dataclass(node) else ()
-    for part in parts:
-        yield from nodes_in(part)
+    """*node*, a part of a program, and every part of it, in no order.
+
+    A program shares its parts: a named expression is one object wherever its
+    name stands. Such an object is given once, with what it holds, so the time
+    this takes grows with the size of the program and not with the number of
+    ways to a part.
+    """
+    seen, parts = set[int](), [node]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, Mapping):
+            parts.extend(part.values())
+        elif isinstance(part, tuple):
+            parts.extend(part)
+        elif is_dataclass(part):
+            if id(part) in seen:
+                continue
+            seen.add(id(part))
+            parts.extend(vars(part).values())
+        yield part
 
 
 def _change(standing: AttachedSources, now: AttachedSources) -> Change:
