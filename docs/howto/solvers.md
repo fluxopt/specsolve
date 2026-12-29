@@ -60,7 +60,7 @@ The full table is
 ## Write the model to a file
 
 For a solver specsolve does not run, write the model. The suffix picks the
-format, `.lp` or `.mps`:
+format, `.lp`, `.mps` or `.pips`:
 
 ```python
 sps.write('dispatch.yaml', sources, 'dispatch.lp')
@@ -84,4 +84,7 @@ error names both labels. `model.check_sink('.lp', names=True)` gives the same
 refusal without writing a file.
 
 For a decomposition solver, `blocks=` also writes the model's blocks beside
-the file ([writing a model's blocks](decomposition-blocks.md)).
+the file ([writing a model's blocks](decomposition-blocks.md)). A `.pips` path
+needs `blocks=`, and writes the files of a parallel solver whose answer
+specsolve reads back
+([solving in parallel with PIPS-IPM++](pips.md)).

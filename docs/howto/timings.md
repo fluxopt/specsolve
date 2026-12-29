@@ -38,7 +38,7 @@ flowchart TB
     PROGRAM --> ATTACHED
     TIDY -->|attach| ATTACHED["the data on the program<br/>assumptions checked"]
     ATTACHED -->|build| BUILT["the built model<br/>columns, rows and matrix"]
-    BUILT -->|write| FILE["an LP or MPS file"]
+    BUILT -->|write| FILE["an LP, MPS or PIPS file"]
     BUILT -->|handoff| LOADED["the solver, holding the model<br/>and any start="]
     LOADED -->|solve| VALUES["the solver's values and duals"]
     VALUES -->|readback| RESULT["the Result<br/>by coordinate"]

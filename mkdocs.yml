@@ -37,6 +37,7 @@ nav:
       - Reading a directory of runs: howto/warehouse.md
       - Debugging a wrong answer: howto/debug.md
       - "Writing a model's blocks for a decomposition solver": howto/decomposition-blocks.md
+      - "Solving a linear model in parallel with PIPS-IPM++": howto/pips.md
   - Reference:
       - Python API: reference/api.md
       - The data contract: reference/data.md

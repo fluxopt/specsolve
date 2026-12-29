@@ -72,6 +72,9 @@ and `LINKINGVARS` its columns. Three things put a row or a column there:
 
 Every row of a block then reads only that block's columns and the border's.
 
+PIPS-IPM++ reads blocks from files of its own, in place of a `.dec`
+([Solving a linear model in parallel with PIPS-IPM++](pips.md)).
+
 ## Reading it with GCG
 
 GCG ships on conda-forge as `gcg`. Read the model, then the blocks:

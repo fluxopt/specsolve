@@ -45,7 +45,7 @@ flowchart TB
             ATTACH["attaching.py<br/>fill · specialize · assumptions<br/>→ AttachedSources, frozen"] --> ENGINE["assembly.py + conditions.py<br/>every entry into the sink tables"]
         end
         ENG --> TABLES["_sinks/tables.py, the sink tables<br/>cols · obj · quad · rows · matrix · qmatrix · sos"]
-        TABLES --> LPS["_sinks/writers.py<br/>a file, chosen by suffix<br/>.lp · .mps"]
+        TABLES --> LPS["_sinks/writers.py<br/>a file, chosen by suffix<br/>.lp · .mps · .pips"]
         TABLES --> DIRECT["_sinks/, a solver<br/>the matrix in one call → the solver, chosen by name<br/>highs (ships) · gurobi · xpress (extras)"]
         DIRECT --> SOL["_answer/result.py<br/>joined by label, never dense"]
     end
@@ -210,7 +210,7 @@ flowchart TB
         WRITER["a writer, chosen by suffix<br/><i>_sinks/writers.py</i>"]
     end
     BUILT --> WRITER
-    WRITER --> LPFILE[("an LP or MPS file")]
+    WRITER --> LPFILE[("an LP, MPS or PIPS file")]
 
     subgraph ARCHIVE["archive · Model._solve"]
         PACK["the spec, the tidy tables and the answer written<br/>the metrics row last<br/><i>_archive_layout.py, _answer/layout.py</i>"]

@@ -1,7 +1,7 @@
-"""The writers: the model as LP or MPS text, and its blocks as a ``.dec`` file beside it.
+"""The writers: the model as LP or MPS text with its blocks as a ``.dec`` file beside it, or as PIPS-IPM++'s parquet files.
 
-Every section is a lazy table of lines sunk straight into the open file, in
-index order, so a model writes the same bytes twice. Both formats call a
+Every section of the text is a lazy table of lines sunk straight into the open file, in
+index order, so a model writes the same bytes twice. LP and MPS call a
 column ``x0``, a row ``c0`` and a set ``s0``, or the declared names both take,
 and render a number through [`number`][] and an index through [`digits`][], so
 two files describe one model to a reader holding both.
@@ -9,6 +9,7 @@ two files describe one model to a reader holding both.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, get_args
@@ -17,13 +18,15 @@ import numpy as np
 import polars as pl
 from mathspec import program
 
+from specsolve import _parquet as parquet
 from specsolve._names import InternalColumn
-from specsolve._sinks.tables import IS_INTEGRAL, SENSE_LETTERS, ranges
+from specsolve._sinks.tables import IS_INTEGRAL, SENSE_CODES, SENSE_LETTERS, ranges, rows_of
+from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from specsolve._sinks.tables import SinkTables
+    from specsolve._sinks.tables import Ints, SinkTables
 
 
 @dataclass(frozen=True)
@@ -67,8 +70,8 @@ class Blocks:
     count: int
 
 
-def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED) -> None:
-    """Write the model as LP text, its columns and rows called what *names* calls them.
+def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED, blocks: Blocks | None = None) -> None:
+    """Write the model as LP text, its columns and rows called what *names* calls them, and *blocks* as a ``.dec`` beside it.
 
     The constraints go in chunks of about two million nonzeros, which bounds
     the writer's peak memory, not its speed.
@@ -111,6 +114,8 @@ def write_lp_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED)
             append_lines(_lp_set_lines(tables, names), f)
 
         f.write(b'\nend\n')
+    if blocks is not None:
+        write_dec_file(Path(path).with_suffix('.dec'), blocks, names)
 
 
 def _lp_bound_lines(tables: SinkTables, names: Names) -> pl.LazyFrame:
@@ -225,8 +230,8 @@ def _term(coeff: pl.Expr, col: pl.Expr, names: Names) -> pl.Expr:
     )
 
 
-def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED) -> None:
-    """Write the model as MPS text, its columns and rows called what *names* calls them.
+def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED, blocks: Blocks | None = None) -> None:
+    """Write the model as MPS text, its columns and rows called what *names* calls them, and *blocks* as a ``.dec`` beside it.
 
     MPS is column-major and the matrix row-major, so the matrix is sorted by
     column once, into the offsets a column range slices it by; a range holds
@@ -272,6 +277,8 @@ def write_mps_file(tables: SinkTables, path: str | Path, names: Names = NUMBERED
             append_lines(_mps_set_lines(tables, names), f)
 
         f.write(b'ENDATA\n')
+    if blocks is not None:
+        write_dec_file(Path(path).with_suffix('.dec'), blocks, names)
 
 
 def _column_lines(tables: SinkTables, lo: int, hi: int, coefficients: pl.DataFrame, names: Names) -> pl.LazyFrame:
@@ -379,6 +386,117 @@ def _dec_lines(
         len(assigned) + 1,
         [_Lines(headers, 0, header), _Lines(members, pl.col(index).cast(pl.Int64) + 1, name(pl.col(index)))],
     )
+
+
+def write_pips_files(
+    tables: SinkTables, path: str | Path, names: Names = NUMBERED, blocks: Blocks | None = None
+) -> None:
+    """Write the linear model as PIPS-IPM++'s parquet files, version 1 of the format its ``pipsipmpp`` package documents.
+
+    Four tables and a manifest share the stem *path*. A **partition** is that
+    format's word for where a row or a column belongs, numbered from the
+    border: ``1`` holds the border, ``k + 1`` block ``k``. The rows that tie
+    blocks together have the partition after the last block. PIPS minimizes,
+    so ``objcoef`` turns a maximized objective, whose costs are written as the
+    model has them.
+
+    Raises:
+        SpecsolveError: No *blocks*. Nothing is written.
+    """
+    path = Path(path)
+    if blocks is None:
+        raise SpecsolveError(
+            f'a {path.suffix} file holds a model cut into blocks, and this write gives none. Name a dimension and a '
+            f"count, such as blocks=('snapshot', 50)."
+        )
+    columns, rows = tables.dense_columns(np.inf), tables.dense_rows(np.inf)
+    lower = np.where(rows.sense == SENSE_CODES['<='], -np.inf, rows.constant)
+    upper = np.where(rows.sense == SENSE_CODES['>='], np.inf, rows.constant)
+    linking = blocks.count + 2
+    column_partition = blocks.columns + 1
+    entry_rows = rows_of(np.diff(tables.row_starts))
+    row_partition = _pips_row_partition(tables, entry_rows, blocks)
+    minimized = -1.0 if tables.objective_sense == 'maximize' else 1.0
+    stated = {
+        'format': 'pipsipmpp-flat',
+        'version': 1,
+        'objcoef': minimized,
+        'objconst': minimized * tables.objective_constant,
+        'n_blocks': blocks.count + 1,
+        'n_rows': tables.row_count,
+        'n_cols': tables.column_count,
+    }
+    parts = {
+        'amat': {
+            'row': entry_rows.astype(np.uint32),
+            'col': tables.matrix[InternalColumn.COL].cast(pl.UInt32),
+            'value': tables.matrix[InternalColumn.COEFFICIENT],
+        },
+        'cols': _named(names.columns)
+        | {
+            'lower': columns.lb,
+            'upper': columns.ub,
+            'cost': columns.cost,
+            'partition': column_partition.astype(np.uint32),
+        },
+        'rows': _named(names.rows) | {'lower': lower, 'upper': upper, 'partition': row_partition.astype(np.uint32)},
+        'scalar': {key: [value] for key, value in stated.items()}
+        | {absent: pl.Series([None], dtype=pl.Int64) for absent in ('objcol', 'objrow')},
+    }
+    files = {part: f'{path.name}.{part}.parquet' for part in parts}
+    for part, table in parts.items():
+        parquet.write(pl.DataFrame(table), path.with_name(files[part]))
+
+    equality = lower == upper
+    sizes = {
+        size: np.bincount(partition, minlength=linking + 1).tolist()
+        for size, partition in (
+            ('n', column_partition),
+            ('my', row_partition[equality]),
+            ('mz', row_partition[~equality]),
+        )
+    }
+    listed = [
+        {
+            'block': partition - 1,
+            'partition': partition,
+            **{size: counted[partition] for size, counted in sizes.items()},
+            'myl': sizes['my'][linking],
+            'mzl': sizes['mz'][linking],
+            'files': files,
+        }
+        for partition in range(1, linking)
+    ]
+    manifest = stated | {
+        'layout': 'monolithic',
+        'stem': path.name,
+        'linking_partitions': [linking],
+        'blocks': listed,
+    }
+    path.with_name(f'{path.name}.manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+
+
+def _pips_row_partition(tables: SinkTables, entry_rows: Ints, blocks: Blocks) -> Ints:
+    """Each row's partition, by the blocks of the columns it reads: none is the border, one is that block, more is linking.
+
+    Read off the matrix rather than [`Blocks.rows`][specsolve._sinks.writers.Blocks],
+    which puts every row of a constraint that ties the dimension together in
+    the border: PIPS solves the linking rows in one system every block waits
+    for, so a row that reads one block belongs in that block. A row of a block that reads border columns alone
+    belongs to the border, or that block has a row with nothing of its own.
+    """
+    block = blocks.columns[tables.matrix[InternalColumn.COL].to_numpy()]
+    inside = block > 0
+    first = np.full(tables.row_count, blocks.count + 1, dtype=np.int64)
+    last = np.zeros(tables.row_count, dtype=np.int64)
+    np.minimum.at(first, entry_rows[inside], block[inside])
+    np.maximum.at(last, entry_rows[inside], block[inside])
+    return np.where(last == 0, 1, np.where(first == last, last + 1, blocks.count + 2))
+
+
+def _named(names: pl.Series | None) -> dict[str, pl.Series]:
+    """The ``name`` column of a parquet file, or no column where the file numbers its entries."""
+    return {} if names is None else {'name': names}
 
 
 @dataclass(frozen=True)

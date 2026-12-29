@@ -225,16 +225,16 @@ or an empty set asks for nothing. Where a model can land is
 [a separate question](https://mathspec.readthedocs.io/en/latest/about/what-counts-as-language/#what-each-tool-decides-for-itself)
 from whether the language states it.
 
-| | `lp_file` | `mps_file` | HiGHS direct | Gurobi direct | Xpress direct |
-|---|---|---|---|---|---|
-| affine rows, COO, integrality | text | text, `MARKER` | native | native | native |
-| semi-continuous | text | **not written** — no `SC` bound | `kSemiContinuous` | native | native |
-| SOS1 / SOS2 | text section | `SOS` section | **no concept** — refused, naming `Spec.expand()` | `addSOS` | native |
-| indicator | text section | **not written** | **no concept** | `addGenConstrIndicator` | native |
-| convex quadratic objective | text section | **not written** | `passHessian` | `setMObjective` | **no path here** |
-| nonconvex quadratic objective | text section | **not written** | **refused** | native, at default parameters | **no path here** |
-| quadratic objective **and** integrality | text section | **not written** | **refused** | native (MIQP) | **no path here** |
-| quadratic constraint | text section, unreadable | **not written** | **no concept** | `addQConstr` | **no path here** |
+| | `lp_file` | `mps_file` | `pips_file` | HiGHS direct | Gurobi direct | Xpress direct |
+|---|---|---|---|---|---|---|
+| affine rows, COO, integrality | text | text, `MARKER` | affine rows alone | native | native | native |
+| semi-continuous | text | **not written** — no `SC` bound | **no concept** | `kSemiContinuous` | native | native |
+| SOS1 / SOS2 | text section | `SOS` section | **no concept** | **no concept** — refused, naming `Spec.expand()` | `addSOS` | native |
+| indicator | text section | **not written** | **no concept** | **no concept** | `addGenConstrIndicator` | native |
+| convex quadratic objective | text section | **not written** | **no concept** | `passHessian` | `setMObjective` | **no path here** |
+| nonconvex quadratic objective | text section | **not written** | **no concept** | **refused** | native, at default parameters | **no path here** |
+| quadratic objective **and** integrality | text section | **not written** | **no concept** | **refused** | native (MIQP) | **no path here** |
+| quadratic constraint | text section, unreadable | **not written** | **no concept** | **no concept** | `addQConstr` | **no path here** |
 
 - **HiGHS refuses a nonconvex quadratic, and a quadratic with integrality.**
 - **The `lp_file` column says what is written, not what reads back.** HiGHS

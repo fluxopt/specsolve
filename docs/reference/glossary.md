@@ -190,7 +190,7 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 
 **Sink**
 : Where a built model goes: a solver (`highs`, `gurobi`, `xpress`) or a file
-  writer (`.lp`, `.mps`).
+  writer (`.lp`, `.mps`, `.pips`).
 
 **Capability**
 : One kind of model a sink takes, such as integer variables or a quadratic
@@ -203,7 +203,9 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
   label. The border holds what no one block holds: a row that ties the
   dimension together or reads across a block's edge, and a column of a
   variable the dimension does not index
-  ([writing a model's blocks](../howto/decomposition-blocks.md)).
+  ([writing a model's blocks](../howto/decomposition-blocks.md)). A `.pips` file
+  puts a row in the border only where the row itself reads two blocks, or no
+  block at all ([PIPS-IPM++](../howto/pips.md)).
 
 **start**
 : What a solve begins from: `'previous'`, the default, or `None`. It never

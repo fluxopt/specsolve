@@ -236,14 +236,16 @@ class TestContract:
             ('spec', 'refusing'),
             [
                 pytest.param(SINK_REFUSAL_PLAIN, set(), id='a-plain-lp'),
-                pytest.param(SINK_REFUSAL_WITH_A_SET, {'highs'}, id='a-set'),
+                pytest.param(SINK_REFUSAL_WITH_A_SET, {'highs', '.pips'}, id='a-set'),
                 pytest.param(
                     override(SINK_REFUSAL_PLAIN, [{'objective': {'expression': 'sum(p * p, over=g)'}}]),
-                    {'xpress', '.mps'},
+                    {'xpress', '.mps', '.pips'},
                     id='a-quadratic-objective',
                 ),
-                pytest.param(SQUARED_BESIDE_INTEGRALITY, {'highs', 'xpress', '.mps'}, id='a-square-beside-integrality'),
-                pytest.param(WITH_A_QUADRATIC_ROW, {'highs', 'xpress', '.mps'}, id='a-quadratic-row'),
+                pytest.param(
+                    SQUARED_BESIDE_INTEGRALITY, {'highs', 'xpress', '.mps', '.pips'}, id='a-square-beside-integrality'
+                ),
+                pytest.param(WITH_A_QUADRATIC_ROW, {'highs', 'xpress', '.mps', '.pips'}, id='a-quadratic-row'),
             ],
         )
         def test_each_shipped_sink_is_named_for_what_it_lacks(self, spec, refusing):
@@ -406,7 +408,9 @@ class TestContract:
                 pytest.raises(SpecsolveError, match='unknown sink') as refused,
             ):
                 model.check_sink('cplex')
-            assert re.search(r'\.lp, \.mps, gurobi, highs, xpress', str(refused.value)), 'every sink there is is listed'
+            assert re.search(r'\.lp, \.mps, \.pips, gurobi, highs, xpress', str(refused.value)), (
+                'every sink there is is listed'
+            )
             assert sinks._refused('.MPS', frozenset({'quadratic_objective'})) == sinks._refused(
                 '.mps', frozenset({'quadratic_objective'})
             )

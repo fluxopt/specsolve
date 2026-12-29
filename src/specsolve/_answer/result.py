@@ -410,7 +410,7 @@ class Result:
         the value again, as ``{**settings['solver_options'], name: value}``.
 
         Raises:
-            SpecsolveError: No solve wrote this answer, so it records no solver.
+            SpecsolveError: No solve of specsolve wrote this answer, so it records no solver settings.
         """
         return settings_of(self.provenance, 'this answer')
 
@@ -471,8 +471,9 @@ class Result:
         comparator, sense and sink, so which side a term is written on decides
         the sign.
 
-        Duals exist only where a solver ran here, not for a model written to a
-        file and solved elsewhere.
+        Duals exist only where a solver ran here, or where
+        [`read_solution`][specsolve.types.Model.read_solution] read them, not
+        for any other model written to a file and solved elsewhere.
 
         Raises:
             NoSolutionError: The solve left no values at all.

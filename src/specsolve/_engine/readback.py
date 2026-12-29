@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import warnings
 from dataclasses import dataclass
 from functools import partial
@@ -12,8 +13,9 @@ import numpy as np
 import polars as pl
 from mathspec import program
 
+from specsolve import _parquet as parquet
 from specsolve import _sinks as sinks
-from specsolve._answer import WHOLE, Answer, kinds_of
+from specsolve._answer import WHOLE, Answer, SolveStatus, kinds_of
 from specsolve._answer.records import Record
 from specsolve._answer.result import ConstraintRow, Expressions, InfeasibleSubsystem, Result
 from specsolve._collect import collected, collected_all
@@ -29,7 +31,7 @@ from specsolve._engine.scope import Scope
 from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, seated
+from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, SolveAnswer, seated
 from specsolve._sinks.tables import SENSE_CODES, rows_of
 from specsolve._sinks.writers import Blocks, Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -40,8 +42,15 @@ if TYPE_CHECKING:
     from specsolve._answer import Output
     from specsolve._attached import AttachedSources
     from specsolve._engine.assembly import BuiltModel
-    from specsolve._sinks.solver import InfeasibleSubsystemIndices, SolveAnswer
+    from specsolve._sinks.solver import InfeasibleSubsystemIndices
     from specsolve._sinks.tables import Ints, SinkTables
+
+#: PIPS-IPM++ status -> termination condition, of the statuses that leave values to read. ``NUMERICAL``
+#: also leaves some and is refused, as Gurobi's own status for it is not read.
+_CONDITION_OF_PIPS_STATUS = {0: 'optimal', 2: 'iteration_limit', 3: 'time_limit', 9: 'suboptimal'}
+
+#: How far a PIPS solution may miss a row, a bound or its own objective, relative to the number it misses.
+_PIPS_TOLERANCE = 1e-5
 
 #: How an expression the caller writes is compiled to a program node.
 type ExpressionNode = Callable[[str | Mapping[str, object]], program.Expression]
@@ -573,6 +582,104 @@ def result(
         _dual_rays=rays,
         _no_dual_ray=no_dual_ray,
     )
+
+
+def pips_answer(tables: SinkTables, path: Path) -> SolveAnswer:
+    """The solution ``pipsipmpp`` wrote for the ``.pips`` files at *path*, as a solver's answer to the model in *tables*.
+
+    PIPS minimizes, so the objective and the duals of a maximized model come
+    back negated. A column of its tables has two spellings, one of the package
+    and one of PIPS-IPM++'s own tool.
+
+    Raises:
+        SpecsolveError: No solution, or one that is not of this model.
+    """
+    folder = path.parent / 'solution'
+    status, stated = _pips_outcome(folder, path)
+    columns = parquet.read(folder / 'variables.parquet').sort('index')
+    rows = pl.concat(
+        parquet.read(folder / f'{kind}.parquet').select('index', pl.col('^dual(_eq|_ineq)?$').alias('dual'))
+        for kind in ('equalities', 'inequalities')
+    ).sort('index')
+    if (columns.height, rows.height) != (tables.column_count, tables.row_count):
+        raise SpecsolveError(
+            f'{folder} holds {columns.height} columns and {rows.height} rows, and this model has '
+            f'{tables.column_count} and {tables.row_count}, so {path.name} was written from another model. '
+            f'Write this one and solve it again.'
+        )
+    minimized = -1.0 if tables.objective_sense == 'maximize' else 1.0
+    primal = columns.select(pl.col('^(primal|level)$').cast(pl.Float64).alias(PublicColumn.VALUE)).to_series()
+    activity = pl.Series(
+        PublicColumn.VALUE,
+        np.bincount(
+            rows_of(np.diff(tables.row_starts)),
+            weights=(tables.matrix[InternalColumn.COEFFICIENT] * primal.gather(tables.matrix[InternalColumn.COL])),
+            minlength=tables.row_count,
+        ),
+        dtype=pl.Float64,
+    )
+    objective = float(tables.dense_columns(np.inf).cost @ primal.to_numpy()) + tables.objective_constant
+    missed = _missed(tables, primal, activity, minimized * stated - objective, objective)
+    if not missed <= _PIPS_TOLERANCE:
+        raise SpecsolveError(
+            f'the solution of {path.name} in {folder} does not solve this model: it misses a row, a bound or the '
+            f'objective by a relative {missed:.1g}. PIPS writes no solution for a model it finds infeasible and '
+            f'leaves the one before it there, and a limit can stop it before it meets every row. '
+            f'{_solve_with_pips(path)}, and read the status it returns.'
+        )
+    return SolveAnswer(
+        status,
+        objective,
+        primal,
+        (rows['dual'] * minimized).alias(PublicColumn.VALUE),
+        activity,
+    )
+
+
+def _pips_outcome(folder: Path, path: Path) -> tuple[SolveStatus, float]:
+    """How the solve of *path* that wrote *folder* ended, and the minimized objective it states; refused where it left no values.
+
+    Every ``.pips`` model of a folder shares its ``solution/``, so the last
+    solve there may have been another model's.
+    """
+    if not (folder / 'manifest.json').exists():
+        raise SpecsolveError(
+            f'{folder} holds no solution of {path.name}. {_solve_with_pips(path)}; PIPS writes none for a model it '
+            f'finds infeasible or unbounded.'
+        )
+    stated = json.loads((folder / 'manifest.json').read_text())
+    if stated['problem'] != path.name:
+        raise SpecsolveError(
+            f'{folder} holds the solution of {stated["problem"]}, not of {path.name}: the models of one folder share '
+            f'it, and the last solve wrote it. {_solve_with_pips(path)}, or write each model to a folder of its own.'
+        )
+    wording = stated['status_name']
+    if (condition := _CONDITION_OF_PIPS_STATUS.get(stated['status'])) is None:
+        raise SpecsolveError(f'PIPS ended {path.name} with {wording}, which leaves no solution to read.')
+    return SolveStatus(condition, wording), float(stated['objective'])
+
+
+def _solve_with_pips(path: Path) -> str:
+    """The advice every refusal of a solution ends on."""
+    return f"Solve it with pipsipmpp.solve_dataset('{path}', write_solution=True)"
+
+
+def _missed(tables: SinkTables, primal: pl.Series, activity: pl.Series, short: float, objective: float) -> float:
+    """The furthest *primal* is outside a row or a bound, or *short* of *objective*, relative to the number missed where that is above one.
+
+    An infinite bound holds nothing, and left in would make the answer
+    ``nan``, which is what a ``nan`` value makes it.
+    """
+    columns, x = tables.dense_columns(np.inf), primal.to_numpy()
+    outside = (
+        (-slacks(tables, activity).to_numpy(), tables.dense_rows(np.inf).constant),
+        (columns.lb - x, columns.lb),
+        (x - columns.ub, columns.ub),
+        (np.abs([short]), np.array([objective])),
+    )
+    by, limit = (np.concatenate(side) for side in zip(*outside, strict=True))
+    bounding = ~np.isinf(limit)
+    return float((by[bounding] / np.maximum(1.0, np.abs(limit[bounding]))).max(initial=0.0))
 
 
 def _output(model: BuiltModel, kind: str, answer: SolveAnswer) -> Mapping[str, pl.LazyFrame]:

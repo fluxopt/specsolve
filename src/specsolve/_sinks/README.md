@@ -9,15 +9,19 @@ takes them and renders them to a file. Everything else follows.
 
 | | solver | writer |
 |---|---|---|
-| answers | a `Solver` subclass holding one model | `(tables, path, names) -> None` |
+| answers | a `Solver` subclass holding one model | `(tables, path, names, blocks) -> None` |
 | chosen by | **name**, at the call — `solver_name='gurobi'` | **suffix**, from the output — `model.lp` |
 | registry | `SOLVERS`, closed, holding the classes | `WRITERS`, closed |
-| members | `highs.py` (`highspy`, ships), `gurobi.py` (`[gurobi]`: `gurobipy`, `scipy`), `xpress.py` (`[xpress]`), over `solver.py` | `write_lp_file` and `write_mps_file` in `writers.py` (nothing beyond polars) |
+| members | `highs.py` (`highspy`, ships), `gurobi.py` (`[gurobi]`: `gurobipy`, `scipy`), `xpress.py` (`[xpress]`), over `solver.py` | `write_lp_file`, `write_mps_file` and `write_pips_files` in `writers.py` (nothing beyond polars) |
 
 `write_dec_file` beside them is no member: a `.dec` describes the blocks of the
-LP or MPS file it sits beside, and holds no model. `Model.write(blocks=)`
-writes it after the model file, from the block of each row and column that
-`readback.blocks` reads off the spec and the build.
+LP or MPS file it sits beside, and holds no model. Those two writers write it
+after the model file, from the block of each row and column that
+`readback.blocks` reads off the spec and the build. `write_pips_files` puts the
+blocks in the model files themselves, and is the one writer whose solver's
+answer comes back: `readback.pips_answer` reads it as a `SolveAnswer`, so
+`Model.read_solution` builds its result the way `solve` does. PIPS is no member
+of `SOLVERS`, because it runs under MPI in processes of its own.
 
 `tables.py` is what both read: the sink tables, and what a sink can ingest.
 

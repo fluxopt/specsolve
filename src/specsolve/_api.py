@@ -37,7 +37,7 @@ from specsolve._engine.assembly import Assembly, Measured, numbers_only
 from specsolve._engine.attaching import attach
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
-from specsolve._sinks.writers import NUMBERED, write_dec_file
+from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import as_sources, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
@@ -67,7 +67,7 @@ def check(spec: SpecLike) -> Program:
             is written out first: ``to_spec(spec).expand('piecewise')`` keeps
             every ``sos:`` set for a sink that takes one, and
             ``to_spec(spec).expand()`` writes the sets out as binaries every
-            sink takes.
+            solver takes.
 
     Returns:
         The compiled program; typeset it or read its entries through
@@ -569,9 +569,13 @@ class Model:
 
             model.write('storage.mps', blocks=('snapshot', 3))
             # storage.mps, and storage.dec: three blocks of consecutive snapshots and their border
+            model.write('storage.pips', blocks=('snapshot', 3))
+            # storage.pips.manifest.json and four .parquet files, for PIPS-IPM++
 
         Args:
-            path: Where to write; the suffix picks the format.
+            path: Where to write; the suffix picks the format. A ``.pips``
+                path is the stem of the five files written, which
+                ``pipsipmpp`` takes as it is.
             names: Name each column and row by its entry and coordinate,
                 ``p(2030,wind)`` and ``balance(2030)``, rather than ``x7`` and
                 ``c3``. A label keeps letters, digits and
@@ -580,13 +584,16 @@ class Model:
                 model the same way either way.
             blocks: A dimension and a count: cut the dimension's labels into
                 that many blocks of consecutive labels, their sizes differing
-                by at most one, for a decomposition solver. Also writes GCG's
-                ``.dec`` file beside *path*, its suffix swapped, which names
-                every row and column under one block or the border. The border
+                by at most one, for a decomposition solver. An LP or MPS file
+                gets GCG's ``.dec`` file beside it, its suffix swapped, which
+                names every row and column under one block or the border. A
+                ``.pips`` file needs blocks and holds them itself. The border
                 holds each row of a constraint that ties the dimension
                 together, as a sum over it does, each column of a variable the
                 dimension does not index, and each row that reads across a
-                block's edge, such as a level that reads the one before it.
+                block's edge, such as a level that reads the one before it. In
+                a ``.pips`` file it holds only the rows that themselves read
+                two blocks or none.
 
         Returns:
             The path written.
@@ -595,8 +602,9 @@ class Model:
             ValueError: A suffix nothing writes.
             SpecsolveError: What [`check_sink`][] refuses for this suffix and
                 *names*; or, of *blocks*, a name no dimension has, a count
-                outside one to the dimension's label count, or a set that
-                runs along the dimension. Nothing is written.
+                outside one to the dimension's label count, a set that runs
+                along the dimension, or none for a ``.pips`` file. Nothing is
+                written.
         """
         self._clock.start()
         path = Path(path)
@@ -606,11 +614,47 @@ class Model:
         built = self._standing('to hand over')
         cut = None if blocks is None else readback.blocks(built, *blocks)
         written = readback.file_names(built) if names else NUMBERED
-        chosen.write(built.tables, path, written)
-        if cut is not None:
-            write_dec_file(path.with_suffix('.dec'), cut, written)
+        chosen.write(built.tables, path, written, cut)
         self._clock.lap('write')
         return path
+
+    def read_solution(self, path: str | Path, *, outputs: Iterable[Output] = ()) -> Result:
+        """Read the solution PIPS-IPM++ left for the model [`write`][] wrote to a ``.pips`` *path*.
+
+        ::
+
+            model.write('storage.pips', blocks=('snapshot', 50))
+            # under MPI: pipsipmpp.solve_dataset('storage.pips', write_solution=True)
+            result = model.read_solution('storage.pips')
+
+        The model may be built again, from the same spec and sources, in the
+        process that reads. It has no [`metrics`][specsolve.types.Result.metrics],
+        since the solve ran elsewhere, and its provenance names ``pips`` with
+        no version and no options, which the solution does not say.
+
+        Args:
+            path: What [`write`][] was given; the solution is in ``solution/``
+                beside it.
+            outputs: As [`solve`][] takes them. An interior-point solution has
+                no ``basis``.
+
+        Returns:
+            The result, with duals.
+
+        Raises:
+            SpecsolveError: No solution of *path*, as an infeasible model
+                leaves none; one PIPS did not finish; one that does not
+                satisfy this model or does not reach the objective it states,
+                as the solution of an earlier version of it; or an output of
+                no such name.
+        """
+        asked = _checked_outputs(outputs)
+        model = self._standing('to read a solution of')
+        answer = readback.pips_answer(model.tables, Path(path))
+        read = readback.result(model, answer, 'pips', partial(expression_node, self._spec), asked)
+        provenance = Provenance('pips', None, None, installed_version('specsolve'), installed_version('mathspec'))
+        record = read._answer.record._replace(**provenance._asdict())
+        return replace(read, _spec=self._spec, _answer=replace(read._answer, record=record))
 
     def check_sink(self, sink: str, *, names: bool = False) -> None:
         """Refuse the built model where *sink* cannot take it; no solve, no file.
@@ -626,7 +670,7 @@ class Model:
 
         Args:
             sink: A solver name (``highs``, ``gurobi``, ``xpress``) or an
-                output suffix (``.lp``, ``.mps``).
+                output suffix (``.lp``, ``.mps``, ``.pips``).
             names: Also refuse what [`write`][]'s *names* refuses: two
                 coordinates of one entry that write as one name. Read
                 by an output suffix only.
@@ -905,11 +949,11 @@ def write(
         spec: As [`check`][] takes it.
         sources: As [`build`][] takes them.
         path: Where to write; ``.lp`` and ``.mps`` ship, and name a model's
-            columns and rows the same way.
+            columns and rows the same way. ``.pips`` is for PIPS-IPM++.
         names: Name each column and row by its entry and coordinate, as
             [`Model.write`][specsolve._api.Model.write] does.
-        blocks: A dimension and how many blocks to cut it into, writing a
-            ``.dec`` file beside *path*, as
+        blocks: A dimension and how many blocks to cut it into, written to a
+            ``.dec`` file beside *path*, or into the ``.pips`` files, as
             [`Model.write`][specsolve._api.Model.write] does.
 
     Returns:

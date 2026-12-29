@@ -34,6 +34,7 @@ The structure of the model decides the method.
 | a subproblem with a convex quadratic part | generalized Benders decomposition | — |
 | an integer decision made once, solved in one branch-and-bound | Benders decomposition with lazy constraints | — |
 | one large model whose blocks along one dimension are tied by a few rows and columns | a decomposition solver that reads a block file beside the model, such as GCG's Dantzig–Wolfe | [Writing a model's blocks for a decomposition solver](../howto/decomposition-blocks.md) |
+| the same, linear, with several cores or machines to solve it on | a parallel interior-point solver, PIPS-IPM++, which solves the whole model with no loop | [Solving a linear model in parallel with PIPS-IPM++](../howto/pips.md) |
 
 ## The whole model is the oracle
 

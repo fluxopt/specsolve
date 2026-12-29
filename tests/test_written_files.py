@@ -391,7 +391,7 @@ class TestContract:
                 ) as written:
                     model.write(tmp_path / 'model.lp', names=True)
                 with pytest.raises(
-                    SpecsolveError, match=r"names= is read by a written file \(\.lp, \.mps\), not by 'highs'"
+                    SpecsolveError, match=r"names= is read by a written file \(\.lp, \.mps, \.pips\), not by 'highs'"
                 ):
                     model.check_sink('highs', names=True)
             assert str(checked.value) == str(written.value), 'check and write refuse a shared name in the same words'
@@ -446,8 +446,11 @@ class TestEdgeCases:
             spec, sources = scaled_dispatch(n_generators=20, n_snapshots=200)
             written = set()
             for attempt in range(3):
-                path = sps.write(spec, sources, tmp_path / f'{attempt}{suffix}')
-                written.add(hashlib.sha256(path.read_bytes()).hexdigest())
+                folder = tmp_path / str(attempt)
+                folder.mkdir()
+                sps.write(spec, sources, folder / f'model{suffix}', blocks=('snapshot', 4))
+                files = sorted(folder.iterdir())
+                written.add(hashlib.sha256(b''.join(file.read_bytes() for file in files)).hexdigest())
             assert len(written) == 1, f'three writes of one model produced different {suffix} bytes'
 
     class TestEveryNumberIsWrittenExactly:

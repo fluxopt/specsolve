@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- feat(api): a linear model is written in blocks for the parallel solver PIPS-IPM++ with a .pips path, and its solution is read back as a result with duals by read_solution
 - feat(api): a model written with blocks=(dimension, count) gets a .dec file beside it that marks each row and column as one block of that dimension or the border, for a decomposition solver such as GCG ([#2414](https://github.com/fluxopt/specsolve/pull/2414))
 - docs(about): a page says which decomposition method suits which model, and how the whole model checks a decomposed answer ([#2411](https://github.com/fluxopt/specsolve/pull/2411))
 - perf(engine): a small model builds about 5% faster, and one with ten million variables about 10% ([#2537](https://github.com/fluxopt/specsolve/pull/2537))

@@ -80,7 +80,7 @@ def settings_of(provenance: Provenance, what: str) -> SolverSettings:
     """
     if provenance.solver is None or provenance.solver_options is None:
         raise SpecsolveError(
-            f'{what} records no solver, because no solve wrote it, so there are no settings to solve with again. '
+            f'{what} records no solver settings, because no solve of specsolve wrote it, so there are none to solve with again. '
             f'Pass solver_name and solver_options yourself.'
         )
     return SolverSettings(solver_name=provenance.solver, solver_options=json.loads(provenance.solver_options))

@@ -11,7 +11,7 @@ from specsolve._sinks.gurobi import Gurobi
 from specsolve._sinks.highs import Highs
 from specsolve._sinks.solver import Solver
 from specsolve._sinks.tables import SinkTables
-from specsolve._sinks.writers import write_lp_file, write_mps_file
+from specsolve._sinks.writers import write_lp_file, write_mps_file, write_pips_files
 from specsolve._sinks.xpress import Xpress
 from specsolve.errors import SpecsolveError
 
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from specsolve._sinks.capabilities import Capability
-    from specsolve._sinks.writers import Names
+    from specsolve._sinks.writers import Blocks, Names
 
 __all__ = ['SOLVERS', 'WRITERS', 'SinkTables', 'Solver', 'Writer', 'loaded', 'refusal', 'solver', 'writer']
 
@@ -33,17 +33,18 @@ SOLVERS: Mapping[str, type[Solver]] = {member.name: member for member in (Highs,
 class Writer:
     """One format: how to render it, and what it can carry, which a function has nowhere to hold."""
 
-    write: Callable[[SinkTables, Path, Names], None]
+    write: Callable[[SinkTables, Path, Names, Blocks | None], None]
     capabilities: Capabilities
 
 
 #: Every format, by suffix. Closed. LP text reaches every construct the
 #: language can, though a reader may refuse a section (HiGHS's refuses two).
 #: MPS has no quadratic section, so a quadratic model is refused rather than
-#: written without its quadratic part.
+#: written without its quadratic part. PIPS-IPM++ solves linear models alone.
 WRITERS: Mapping[str, Writer] = {
     '.lp': Writer(write_lp_file, Capabilities(supports=frozenset(CAPABILITIES))),
     '.mps': Writer(write_mps_file, Capabilities(supports=frozenset({'integrality', 'sos'}))),
+    '.pips': Writer(write_pips_files, Capabilities(supports=frozenset())),
 }
 
 
@@ -127,8 +128,8 @@ def refusal(tables: SinkTables, name: str) -> str | None:
         )
     way_out = (
         ' Or write the sets out: mathspec.to_spec(...).expand() states each as binaries and linking '
-        'rows, which every sink takes.'
-        if 'sos' in refused.capabilities
+        'rows, which every solver takes.'
+        if 'sos' in refused.capabilities and _refused(name, frozenset({'integrality'})) is None
         else ''
     )
     return (
