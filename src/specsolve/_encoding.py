@@ -18,7 +18,7 @@ from mathspec.program import Parameter, Program
 from specsolve._answer import ENTRIES
 from specsolve._attached import AttachedSources, Dimension, Positions, label_product
 from specsolve._clock import untimed
-from specsolve._collect import collected, in_memory
+from specsolve._collect import collected
 from specsolve._inputs import mapping_source
 from specsolve._messages import coordinate_text, coordinates_text, missing_row_message
 from specsolve._names import InternalColumn, PublicColumn
@@ -59,7 +59,6 @@ def dimensions_of(
     return {d: dimension(d) for d in program.dimensions}
 
 
-@in_memory()
 def encoded(
     program: Program,
     tidy: Mapping[str, pl.DataFrame],
@@ -75,8 +74,7 @@ def encoded(
     and is neither encoded nor checked again; its dimensions must be those of
     *standing*. A parameter in *revalued* lists the coordinates it had in the
     same order, so it is the table in *standing* at its new values, unless that one
-    was filled. Every table it collects is whole in memory already, so it runs on
-    polars' in-memory engine.
+    was filled.
     """
     tables: dict[str, pl.LazyFrame] = {}
     for name in program.dimension_tables:

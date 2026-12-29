@@ -31,6 +31,7 @@ from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
+from specsolve._collect import in_memory
 from specsolve._encoding import dimensions_of, encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
@@ -128,6 +129,7 @@ def tidy(spec: SpecLike, sources: Mapping[str, Source]) -> dict[str, pl.DataFram
     return attach_sources(program, as_sources(program, sources))[0]
 
 
+@in_memory()
 def attach_sources(
     program: Program,
     sources: Mapping[str, ReadSource],
@@ -142,6 +144,8 @@ def attach_sources(
     it unread and unchecked, and so is a condition or an assumption that reads
     nothing that changed. The standing build comes back
     [`relabelled`][specsolve._engine.relabelling.relabelled] with the labels the data has now.
+
+    It runs on polars' in-memory engine, as each source is read whole.
     """
     if standing is None:
         tables, _ = tidy_sources(program, sources, lap)

@@ -7,6 +7,8 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): evaluating an expression, starting from an earlier answer and sweeping take about a third less time on a small model ([#2543](https://github.com/fluxopt/specsolve/pull/2543))
+- perf(engine): a model of 100,000 to 1,000,000 columns builds up to 30% faster ([#2541](https://github.com/fluxopt/specsolve/pull/2541))
 - perf(engine): a small model builds about 5% faster, and one with ten million variables about 10% ([#2537](https://github.com/fluxopt/specsolve/pull/2537))
 - perf(engine): an update that only changes numbers takes about a third less time on a small model ([#2532](https://github.com/fluxopt/specsolve/pull/2532))
 - docs(howto): making a solve faster says which updates are fast, and how to write a model so that more of them are ([#2507](https://github.com/fluxopt/specsolve/pull/2507))

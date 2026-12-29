@@ -10,7 +10,6 @@ of the table below: the first ones keep the answer, the later ones change it.
 |---|---|---|
 | [Keep the model loaded](#keep-the-model-loaded) | yes | [some updates](#which-updates-are-fast) build or load again |
 | [Start from an earlier answer](#start-from-an-earlier-answer) | yes | can make a solve slower |
-| [Build many small models faster](#build-many-small-models-faster) | yes | only below 250,000 columns and rows |
 | [Build on one polars thread](#build-on-one-polars-thread) | yes | slows a large model |
 | [Accept a gap](#accept-a-gap) | within the gap | the answer is close, not optimal |
 | [Relax the integers](#relax-the-integers) | no, a bound | the schedule is fractional |
@@ -87,21 +86,6 @@ Each solve in a loop starts from the one before, by default. That is usually
 faster, and on some models much slower, because a solver that carries on skips
 its presolve. [Starting from an earlier answer](warm-start.md) has the
 measurements and shows how to time both ways.
-
-## Build many small models faster
-
-specsolve builds a model of at most 250,000 columns and 250,000 rows on
-polars' in-memory engine. To move the rest of a process onto it too, such as a
-sweep of many small models and your own queries:
-
-```python
-import polars as pl
-
-pl.Config.set_engine_affinity('in-memory')
-```
-
-`POLARS_ENGINE_AFFINITY=in-memory` in the environment does the same, and the
-workers of a [parallel sweep](parallel.md) inherit it.
 
 ## Build on one polars thread
 

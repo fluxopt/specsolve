@@ -705,9 +705,12 @@ The names the code uses for its own parts. The names a caller meets are in
   `_sweep/solve_over.py`).
 
 **Collect engine** and **parquet backend**
-: Which polars engine materialises a table: reading the sources always uses
-  the in-memory engine, and so do building a model and reading its answer
-  within `_collect.IN_MEMORY_REACH` columns and rows (`_collect.py`). Which library
+: Which polars engine materialises a table: reading and attaching the
+  sources always uses the in-memory engine. Building an entry and evaluating an
+  expression use it where no table they read or write has more than
+  `_collect.IN_MEMORY_REACH` rows. Reading an answer and matching a start use it
+  where the model has no more columns and rows than that. Above the limit, polars
+  chooses (`_collect.py`). Which library
   reads and writes a parquet file: polars, or pyarrow where polars has none, as
   in the browser (`_parquet.py`).
 

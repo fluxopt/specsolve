@@ -232,9 +232,6 @@ class InternalColumn(enum.StrEnum):
     NON_FINITE = f'{RESERVED_PREFIX}non_finite'
     """How many values of a column are not finite."""
 
-    HAS_ZERO = f'{RESERVED_PREFIX}has_zero'
-    """Whether any coefficient of a share is exactly zero."""
-
     REPEATED = f'{RESERVED_PREFIX}repeated'
     """Whether two neighbouring rows share every key."""
 
