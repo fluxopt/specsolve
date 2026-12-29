@@ -702,9 +702,11 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Collect engine** and **parquet backend**
 : Which polars engine materialises a table: reading and attaching the
-  sources always uses the in-memory engine, and so do building an entry whose
-  tables stay within `_collect.IN_MEMORY_REACH` rows and reading the answer of a
-  model within that many columns and rows (`_collect.py`). Which library
+  sources always uses the in-memory engine. Building an entry and evaluating an
+  expression use it where no table they read or write has more than
+  `_collect.IN_MEMORY_REACH` rows. Reading an answer and matching a start use it
+  where the model has no more columns and rows than that. Above the limit, polars
+  chooses (`_collect.py`). Which library
   reads and writes a parquet file: polars, or pyarrow where polars has none, as
   in the browser (`_parquet.py`).
 

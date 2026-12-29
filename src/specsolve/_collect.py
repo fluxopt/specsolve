@@ -29,7 +29,7 @@ try:
 except TypeError:  # a polars 1.x, the browser's 1.33 among them, takes no `join_order` and never reorders
     _AS_WRITTEN = pl.QueryOptFlags()
 
-#: The most rows a table of a variable, a constraint or the objective may have to be built in memory, and the most columns or rows of a model whose answer is read in memory.
+#: The most rows a table may have for [`in_memory`][] to collect it in memory.
 IN_MEMORY_REACH = 250_000
 
 _in_memory: ContextVar[bool] = ContextVar('in_memory', default=False)
@@ -46,13 +46,13 @@ def collect_engine() -> Literal['auto', 'in-memory']:
 
 
 @contextmanager
-def in_memory(on: bool = True) -> Iterator[None]:
-    """Every collect in the block runs on the in-memory engine where *on*, and on [`collect_engine`][] otherwise.
+def in_memory(rows: int = 0) -> Iterator[None]:
+    """Every collect in the block runs on the in-memory engine where no table has more *rows* than [`IN_MEMORY_REACH`][], and on [`collect_engine`][] otherwise.
 
     The choice is per thread, so each slice of a sweep makes its own, and the
     engine before the block is restored on exit.
     """
-    token = _in_memory.set(on)
+    token = _in_memory.set(rows <= IN_MEMORY_REACH)
     try:
         yield
     finally:
