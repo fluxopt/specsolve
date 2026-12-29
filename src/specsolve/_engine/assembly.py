@@ -954,18 +954,18 @@ class Assembly:
 
         ``None`` where a term holds neither its factors nor a number the model
         wrote: its values are read by no row, so an update reads them as a
-        build does.
+        build does. A number the model wrote as zero adds nothing and has no
+        row here, an empty sum's among them.
         """
         if not all(p.factors or p.literal for p in constant):
             return None
         keys = {} if placement is None else {InternalColumn.ROW: _DTYPES[InternalColumn.ROW]}
         if not constant:
             return pl.LazyFrame(schema={**keys, InternalColumn.SCALE: pl.Float64})
+        written = [p.table.filter(pl.col(p.scale_column).ne_missing(0.0)) for p in constant]
         return pl.concat(
-            (p.table if placement is None else join_on(placement.table, p.table, p.dims, 'inner')).select(
-                *keys, *places
-            )
-            for p, places in zip(constant, places_of(constant), strict=True)
+            (table if placement is None else join_on(placement.table, table, p.dims, 'inner')).select(*keys, *places)
+            for p, table, places in zip(constant, written, places_of(constant), strict=True)
         )
 
     def _hold_constants(self, key: EntryKey, keys: tuple[str, ...], share: Factored, built: Floats) -> None:

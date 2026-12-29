@@ -219,10 +219,6 @@ class Term:
         """This term holding *factors*, for as long as a constant one holds its table."""
         return replace(self, _factors=(self.table, factors))
 
-    def with_the_factors_of(self, p: Term) -> Term:
-        """This term, which carries what *p* carried, holding *p*'s factors; a constant one left their columns behind."""
-        return self if self.kind == 'constant' else self.with_factors(p.factors)
-
     @cached_property
     def by_row(self) -> Term:
         """[`read_by_row`][specsolve._engine.terms.Term.read_by_row] of this term, its values collected once however many terms read them."""
@@ -243,7 +239,14 @@ class Term:
     @property
     def by_row_columns(self) -> list[str]:
         """The columns in which a constant term holds its factors: ``SCALE``, then each factor's."""
-        return [InternalColumn.SCALE, *(factor.column for factor in self.factors)] if self.factors else []
+        if self.kind != 'constant' or not self.factors:
+            return []
+        return [InternalColumn.SCALE, *(factor.column for factor in self.factors)]
+
+    @property
+    def kept(self) -> list[str]:
+        """The columns a rewrite that moves this term's rows and changes no value carries, so the term it gives holds the same factors."""
+        return [*self.carried, *self.by_row_columns]
 
     @property
     def value_column(self) -> str:
@@ -267,7 +270,7 @@ class Term:
 
     def __neg__(self) -> Term:
         """This term negated; a signed variable stays one, at the opposite sign."""
-        values = [self.value_column, *self.by_row_columns[:1]] if self.kind == 'constant' else [self.value_column]
+        values = [self.value_column, *self.by_row_columns[:1]]
         negated = replace(self, table=self.table.with_columns(-pl.col(c) for c in values)).with_factors(self.factors)
         signed = self.signed_variable
         return negated if signed is None else negated.as_signed_variable(signed[0], -signed[1])
@@ -312,8 +315,7 @@ def spread_term(scope: Scope, p: Term, dims: Sequence[str]) -> Term:
     if not missing:
         return p
     out = scope.in_dimension_order((*p.dims, *missing))
-    spread = replace(p, dims=out, table=scope.widen(p.table, p.dims, out, [*p.carried, *p.by_row_columns]))
-    return spread.with_factors(p.factors)
+    return replace(p, dims=out, table=scope.widen(p.table, p.dims, out, p.kept)).with_factors(p.factors)
 
 
 @dataclass(frozen=True)

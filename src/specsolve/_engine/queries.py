@@ -84,8 +84,16 @@ def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
             table=kept[id(p.table)],
             presences=tuple(gathered(x) for x in p.presences),
             regions=tuple(gathered(x) for x in p.regions),
-        ),
+        ).with_factors(p.factors),
     )
+
+
+def _with_zeros(p: Term, zeros: pl.LazyFrame) -> pl.LazyFrame:
+    """Constant *p*'s table with the rows of *zeros* after it, each a number the model wrote as zero where *p* holds its factors."""
+    if p.factors:
+        zeros = zeros.with_columns(pl.lit(0.0).alias(InternalColumn.SCALE))
+    columns = [*p.dims, InternalColumn.CONSTANT_TERM, *p.by_row_columns[:1]]
+    return pl.concat([p.table.select(*p.dims, *p.kept), zeros.select(columns)], how='diagonal')
 
 
 def _refuse_a_negative_window(scope: Scope, width: str) -> None:
@@ -378,15 +386,14 @@ class QueryBuilder:
             zero = pl.LazyFrame(
                 {InternalColumn.CONSTANT_TERM: [0.0]}, schema={InternalColumn.CONSTANT_TERM: pl.Float64}
             )
-            return replace(p, table=pl.concat([p.table.select(*p.carried), zero.select(*p.carried)]))
+            return replace(p, table=_with_zeros(p, zero)).with_factors(p.factors)
         first = self.scope.attached.dimensions[p.dims[0]].table.select(pl.col(InternalColumn.LABEL).alias(p.dims[0]))
         universe = self.scope.widen(first, p.dims[:1], p.dims)
         empty = universe.join(p.table.select(*p.dims).unique(), on=list(p.dims), how='anti')
         zeros = where_present(empty, p.presences).with_columns(
             pl.lit(0.0, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
         )
-        filled = pl.concat([p.table.select(*p.dims, *p.carried), zeros.select(*p.dims, *p.carried)])
-        return replace(p, table=filled, regions=())
+        return replace(p, table=_with_zeros(p, zeros), regions=()).with_factors(p.factors)
 
     def _pulled_back(self, p: Term, a: program.JoinColumns) -> tuple[tuple[Presence, ...], tuple[Presence, ...]]:
         """Where a lookup's variables exist, then its regions, over the fine dimensions they now span.
@@ -716,8 +723,8 @@ class _ExpressionQuery:
         """
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
-        table = p.table.select(*keep, *p.carried)
-        summed = Term(keep, table, p.kind, parameters=p.parameters).with_the_factors_of(p)
+        table = p.table.select(*keep, *p.kept)
+        summed = Term(keep, table, p.kind, parameters=p.parameters).with_factors(p.factors)
         return self.builder._empty_sums(
             summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable)
         )
@@ -737,8 +744,8 @@ class _ExpressionQuery:
     def _remap_term(self, p: Term, columns: program.JoinColumns) -> Term:
         """Trade the dimensions *columns* drops for the ones it adds, through its table."""
         mapped = mapping(self.scope.attached.tables, columns)
-        table, dims = table_join(p.table, mapped, columns, p.dims, p.carried)
-        return Term(dims, table, p.kind, parameters=p.parameters).with_the_factors_of(p)
+        table, dims = table_join(p.table, mapped, columns, p.dims, p.kept)
+        return Term(dims, table, p.kind, parameters=p.parameters).with_factors(p.factors)
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept where the region applies; the regions are disjoint.
@@ -784,12 +791,13 @@ class _ExpressionQuery:
             regions = (*p.regions, claim) if p.kind == 'constant' else ()
             if claimed is None:
                 joined, condition = query_condition(self.scope, p.table, when, p.dims)
-                table = joined.filter(condition.fill_null(value=False)).select(*p.dims, *p.carried)
-                return replace(p, table=table, presences=presences, regions=regions)
+                table = joined.filter(condition.fill_null(value=False)).select(*p.dims, *p.kept)
+                return replace(p, table=table, presences=presences, regions=regions).with_factors(p.factors)
             shared = tuple(d for d in p.dims if d in on)
             out_dims = p.dims + tuple(d for d in on if d not in p.dims)
-            table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.carried)
-            return replace(p, dims=out_dims, table=table, presences=presences, regions=regions)
+            table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.kept)
+            kept = replace(p, dims=out_dims, table=table, presences=presences, regions=regions)
+            return kept.with_factors(p.factors)
 
         return map_terms(self.terms(r.value), kept)
 
