@@ -25,6 +25,7 @@ from specsolve._sinks.solver import (
     Loaded,
     SolutionVectors,
     Solver,
+    recoded,
 )
 from specsolve._sinks.tables import SENSE_CODES, RowVectors
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -66,6 +67,9 @@ _SMALLEST_MATRIX_VALUE = 1e-12
 class Highs(Solver):
     """HiGHS, holding one model at ``.handle``, a `highspy.Highs`."""
 
+    #: The caller's ``time_limit``, infinite where they gave none, which [`_limit_the_next_run`][] sets anew for each run.
+    _time_limit: float
+
     name = 'highs'
     requires = ('highspy',)
     recorded_options = frozenset(
@@ -96,6 +100,7 @@ class Highs(Solver):
         """``passModel``, then ``passHessian``."""
         _refuse_quadratic_rows(tables)
         h = _configured(self._options)
+        self._time_limit = h.getOptionValue('time_limit')[1]
         self._pass_model(h, tables)
         return Loaded(h, h.clear)
 
@@ -226,6 +231,7 @@ class Highs(Solver):
         h = self.handle
         if h.getOptionValue('threads')[1]:
             highspy.Highs.resetGlobalScheduler(True)
+        self._limit_the_next_run()
         if h.run() == highspy.HighsStatus.kError and tables.quad.height:
             raise SpecsolveError(
                 'the highs sink refused to run this quadratic objective, and a Hessian that is not '
@@ -246,6 +252,18 @@ class Highs(Solver):
             has_primal=h.getInfo().primal_solution_status == int(highspy.SolutionStatus.kSolutionStatusFeasible),
         )
 
+    def _limit_the_next_run(self) -> None:
+        """Set ``time_limit`` so the next run gets all of the caller's, whatever earlier runs took (#2486).
+
+        HiGHS compares the option with a clock that runs over the life of the
+        object, and highspy has no call that sets it back alone. A search for
+        integers is the exception: it has a clock of its own, from zero at
+        each run, so there the clock's reading would only lengthen the limit.
+        """
+        h = self.handle
+        searches = self._is_discrete and not h.getOptionValue('solve_relaxation')[1]
+        h.setOptionValue('time_limit', self._time_limit + (0.0 if searches else h.getRunTime()))
+
     def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
         """``getSolution``, the duals where HiGHS says they are valid, and its objective plus the constant HiGHS never stores."""
         h = self.handle
@@ -258,11 +276,22 @@ class Highs(Solver):
         """``getBasicVariables``, a row as ``-1 - index``, and each other column at the bound its value is nearer.
 
         ``getBasis`` makes a Python object per status, 35 ms on 200,000 columns
-        against 5 ms (#2497).
+        against 5 ms (#2497). A basis still ``alien``, as crossover leaves one and
+        a model without a coefficient ends on one, is given back first, which has
+        HiGHS check it: up to 1.16.1, ``getBasicVariables`` crashes the process on
+        it (ERGO-Code/HiGHS#4043). A quadratic optimum may leave a column or a
+        row between its bounds, which ``getBasis`` alone says (#2507).
         """
         h, cols = self.handle, tables.dense_columns(self._infinity())
-        if not h.getBasis().valid:
+        reported = h.getBasis()
+        if not reported.valid:
             return None
+        if tables.quad.height:
+            codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC)
+            columns, rows = ([s.value for s in side] for side in (reported.col_status, reported.row_status))
+            return recoded(columns, codes), recoded(rows, codes)
+        if reported.alien:
+            h.setBasis(reported)
         _, basic = h.getBasicVariables()
         values = np.asarray(h.getSolution().col_value)
         columns = np.where(np.abs(values - cols.ub) < np.abs(values - cols.lb), AT_UPPER, AT_LOWER)

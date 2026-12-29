@@ -330,6 +330,41 @@ class TestContract:
                 'basic',
             ), 'the variable x and the constraint x each read back their own half'
 
+        @pytest.mark.parametrize(
+            ('row', 'best', 'columns', 'rows'),
+            [
+                pytest.param(
+                    'x <= 6',
+                    [-1.0, 4.0, 8.0],
+                    ['at_lower', 'superbasic', 'basic'],
+                    ['basic', 'basic', 'at_upper'],
+                    id='a-column-between-its-bounds',
+                ),
+                pytest.param(
+                    'x >= 1',
+                    [-1.0, 4.0, 12.0],
+                    ['basic', 'basic', 'at_upper'],
+                    ['at_lower', 'superbasic', 'basic'],
+                    id='a-row-short-of-binding',
+                ),
+            ],
+        )
+        def test_a_quadratic_optimum_between_bounds_is_superbasic(
+            self, row: str, best: list[float], columns: list[str], rows: list[str]
+        ) -> None:
+            """Each step costs its squared distance from `best`, so the one at 4 is at no bound, and read as at its lower (#2507)."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'best': {'dims': ['t']}},
+                    'constraints': {'held': {'dims': ['t'], 'expression': row}},
+                    'objective': {'expression': 'sum(x * x - 2 * best * x)'},
+                },
+            )
+            with sps.solve(spec, {'t': [0, 1, 2], 'best': best}, solver_name='highs', outputs=BASIS_ONLY) as answer:
+                assert answer.variable_basis('x')['value'].to_list() == columns, "each step's column, in order"
+                assert answer.constraint_basis('held')['value'].to_list() == rows, "each step's row, in order"
+
         def test_an_integer_answer_has_a_slack(self) -> None:
             """Like the activity, and unlike a dual, the slack exists at any incumbent."""
             rows = {'floor': 'x >= 1.5', 'cap': 'x <= 4'}
