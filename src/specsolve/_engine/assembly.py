@@ -30,10 +30,10 @@ from mathspec import program
 
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
-from specsolve._attached import Positions
+from specsolve._attached import Positions, nodes_in
 from specsolve._collect import IN_MEMORY_REACH, collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
-from specsolve._engine.attaching import is_empty, nodes_in
+from specsolve._engine.attaching import is_empty
 from specsolve._engine.linear_maps import EntryMap, LinearMap, ParametersAsVariables, degree_in
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value

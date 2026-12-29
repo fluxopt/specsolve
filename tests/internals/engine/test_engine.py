@@ -15,7 +15,8 @@ from mathspec import program as mp
 
 import specsolve as sps
 from specsolve import _api as api
-from specsolve._engine import assembly, attaching, queries, readback
+from specsolve import _attached
+from specsolve._engine import assembly, queries, readback
 from specsolve._engine.conditions import Placement
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn
@@ -610,7 +611,7 @@ class TestEdgeCases:
             nest: object = 'leaf'
             for _ in range(18):
                 nest = _Pair(nest, nest)
-            given = [part for part in attaching.nodes_in(nest) if isinstance(part, _Pair)]
+            given = [part for part in _attached.nodes_in(nest) if isinstance(part, _Pair)]
             assert len(given) == 18, 'each of the 18 pairs is given once, not once for each of the ways to it'
 
         def test_a_parameter_read_through_it_by_a_condition_and_a_body_decides_the_rows(self, tmp_path: Path) -> None:
