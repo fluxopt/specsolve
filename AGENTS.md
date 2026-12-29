@@ -411,9 +411,10 @@ git worktree add ../wt/<topic> -b <type>/<topic> origin/main
 ## Issues
 
 Filing conventions and labels: [CONTRIBUTING.md](CONTRIBUTING.md#filing-issues).
-**Label an issue in the call that files it**, because no check reads an issue.
-Findings, issue bodies and your own earlier analysis are **claims to check** —
-re-read the code, fix what is still valid, name what you skipped. A body invalidated by a rewrite is closed and re-filed, not annotated.
+**Label an issue in the call that files it.** Findings, issue bodies and your own
+earlier analysis are **claims to check** — re-read the code, fix what is still
+valid, name what you skipped. A body invalidated by a rewrite is closed and
+re-filed, not annotated.
 
 ## Working with the user
 

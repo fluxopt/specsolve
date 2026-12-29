@@ -228,8 +228,7 @@ that. So write `bounds accept a parameter name or a number, not an expression
 one of the `area:` labels. `bug:silent` replaces `bug` where the user gets a
 wrong answer and no signal. Work outside the package, such as a benchmark, a CI
 job or this guide, needs no area. A PR takes its area by the same rule and has
-no type label, because its title already states the type. The `Area label` check
-refuses a PR that changes `src/` without one area. The [labels
+no type label, because its title already states the type. The [labels
 page](https://github.com/fluxopt/specsolve/labels) defines each label.
 
 **No label sets an order.** The work in flight is the open PRs that are ready
