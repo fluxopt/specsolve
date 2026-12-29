@@ -34,7 +34,7 @@ from specsolve._attached import Positions, nodes_in
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
-from specsolve._engine.factored import Factored, coefficient_columns, values_of
+from specsolve._engine.factored import Factored, coefficient_columns, holds_factors, places_of, values_of
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
 from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
@@ -112,11 +112,13 @@ type EntryKey = tuple[str, str]
 
 type Entry = program.Variable | program.Constraint | program.Objective
 
-#: What each share of an entry is keyed by: a constraint's coefficients and its products of two variables, then the objective's.
+#: What each share of an entry is keyed by: a constraint's coefficients, its products of two variables and its constants, then the objective's.
 _CELL = (InternalColumn.ROW, InternalColumn.COL)
 _ROW_PAIR = (InternalColumn.ROW, InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+_ROW = (InternalColumn.ROW,)
 _COLUMN = (InternalColumn.COL,)
 _PAIR = (InternalColumn.SMALLER_COL, InternalColumn.LARGER_COL)
+_NO_KEY: tuple[str, ...] = ()
 
 #: The bounds a variable has.
 _BOUNDS: tuple[InternalColumn, InternalColumn] = (InternalColumn.LB, InternalColumn.UB)
@@ -266,7 +268,7 @@ class Assembly:
         #: How far each column of the standing build moves in this one, or `None` where none does.
         self.column_moves: Ints | None = None
         self.reads = _reads_of(self.program, standing)
-        self.factored: dict[EntryKey, Mapping[tuple[str, ...], Factored]] = {}
+        self.factored: dict[EntryKey, dict[tuple[str, ...], Factored]] = {}
         #: What each pair of a factor's values now and in the standing build came to, as entries share factors.
         self._compared_values: dict[tuple[int, int], Values | None] = {}
         #: The new share of products of two variables of each revalued entry that has one.
@@ -385,7 +387,10 @@ class Assembly:
         for name, placement in self.constraints.items():
             if ('constraint', name) in self.new_products:
                 first, last = np.searchsorted(rows, [placement.start, placement.start + placement.height]).tolist()
-                pieces += [qmatrix.slice(end, first - end), self.new_products['constraint', name].select(qmatrix.columns)]
+                pieces += [
+                    qmatrix.slice(end, first - end),
+                    self.new_products['constraint', name].select(qmatrix.columns),
+                ]
                 end = last
         return pl.concat([*pieces, qmatrix.slice(end)]).rechunk()
 
@@ -564,54 +569,121 @@ class Assembly:
     def _numbers_now(self, key: EntryKey, factored: dict[tuple[str, ...], Factored]) -> NumberColumns | None:
         """The columns in which entry *key*, whose structure stands, has other numbers at the data attached now, with those numbers.
 
-        Its bounds and constants are read as a build reads them, onto the
-        coordinates that stand. Its coefficients are the *factored* shares of
-        the standing build at the values their factors have now, which it
-        leaves in *factored*. ``None`` where the factors are not the ones the
-        shares hold, or where a product of two variables has other numbers.
+        A variable's bounds are read as a build reads them. Any other entry's
+        numbers are the *factored* shares of the standing build at the values
+        they read now, which it leaves in *factored*. Where every one is a
+        parameter's own table and the constants are among the shares, no query
+        of the entry is formed. Otherwise its terms are, for the values a
+        query derives and for the constants. ``None`` where the values are not
+        at the rows the shares hold them at.
         """
-        kind, name = key
+        name = key[1]
         entry = self.reads[key].entry
         if isinstance(entry, program.Variable):
             cols, had = self._bounds(name, entry, self.variables[name]), self._standing_cols(name)
             bounds = {c: _numbers(cols, c) for c in _BOUNDS}
             return {c: new for c, new in bounds.items() if not np.array_equal(new, _numbers(had, c))}
-        tables = self._standing_build.tables
-        if isinstance(entry, program.Objective):
-            terms = self.reader.expression(entry.expression, kind, admits_quadratic=True)
-            shares = {_COLUMN: terms.linear, _PAIR: terms.quadratic}
-            constant = np.array([self._objective_constant(entry, terms)[0]])
-            had, divisors, subject = np.array([tables.objective_constant]), divisor_parameters(entry.expression), kind
-        else:
-            placement = self.constraints[name]
-            terms = self._lhs_minus_rhs(name, entry, self.reader)
-            shares = {_CELL: terms.linear, _ROW_PAIR: terms.quadratic}
-            subject = f"constraint '{name}'"
-            constant = _numbers(self._constants(subject, entry, placement, terms)[0], InternalColumn.CONSTANT)
-            was = self._standing_build.constraints[name]
-            had = _numbers(tables.rows.slice(was.start, was.height), InternalColumn.CONSTANT)
-            divisors = divisor_parameters(entry.lhs, entry.rhs)
-        new: NumberColumns = {} if np.array_equal(constant, had) else {InternalColumn.CONSTANT: constant}
-        for keys, of_share in shares.items():
-            now = values_of(of_share)
-            share = factored[keys].at(now, self._compared_values) if keys in factored else None
-            if share is None:
-                if now or keys in factored:
-                    return None
-                continue
-            if share is factored[keys]:
-                continue
-            factored[keys] = share
-            if keys in (_PAIR, _ROW_PAIR):
-                start = self.constraints[name].start if keys == _ROW_PAIR else 0
-                self.new_products[key] = _factored_share(share, divisors, subject, start).table
-                continue
-            coefficients = _factored_share(share, divisors, subject).table
-            new[InternalColumn.COL] = _numbers(coefficients, InternalColumn.COL)
-            new[InternalColumn.COEFFICIENT] = _numbers(coefficients, InternalColumn.COEFFICIENT)
-            if keys == _CELL:
-                new[InternalColumn.ROW] = _numbers(coefficients, InternalColumn.ROW)
+        constants = _NO_KEY if isinstance(entry, program.Objective) else _ROW
+        by_row = constants in factored and all(v.parameter for share in factored.values() for v in share.values)
+        of_share = None if by_row else self._terms_now(key, entry)
+        if of_share is not None and any(
+            holds_factors(of) != (keys in factored) for keys, of in of_share.items() if keys != constants
+        ):
+            return None
+        new: NumberColumns = {}
+        for keys, share in list(factored.items()):
+            if of_share is None:
+                now = [self._parameter_now(had) for had in share.values]
+            else:
+                read = values_of(of_share[keys])
+                now = [self._aligned(values, had) for values, had in zip(read, share.values, strict=False)]
+                now += [None] * (len(read) != len(share.values))
+            if (at := share.at(now)) is None:
+                return None
+            if at is not share:
+                factored[keys] = at
+                self._take_numbers(key, keys, at, new)
+        if constants not in factored:
+            assert of_share is not None, 'an entry with no constants read by row has its terms formed'
+            self._take_constants(key, self._constants_now(key, entry, of_share), new)
         return new
+
+    def _terms_now(
+        self, key: EntryKey, entry: program.Constraint | program.Objective
+    ) -> dict[tuple[str, ...], tuple[Term, ...]]:
+        """The terms of *entry* at the data attached now, by what the share each gives is keyed by; no query of them is run."""
+        if isinstance(entry, program.Objective):
+            terms = self.reader.expression(entry.expression, key[0], admits_quadratic=True)
+            return {_COLUMN: terms.linear, _PAIR: terms.quadratic, _NO_KEY: terms.constant}
+        terms = self._lhs_minus_rhs(key[1], entry, self.reader)
+        return {_CELL: terms.linear, _ROW_PAIR: terms.quadratic, _ROW: terms.constant}
+
+    def _constants_now(
+        self,
+        key: EntryKey,
+        entry: program.Constraint | program.Objective,
+        of_share: Mapping[tuple[str, ...], tuple[Term, ...]],
+    ) -> Floats:
+        """The constants of *entry* as a build reads them, off its terms formed now: of each row of a constraint, or the one of an objective."""
+        terms = ExpressionTerms(tuple(p for of in of_share.values() for p in of))
+        if isinstance(entry, program.Objective):
+            return np.array([-self._objective_constant(entry, terms)[0]])
+        subject, placement = f"constraint '{key[1]}'", self.constraints[key[1]]
+        return _numbers(self._constants(subject, entry, placement, terms)[0], InternalColumn.CONSTANT)
+
+    def _parameter_now(self, had: Values) -> Values | None:
+        """The values of the parameter *had* is the table of as attached now, at *had*'s rows: *had* itself where they stand, ``None`` at other coordinates."""
+        assert had.parameter is not None, 'only values no query derived are read off a parameter'
+        if had.parameter not in self.changed:
+            return had
+        return self._aligned(self.reader.parameter_term(had.parameter).factors[0].values, had)
+
+    def _aligned(self, new: Values, had: Values) -> Values | None:
+        """*new* at the rows of *had*: *had* itself where every value stands, ``None`` where they are over other coordinates; a pair is compared once, as entries read the same values."""
+        pair = id(new), id(had)
+        if pair not in self._compared_values:
+            ordered = new.at_the_rows_of(had)
+            self._compared_values[pair] = had if ordered is not None and ordered.are_those_of(had) else ordered
+        return self._compared_values[pair]
+
+    def _take_numbers(self, key: EntryKey, keys: tuple[str, ...], share: Factored, new: NumberColumns) -> None:
+        """Put into *new* the numbers *share*, keyed by *keys*, gives entry *key* at the values it holds now; a share of products goes to ``new_products``.
+
+        Raises:
+            DataError: A divisor without a value where the model divided, or a number that is not finite.
+        """
+        kind, name = key
+        entry = self.reads[key].entry
+        assert not isinstance(entry, program.Variable), 'a variable has no factored share'
+        is_objective = isinstance(entry, program.Objective)
+        divisors = divisor_parameters(entry.expression) if is_objective else divisor_parameters(entry.lhs, entry.rhs)
+        subject = kind if is_objective else f"constraint '{name}'"
+        if keys in (_ROW, _NO_KEY):
+            height = None if is_objective else self.constraints[name].height
+            self._take_constants(key, _constants_by_row(share, height, divisors, subject), new)
+            return
+        table = _factored_share(share, keys, divisors, subject, self.n_cols if keys == _COLUMN else None).table
+        if keys == _ROW_PAIR:
+            moved = pl.col(InternalColumn.ROW) + (self.constraints[name].start - share.start)
+            self.new_products[key] = table.with_columns(moved)
+        elif keys == _PAIR:
+            self.new_products[key] = table
+        else:
+            new[InternalColumn.COL] = _numbers(table, InternalColumn.COL)
+            new[InternalColumn.COEFFICIENT] = _numbers(table, InternalColumn.COEFFICIENT)
+            if keys == _CELL:
+                new[InternalColumn.ROW] = _numbers(table, InternalColumn.ROW) - share.start
+
+    def _take_constants(self, key: EntryKey, constants: Floats, new: NumberColumns) -> None:
+        """Put *constants* of entry *key* into *new* where they are not the ones the standing build has."""
+        tables = self._standing_build.tables
+        if key[0] == 'objective':
+            had, constants = np.array([tables.objective_constant]), -constants
+        else:
+            was = self._standing_build.constraints[key[1]]
+            had = _numbers(tables.rows.slice(was.start, was.height), InternalColumn.CONSTANT)
+        if not np.array_equal(constants, had):
+            new[InternalColumn.CONSTANT] = constants
 
     def _at_new_places(self, share: Factored) -> Factored:
         """*share* of the standing build, its columns numbered as this build has them."""
@@ -803,7 +875,12 @@ class Assembly:
             (_ROW_PAIR, quadratic, self._quadratic_query(placement, quadratic)),
         )
         asked = {keys: (of_share, query) for keys, of_share, query in queries if query is not None}
-        rows, shares = self._constants(subject, c, placement, terms, [query for _, query in asked.values()])
+        by_row = self._constant_places(terms.constant, placement)
+        beside = [query for _, query in asked.values()] + ([] if by_row is None else [by_row])
+        rows, shares = self._constants(subject, c, placement, terms, beside)
+        if by_row is not None:
+            constants = Factored.read(shares.pop(), _ROW, terms.constant, placement.start)
+            self._hold_constants(('constraint', name), _ROW, constants, _numbers(rows, InternalColumn.CONSTANT))
         self.measured.constant[name] = magnitude_range(_numbers(rows, InternalColumn.CONSTANT))
         collapsed = self._collapsed_shares(
             ('constraint', name), {keys: of_share for keys, (of_share, _) in asked.items()}, shares, divisors, subject
@@ -859,24 +936,42 @@ class Assembly:
         spaces = spaces or {}
         start = self.constraints[key[1]].start if key[0] == 'constraint' else 0
         by_keys = dict(zip(terms, shares, strict=True))
-        plain = [keys for keys, of_share in terms.items() if not _hold_factors(of_share)]
+        plain = [keys for keys, of_share in terms.items() if not holds_factors(of_share)]
         facts = collected_all(_share_facts(by_keys[keys], keys, spaces.get(keys)) for keys in plain)
         collapsed = {
             keys: _collapsed(by_keys[keys], fact, keys, divisors, subject, spaces.get(keys))
             for keys, fact in zip(plain, facts, strict=True)
         }
-        factored = {}
         for keys, of_share in terms.items():
-            if keys in collapsed:
-                continue
-            share = by_keys[keys]
-            if start:
-                share = share.with_columns(pl.col(InternalColumn.ROW) - start)
-            factored[keys] = Factored.read(share, keys, of_share, spaces.get(keys))
-            collapsed[keys] = _factored_share(factored[keys], divisors, subject, start)
-        if factored:
-            self.factored[key] = factored
+            if keys not in collapsed:
+                share = Factored.read(by_keys[keys], keys, of_share, start)
+                self.factored.setdefault(key, {})[keys] = share
+                collapsed[keys] = _factored_share(share, keys, divisors, subject, spaces.get(keys))
         return collapsed
+
+    def _constant_places(self, constant: Sequence[Term], placement: Placement | None = None) -> pl.LazyFrame | None:
+        """The constant terms of an entry as a factored share, each value beside the row of *placement* it adds to, or beside none for an objective's.
+
+        ``None`` where a term holds neither its factors nor a number the model
+        wrote: its values are read by no row, so an update reads them as a
+        build does.
+        """
+        if not all(p.factors or p.literal for p in constant):
+            return None
+        keys = {} if placement is None else {InternalColumn.ROW: _DTYPES[InternalColumn.ROW]}
+        if not constant:
+            return pl.LazyFrame(schema={**keys, InternalColumn.SCALE: pl.Float64})
+        return pl.concat(
+            (p.table if placement is None else join_on(placement.table, p.table, p.dims, 'inner')).select(
+                *keys, *places
+            )
+            for p, places in zip(constant, places_of(constant), strict=True)
+        )
+
+    def _hold_constants(self, key: EntryKey, keys: tuple[str, ...], share: Factored, built: Floats) -> None:
+        """Hold *share*, the constants of entry *key* read by row, for the updates after, where it gives the numbers the entry was *built* with, but for rounding."""
+        if _are_close(_constants_by_row(share, built.size if keys else None), built):
+            self.factored.setdefault(key, {})[keys] = share
 
     def _linear_query(self, placement: Placement, linear: Sequence[Term]) -> pl.LazyFrame | None:
         """*linear* placed on *placement*'s rows as ``(ROW, COL, COEFFICIENT)``, sorted in its query; ``None`` without a term."""
@@ -975,7 +1070,11 @@ class Assembly:
         terms = self.builder.expression(o.expression, 'objective', admits_quadratic=True)
         divisors = divisor_parameters(o.expression)
         asked = self._objective_queries(terms)
-        constant, shares = self._objective_constant(o, terms, asked.values())
+        by_row = self._constant_places(terms.constant)
+        constant, shares = self._objective_constant(o, terms, [*asked.values(), *([] if by_row is None else [by_row])])
+        if by_row is not None:
+            constants = Factored.read(shares.pop(), _NO_KEY, terms.constant)
+            self._hold_constants(('objective', ''), _NO_KEY, constants, np.array([-constant]))
         of_share = {_COLUMN: terms.linear, _PAIR: terms.quadratic}
         collapsed = self._collapsed_shares(
             ('objective', ''),
@@ -1230,24 +1329,47 @@ def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:
     )
 
 
-def _hold_factors(terms: Sequence[Term]) -> bool:
-    """Whether a share of *terms* is a factored one."""
-    return any(p.factors for p in terms)
-
-
-def _factored_share(factored: Factored, divisors: Collection[str], subject: str, start: int = 0) -> _CollapsedShare:
-    """*factored* at the values it holds, collapsed, its rows counted from *start*: what a build and an update both make its coefficients of.
+def _factored_share(
+    factored: Factored, keys: tuple[str, ...], divisors: Collection[str], subject: str, space: int | None = None
+) -> _CollapsedShare:
+    """*factored*, keyed by *keys*, at the values it holds, collapsed as a share of plain coefficients is: what a build and an update both make its coefficients of.
 
     Raises:
         DataError: A divisor without a value where the model divided, or a coefficient that is not finite.
     """
-    given = factored.coefficients()
-    counts = {InternalColumn.NULLS: [given.null_count()], InternalColumn.NON_FINITE: [given.is_finite().not_().sum()]}
-    refuse_undefined([pl.DataFrame(counts)], divisors, subject)
-    table = factored.collapsed(given.to_numpy())
-    if start:
-        table = table.with_columns(pl.col(InternalColumn.ROW) + start)
-    return _CollapsedShare(table, magnitude_range(_numbers(table, InternalColumn.COEFFICIENT)))
+    given = factored.keys.with_columns(factored.numbers())
+    return _collapsed(given, _share_facts(given, keys, space).pipe(collected), keys, divisors, subject, space)
+
+
+def _constants_by_row(
+    factored: Factored, height: int | None, divisors: Collection[str] = (), subject: str = ''
+) -> Floats:
+    """The constants *factored* gives at the values it holds, as ``rows`` has them: of each of an entry's *height* rows, or the one of an objective, negated.
+
+    A value that is null adds nothing, as in the constants a build reads,
+    unless the model divides, which a build refuses as this does.
+
+    Raises:
+        DataError: With *divisors*, a divisor without a value, or a constant that is not finite.
+    """
+    given = factored.numbers()
+    if divisors:
+        counts = {
+            InternalColumn.NULLS: [given.null_count()],
+            InternalColumn.NON_FINITE: [given.is_finite().not_().sum()],
+        }
+        refuse_undefined([pl.DataFrame(counts)], divisors, subject)
+    numbers = given.fill_null(0.0).to_numpy()
+    if height is None:
+        return np.array([-numbers.sum()])
+    rows = _numbers(factored.keys, InternalColumn.ROW) - factored.start
+    return -np.bincount(rows, weights=numbers, minlength=height)
+
+
+def _are_close(given: Floats, had: Floats) -> bool:
+    """Whether two vectors have the same numbers to 1e-9 of each and of the largest."""
+    largest = np.abs(had[np.isfinite(had)]).max(initial=0.0)
+    return given.shape == had.shape and np.allclose(given, had, rtol=1e-9, atol=1e-9 * largest)
 
 
 def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
@@ -1424,4 +1546,3 @@ _NO_ROWS = _ConstraintShare(
     np.zeros(0, dtype=np.int64),
     _EMPTY['qmatrix'],
 )
-

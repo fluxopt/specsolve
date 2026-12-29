@@ -1,9 +1,10 @@
-"""The coefficients of an entry whose terms hold factors, as places that stand and values that change.
+"""The numbers of an entry whose terms hold factors, as places that stand and values that change.
 
-A build collects such an entry's coefficients once, each beside the places of
-the values it is multiplied and divided by. Its numbers are those places read
-at the values the factors hold, in the build and in every update after it, and
-an update that gives the factors other values runs no query of the entry.
+A build collects such a share of an entry once: of each number its terms give,
+the number the model wrote and the place of every value of the data it is
+multiplied or divided by. The numbers are those places read at the values
+held, in the build and in every update after it, so an update that gives the
+data other values at the same coordinates runs no query of the entry.
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import polars as pl
 
 from specsolve._collect import collected
@@ -21,11 +21,15 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from specsolve._engine.terms import Term, Values
-    from specsolve._sinks.tables import Floats, Ints
 
 
 #: An entry's part of columns of the sink tables, each a vector: numbers, and the row and the column of each coefficient.
 type NumberColumns = dict[InternalColumn, Any]  # pyrefly: ignore[explicit-any] — an index or a number
+
+
+def holds_factors(terms: Sequence[Term]) -> bool:
+    """Whether one of *terms* holds a factor, so the share they give is a factored one."""
+    return any(p.factors for p in terms)
 
 
 def values_of(terms: Sequence[Term]) -> tuple[Values, ...]:
@@ -43,118 +47,88 @@ def _as_one(values: Sequence[Values]) -> pl.Series:
     return pl.concat([pl.Series(value, [1.0]), *(v.frame.get_column(value).cast(pl.Float64) for v in values)]).rechunk()
 
 
-def coefficient_columns(terms: Sequence[Term]) -> list[list[pl.Expr]]:
-    """What each of *terms* gives a share beside its keys: its coefficients, or in a share that holds factors what [`Factored`][] reads them off.
+def places_of(terms: Sequence[Term]) -> list[list[pl.Expr]]:
+    """What each of *terms* gives a factored share beside its keys: ``SCALE``, then the place of each value its numbers read.
 
     The values the share's factors read are one vector ([`values_of`][]). A
     term names, in as many columns as the most factors one term holds, the
-    place in it of each value its coefficients are multiplied by and of each
-    they are divided by, and the place of the number one where it has a factor
-    fewer. So every coefficient of the share is read the same way, whichever
-    term gave it, and by [`Factored.coefficients`][specsolve._engine.factored.Factored.coefficients]
+    place in it of each value its numbers are multiplied by and of each they
+    are divided by, and the place of the number one where it has a factor
+    fewer. So every number of the share is read the same way, whichever term
+    gave it, and by [`Factored.numbers`][specsolve._engine.factored.Factored.numbers]
     alone: the query of a build reads no value, which it does slowly beside
     its joins.
     """
-    values = values_of(terms)
-    if not values:
-        return [[pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64)] for _ in terms]
     first, starts = 1, dict[int, int]()
-    for v in values:
+    for v in values_of(terms):
         starts[id(v)] = first
         first += v.frame.height
-    widths = [max(sum(f.divides is divides for f in p.factors) for p in terms) for divides in (False, True)]
+    widths = [
+        max((sum(f.divides is divides for f in p.factors) for p in terms), default=0) for divides in (False, True)
+    ]
     kinds = tuple(zip((False, True), widths, (InternalColumn.TIMES, InternalColumn.OVER), strict=True))
     names = [column.of(i) for _, width, column in kinds for i in range(width)]
-    scale = pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64).alias(InternalColumn.SCALE)
     columns = []
     for p in terms:
         places = []
         for divides, width, _ in kinds:
             named = [pl.col(f.column) + starts[id(f.values)] for f in p.factors if f.divides is divides]
             places += named + [pl.lit(0)] * (width - len(named))
+        scale = pl.col(p.scale_column).cast(pl.Float64).alias(InternalColumn.SCALE)
         columns.append([scale, *(place.cast(pl.UInt32).alias(name) for name, place in zip(names, places, strict=True))])
     return columns
 
 
+def coefficient_columns(terms: Sequence[Term]) -> list[list[pl.Expr]]:
+    """What each of *terms* under a variable gives a share beside its keys: its coefficients, or its [`places_of`][] where one holds a factor."""
+    if holds_factors(terms):
+        return places_of(terms)
+    return [[pl.col(InternalColumn.COEFFICIENT).cast(pl.Float64)] for _ in terms]
+
+
 @dataclass(frozen=True)
 class Factored:
-    """One share of an entry, the coefficients its terms gave, each a number times and over the values of factors.
+    """One share of an entry, each number its terms gave as a number the model wrote times and over values of the data.
 
     Attributes:
-        keys: The keys of each coefficient its terms gave: its row and its
-            column, or what the share is keyed by. They are in key order, a
-            run of tied keys being one coefficient, or in no order where the
-            one key is a column.
-        starts: Where each run of tied keys starts; ``None`` where no two
-            tie, or where the keys are in no order.
-        columns: Over how many columns the keys of a share in no order range, else ``None``.
-        places: Beside each of *keys*, its ``SCALE``, the coefficient as its
-            term gave it before its factors, and the place in *values* of each
-            value it is multiplied by and divided by.
+        keys: What the share is keyed by, of each number its terms gave: a
+            coefficient's row and column, a constant's row, or no column for
+            the one constant of an objective. Two that tie add up.
+        places: Beside each of *keys*, its ``SCALE``, the number before any
+            value, and the place in *values* of each value it is multiplied
+            by and divided by.
         values: The values its factors read, which those places are in, one
             after the other behind the number one.
+        start: The row of the model the entry's first row was when *keys*
+            were collected, which the rows in *keys* count from.
     """
 
     keys: pl.DataFrame
-    starts: Ints | None
-    columns: int | None
     places: pl.DataFrame
     values: tuple[Values, ...]
+    start: int = 0
 
     @classmethod
-    def read(cls, share: pl.DataFrame, keys: tuple[str, ...], terms: Sequence[Term], columns: int | None) -> Factored:
-        """The factored share *share* holds: the [`coefficient_columns`][] of *terms* beside *keys*, in their order unless they range over *columns*."""
-        starts = None
-        if columns is None:
-            tied = share.select(pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys]).fill_null(value=False))
-            if (tied := tied.to_series()).any():
-                starts = np.flatnonzero(~tied.to_numpy())
-        return cls(share.select(*keys), starts, columns, share.drop(*keys), values_of(terms))
+    def read(cls, share: pl.DataFrame, keys: tuple[str, ...], terms: Sequence[Term], start: int = 0) -> Factored:
+        """The factored share *share* holds: the [`places_of`][] *terms* beside *keys*, its rows counted from *start*."""
+        return cls(share.select(*keys), share.drop(*keys), values_of(terms), start)
 
-    def coefficients(self) -> pl.Series:
-        """Each coefficient the terms gave at the values held now, null where a divisor has no value."""
+    def numbers(self) -> pl.Series:
+        """Each number the terms gave at the values held now, as ``COEFFICIENT``: null where a value it reads is."""
         values, number = pl.lit(_as_one(self.values)), pl.col(InternalColumn.SCALE)
         for column in self.places.columns[1:]:
             value = values.gather(pl.col(column))
             number = number / value if column.startswith(InternalColumn.OVER) else number * value
         return self.places.lazy().select(number.alias(InternalColumn.COEFFICIENT)).pipe(collected).to_series()
 
-    def collapsed(self, coefficients: Floats) -> pl.DataFrame:
-        """The share at the *coefficients* its terms gave: the tied ones summed, the zeros dropped, in key order."""
-        if self.columns is not None:
-            at = self.keys.to_series().to_numpy()
-            numbers = np.bincount(at, weights=coefficients, minlength=self.columns)
-            keys = pl.DataFrame([pl.Series(self.keys.columns[0], np.flatnonzero(numbers), self.keys.dtypes[0])])
-            return keys.with_columns(pl.Series(InternalColumn.COEFFICIENT, numbers[numbers != 0], dtype=pl.Float64))
-        keys, numbers = self.keys, coefficients
-        if self.starts is not None:
-            keys, numbers = keys[self.starts], np.add.reduceat(coefficients, self.starts)
-        kept = numbers != 0
-        if not kept.all():
-            keys, numbers = keys.filter(pl.Series(kept)), numbers[kept]
-        return keys.with_columns(pl.Series(InternalColumn.COEFFICIENT, numbers, dtype=pl.Float64))
-
     def with_each(self, rewrite: Callable[[Values], Values]) -> Factored:
         """This share with *rewrite* of each of its values, which has them at the same rows."""
         return replace(self, values=tuple(rewrite(v) for v in self.values))
 
-    def at(self, now: Sequence[Values], known: dict[tuple[int, int], Values | None]) -> Factored | None:
-        """This share at the values its terms read *now*, itself where every one stands, or ``None`` where they are not the ones it holds at other numbers.
-
-        *known* holds what each pair already compared came to, as the entries
-        of a model read the same values.
-        """
-        if len(now) != len(self.values):
+    def at(self, now: Sequence[Values | None]) -> Factored | None:
+        """This share with each of its values replaced by the one beside it in *now*, itself where every one is its own, or ``None`` where one is ``None`` or they are not as many."""
+        if len(now) != len(self.values) or any(v is None for v in now):
             return None
-        values = []
-        for had, new in zip(self.values, now, strict=True):
-            pair = id(new), id(had)
-            if pair not in known:
-                ordered = new.at_the_rows_of(had)
-                known[pair] = had if ordered is not None and ordered.are_those_of(had) else ordered
-            if (ordered := known[pair]) is None:
-                return None
-            values.append(ordered)
-        if all(new is had for new, had in zip(values, self.values, strict=True)):
+        if all(new is had for new, had in zip(now, self.values, strict=True)):
             return self
-        return replace(self, values=tuple(values))
+        return replace(self, values=tuple(now))

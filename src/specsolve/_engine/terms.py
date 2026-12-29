@@ -120,10 +120,14 @@ class Values:
     Attributes:
         frame: ``(dims…, CONSTANT_TERM)``, one row per coordinate.
         dims: The dimensions *frame* is over.
+        parameter: The parameter whose table *frame* is, row for row, so an
+            update reads the values it has then with no query; ``None`` of
+            values a query of the model derived.
     """
 
     frame: pl.DataFrame
     dims: tuple[str, ...]
+    parameter: str | None = None
 
     def at_the_rows_of(self, had: Values) -> Values | None:
         """These values in the order *had* has them, or ``None`` where they are over other coordinates."""
@@ -221,11 +225,20 @@ class Term:
 
     @cached_property
     def by_row(self) -> Term:
-        """This constant term as the number one and one factor: its own values, collected once, read by row."""
+        """[`read_by_row`][specsolve._engine.terms.Term.read_by_row] of this term, its values collected once however many terms read them."""
+        return self.read_by_row()
+
+    def read_by_row(self, parameter: str | None = None) -> Term:
+        """This constant term as the number one and one factor: its own values, collected, read by row; *parameter* names the one whose table they are."""
         column = InternalColumn.FACTOR_ROW.of(next(_FACTOR_NUMBERS))
         frame = self.table.select(*self.dims, InternalColumn.CONSTANT_TERM).pipe(collected)
         table = frame.lazy().with_row_index(column).with_columns(pl.lit(1.0).alias(InternalColumn.SCALE))
-        return replace(self, table=table).with_factors((Factor(column, Values(frame, self.dims)),))
+        return replace(self, table=table).with_factors((Factor(column, Values(frame, self.dims, parameter)),))
+
+    @property
+    def scale_column(self) -> str:
+        """The column that holds the number of this term no value of the data is in: all of it where it holds no factor."""
+        return InternalColumn.SCALE if self.kind == 'constant' and self.factors else self.value_column
 
     @property
     def by_row_columns(self) -> list[str]:

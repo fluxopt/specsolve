@@ -241,7 +241,7 @@ class QueryBuilder:
     def parameter_term(self, name: str) -> Term:
         """[`_parameter_term`][] of *name* read by row, the same term at every read, so its values are held once."""
         if name not in self._parameter_terms:
-            self._parameter_terms[name] = self._parameter_term(name).by_row
+            self._parameter_terms[name] = self._parameter_term(name).read_by_row(name)
         return self._parameter_terms[name]
 
     def _parameter_term(self, name: str) -> Term:
