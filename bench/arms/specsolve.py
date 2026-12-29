@@ -347,7 +347,10 @@ def _write_answer(result: Any, out: Path) -> None:
     if (save := getattr(result, 'save', None)) is not None:
         save(out)
         return
-    result._save(out, _named('write_whole', 'specsolve._answer.layout', 'specsolve._answer_layout'))
+    if 'write' in inspect.signature(result._save).parameters:
+        result._save(out, _named('write_whole', 'specsolve._answer.layout', 'specsolve._answer_layout'))
+        return
+    result._save(out)
 
 
 def build_only(prepared: tuple[Path, dict[str, str]]) -> Counts:

@@ -56,7 +56,7 @@ REFERENCE = 'highs'
 
 #: Record columns that say who solved and when, and those the model states, which no solver is compared on.
 UNCOMPARED = frozenset(
-    {'solved_at', 'specsolve_run', 'slice_axis', 'slice', 'solver', 'solver_version', 'solver_options'}
+    {'solved_at', 'slice_axis', 'slice', 'solver', 'solver_version', 'solver_options'}
     | {'specsolve_version', 'mathspec_version', 'status', 'termination_condition', 'has_primal'}
 )
 

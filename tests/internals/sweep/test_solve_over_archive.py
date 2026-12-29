@@ -19,9 +19,9 @@ from mathspec import override
 import specsolve as sps
 from specsolve import _archive_layout as archive_layout
 from specsolve._answer import Answer, whole_kind_reason
-from specsolve._answer.layout import read_reasons, write_reasons, write_whole
+from specsolve._answer import layout as answer_layout
+from specsolve._answer.layout import read_reasons, write_reasons
 from specsolve._inputs import as_program
-from specsolve._names import InternalColumn
 from specsolve._sources import as_sources
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep.axes import CarryRule, Slice, as_built
@@ -199,7 +199,7 @@ class TestContract:
             first = min((tmp_path / 'sweep' / 'answer' / 'metrics').glob('*.parquet'))
             pl.read_parquet(first).drop('solver_instances').write_parquet(first)
 
-            with pytest.raises(sps.errors.LayoutError, match=r"Metrics row that is short of \['solver_instances'\]"):
+            with pytest.raises(sps.errors.LayoutError, match=r"000000\.parquet' is short of \['solver_instances'\]"):
                 _archiving(tmp_path / 'sweep')
 
         def test_scan_on_an_archived_sweep_says_what_it_does_hold(self, tmp_path):
@@ -699,10 +699,7 @@ class TestContract:
             study = sps.read_archive(tmp_path / 'study.zip', tmp_path / 'study')
 
             assert study.axis == axis, 'the axis comes back as the value it went in as'
-            assert study.records.drop(InternalColumn.RUN).equals(runs.records.drop(InternalColumn.RUN))
-            assert study.records[InternalColumn.RUN].unique().to_list() == ['study'], (
-                'and the archive stamped its own name on every slice, which the sweep in memory had none of'
-            )
+            assert study.records.equals(runs.records), 'the records are the ones the sweep in memory has'
             assert study.sources['load'].columns == ['scenario', 'snapshot', 'value'], (
                 'the sliced source is archived whole and tidy, the column the axis cuts on first'
             )
@@ -754,10 +751,10 @@ class TestContract:
             )
 
         @pytest.mark.parametrize('windowed', [False, True], ids=['a-label-sweep', 'a-rolling-horizon'])
-        def test_a_sweep_read_off_its_archive_names_its_run_in_the_metrics_as_in_the_record(
+        def test_a_sweep_read_off_its_archive_has_its_answer_and_its_metrics(
             self, windowed: bool, tmp_path: Path
         ) -> None:
-            """The archive stamps `specsolve_run` on the metrics as on the record, and both read back."""
+            """The archive holds each slice's metrics beside its record, and both read back."""
             if windowed:
                 runs, name, out = rolling_archive(tmp_path), 'soc', tmp_path / 'roll.zip'
             else:
@@ -767,11 +764,8 @@ class TestContract:
             saved = sps.read_archive(out, tmp_path / 'loaded')
 
             assert saved.primal(name).equals(runs.primal(name)), 'the answer comes back'
-            assert saved.metrics.drop(InternalColumn.RUN).equals(runs.metrics.drop(InternalColumn.RUN)), (
-                'and the metrics are the slices own'
-            )
-            assert saved.metrics[InternalColumn.RUN].unique().to_list() == [out.stem], 'naming the run they came from'
-            assert saved.metrics[InternalColumn.RUN].equals(saved.records[InternalColumn.RUN]), 'as the record does'
+            assert saved.metrics.equals(runs.metrics), 'and the metrics are the slices own'
+            assert saved.records.equals(runs.records), 'as the record is'
 
         def test_an_archive_read_whole_owes_the_members_nothing_and_a_scanned_one_owes_them_everything(
             self, tmp_path: Path
@@ -816,35 +810,24 @@ class TestContract:
                 )
 
     class TestARollingHorizonArchive:
-        def test_a_rolling_horizon_archive_stamps_every_table_reads_its_windows_back_and_evaluates_as_an_answer(
-            self, tmp_path
-        ):
-            """Every table carries the run; `evaluate` stitches as `primal` does, a total reads per window, a carry not at all."""
+        def test_a_rolling_horizon_archive_reads_its_windows_back_and_evaluates_as_an_answer(self, tmp_path):
+            """`evaluate` stitches as `primal` does, a total reads per window, a carry not at all."""
             runs = rolling_archive(tmp_path)
             loaded, scanned = (
                 sps.read_archive(tmp_path / 'roll.zip', tmp_path / 'out'),
                 sps.scan_archive(tmp_path / 'roll.zip', tmp_path / 'scan'),
             )
-            stamps = {
-                table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[InternalColumn.RUN]
-                .unique()
-                .item()
-                for table in (tmp_path / 'out').rglob('*.parquet')
-            }
+            held = {table.relative_to(tmp_path / 'out').as_posix() for table in (tmp_path / 'out').rglob('*.parquet')}
             kept = {'answer/horizon.parquet', 'answer/keys.parquet', 'answer/primal/soc/000000.parquet'}
-            assert kept <= stamps.keys(), 'the windows, their keys and their horizons are all archived'
-            assert set(stamps.values()) == {'roll'}, 'and every one of them carries the run'
+            assert kept <= held, 'the windows, their keys and their horizons are all archived'
 
             assert loaded.axis == sps.read_inputs(tmp_path / 'out').axis == CARRIED_AXIS, (
                 'the axis reads back with its carry'
             )
-            assert all(InternalColumn.RUN not in source.columns for source in loaded.sources.values()), (
-                'a source read back is as given'
-            )
             assert loaded.primal('soc', per_window=True).equals(runs.primal('soc', per_window=True))
             assert scanned.scan('soc').collect().equals(runs.primal('soc')), 'and read off disk'
             assert loaded.dual('balance', per_window=True).equals(runs.dual('balance', per_window=True))
-            assert loaded.evaluate('soc').equals(runs.primal('soc')), 'stitched per window, stamp left out'
+            assert loaded.evaluate('soc').equals(runs.primal('soc')), 'stitched per window'
             reindexed = loaded.evaluate('sum(p, over=generator)')
             by_hand = loaded.primal('p').group_by('snapshot').agg(pl.col('value').sum()).sort('snapshot')
             assert reindexed.sort('snapshot').equals(by_hand.select('snapshot', 'value')), 'the primal summed by hand'
@@ -864,33 +847,19 @@ class TestContract:
                 with pytest.raises(sps.errors.SpecsolveError, match=r'window_spend.*not over the windowed dimension'):
                     sweep.to_dataset(kind='expression')
 
-        def test_a_rolling_horizon_archive_stamps_every_table_and_reads_back_without_the_stamp(
-            self, tmp_path: Path
-        ) -> None:
-            """The windows, their keys and their horizons all carry the run on disk, and no reader returns it."""
+        def test_a_rolling_horizon_zip_unpacked_once_reads_back_whole_and_scanned(self, tmp_path: Path) -> None:
+            """Both readers answer off one unpacked zip, per window too."""
             out = tmp_path / 'nightly-2026-09-10.zip'
             runs = sps.solve_over(WINDOW, span_sources(12), CARRIED_AXIS, archive=out)
             loaded = sps.read_archive(out, tmp_path / 'out')
             scanned = sps.scan_archive(out, tmp_path / 'out')
-            tables = sorted((tmp_path / 'out').rglob('*.parquet'))
-            stamps = {
-                table.relative_to(tmp_path / 'out').as_posix(): pl.read_parquet(table)[InternalColumn.RUN]
-                .unique()
-                .to_list()
-                for table in tables
-            }
-            kept = {'answer/horizon.parquet', 'answer/keys.parquet', 'answer/primal/soc/000000.parquet'}
 
-            assert kept <= stamps.keys(), 'the windows, their keys and their horizons are all archived'
-            assert stamps == {table: ['nightly-2026-09-10'] for table in stamps}, (
-                'and every one of them carries the run'
-            )
             assert loaded.primal('soc').equals(runs.primal('soc')), 'the answer read whole is the live one'
             assert scanned.scan('soc').collect().equals(runs.primal('soc')), 'and read off disk'
             assert loaded.primal('soc', per_window=True).equals(runs.primal('soc', per_window=True)), 'per window too'
             assert scanned.scan('soc', per_window=True).collect().equals(runs.primal('soc', per_window=True))
             assert loaded.evaluate('soc').equals(runs.primal('soc')), (
-                "an expression valued per window off the archive is stitched through each window's horizon, stamp left out"
+                "an expression valued per window off the archive is stitched through each window's horizon"
             )
 
         def test_a_rolling_horizon_archive_reads_back_its_answer(self, tmp_path: Path) -> None:
@@ -1132,7 +1101,7 @@ class TestEdgeCases:
                 with pytest.raises(CrashError):
                     sps.solve_over(WINDOW, span_sources(8), WINDOW_AXIS, archive=out)
             ran = sps.solve_over(WINDOW, span_sources(8), WINDOW_AXIS, archive=out)
-            assert sps.scan_archive(out).records.drop('specsolve_run').equals(ran.records.drop('specsolve_run'))
+            assert sps.scan_archive(out).records.equals(ran.records)
 
         def test_a_carried_sweep_resumes_from_the_state_the_slice_before_left_on_disk(self, builds, tmp_path):
             """The record marks a slice done, so the third window is solved again from the state the second wrote."""
@@ -1156,7 +1125,7 @@ class TestEdgeCases:
                     raise CrashError
 
             with monkeypatch.context() as patched:
-                patched.setattr(archive_layout, 'write_whole', stops_after_the_last_record)
+                patched.setattr(answer_layout, 'write_whole', stops_after_the_last_record)
                 with pytest.raises(CrashError):
                     sps.solve_over(INTEGER, sources, sps.EachLabel('draw'), archive=out)
 
@@ -1293,16 +1262,13 @@ class TestEdgeCases:
             assert archived == {file.relative_to(laid).as_posix() for file in laid.rglob('*') if file.is_file()}, (
                 'the same files, under the same names'
             )
-            assert first[InternalColumn.RUN].unique().to_list() == [out.stem], (
-                'the archived file carries the run it came from'
-            )
             assert first.equals(pl.read_parquet(laid / 'answer' / 'primal' / name / '000000.parquet')), (
                 'and it is the file the directory holds'
             )
 
         def test_a_reason_for_one_dual_is_not_a_reason_for_every_dual(self, tmp_path: Path) -> None:
             """A dual left out by name reads back under its name, never as the reason the whole kind is absent."""
-            write_reasons(tmp_path, {'dual': {'cap_limit': 'not over the window'}}, write_whole)
+            write_reasons(tmp_path, {'dual': {'cap_limit': 'not over the window'}})
             read = read_reasons(tmp_path)
             assert read == {'dual': {'cap_limit': 'not over the window'}}, 'the one name left out keeps its reason'
             assert whole_kind_reason(read, 'dual') is None, 'and the whole kind keeps its duals'

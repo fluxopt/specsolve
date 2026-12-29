@@ -203,8 +203,8 @@ attaches**, after every check above:
 | a dimension with members | one column per member, each tuple once |
 | a mapping, as `subject.mapping` | the subject's columns, then one named after the mapping |
 
-An [archive](../howto/archiving.md) holds these tables under `sources/`, each
-with `specsolve_run` added, and each goes back into `sources` as it is.
+An [archive](../howto/archiving.md) holds these tables under `sources/`, and
+each goes back into `sources` as it is.
 
 ### Column types in an archive
 
@@ -217,6 +217,30 @@ with `specsolve_run` added, and each goes back into `sources` as it is.
 | a timestamp in a time zone other than UTC | the same instant in UTC |
 
 A table read back from an archive attaches as the original did.
+
+### Columns an answer is read by
+
+**specsolve reads each file under `answer/` by the columns it needs, and
+ignores any other.** The spec names a table's dimensions, so a column you add
+is never taken for one, whatever its name:
+
+| File | Needed columns |
+|---|---|
+| a table, such as `answer/primal/p.parquet` | its dimensions and `value`, and in a sweep the sweep's key |
+| `answer/record.parquet` and `answer/metrics.parquet` | every column specsolve writes |
+
+**A file without a needed column is refused by name:**
+
+```text
+LayoutError: 'case/answer/primal/p.parquet' is short of ['value'], which specsolve needs to read this archive. Put the missing column back, or solve the model again and archive it.
+```
+
+specsolve checks that the columns are there, not that their values are
+unchanged.
+
+**Do not add a column to a file under `sources/`.** There a column can have a
+meaning: a sweep [cuts every source](sweeps.md) that has a column named after
+its axis. An added `scenario` column can change the answer.
 
 ## Growing or replacing the data
 

@@ -104,8 +104,8 @@ def tidy(spec: SpecLike, sources: Mapping[str, Source]) -> dict[str, pl.DataFram
     """The tables a solve of *spec* attaches from *sources*, one per name the spec declares.
 
     Every source is read and checked as [`build`][] does. The tables are what
-    an archive holds under ``sources/``, less its ``specsolve_run`` column, so
-    a returned table goes back in as a source unchanged.
+    an archive holds under ``sources/``, so a returned table goes back in as a
+    source unchanged.
 
     Args:
         spec: As [`check`][] takes it.
@@ -378,8 +378,8 @@ class Model:
                 directory. What the build and its solves spent goes in beside
                 the answer, as
                 [`Metrics`][specsolve._answer.records.Metrics]. Each
-                source goes in as the table [`tidy`][] returns, with
-                ``specsolve_run`` added, and members are stored uncompressed.
+                source goes in as the table [`tidy`][] returns, and members are
+                stored uncompressed.
                 The answer returned carries the archived
                 [`sources`][specsolve._answer.result.Result.sources]: the paths
                 under ``sources/`` for a directory, the tables for a zip.
