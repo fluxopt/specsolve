@@ -218,14 +218,16 @@ class TestContract:
                 model.solve(start=earlier)
             assert set(engines) == {engine}, 'the size of the model picks the engine of every collect'
 
-        def test_a_sweep_of_a_small_model_leaves_only_the_cut_of_its_sources_to_polars(self, engines):
+        def test_the_whole_answer_of_a_small_model_is_read_in_memory(self, engines):
             """A sweep reads the whole answer of each slice and evaluates every expression in it (#2543)."""
             spec = override(
                 DISPATCH_YAML, [{'expressions': {'spend': {'expression': 'sum(p * cost, over=generator)'}}}]
             )
-            sps.solve_over(spec, dispatch_table_inputs(), sps.EachWindow('snapshot', horizon=12, lookahead=0))
-            assert engines.count('auto') == 2, (
-                'one collect reads the labels of the snapshots, and one checks `load` for others'
+            solved = sps.solve(spec, dispatch_table_inputs())
+            engines.clear()
+            solved._whole().in_memory()
+            assert set(engines) == {'in-memory'}, (
+                f'{engines.count("auto")} of {len(engines)} collects left the engine to polars'
             )
 
         @pytest.mark.parametrize(

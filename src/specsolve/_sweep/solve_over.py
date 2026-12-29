@@ -27,7 +27,7 @@ from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Re
 from specsolve._answer.result import Result
 from specsolve._api import SolveOptions, attach_sources, build, check, refuse_unknown_start
 from specsolve._archive_layout import carried_sources, check_the_target, refuse_another_sweep, sweep_archive
-from specsolve._collect import collected, in_memory
+from specsolve._collect import collected
 from specsolve._encoding import refuse_unknown_statuses, start_parameter
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
@@ -320,7 +320,6 @@ def _cut_one(obj: ReadSource, table: pl.LazyFrame | None, column: str, current: 
     return piece if piece.height else None
 
 
-@in_memory()
 def _collected_per_name(tables: Mapping[str, Mapping[str, list[pl.LazyFrame]]]) -> dict[str, dict[str, pl.LazyFrame]]:
     """Each name's keyed slices concatenated and collected into one table, by kind and name."""
     return {
@@ -579,8 +578,7 @@ def _serially(
                 answer = model._solve(options, starts[position])._whole().in_memory()
             else:
                 answer = archived
-            with in_memory(answer.most_rows):
-                primals = {name: table.pipe(collected) for name, table in answer.tables.get('primal', {}).items()}
+            primals = {name: table.pipe(collected) for name, table in answer.tables.get('primal', {}).items()}
             if archived is None and on_disk is not None:
                 answer = on_disk.write(position, current.key, answer)
             last = (position, answer, primals)
