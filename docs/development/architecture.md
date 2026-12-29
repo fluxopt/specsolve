@@ -308,7 +308,7 @@ place, so the standing build is put at the new labels, place by place, and what
 follows sees no change of labels. The next time window of a rolling horizon is
 then an update of numbers, and `solve_over` passes it the cut and the carried
 sources alone. A dimension whose labels a condition compares is left out
-(`compared_dimensions`), and what reads it is built again. So is what reads a
+(`AttachPlan.compared`), and what reads it is built again. So is what reads a
 dimension whose new labels have members in other places.
 **What changed is found once, in `attach`** (`Change`, `_attached.py`): the names
 that read otherwise than they did, and those of them with other labels or rows

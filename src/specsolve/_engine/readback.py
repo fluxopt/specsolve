@@ -16,10 +16,10 @@ from specsolve import _sinks as sinks
 from specsolve._answer import WHOLE, Answer, kinds_of
 from specsolve._answer.records import Record
 from specsolve._answer.result import ConstraintRow, Expressions, InfeasibleSubsystem, Result
+from specsolve._attached import declares_quadratic
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.assembly import (
-    declares_quadratic,
     divisor_parameters,
     refuse_undefined,
     undefined_constant_counts,

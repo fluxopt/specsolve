@@ -45,13 +45,30 @@ class AttachPlan:
 
     @cached_property
     def filled(self) -> frozenset[str]:
-        """The parameters read under a divisor or a power."""
-        return filled_parameters(self.compiled)
+        """The parameters read under a divisor or a power, where a missing 0 is a number: ``x / (1 + d)``, ``g ** d``."""
+        named = tuple(e.expression for e in self.compiled.expressions.values())
+        nodes = program.walk(*self.compiled.roots, *named)
+        under = [
+            n.divisor if isinstance(n, program.Divide) else n
+            for n in nodes
+            if isinstance(n, program.Divide | program.Power)
+        ]
+        return program.parameters_of(*under)
 
     @cached_property
     def compared(self) -> frozenset[str]:
-        """The dimensions whose labels a comparison reads, where the others are read by position alone; only an update asks for them."""
-        return compared_dimensions(self.compiled)
+        """The dimensions whose labels a comparison reads, each alias as the dimension it stands for; only an update asks for them.
+
+        Everything else reads a label's position, so other labels in their
+        places give the same model.
+        """
+        compared = set[str]()
+        for node in nodes_in(self.compiled):
+            if isinstance(node, program.DimensionComparison):
+                compared.add(node.name)
+            elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
+                compared.add(dict(self.compiled.dimension_tables[node.name].columns)[node.column])
+        return frozenset(self.compiled.dimensions[d].alias or d for d in compared)
 
     @cached_property
     def shared(self) -> frozenset[str]:
@@ -62,57 +79,36 @@ class AttachPlan:
 
     @cached_property
     def variable_order(self) -> list[str]:
-        """The variables, each after those its ``where:`` reads."""
-        return _variable_order(self.compiled.variables)
+        """The variables, each after those its ``where:`` reads and in the program's order otherwise.
+
+        A ``where:`` that names a variable reads the coordinates it was built
+        at, so it cannot build first. A name is placed once, so a cycle ends the ordering.
+        """
+        variables, seen, order = self.compiled.variables, set[str](), list[str]()
+
+        def place(name: str) -> None:
+            if name not in seen:
+                seen.add(name)
+                where = variables[name].where
+                reads = frozenset[str]() if where is None else where.names_read
+                for read in [n for n in variables if n in reads]:
+                    place(read)
+                order.append(name)
+
+        for name in variables:
+            place(name)
+        return order
+
+    @cached_property
+    def constraint_order(self) -> list[str]:
+        """The constraints, the quadratic ones last."""
+        constraints = self.compiled.constraints
+        return sorted(constraints, key=lambda name: declares_quadratic(constraints[name]))
 
 
-def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
-    """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
-
-    A ``where:`` that names a variable reads the coordinates it was built at,
-    so it cannot build first. A name is placed once, so a cycle ends the ordering.
-    """
-    seen, order = set[str](), list[str]()
-
-    def place(name: str) -> None:
-        if name not in seen:
-            seen.add(name)
-            where = variables[name].where
-            reads = frozenset[str]() if where is None else where.names_read
-            for read in [n for n in variables if n in reads]:
-                place(read)
-            order.append(name)
-
-    for name in variables:
-        place(name)
-    return order
-
-
-def compared_dimensions(compiled: program.Program) -> frozenset[str]:
-    """The dimensions whose labels *compiled* compares, each alias as the dimension it stands for.
-
-    Everything else reads a label's position, so other labels in their places
-    give the same model.
-    """
-    compared = set[str]()
-    for node in nodes_in(compiled):
-        if isinstance(node, program.DimensionComparison):
-            compared.add(node.name)
-        elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
-            compared.add(dict(compiled.dimension_tables[node.name].columns)[node.column])
-    return frozenset(compiled.dimensions[d].alias or d for d in compared)
-
-
-def filled_parameters(compiled: program.Program) -> frozenset[str]:
-    """The parameters read under a divisor or a power, where a missing 0 is a number: ``x / (1 + d)``, ``g ** d``."""
-    named = tuple(e.expression for e in compiled.expressions.values())
-    nodes = program.walk(*compiled.roots, *named)
-    under = [
-        n.divisor if isinstance(n, program.Divide) else n
-        for n in nodes
-        if isinstance(n, program.Divide | program.Power)
-    ]
-    return program.parameters_of(*under)
+def declares_quadratic(c: program.Constraint) -> bool:
+    """Whether constraint *c* multiplies two variable-carrying operands, either side."""
+    return program.is_quadratic(c.lhs) or program.is_quadratic(c.rhs)
 
 
 def conditions_of(compiled: program.Program) -> list[program.Mask]:
@@ -384,10 +380,9 @@ class AttachedSources:
     tables: Mapping[str, pl.LazyFrame]
     parameter_rows: Mapping[str, int]
     program: program.Program
+    plan: AttachPlan
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
-    #: What attaching data to the program takes; `None` before `attach`.
-    plan: AttachPlan | None = None
     #: What an update changes; `None` in a first build.
     change: Change | None = None
 
