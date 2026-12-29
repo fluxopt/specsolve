@@ -24,16 +24,17 @@ from specsolve._answer import (
 from specsolve._answer.layout import (
     METRICS_FILE,
     RECORD_FILE,
+    entry_columns,
     read_reasons,
     row_of,
     stored,
+    table_at,
     write_answer,
     write_reasons,
 )
 from specsolve._answer.records import Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
 from specsolve._collect import collected
-from specsolve._names import InternalColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -43,10 +44,10 @@ if TYPE_CHECKING:
     import pandas as pd
     import polars as pl
     import xarray as xr
+    from mathspec.program import Program
     from mathspec.spec import Spec
 
     from specsolve._answer import Output, Reasons
-    from specsolve._answer.layout import TableWriter
     from specsolve._answer.records import SolverSettings
     from specsolve._inputs import Label, Source
     from specsolve._sweep.axes import Axis, Stitch
@@ -63,7 +64,6 @@ class SliceFiles:
     directory: Path
     #: Every slice's key, whose type is every file's, never decided per file.
     keys: pl.Series
-    writer: TableWriter
 
     def write(self, position: int, key: Label, answer: Answer) -> Answer:
         """*answer* keyed and on disk, returned with its tables released.
@@ -81,18 +81,18 @@ class SliceFiles:
         if answer.reasons:
             known = read_reasons(self.directory)
             if (gathered := merged_reasons(known, answer.reasons)) != known:
-                write_reasons(self.directory, gathered, self.writer)
-        write_answer(self.directory, answer, self.writer, position)
+                write_reasons(self.directory, gathered)
+        write_answer(self.directory, answer, position)
         return replace(answer, tables={})
 
     def read_back(self, position: int, primals: Iterable[str] = ()) -> Answer | None:
-        """The slice at *position* if it is done: its rows without the run, as one solved now has none, and its *primals*, unkeyed."""
+        """The slice at *position* if it is done: its rows, and its *primals*, unkeyed."""
         if not (record := stored(self.directory, RECORD_FILE, position)).exists():
             return None
         files = {name: stored(self.directory, f'primal/{name}.parquet', position) for name in primals}
         return Answer(
-            row_of(Record, record)._replace(specsolve_run=None),
-            row_of(Metrics, stored(self.directory, METRICS_FILE, position))._replace(specsolve_run=None),
+            row_of(Record, record),
+            row_of(Metrics, stored(self.directory, METRICS_FILE, position)),
             {
                 'primal': {
                     name: parquet.read(file).drop(self.keys.name).lazy()
@@ -103,8 +103,10 @@ class SliceFiles:
         )
 
 
-def slice_tables(directory: Path, *, eager: bool) -> dict[str, dict[str, pl.LazyFrame]]:
-    """``{kind: {name: table}}`` under *directory*, every slice's table of a name as one, read now where *eager*.
+def slice_tables(
+    directory: Path, program: Program, key_name: str, *, eager: bool
+) -> dict[str, dict[str, pl.LazyFrame]]:
+    """``{kind: {name: table}}`` under *directory*, every slice's table of a name as one under *key_name*, read now where *eager*.
 
     Only the files of a slice whose record landed are read, so the tables hold
     the slices the records do.
@@ -112,15 +114,16 @@ def slice_tables(directory: Path, *, eager: bool) -> dict[str, dict[str, pl.Lazy
     out: dict[str, dict[str, pl.LazyFrame]] = {}
     for kind in ENTRIES:
         under = directory / kind
+        needed = entry_columns(program, kind)
         for named in sorted(under.iterdir()) if under.is_dir() else []:
             files = [
                 file
                 for file in sorted(named.glob('*.parquet'))
                 if stored(directory, RECORD_FILE, int(file.stem)).exists()
             ]
-            if files:
-                table = parquet.read(files).lazy() if eager else parquet.scan(files)
-                out.setdefault(kind, {})[named.name] = table.drop(InternalColumn.RUN, strict=False)
+            if files and named.name in needed:
+                table = table_at(files, (key_name, *needed[named.name]), eager=eager)
+                out.setdefault(kind, {})[named.name] = table
     return out
 
 

@@ -200,7 +200,7 @@ class TestContract:
             with sps.solve(*INFEASIBLE.inputs, archive=tmp_path / 'case') as result:
                 record = result.record
             written = Record(**pl.read_parquet(tmp_path / 'case' / 'answer' / 'record.parquet').row(0, named=True))
-            assert record == written._replace(specsolve_run=None), 'the property and the file are one row'
+            assert record == written, 'the property and the file are one row'
             assert sps.read_archive(tmp_path / 'case').record == written, 'and a read reads it back'
             assert (record.objective, record.has_primal) == (None, False), 'null where nothing was reached'
             assert sorted(p.name for p in (tmp_path / 'case' / 'answer').iterdir()) == [
@@ -232,7 +232,7 @@ class TestContract:
             with sps.solve(*case.inputs, archive=tmp_path / case.name) as result:
                 record = result.record
             written = Record(**pl.read_parquet(tmp_path / case.name / 'answer' / 'record.parquet').row(0, named=True))
-            assert record == written._replace(specsolve_run=None), 'the property and the file are one row'
+            assert record == written, 'the property and the file are one row'
             assert sps.read_archive(tmp_path / case.name).record == written, (
                 'and a result read back hands back the row it was read from'
             )

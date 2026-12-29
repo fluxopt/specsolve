@@ -80,6 +80,23 @@ carries its `axis` whether or not it was archived.
 **`read_inputs` reads the spec and the data, and never the answer.** It still
 reads an archive whose answer layout `read_archive` refuses.
 
+## Keep your own files in it
+
+**You may add files to an archive once it is written**, such as checksums or
+notes. Every reader ignores a file that specsolve did not write:
+
+```text
+case/
+    spec.yaml
+    sources/cost.parquet
+    ...
+    SHA256SUMS                    yours
+    notes/assumptions.md          yours
+```
+
+**The exception is a new parquet file in `sources/`.** It is read as one more
+source, so a solve from the archive refuses it by name.
+
 ## Read one too big to hold
 
 **`scan_archive` reads nothing until asked:**
@@ -115,6 +132,16 @@ is written as the sweep goes**, one slice at a time, so the sweep holds one
 slice in memory. Run the same call at the same directory again and the slices
 already there are read back rather than solved, which is how a sweep that
 stopped resumes. A `.zip` is packed once the sweep ends, and is not resumed.
+
+## Store the inputs your own way
+
+**You may rewrite or link the files under `sources/`**, as long as each one
+keeps its name and its table. Every reader takes them, and so does a sweep that
+resumes.
+
+**Runs with the same input can share one file.** No file holds the name of its
+archive, so one version of specsolve writes the same input as the same bytes in
+every archive.
 
 ## What an archive will not take
 
