@@ -60,15 +60,30 @@ def read(source: str | Path | Sequence[Path] | BinaryIO, *, columns: Sequence[st
     return pl.concat([_from_arrow(pq.read_table(path, columns=taken)) for path in paths], how='vertical')
 
 
-def scan(source: str | Path | Sequence[Path]) -> pl.LazyFrame:
-    """*source* as a lazy table, read when it is collected; through pyarrow, whole, with nothing pushed down."""
-    given = _one_or_many(source)
+def columns_of(file: Path) -> list[str]:
+    """The names of *file*'s columns, in order, reading its footer alone."""
     if require('reading parquet') == 'polars':
-        return pl.scan_parquet(given)
+        return list(pl.read_parquet_schema(file))
     import pyarrow.parquet as pq
 
-    footer = pq.read_schema(given[0] if isinstance(given, list) else given)
-    return pl.defer(lambda: read(source), schema=_from_arrow(footer.empty_table()).schema)
+    return pq.read_schema(file).names
+
+
+def scan(source: str | Path | Sequence[Path], *, columns: Sequence[str] | None = None) -> pl.LazyFrame:
+    """*source* as a lazy table, read when it is collected; *columns* alone where given, whatever else a file holds.
+
+    Through pyarrow it is read whole, with nothing pushed down.
+    """
+    given = _one_or_many(source)
+    if require('reading parquet') == 'polars':
+        if columns is None:
+            return pl.scan_parquet(given)
+        return pl.scan_parquet(given, extra_columns='ignore').select(columns)
+    import pyarrow.parquet as pq
+
+    footer = pq.read_schema(given[0] if isinstance(given, list) else given).empty_table()
+    empty = footer if columns is None else footer.select(list(columns))
+    return pl.defer(lambda: read(source, columns=columns), schema=_from_arrow(empty).schema)
 
 
 def write(table: pl.DataFrame | pl.LazyFrame, target: Path | BinaryIO) -> None:

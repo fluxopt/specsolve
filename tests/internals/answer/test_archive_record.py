@@ -18,7 +18,6 @@ from specsolve._answer import Answer
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._answer.records import Provenance, Record, settings_of
 from specsolve._answer.result import Result
-from specsolve._names import InternalColumn
 from specsolve._sinks import SOLVERS
 from specsolve.types import Metrics
 from tests.models import DISPATCH_YAML, dispatch_table_inputs, load_by_scenario
@@ -69,8 +68,8 @@ def _known_to_xpress(name):
 
 class TestContract:
     class TestWhatAnArchiveRecordsOfEachSolve:
-        def test_an_archive_stamps_its_name_its_layout_when_the_solve_returned_and_what_answered_it(self, tmp_path):
-            """A warehouse of runs is keyed by the run and ordered by the time, and says what to install to solve it again."""
+        def test_an_archive_stamps_its_layout_when_the_solve_returned_and_what_answered_it(self, tmp_path):
+            """A warehouse of runs is ordered by the time, and says what to install to solve it again."""
             before = datetime.now(UTC)
             out = tmp_path / 'nightly-2026-09-10.zip'
             options = {'time_limit': 60.0, 'presolve': 'on'}
@@ -78,18 +77,9 @@ class TestContract:
                 reached, provenance = solved.solved_at, solved.provenance
             case = sps.read_archive(out, tmp_path / 'out')
             row = pl.read_parquet(tmp_path / 'out' / 'answer' / 'record.parquet').row(0, named=True)
-            stamps = {
-                pl.read_parquet(table)[InternalColumn.RUN].unique().item()
-                for table in (tmp_path / 'out').rglob('*.parquet')
-            }
 
-            assert stamps == {'nightly-2026-09-10'}, "every table carries the archive's own name, suffix dropped"
-            assert case.record.specsolve_run == 'nightly-2026-09-10', 'and the answer read back says it'
-            assert row['solved_at'] == reached, 'and when the solver returned, as the result reports it'
+            assert row['solved_at'] == reached, 'when the solver returned, as the result reports it'
             assert before <= reached <= datetime.now(UTC), 'which is a real clock, not a placeholder'
-            assert all(InternalColumn.RUN not in source.columns for source in case.sources.values()), (
-                'a source read back is the one given'
-            )
             assert json.loads((tmp_path / 'out' / 'answer' / 'format.json').read_text()) == {
                 'layout': ANSWER_LAYOUT,
                 'specsolve': sps.__version__,
@@ -125,12 +115,10 @@ class TestContract:
                 'readback_seconds',
                 'write_seconds',
                 'archive_seconds',
-                InternalColumn.RUN,
                 'slice_axis',
                 'slice',
             ), (
-                'the sizes, the counters, one clock per phase in the order the phases run, the run that took them, '
-                'then the sweep slice, null here'
+                'the sizes, the counters, one clock per phase in the order the phases run, then the sweep slice, null here'
             )
             written = pl.read_parquet(tmp_path / 'case' / 'answer' / 'metrics.parquet')
             assert written.columns == list(Metrics._fields), "and the file carries the type's columns, in its order"

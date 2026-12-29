@@ -33,9 +33,9 @@ if TYPE_CHECKING:
 
     import pandas as pd
     import xarray as xr
+    from mathspec.program import Program
     from mathspec.spec import Spec
 
-    from specsolve._answer.layout import TableWriter
     from specsolve._answer.records import Metrics, Provenance, Record, SolverSettings
     from specsolve._inputs import Source
 
@@ -695,7 +695,7 @@ class Result:
             names = tuple(self._carried(kind))
         return tidy_to_dataset(names, lambda name: self.to_dataarray(name, kind))
 
-    def _save(self, out: Path, write: TableWriter) -> Path:
+    def _save(self, out: Path) -> Path:
         """This answer into an archive's *out*; a solve that left no values writes the record alone; the archive holds the spec.
 
         The metrics are the archive's to write, once every other member is.
@@ -703,8 +703,8 @@ class Result:
         self._unclosed('the solution')
         write_format(out, frozenset(OUTPUT_KINDS[kind].output for kind in self._answer.tables if kind in OUTPUT_KINDS))
         whole = self._whole()
-        write_answer(out, replace(whole, metrics=None), write)
-        write_reasons(out, whole.reasons, write)
+        write_answer(out, replace(whole, metrics=None))
+        write_reasons(out, whole.reasons)
         return out
 
     def _whole(self) -> Answer:
@@ -739,9 +739,9 @@ class Result:
         return False
 
 
-def read_result(out: Path, *, eager: bool) -> Result:
-    """The result an archive holds under *out*, read into memory now where *eager*, else scanned, so *out* must outlive it."""
-    answer = read_answer(out, eager=eager)
+def read_result(out: Path, program: Program, *, eager: bool) -> Result:
+    """The answer to *program* an archive holds under *out*, read into memory now where *eager*, else scanned, so *out* must outlive it."""
+    answer = read_answer(out, program, eager=eager)
     expressions: dict[str, Callable[[], pl.DataFrame]] = {
         name: (lambda table=table: table.pipe(collected)) for name, table in answer.tables['expression'].items()
     }

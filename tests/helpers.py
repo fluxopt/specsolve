@@ -302,8 +302,8 @@ def build_program(program, sources) -> BuiltModel:
 
 
 def answer_of(runs: Sweep) -> pl.DataFrame:
-    """A sweep's record without `solved_at` and `specsolve_run`, which belong to a *run* rather than an answer."""
-    return runs.records.drop('solved_at', 'specsolve_run')
+    """A sweep's record without `solved_at`, which belongs to a *run* rather than an answer."""
+    return runs.records.drop('solved_at')
 
 
 def objective_alone(spec, sources, axis, key, **given) -> float:
