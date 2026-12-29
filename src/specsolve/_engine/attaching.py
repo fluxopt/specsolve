@@ -16,7 +16,7 @@ from mathspec.program import MissingBy, assumption_message
 
 from specsolve._attached import Change, conditions_of, label_product, lists_the_coordinates_of
 from specsolve._clock import untimed
-from specsolve._collect import collected, in_memory
+from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed, settle
 from specsolve._engine.scope import Scope
 from specsolve._engine.tables import read
@@ -86,7 +86,6 @@ def _reading[T](changed: frozenset[str], named: Iterable[tuple[T, frozenset[str]
     return [item for item, names in named if not changed.isdisjoint(names)]
 
 
-@in_memory()
 def _change(standing: AttachedSources, now: AttachedSources) -> Change:
     """What *now* changes of *standing*, of which every table and dimension taken over is the same object.
 

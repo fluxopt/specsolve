@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
-from mathspec import override
+from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve import _collect as collect
 from specsolve._answer import result
+from specsolve._api import attach_sources
 from specsolve._collect import collected, collected_groups
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope
 from specsolve._names import InternalColumn
+from specsolve._sources import as_sources
 from tests.helpers import named_spec
 from tests.models import DISPATCH_YAML, dispatch_table_inputs
 
@@ -57,6 +59,28 @@ def engines(monkeypatch) -> list[str]:
     return named
 
 
+@pytest.fixture
+def engines_of(monkeypatch, engines) -> dict[str, set[str]]:
+    """The engines the collects of each variable, constraint and objective of a build name."""
+    by_entry: dict[str, set[str]] = {}
+    original = assembly.Assembly._timed
+
+    def recording(self, step, entry, *args):
+        before = len(engines)
+        try:
+            return original(self, step, entry, *args)
+        finally:
+            by_entry[entry or step] = set(engines[before:])
+
+    monkeypatch.setattr(assembly.Assembly, '_timed', recording)
+    return by_entry
+
+
+def _build_dispatch() -> None:
+    """144 columns, summed by a constraint of 48 rows and by the objective."""
+    sps.build(DISPATCH_YAML, dispatch_table_inputs())
+
+
 def _build_wide() -> None:
     """A constraint over dimensions no variable spans: four labels on each of two reach 8 columns and 16 rows."""
     labels = ['p', 'q', 'r', 's']
@@ -95,28 +119,36 @@ class TestContract:
             assert engines[-1] == 'auto', 'the query after the build still named the in-memory engine'
 
         @pytest.mark.parametrize(
-            ('limit', 'spec', 'left_to_polars'),
+            ('limit', 'build', 'left_to_polars'),
             [
-                pytest.param(0, 'dispatch', True, id='columns-over-the-limit'),
-                pytest.param(15, 'wide', True, id='rows-over-the-limit'),
-                pytest.param(16, 'wide', False, id='rows-at-the-limit'),
+                pytest.param(16, _build_wide, set(), id='every-entry-within-the-limit'),
+                pytest.param(15, _build_wide, {'cap'}, id='one-constraint-over-the-limit'),
+                pytest.param(3, _build_wide, {'x', 'y', 'cap', 'objective'}, id='every-entry-over-the-limit'),
+                pytest.param(
+                    100,
+                    _build_dispatch,
+                    {'p', 'power_balance', 'objective'},
+                    id='few-rows-over-a-variable-past-the-limit',
+                ),
             ],
         )
-        def test_the_reach_against_the_limit_decides_the_build_engine(
-            self, engines, monkeypatch, limit, spec, left_to_polars
+        def test_each_entry_is_built_on_the_engine_its_own_size_picks(
+            self, engines_of, monkeypatch, limit, build, left_to_polars
         ):
-            """Above `IN_MEMORY_REACH` polars chooses the engine and at it memory does, rows counting as columns do."""
+            """A small entry of a large model pays the streaming engine's fixed time per query for nothing (#2541)."""
             monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', limit)
-            if spec == 'dispatch':
-                sps.build(DISPATCH_YAML, dispatch_table_inputs())
-            else:
-                _build_wide()
-            if left_to_polars:
-                assert 'auto' in engines, 'the build left its engine to polars'
-            else:
-                assert set(engines) == {'in-memory'}, (
-                    f'{engines.count("auto")} of {len(engines)} collects left the engine to polars at the limit'
-                )
+            build()
+            assert {entry for entry, engines in engines_of.items() if 'auto' in engines} == left_to_polars, (
+                f'an entry is left to polars where it, or a variable it reads, is over the limit: {engines_of}'
+            )
+
+        def test_the_sources_are_read_and_attached_in_memory_whatever_the_size_of_the_model(self, engines):
+            """Each source is read whole, so streaming it saves no memory (#2541)."""
+            program = to_spec(override(DISPATCH_YAML, [{'parameters': {'load': {'missing': 0}}}])).program
+            attach_sources(program, as_sources(program, dispatch_table_inputs()))
+            assert set(engines) == {'in-memory'}, (
+                f'{engines.count("auto")} of {len(engines)} collects left the engine to polars'
+            )
 
         @pytest.mark.parametrize(
             ('limit', 'engine'),
@@ -136,6 +168,9 @@ class TestContract:
                 pytest.param(lambda load, _: {'load': load.with_columns(pl.col('value') * 0.5)}, id='other-numbers'),
                 pytest.param(lambda load, _: {'load': load.filter(pl.col('snapshot') > 0)}, id='a-row-gone'),
                 pytest.param(lambda load, _: {'load': load.reverse()}, id='rows-in-another-order'),
+                pytest.param(
+                    lambda load, snapshot: {'load': load.head(12), 'snapshot': snapshot.head(12)}, id='fewer-labels'
+                ),
                 pytest.param(
                     lambda load, snapshot: {
                         'load': load.with_columns(pl.col('snapshot') + 1),
@@ -205,21 +240,4 @@ class TestEdgeCases:
             assert not none, 'a group that asked for nothing holds nothing'
             assert [table.columns for table in pair] == [['b'], ['c']], (
                 'the last group holds its two, in the order asked'
-            )
-
-    class TestTheEngineACollectRunsOn:
-        def test_the_bounds_are_collected_in_memory(self, monkeypatch):
-            """polars 2.0 streams the bounds' ordered join 4.6 to 5.5 times slower than it runs it in memory (#1857)."""
-            monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
-            engines = {}
-            original = pl.LazyFrame.collect
-
-            def recording(self, *args, **kwargs):
-                engines.setdefault(tuple(self.collect_schema().names()), set()).add(kwargs.get('engine'))
-                return original(self, *args, **kwargs)
-
-            monkeypatch.setattr(pl.LazyFrame, 'collect', recording)
-            sps.solve(DISPATCH_YAML, dispatch_table_inputs())
-            assert engines[(InternalColumn.COL, InternalColumn.LB, InternalColumn.UB)] == {'in-memory'}, (
-                f'every bounds collect names the in-memory engine: {engines}'
             )

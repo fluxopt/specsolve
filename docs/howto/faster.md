@@ -86,9 +86,10 @@ measurements and shows how to time both ways.
 
 ## Build many small models faster
 
-specsolve builds a model of at most 250,000 columns and 250,000 rows on
-polars' in-memory engine. To move the rest of a process onto it too, such as a
-sweep of many small models and your own queries:
+specsolve builds a variable or a constraint on polars' in-memory engine where
+it, and every variable it reads, has at most 250,000 coordinates. To move the
+rest of a process onto it too, such as a sweep of many small models and your own
+queries:
 
 ```python
 import polars as pl

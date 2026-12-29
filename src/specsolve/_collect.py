@@ -1,10 +1,11 @@
 """The one place that decides how polars materialises a table.
 
 A collect names polars' ``auto`` engine, so polars chooses it, except inside
-[`in_memory`][], where it names the in-memory engine. A polars
-built without the streaming engine — the browser's, for one — panics on a
-streaming request rather than falling back, so the question is put once and
-such a polars is asked for the in-memory engine by name.
+[`in_memory`][], where it names the in-memory engine. A block stands only where
+a measurement shows it faster, since each polars release may change its own
+choice. A polars built without the streaming engine — the browser's, for one —
+panics on a streaming request rather than falling back, so the question is put
+once and such a polars is asked for the in-memory engine by name.
 
 Every plan here orders its joins by hand, so polars' own join reordering is
 off: it moves a join between two others that share its keys, and the one it
@@ -29,7 +30,7 @@ try:
 except TypeError:  # a polars 1.x, the browser's 1.33 among them, takes no `join_order` and never reorders
     _AS_WRITTEN = pl.QueryOptFlags()
 
-#: The most columns or rows a model may have for its build, or a read of its answer, to collect in memory.
+#: The most rows a table of a variable, a constraint or the objective may have to be built in memory, and the most columns or rows of a model whose answer is read in memory.
 IN_MEMORY_REACH = 250_000
 
 _in_memory: ContextVar[bool] = ContextVar('in_memory', default=False)

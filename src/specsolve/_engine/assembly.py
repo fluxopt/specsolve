@@ -232,9 +232,7 @@ class Assembly:
 
         *measured* takes the parameters attached short of their product now,
         and what the build measures as it goes; *lap* ends a lap of ``build``
-        at each step. It collects in memory where the columns or the rows the
-        model would have with no ``where``, whichever is more, stay within
-        [`IN_MEMORY_REACH`][].
+        at each step.
         """
         measured.sparse = {
             name: (attached.product_size(p.dims), attached.parameter_rows[name])
@@ -253,11 +251,6 @@ class Assembly:
         self.n_rows = 0
         self.n_sets = 0
         self._empty_tables = {}
-        reach = max(
-            sum(attached.product_size(entry.dims) for entry in entries.values())
-            for entries in (self.program.variables, self.program.constraints)
-        )
-        self.collects_in_memory = reach <= IN_MEMORY_REACH
         #: How far each column of the standing build moves in this one, or `None` where none does.
         self.column_moves: Ints | None = None
         self.reads: dict[EntryKey, Reads] = {}
@@ -281,15 +274,14 @@ class Assembly:
         the last one's. The result is what a build of the same data from the start gives.
         """
         variables = self.program.variables
-        with in_memory(self.collects_in_memory):
-            cols = {name: self._variable(name, variables[name]) for name in self.attached.plan.variable_order}
-            self.column_moves = self._column_moves()
-            if self.column_moves is not None:
-                self.new_tables |= {'matrix', 'qmatrix'}
-            sos = self._sos()
-            constraints = self.program.constraints
-            built = {name: self._constraint(name, constraints[name]) for name in self.attached.plan.constraint_order}
-            objective = self._objective()
+        cols = {name: self._variable(name, variables[name]) for name in self.attached.plan.variable_order}
+        self.column_moves = self._column_moves()
+        if self.column_moves is not None:
+            self.new_tables |= {'matrix', 'qmatrix'}
+        sos = self._sos()
+        constraints = self.program.constraints
+        built = {name: self._constraint(name, constraints[name]) for name in self.attached.plan.constraint_order}
+        objective = self._objective()
 
         shares = list(built.values()) or [_NO_ROWS]
         rows = self._stacked([share.rows for share in shares], 'rows')
@@ -357,7 +349,7 @@ class Assembly:
                 self.lap('build', 'revalued' if new else 'kept', name)
                 return cols
         self.new_tables.add('cols')
-        share = self._timed('variables', name, self._build_variable, name, v)
+        share = self._timed('variables', name, self._most_rows(v.dims), self._build_variable, name, v)
         before = self.standing
         if before is not None and not self.variables[name].holds_the_coordinates_of(before.variables[name]):
             self.changed.add(name)
@@ -387,7 +379,7 @@ class Assembly:
                 self.lap('build', 'revalued' if new else 'kept', name)
                 return share
         self.new_tables |= {'rows', 'matrix', 'qmatrix'}
-        return self._timed('constraints', name, self._build_constraint, name, c)
+        return self._timed('constraints', name, self._most_rows(c.dims, c.lhs, c.rhs), self._build_constraint, name, c)
 
     def _standing_constraint(self, tables: sinks.SinkTables, was: Placement, now: Placement) -> _ConstraintShare:
         """The share in *tables* of the constraint built at *was*, its rows and columns numbered as this build has them."""
@@ -422,7 +414,7 @@ class Assembly:
                     self.measured.objective_range = magnitude_range(new[InternalColumn.COEFFICIENT])
                 self.lap('build', 'revalued' if new else 'kept', 'objective')
                 return share
-        return self._timed('objective', None, self._build_objective, o)
+        return self._timed('objective', None, self._most_rows((), o.expression), self._build_objective, o)
 
     def _sos(self) -> pl.DataFrame:
         """Every set: the standing build's where no column moved, else built."""
@@ -430,7 +422,7 @@ class Assembly:
             return self.standing.tables.sos
         return _stack(
             [
-                self._timed('sos', name, self._build_sos, s, self.program.variables[s.variable])
+                self._timed('sos', name, self.variables[s.variable].height, self._build_sos, s)
                 for name, s in self.program.sos.items()
             ],
             'sos',
@@ -445,12 +437,14 @@ class Assembly:
         self.reads[key] = had
         return self.standing if had.structure_stands(self.changed, self.changed_coordinates) else None
 
+    @in_memory()
     def _new_numbers(self, key: EntryKey, height: int, had: Callable[[], NumberColumns]) -> NumberColumns | None:
         """The columns of an entry of *height* rows or columns whose structure stands that have new numbers, or ``None`` where it is to be built for them.
 
         The first change of a parameter reads the entry, which *had* the
         numbers it gives, for its map, and later changes apply that map. What
-        the standing build knew of the entry carries over to this one.
+        the standing build knew of the entry carries over to this one. It
+        collects in memory at any size, since the values it reads are there.
         """
         assert self.standing is not None, 'only an entry built before is kept'
         entry_map = self.standing.maps.get(key)
@@ -480,8 +474,7 @@ class Assembly:
         """
         assert self.standing is not None, 'only an entry built before has values behind it'
         for together in dict.fromkeys((tuple(sorted(names.union(known))), tuple(sorted(names)))):
-            with in_memory():
-                entry_map = self.entry_map(key, together, had)
+            entry_map = self.entry_map(key, together, had)
             if entry_map is not None:
                 return entry_map if entry_map.gives(had, self.standing.attached.parameters) else None
         return None
@@ -506,13 +499,23 @@ class Assembly:
         return table.with_columns(table.get_column(c) + moves.gather(table.get_column(c)) for c in indices)
 
     def _timed[**P, R](
-        self, step: Step, entry: str | None, build: Callable[P, R], *args: P.args, **kwargs: P.kwargs
+        self, step: Step, entry: str | None, rows: int, build: Callable[P, R], *args: P.args, **kwargs: P.kwargs
     ) -> R:
-        """*build* on *args*, then a lap of *step* of *entry*, even if it raises; each entry collects its own share."""
+        """*build* on *args*, then a lap of *step* of *entry*, even if it raises.
+
+        Each entry collects its own share, in memory where none of its tables
+        has more *rows* than [`IN_MEMORY_REACH`][].
+        """
         try:
-            return build(*args, **kwargs)
+            with in_memory(rows <= IN_MEMORY_REACH):
+                return build(*args, **kwargs)
         finally:
             self.lap('build', step, entry)
+
+    def _most_rows(self, dims: tuple[str, ...], *expressions: program.Expression) -> int:
+        """The most rows a table of an entry over *dims* can have: its coordinates with no ``where``, or the columns of a variable *expressions* read."""
+        read = [self.variables[name].height for name in program.variables_of(*expressions)]
+        return max([self.attached.product_size(dims), *read])
 
     def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
         """One variable's share of ``cols``, in index order: ``cols`` carries no ``InternalColumn.COL``, so a row's position is its column."""
@@ -528,19 +531,16 @@ class Assembly:
     def _bounds(self, name: str, v: program.Variable, placement: Placement) -> pl.DataFrame:
         """Variable *name*'s share of ``cols``: its bounds read off the data attached now, and its domain.
 
-        Collected in memory: polars 2.0's streaming engine runs that ordered
-        join 4.6 to 5.5 times slower on the nodal benchmark at sizes m and l
-        (#1857). A bound on an integer column is a [`whole_bound`][]. A bound
-        that is one number is read once and not at each column, which would
-        write it out as an array.
+        A bound on an integer column is a [`whole_bound`][]. A bound that is one
+        number is read once and not at each column, which would write it out as
+        an array.
         """
         if not placement.height:
             return _EMPTY['cols']
-        with in_memory():
-            bounds = self.builder.bounds(placement.table, name, v).select(
-                InternalColumn.COL, *(pl.col(c).cast(pl.Float64) for c in _BOUNDS)
-            )
-            bounded = conditions.in_position_order(bounds.pipe(collected), InternalColumn.COL)
+        bounds = self.builder.bounds(placement.table, name, v).select(
+            InternalColumn.COL, *(pl.col(c).cast(pl.Float64) for c in _BOUNDS)
+        )
+        bounded = conditions.in_position_order(bounds.pipe(collected), InternalColumn.COL)
         is_one_number = {
             c: e is None or isinstance(e, program.Constant) for c, e in zip(_BOUNDS, (v.lower, v.upper), strict=True)
         }
@@ -558,13 +558,13 @@ class Assembly:
             pl.lit(v.domain, dtype=_DTYPES[InternalColumn.DOMAIN]).alias(InternalColumn.DOMAIN),
         )
 
-    def _build_sos(self, s: program.Sos, v: program.Variable) -> pl.DataFrame:
+    def _build_sos(self, s: program.Sos) -> pl.DataFrame:
         """One entry's sets as ``(set, type, col, weight)``, grouped by set and ascending in weight.
 
         A set and a weight are the two halves of a coordinate's row-major
         position, split at ``along``; the sets are numbered contiguously.
         """
-        placement = self.variables[s.variable]
+        placement, v = self.variables[s.variable], self.program.variables[s.variable]
         along = self.attached.dimensions[s.along].size
         stride = self.attached.product_size(v.dims[v.dims.index(s.along) + 1 :])
         span = along * stride
@@ -766,13 +766,8 @@ class Assembly:
         constants, (built,), shares = collected_groups(counted, [rows_query], asked.values())
         refuse_undefined(constants, divisors, subject)
         rows = conditions.in_position_order(_without_gap_columns(built, gaps, subject), InternalColumn.ROW)
-        constant_range, *facts = collected_all(
-            [
-                rows.lazy().select(_magnitude_extremes(InternalColumn.CONSTANT)),
-                *(_share_facts(share, keys) for keys, share in zip(asked, shares, strict=True)),
-            ]
-        )
-        self.measured.constant[name] = _read_range(constant_range)
+        self.measured.constant[name] = magnitude_range(_numbers(rows, InternalColumn.CONSTANT))
+        facts = collected_all(map(_share_facts, shares, asked))
         collapsed = {
             keys: _collapsed(share, fact, keys, divisors, subject)
             for keys, share, fact in zip(asked, shares, facts, strict=True)
@@ -1165,21 +1160,6 @@ def magnitude_range(*numbers: Floats) -> tuple[float, float] | None:
     return (low, high) if high else None
 
 
-def _magnitude_extremes(column: str) -> list[pl.Expr]:
-    """[`InternalColumn.LOW`][] and [`InternalColumn.HIGH`][], what [`magnitude_range`][] gives of *column*.
-
-    Expressions rather than a query, so they ride on whichever collect reads the table.
-    """
-    magnitudes = pl.col(column).filter(pl.col(column).is_finite() & (pl.col(column) != 0)).abs()
-    return [magnitudes.min().alias(InternalColumn.LOW), magnitudes.max().alias(InternalColumn.HIGH)]
-
-
-def _read_range(extremes: pl.DataFrame) -> tuple[float, float] | None:
-    """The range one row of [`_magnitude_extremes`][] holds, or ``None`` where it found no magnitude."""
-    extreme = extremes.row(0, named=True)
-    return None if extreme[InternalColumn.LOW] is None else (extreme[InternalColumn.LOW], extreme[InternalColumn.HIGH])
-
-
 def _tied(keys: tuple[str, ...]) -> pl.Expr:
     """Whether each row carries the same *keys* as the one before it; null on the first row."""
     return pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys])
@@ -1188,15 +1168,17 @@ def _tied(keys: tuple[str, ...]) -> pl.Expr:
 def _share_facts(share: pl.DataFrame, keys: tuple[str, ...], space: int | None = None) -> pl.LazyFrame:
     """The one row [`_collapsed`][] decides on, as a query, so every share of a build step is read in one collect.
 
-    Without *space*, it also says whether two neighbouring rows tie on *keys*.
+    A coefficient of zero counts as its smallest magnitude, since a filter that
+    skips it doubles the time 12 million coefficients take (#2541). Without
+    *space*, it also says whether two neighbouring rows tie on *keys*.
     """
     coeff = pl.col(InternalColumn.COEFFICIENT)
     return share.lazy().select(
         coeff.null_count().alias(InternalColumn.NULLS),
         coeff.is_finite().not_().sum().alias(InternalColumn.NON_FINITE),
-        coeff.eq(0).any().alias(InternalColumn.HAS_ZERO),
+        coeff.abs().min().alias(InternalColumn.LOW),
+        coeff.abs().max().alias(InternalColumn.HIGH),
         *([] if space is not None else [_tied(keys).any().alias(InternalColumn.REPEATED)]),
-        *_magnitude_extremes(InternalColumn.COEFFICIENT),
     )
 
 
@@ -1242,11 +1224,11 @@ def _collapsed(
             .filter(starts)
             .with_columns(pl.Series(InternalColumn.COEFFICIENT, sums, dtype=pl.Float64))
         )
-    if repeated or facts.item(0, InternalColumn.HAS_ZERO):
+    low, high = facts.item(0, InternalColumn.LOW), facts.item(0, InternalColumn.HIGH)
+    if repeated or low == 0:
         share = share.filter(coeff != 0)
-    # a sum makes new magnitudes; dropping a zero alone changes none, since the extremes skip zeros
-    extremes = magnitude_range(_numbers(share, InternalColumn.COEFFICIENT)) if repeated else _read_range(facts)
-    return _CollapsedShare(share, extremes)
+        return _CollapsedShare(share, magnitude_range(_numbers(share, InternalColumn.COEFFICIENT)))
+    return _CollapsedShare(share, None if low is None else (low, high))
 
 
 def _with_columns(table: pl.DataFrame, columns: Mapping[InternalColumn, Floats]) -> pl.DataFrame:

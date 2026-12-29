@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from specsolve._attached import Relabelling, at_labels
-from specsolve._collect import collected, in_memory
+from specsolve._collect import collected
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -18,7 +18,6 @@ if TYPE_CHECKING:
     from specsolve._engine.conditions import Placement
 
 
-@in_memory()
 def relabelled(standing: BuiltModel, dimensions: Mapping[str, Dimension]) -> BuiltModel:
     """*standing* with each of the *dimensions* that has as many labels as it had, one in the place of another.
 
