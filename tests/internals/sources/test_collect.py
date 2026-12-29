@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import polars as pl
 import pytest
 from mathspec import override, to_spec
 
 import specsolve as sps
 from specsolve import _collect as collect
-from specsolve._answer import result
 from specsolve._api import attach_sources
 from specsolve._collect import collected, collected_groups
 from specsolve._engine import assembly
@@ -136,7 +137,7 @@ class TestContract:
             self, engines_of, monkeypatch, limit, build, left_to_polars
         ):
             """A small entry of a large model pays the streaming engine's fixed time per query for nothing (#2541)."""
-            monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', limit)
+            monkeypatch.setattr(collect, 'IN_MEMORY_REACH', limit)
             build()
             assert {entry for entry, engines in engines_of.items() if 'auto' in engines} == left_to_polars, (
                 f'an entry is left to polars where it, or a variable it reads, is over the limit: {engines_of}'
@@ -157,10 +158,75 @@ class TestContract:
         def test_a_small_model_s_answer_is_read_on_the_in_memory_engine(self, engines, monkeypatch, limit, engine):
             """A read left to polars costs its fixed time per query, which is most of reading a small table (#2506)."""
             solved = sps.solve(DISPATCH_YAML, dispatch_table_inputs())
-            monkeypatch.setattr(result, 'IN_MEMORY_REACH', limit)
+            monkeypatch.setattr(collect, 'IN_MEMORY_REACH', limit)
             engines.clear()
             solved.primal('p')
             assert engines == [engine], 'one table read is one collect, on the engine the size of the model picks'
+
+        @pytest.mark.parametrize(
+            ('columns', 'rows'), [pytest.param(16, 8, id='more-columns'), pytest.param(8, 16, id='more-rows')]
+        )
+        def test_an_answer_is_as_large_as_the_columns_or_the_rows_of_its_model(self, columns, rows):
+            """A value is read per column and a dual per row, so the longer of the two decides."""
+            answer = sps.solve(DISPATCH_YAML, dispatch_table_inputs())._answer
+            assert answer.metrics is not None, 'a solve hands back its metrics'
+            sized = replace(answer, metrics=answer.metrics._replace(columns=columns, rows=rows))
+            assert sized.most_rows == 16, 'the longer of the columns and the rows'
+
+        def test_an_answer_of_unknown_size_is_left_to_polars(self, engines):
+            """An answer no solve produced carries no metrics, so nothing says its tables are small."""
+            answer = sps.solve(DISPATCH_YAML, dispatch_table_inputs())._answer
+            engines.clear()
+            replace(answer, metrics=None).in_memory()
+            assert set(engines) == {'auto'}, 'every table of the answer is left to polars'
+
+        @pytest.mark.parametrize(
+            ('expression', 'rows'),
+            [
+                pytest.param('sum(p * cost, over=generator)', 144, id='the-columns-of-its-variable'),
+                pytest.param('sum(dual(power_balance))', 48, id='the-rows-of-its-dual'),
+                pytest.param('sum(load)', 48, id='the-rows-of-its-parameter'),
+                pytest.param('load + cost', 144, id='its-own-coordinates'),
+            ],
+        )
+        def test_an_expression_is_evaluated_on_the_engine_its_own_size_picks(
+            self, engines, monkeypatch, expression, rows
+        ):
+            """A small expression of a large model pays the streaming engine's fixed time per query for nothing (#2543)."""
+            solved = sps.solve(DISPATCH_YAML, dispatch_table_inputs())
+            named = {}
+            for limit in (rows, rows - 1):
+                monkeypatch.setattr(collect, 'IN_MEMORY_REACH', limit)
+                engines.clear()
+                solved.evaluate(expression)
+                named[limit] = set(engines)
+            assert named[rows] == {'in-memory'}, 'an expression at the limit is evaluated in memory'
+            assert 'auto' in named[rows - 1], 'an expression over the limit is left to polars'
+
+        @pytest.mark.parametrize(
+            ('limit', 'engine'),
+            [pytest.param(144, 'in-memory', id='at-the-limit'), pytest.param(143, 'auto', id='over-it')],
+        )
+        def test_a_start_is_matched_on_the_engine_the_size_of_the_model_picks(
+            self, engines, monkeypatch, limit, engine
+        ):
+            """A start is joined to every column of the model, so the columns decide (#2543)."""
+            earlier = sps.solve(DISPATCH_YAML, dispatch_table_inputs(), outputs={'basis'})
+            with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
+                monkeypatch.setattr(collect, 'IN_MEMORY_REACH', limit)
+                engines.clear()
+                model.solve(start=earlier)
+            assert set(engines) == {engine}, 'the size of the model picks the engine of every collect'
+
+        def test_a_sweep_of_a_small_model_leaves_only_the_cut_of_its_sources_to_polars(self, engines):
+            """A sweep reads the whole answer of each slice and evaluates every expression in it (#2543)."""
+            spec = override(
+                DISPATCH_YAML, [{'expressions': {'spend': {'expression': 'sum(p * cost, over=generator)'}}}]
+            )
+            sps.solve_over(spec, dispatch_table_inputs(), sps.EachWindow('snapshot', horizon=12, lookahead=0))
+            assert engines.count('auto') == 2, (
+                'one collect reads the labels of the snapshots, and one checks `load` for others'
+            )
 
         @pytest.mark.parametrize(
             'change',

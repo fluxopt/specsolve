@@ -3,9 +3,13 @@
 A collect names polars' ``auto`` engine, so polars chooses it, except inside
 [`in_memory`][], where it names the in-memory engine. A block stands only where
 a measurement shows it faster, since each polars release may change its own
-choice. A polars built without the streaming engine — the browser's, for one —
-panics on a streaming request rather than falling back, so the question is put
-once and such a polars is asked for the in-memory engine by name.
+choice. Measure every block again once polars picks the in-memory engine for
+small tables itself, which
+[polars issue 31891](https://github.com/pola-rs/polars/issues/31891) asks for.
+
+A polars built without the streaming engine — the browser's, for one — panics
+on a streaming request rather than falling back, so the question is put once
+and such a polars is asked for the in-memory engine by name.
 
 Every plan here orders its joins by hand, so polars' own join reordering is
 off: it moves a join between two others that share its keys, and the one it
@@ -30,7 +34,7 @@ try:
 except TypeError:  # a polars 1.x, the browser's 1.33 among them, takes no `join_order` and never reorders
     _AS_WRITTEN = pl.QueryOptFlags()
 
-#: The most rows a table of a variable, a constraint or the objective may have to be built in memory, and the most columns or rows of a model whose answer is read in memory.
+#: The most rows a table may have for [`in_memory`][] to collect it in memory.
 IN_MEMORY_REACH = 250_000
 
 _in_memory: ContextVar[bool] = ContextVar('in_memory', default=False)
@@ -47,13 +51,13 @@ def collect_engine() -> Literal['auto', 'in-memory']:
 
 
 @contextmanager
-def in_memory(on: bool = True) -> Iterator[None]:
-    """Every collect in the block runs on the in-memory engine where *on*, and on [`collect_engine`][] otherwise.
+def in_memory(rows: int = 0) -> Iterator[None]:
+    """Every collect in the block runs on the in-memory engine where no table has more *rows* than [`IN_MEMORY_REACH`][], and on [`collect_engine`][] otherwise.
 
     The choice is per thread, so each slice of a sweep makes its own, and the
     engine before the block is restored on exit.
     """
-    token = _in_memory.set(on)
+    token = _in_memory.set(rows <= IN_MEMORY_REACH)
     try:
         yield
     finally:

@@ -27,7 +27,7 @@ from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Re
 from specsolve._answer.result import Result
 from specsolve._api import SolveOptions, attach_sources, build, check, refuse_unknown_start
 from specsolve._archive_layout import carried_sources, check_the_target, refuse_another_sweep, sweep_archive
-from specsolve._collect import collected
+from specsolve._collect import collected, in_memory
 from specsolve._encoding import refuse_unknown_statuses, start_parameter
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
@@ -320,6 +320,7 @@ def _cut_one(obj: ReadSource, table: pl.LazyFrame | None, column: str, current: 
     return piece if piece.height else None
 
 
+@in_memory()
 def _collected_per_name(tables: Mapping[str, Mapping[str, list[pl.LazyFrame]]]) -> dict[str, dict[str, pl.LazyFrame]]:
     """Each name's keyed slices concatenated and collected into one table, by kind and name."""
     return {
@@ -551,10 +552,10 @@ def _serially(
     model: Model | None = None
     built: Mapping[str, ReadSource] = {}
     carried = {rule.variable for rule in carry.values()}
-    last: tuple[int, Answer, Mapping[str, pl.DataFrame]] | None = None
+    last: tuple[int, Answer, Mapping[str, pl.LazyFrame]] | None = None
 
     def left(before: Slice) -> Mapping[str, pl.DataFrame]:
-        """The primal *before* left; a carried sweep stops at a slice that left none."""
+        """The primal *before* left of each carried variable; a carried sweep stops at a slice that left none."""
         assert last is not None, 'a slice is asked for only after it was solved or read back'
         position, answer, primals = last
         if not primals:
@@ -564,7 +565,7 @@ def _serially(
                 f'{sorted(carried)} to start from. A carried sweep '
                 f'stops at the first slice that leaves nothing to carry; the {position} before it solved.'
             )
-        return primals
+        return {name: table.pipe(collected) for name, table in primals.items() if name in carried}
 
     try:
         for position, current in enumerate(as_built(slices, carry, left)):
@@ -578,7 +579,7 @@ def _serially(
                 answer = model._solve(options, starts[position])._whole().in_memory()
             else:
                 answer = archived
-            primals = {name: table.pipe(collected) for name, table in answer.tables.get('primal', {}).items()}
+            primals = answer.tables.get('primal', {})
             if archived is None and on_disk is not None:
                 answer = on_disk.write(position, current.key, answer)
             last = (position, answer, primals)

@@ -31,7 +31,7 @@ from mathspec import program
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
 from specsolve._attached import Positions, declares_quadratic, nodes_in
-from specsolve._collect import IN_MEMORY_REACH, collected, collected_all, collected_groups, in_memory
+from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
 from specsolve._engine.linear_maps import EntryMap, LinearMap, ParametersAsVariables, degree_in
@@ -349,7 +349,7 @@ class Assembly:
                 self.lap('build', 'revalued' if new else 'kept', name)
                 return cols
         self.new_tables.add('cols')
-        share = self._timed('variables', name, self._most_rows(v.dims), self._build_variable, name, v)
+        share = self._timed('variables', name, self.scope.most_rows(v.dims), self._build_variable, name, v)
         before = self.standing
         if before is not None and not self.variables[name].holds_the_coordinates_of(before.variables[name]):
             self.changed.add(name)
@@ -379,7 +379,9 @@ class Assembly:
                 self.lap('build', 'revalued' if new else 'kept', name)
                 return share
         self.new_tables |= {'rows', 'matrix', 'qmatrix'}
-        return self._timed('constraints', name, self._most_rows(c.dims, c.lhs, c.rhs), self._build_constraint, name, c)
+        return self._timed(
+            'constraints', name, self.scope.most_rows(c.dims, c.lhs, c.rhs), self._build_constraint, name, c
+        )
 
     def _standing_constraint(self, tables: sinks.SinkTables, was: Placement, now: Placement) -> _ConstraintShare:
         """The share in *tables* of the constraint built at *was*, its rows and columns numbered as this build has them."""
@@ -414,7 +416,7 @@ class Assembly:
                     self.measured.objective_range = magnitude_range(new[InternalColumn.COEFFICIENT])
                 self.lap('build', 'revalued' if new else 'kept', 'objective')
                 return share
-        return self._timed('objective', None, self._most_rows((), o.expression), self._build_objective, o)
+        return self._timed('objective', None, self.scope.most_rows((), o.expression), self._build_objective, o)
 
     def _sos(self) -> pl.DataFrame:
         """Every set: the standing build's where no column moved, else built."""
@@ -503,19 +505,13 @@ class Assembly:
     ) -> R:
         """*build* on *args*, then a lap of *step* of *entry*, even if it raises.
 
-        Each entry collects its own share, in memory where none of its tables
-        has more *rows* than [`IN_MEMORY_REACH`][].
+        Each entry collects its own share, whose tables have at most *rows* rows.
         """
         try:
-            with in_memory(rows <= IN_MEMORY_REACH):
+            with in_memory(rows):
                 return build(*args, **kwargs)
         finally:
             self.lap('build', step, entry)
-
-    def _most_rows(self, dims: tuple[str, ...], *expressions: program.Expression) -> int:
-        """The most rows a table of an entry over *dims* can have: its coordinates with no ``where``, or the columns of a variable *expressions* read."""
-        read = [self.variables[name].height for name in program.variables_of(*expressions)]
-        return max([self.attached.product_size(dims), *read])
 
     def _build_variable(self, name: str, v: program.Variable) -> pl.DataFrame:
         """One variable's share of ``cols``, in index order: ``cols`` carries no ``InternalColumn.COL``, so a row's position is its column."""

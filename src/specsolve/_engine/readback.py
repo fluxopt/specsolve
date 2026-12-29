@@ -332,13 +332,17 @@ def expressions_of(
     builder = QueryBuilder(Scope(attached.program, attached, dict(variables or {})), solution)
     named = attached.program.expressions
 
-    declared = {name: partial(expression_table, name, e.expression, builder) for name, e in named.items()}
+    def value(name: str, expr: program.Expression) -> pl.DataFrame:
+        with in_memory(builder.scope.most_rows(expr.dims, expr)):
+            return expression_table(name, expr, builder)
+
+    declared = {name: partial(value, name, e.expression) for name, e in named.items()}
     if expression_node is None:
         return Expressions(declared)
 
     def evaluate(written: str | Mapping[str, object]) -> pl.DataFrame:
         name = written if isinstance(written, str) and written in named else 'the expression'
-        return expression_table(name, expression_node(written), builder)
+        return value(name, expression_node(written))
 
     return Expressions(declared, evaluate)
 
@@ -425,8 +429,10 @@ def _place(attached: AttachedSources, value: pl.Expr, *targets: _StartTarget) ->
             given = before.select(*(pl.col(dim).cast(pl.String) for dim in dims), value)
             queries.append(here.join(given, on=dims, how='inner') if dims else here.join(given, how='cross'))
             arrays.append(into)
+    with in_memory(max(len(target.into) for target in targets)):
+        landing = collected_all(queries)
     placed = 0
-    for into, found in zip(arrays, collected_all(queries), strict=True):
+    for into, found in zip(arrays, landing, strict=True):
         into[found[InternalColumn.INDEX_ORDER].to_numpy()] = found[PublicColumn.VALUE].to_numpy()
         placed += found.height
     return placed
@@ -646,7 +652,6 @@ def matched_start(
     return values
 
 
-@in_memory()
 def carried_basis(earlier: BuiltModel, model: BuiltModel, basis: Basis) -> Basis:
     """*basis* of *earlier*, an earlier build of the spec, laid onto *model* by coordinate.
 

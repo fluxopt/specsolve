@@ -21,7 +21,7 @@ from specsolve._answer import (
 )
 from specsolve._answer.layout import read_answer, write_answer, write_format, write_reasons
 from specsolve._answer.records import settings_of
-from specsolve._collect import IN_MEMORY_REACH, collected, in_memory
+from specsolve._collect import collected, in_memory
 from specsolve._messages import coordinate_text, unknown_name_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import NoSolutionError, SpecsolveError
@@ -616,8 +616,8 @@ class Result:
 
     def _read(self, kind: str, name: str) -> pl.DataFrame:
         """*name*'s table of *kind*, any kind but an expression, collected in memory where the model is small."""
-        table, metrics = _named(self._carried(kind, name), name, ENTRIES[kind]), self._answer.metrics
-        with in_memory(metrics is not None and max(metrics.columns, metrics.rows) <= IN_MEMORY_REACH):
+        table = _named(self._carried(kind, name), name, ENTRIES[kind])
+        with in_memory(self._answer.most_rows):
             return table.pipe(collected)
 
     def _carried(self, kind: str, name: str | None = None) -> Mapping[str, pl.LazyFrame]:

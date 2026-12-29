@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- perf(engine): evaluating an expression, starting from an earlier answer and sweeping take about a third less time on a small model ([#2543](https://github.com/fluxopt/specsolve/pull/2543))
 - perf(engine): a model of 100,000 to 1,000,000 columns builds up to 30% faster ([#2541](https://github.com/fluxopt/specsolve/pull/2541))
 - docs(sweep): the sweep page says that changed data or a changed spec needs a new directory, since a resume refuses them ([#2549](https://github.com/fluxopt/specsolve/pull/2549))
 - feat(archive)!: an archive holds only your data, and its folder names the run rather than a specsolve_run column ([#2546](https://github.com/fluxopt/specsolve/pull/2546))
