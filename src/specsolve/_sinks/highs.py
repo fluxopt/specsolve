@@ -258,12 +258,13 @@ class Highs(Solver):
         """``getBasicVariables``, a row as ``-1 - index``, and each other column at the bound its value is nearer.
 
         ``getBasis`` makes a Python object per status, 35 ms on 200,000 columns
-        against 5 ms (#2497).
+        against 5 ms (#2497). ``getBasicVariables`` crashes the process where
+        HiGHS holds no coefficient (1.16.1), and there every row is basic.
         """
         h, cols = self.handle, tables.dense_columns(self._infinity())
         if not h.getBasis().valid:
             return None
-        _, basic = h.getBasicVariables()
+        basic = h.getBasicVariables()[1] if h.getNumNz() else -1 - np.arange(tables.row_count)
         values = np.asarray(h.getSolution().col_value)
         columns = np.where(np.abs(values - cols.ub) < np.abs(values - cols.lb), AT_UPPER, AT_LOWER)
         rows = np.full(tables.row_count, AT_LOWER)
