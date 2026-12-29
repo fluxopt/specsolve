@@ -311,9 +311,9 @@ sources alone. A dimension whose labels a condition compares is left out
 (`compared_dimensions`), and what reads it is built again. So is what reads a
 dimension whose new labels have members in other places.
 **What changed is found once, in `attach`** (`Change`, `_attached.py`): the names
-that read otherwise than they did, those of them with other labels or rows at
-other coordinates, and the parameters whose rows only came in another order. A
-condition, an assumption and an entry are each decided from it.
+that read otherwise than they did, and those of them with other labels or rows
+at other coordinates. A condition, an assumption and an entry are each decided
+from it.
 **What an entry reads decides the next two.** `Reads.of` (`assembly.py`) collects
 every name found anywhere in an entry, in two sets: the parameters it only does
 arithmetic with, and every other name, which may decide its structure. The
@@ -337,24 +337,20 @@ Parameters that take turns share one map where one gives the numbers of all of
 them. A map holds each term of degree two at most in variables and changed
 parameters together (`degree_in`), so two that change may be multiplied where no
 variable stands beside them: `p <= cap * avail`, or the square of progressive
-hedging. The product of their values then counts as one value more. Before a map
-is applied, it has to give the numbers that stand from the values behind them. A
-constraint has no coefficient that is zero, and the map has the row and column
-of each one, a zero one too. So the constraint's share of the matrix is written
-from the map, whichever of them are zero now.
+hedging. Before a map is applied, it has to give the numbers that stand from the
+values behind them. A constraint has no coefficient that is zero, and the map has
+the row and column of each one, a zero one too. So the constraint's share of the
+matrix is written from the map, whichever of them are zero now.
 **The loaded solver decides the last** (`Solver.take`, `_sinks/solver.py`): it
 has the tables it was last given, compares the new ones with them, and takes
 only what is new. Where the structure is another, as with a row or a column
 more, or with a coefficient that becomes zero or stops being zero, the solver is
-loaded again, so its
-indices are always the model's. It starts from the basis the last solve ended
-on, if that left one and the solver and its options are the same (`carried`).
-A solver that stays loaded has its basis by position, so where a dimension took
-other labels in place (`readback.has_moved`), as a time window does, the basis
-moves along with them (`shifted`), and a new label takes the statuses of the
-one it replaces. `readback.earlier_indices` finds the index each column and each
-row had in the model solved last (`EarlierIndices`), by coordinate from the two
-builds alone, whatever the updates between them did.
+loaded again, so its indices are always the model's. It starts from the basis the
+last solve ended on, if that left one and the solver and its options are the
+same. `readback.carried_basis` lays it onto the new model by coordinate, from the
+two builds alone, whatever the updates between them did. A solver that stays
+loaded has its basis by position, so it is laid on again where a dimension took
+other labels in place, as a time window does.
 
 ## The public API
 
@@ -627,7 +623,8 @@ The names the code uses for its own parts. The names a caller meets are in
 **Attach plan**
 : What attaching data to a program takes, worked out from the program once: its
   conditions and assumptions with the names in each, the parameters whose gaps
-  are filled with a zero, and the dimensions whose labels are compared
+  are filled with a zero, the dimensions whose labels are compared, the order
+  the variables build in, and the expressions read more than once
   (`AttachPlan`, `_attached.py`).
 
 **Share**
@@ -646,28 +643,24 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Entry map**
 : The numbers of an entry as linear maps of the values of the parameters an
-  update changed: each number is a sum of values, each times its scale, plus
-  an offset (`EntryMap`, `LinearMap`, `linear_maps.py`). A bound, a constant, a
-  coefficient and a cost each have their own map. That of the coefficients has
-  the cell of each, its row and column, also while it is zero.
+  update changed: each number is a sum of values, or of products of two, each
+  times its scale, plus an offset (`EntryMap`, `LinearMap`, `linear_maps.py`). A
+  bound, a constant, a coefficient and a cost each have their own map. That of
+  the coefficients has the cell of each, its row and column, also while it is
+  zero.
 
 **Push**
 : A loaded solver takes the numbers that changed pushed, in place of a reload,
   where the two models have one structure: everything a re-solve may not
-  change (`SinkTables.same_structure`), and each quadratic constraint's linear
-  part (`Solver.take`).
-
-**Earlier indices**
-: The index each column and each row of a model had in the model the solver has,
-  `-1` for an added one (`EarlierIndices`, `tables.py`, from
-  `readback.earlier_indices`).
+  change (`SinkTables.same_structure`, `Solver.take`).
 
 **Carried basis**
-: The basis a solver ended on (`Solver.basis`), moved to the next model along
-  the earlier indices where that model has to be loaded again (`carried`,
-  `solver.py`), or where a dimension of it has moved to other labels
-  (`shifted`). A column only the new model has starts at a bound, a row
-  basic; in a dimension that moved, each takes the status of the one it replaces.
+: The basis a solver ended on (`Solver.basis`), laid onto the next model by
+  coordinate, as `start=` lays an answer's, where that model has to be loaded
+  again or a dimension of it has moved to other labels
+  (`readback.carried_basis`). A column only the new model has starts at a bound,
+  a row basic; where the two models have one size, each takes the status of the
+  one it replaces.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the

@@ -238,17 +238,18 @@ INF = np.inf
 
 
 def _matched(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Every start the engine lays onto a build by coordinate, named by how."""
+    """Every start a caller gives that the engine lays onto a build by coordinate, named by what it gives."""
     from specsolve._engine import readback
 
     calls: list[str] = []
-    original = readback._place
+    original = readback.matched_start
 
-    def spied(attached: Any, value: Any, *targets: Any) -> None:
-        calls.append('matched_basis' if len(targets) == 2 else 'matched_values')
-        return original(attached, value, *targets)
+    def spied(*args: Any) -> Any:
+        laid = original(*args)
+        calls.append('matched_basis' if isinstance(laid, Basis) else 'matched_values')
+        return laid
 
-    monkeypatch.setattr(readback, '_place', spied)
+    monkeypatch.setattr(readback, 'matched_start', spied)
     return calls
 
 
@@ -627,7 +628,7 @@ class TestContract:
                 matched = _matched(monkeypatch)
                 again = model.solve()
                 assert model.metrics().solver_instances == 2, 'the update loaded the solver again'
-            assert not matched, 'the basis comes from the old solver, by the indices its columns and rows had'
+            assert not matched, 'the basis comes from the old solver'
             assert again.has_primal
 
     class TestTheMixedIntegerArm:

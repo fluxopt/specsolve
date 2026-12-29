@@ -32,7 +32,7 @@ from specsolve.errors import SpecsolveError, SpecsolveWarning
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from specsolve._sinks.tables import ChangedNumbers, ColumnVectors, SinkTables
+    from specsolve._sinks.tables import ChangedNumbers, SinkTables
 
 
 #: HiGHS model status -> termination condition, copied from linopy's
@@ -96,10 +96,10 @@ class Highs(Solver):
         """``passModel``, then ``passHessian``."""
         _refuse_quadratic_rows(tables)
         h = _configured(self._options)
-        self._pass_model(h, tables, self._columns, self._rows)
+        self._pass_model(h, tables)
         return Loaded(h, h.clear)
 
-    def _pass_model(self, h: Any, tables: SinkTables, columns: ColumnVectors, rows: RowVectors) -> None:
+    def _pass_model(self, h: Any, tables: SinkTables) -> None:
         """*tables* as the model of *h*, in place of the one it holds.
 
         The integrality vector spans every column even where none is integer:
@@ -109,7 +109,8 @@ class Highs(Solver):
 
         coefficients = tables.matrix[InternalColumn.COEFFICIENT]
         _warn_dropped(h, coefficients, coefficients, 'constraint')
-        lower, upper = _row_bounds(rows, highspy.kHighsInf)
+        columns = tables.dense_columns(highspy.kHighsInf)
+        lower, upper = _row_bounds(tables.dense_rows(highspy.kHighsInf), highspy.kHighsInf)
         sense = highspy.ObjSense.kMaximize if tables.objective_sense == 'maximize' else highspy.ObjSense.kMinimize
         empty_i, empty_f = np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64)
         _accepted(
@@ -150,10 +151,10 @@ class Highs(Solver):
         """
         import highspy
 
-        h, columns, rows = self.handle, changed.columns, changed.rows
+        h, inf = self.handle, highspy.kHighsInf
         if changed.coefficients.size * 16 > tables.matrix.height:
             basis = h.getBasis()
-            self._pass_model(h, tables, columns, rows)
+            self._pass_model(h, tables)
             if basis.valid:
                 _accepted(h, h.setBasis(basis), 'the basis it had')
             return
@@ -164,11 +165,13 @@ class Highs(Solver):
             for row, col, value in zip(new.rows.tolist(), new.columns.tolist(), new.values.tolist(), strict=True):
                 _accepted(h, h.changeCoeff(row, col, value), 'a new coefficient')
         if (at := changed.costs.astype(np.int32)).size:
-            _accepted(h, h.changeColsCost(at.size, at, columns.cost[at]), 'new costs')
+            _accepted(h, h.changeColsCost(at.size, at, tables.costs[at]), 'new costs')
         if (at := changed.bounds.astype(np.int32)).size:
+            columns = tables.dense_columns(inf)
             _accepted(h, h.changeColsBounds(at.size, at, columns.lb[at], columns.ub[at]), 'new bounds')
         if (at := changed.constants.astype(np.int32)).size:
-            lower, upper = _row_bounds(RowVectors(rows.sense[at], rows.constant[at]), highspy.kHighsInf)
+            rows = tables.dense_rows(inf)
+            lower, upper = _row_bounds(RowVectors(rows.sense[at], rows.constant[at]), inf)
             _accepted(h, h.changeRowsBounds(at.size, at, lower, upper), 'new constants')
         if changed.quadratic:
             _pass_hessian(h, tables)
@@ -251,19 +254,19 @@ class Highs(Solver):
         prices = solution.row_dual if dual and solution.dual_valid else None
         return SolutionVectors(objective, solution.col_value, solution.row_value, prices)
 
-    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+    def _basis(self, tables: SinkTables) -> tuple[np.ndarray, np.ndarray] | None:
         """``getBasicVariables``, a row as ``-1 - index``, and each other column at the bound its value is nearer.
 
         ``getBasis`` makes a Python object per status, 35 ms on 200,000 columns
         against 5 ms (#2497).
         """
-        h, lb, ub = self.handle, self._columns.lb, self._columns.ub
+        h, cols = self.handle, tables.dense_columns(self._infinity())
         if not h.getBasis().valid:
             return None
         _, basic = h.getBasicVariables()
         values = np.asarray(h.getSolution().col_value)
-        columns = np.where(np.abs(values - ub) < np.abs(values - lb), AT_UPPER, AT_LOWER)
-        rows = np.full(self._rows.constant.size, AT_LOWER)
+        columns = np.where(np.abs(values - cols.ub) < np.abs(values - cols.lb), AT_UPPER, AT_LOWER)
+        rows = np.full(tables.row_count, AT_LOWER)
         columns[basic[basic >= 0]] = BASIC
         rows[-1 - basic[basic < 0]] = BASIC
         return columns, rows

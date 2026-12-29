@@ -3,9 +3,9 @@
 An entry that is linear in a parameter reads it as it reads a variable. So an
 update reads the entry once with each changed parameter as a variable of one
 column per value: its coefficients are then the map from the values to the
-entry's numbers, sums and lookups and all. A product of two such variables is
-the product of two values, which the map takes as one value more. A later
-update of those parameters alone applies the map and runs no query.
+entry's numbers, sums and lookups and all, and a product of two such variables
+is the product of two values. A later update of those parameters alone applies
+the map and runs no query.
 """
 
 from __future__ import annotations
@@ -35,101 +35,62 @@ type NumberColumns = dict[InternalColumn, Any]  # pyrefly: ignore[explicit-any] 
 
 @dataclass(frozen=True)
 class LinearMap:
-    """An entry's numbers, some of them sums of scaled values and an offset: a sparse matrix by row."""
+    """Numbers that are each a sum of products and an offset, a product being one value times another times a scale."""
 
-    #: Every number as it was when the map was read.
-    numbers: Floats
-    #: The positions in ``numbers`` of those a value gives, ascending.
+    #: The number each product is added to, by its position.
     at: Ints
-    #: Where the values of each of them start in ``value_at`` and ``scale``.
-    starts: Ints
-    #: The position of each value a number adds up, and what it is multiplied by.
-    value_at: Ints
+    #: The positions of the two values in each product.
+    one: Ints
+    other: Ints
     scale: Floats
-    #: What each has beside those values.
+    #: What each number has beside its products.
     offset: Floats
     #: What a number is rounded to, for the bounds of an integer variable.
     rounded: Callable[[Floats], Floats] | None = None
 
     @classmethod
-    def read(
-        cls, scaled: pl.LazyFrame | None, beside: pl.LazyFrame | None, places: Ints, numbers: Floats
-    ) -> tuple[LinearMap, Ints] | None:
-        """The map of *scaled*, ``(place, value_at, scale)``, with *beside*, ``(place, number)``, as its offset, and the place of each of its numbers; ``None`` without a value.
-
-        They are the *numbers* the entry has, each at its one of the ascending
-        *places*, and a zero at each place *scaled* gives one it has none at.
-        """
-        if scaled is None or not (table := scaled.pipe(collected)).height:
+    def read(cls, at: Ints, one: Ints, other: Ints, scale: Floats, offset: Floats, values: int) -> LinearMap | None:
+        """The map of the products given, beside *offset*, each factor one of so many *values* or the one after them; ``None`` where none reads a value."""
+        reads = np.minimum(one, other) < values
+        if not reads.any():
             return None
-        place, value_at, scale = (table.to_series(i).to_numpy() for i in range(3))
-        if (np.diff(place) < 0).any():
-            order = np.argsort(place, kind='stable')
-            place, value_at, scale = place[order], value_at[order], scale[order]
-        starts = np.flatnonzero(np.diff(place, prepend=place[0] - 1))
-        given = place[starts]
-        offset = np.zeros(given.size)
-        if beside is not None:
-            others, amounts = (beside.pipe(collected).to_series(i).to_numpy() for i in range(2))
-            position, there = positions_among(given, others)
-            offset = np.bincount(position[there], amounts[there], given.size)
-        at, there = positions_among(places, given)
-        if not there.all():
-            every = np.sort(np.concatenate([places, given[~there]]), kind='stable')
-            had = np.zeros(every.size)
-            had[np.searchsorted(every, places)] = numbers
-            places, numbers, at = every, had, np.searchsorted(every, given)
-        return cls(numbers, at, starts, value_at, scale, offset), places
+        offset = offset + np.bincount(at[~reads], scale[~reads], offset.size)
+        return cls(at[reads], one[reads], other[reads], scale[reads], offset)
 
     def apply(self, values: Floats) -> Floats | None:
-        """Every number, those the map gives at *values*, or ``None`` where one of these is not finite."""
+        """Every number at *values*, or ``None`` where one a value gives is not finite."""
         with np.errstate(over='ignore', invalid='ignore'):
-            given = np.add.reduceat(values[self.value_at] * self.scale, self.starts) + self.offset
-        if not np.isfinite(given).all():
+            products = values[self.one] * values[self.other] * self.scale
+            numbers = np.bincount(self.at, products, self.offset.size) + self.offset
+        if not np.isfinite(numbers[self.at]).all():
             return None
-        numbers = self.numbers.copy()
-        numbers[self.at] = given if self.rounded is None else self.rounded(given)
-        return numbers
-
-    def holds_at(self, values: Floats) -> bool:
-        """Whether *values* give the numbers there were when the map was read."""
-        if (numbers := self.apply(values)) is None:
-            return False
-        was = self.numbers[self.at]
-        return np.allclose(numbers[self.at], was, rtol=1e-9, atol=1e-9 * np.abs(was).max())
+        return numbers if self.rounded is None else self.rounded(numbers)
 
 
 @dataclass(frozen=True)
 class EntryMap:
-    """An entry's numbers as linear maps of the [`values`][] of *parameters*; true for as long as nothing else the entry reads changes."""
+    """An entry's numbers as linear maps of the values of *parameters*; true for as long as nothing else the entry reads changes.
+
+    The maps read the values attached, and so finite, one parameter's after the
+    other's, and after them a one, for a product of a single value.
+    """
 
     parameters: tuple[str, ...]
     #: The map of the numbers in each column of the sink tables that a parameter is in.
     maps: Mapping[InternalColumn, LinearMap]
     #: The row in the entry and the column of each coefficient, in that order, a zero one too; ``None`` where no parameter is in one.
     cells: tuple[Ints, Ints] | None = None
-    #: The positions of the two values in each product the maps take as a value.
-    products: tuple[Ints, Ints] | None = None
-
-    def values(self, tables: Mapping[str, pl.LazyFrame]) -> Floats:
-        """What the maps read: the values of ``parameters`` in *tables*, attached and so finite, one's after the other's, and then each of ``products``."""
-        columns = [collected(tables[name]).get_column(PublicColumn.VALUE) for name in self.parameters]
-        values = np.concatenate([column.cast(pl.Float64).to_numpy() for column in columns])
-        if self.products is None:
-            return values
-        one, other = self.products
-        with np.errstate(over='ignore'):
-            return np.concatenate([values, values[one] * values[other]])
 
     def apply(self, tables: Mapping[str, pl.LazyFrame]) -> NumberColumns | None:
         """The entry's part of each column of the sink tables a parameter is in, at the values in *tables*, or ``None`` where a number is not finite.
 
         Coefficients come with the row and the column of each, and none for a zero.
         """
-        values = self.values(tables)
+        values = [collected(tables[name]).get_column(PublicColumn.VALUE) for name in self.parameters]
+        together = np.concatenate([*(v.cast(pl.Float64).to_numpy() for v in values), np.ones(1)])
         columns: NumberColumns = {}
         for column, m in self.maps.items():
-            if (numbers := m.apply(values)) is None:
+            if (numbers := m.apply(together)) is None:
                 return None
             columns[column] = numbers
         if self.cells is not None:
@@ -142,14 +103,25 @@ class EntryMap:
             }
         return columns
 
-    def holds_at(self, tables: Mapping[str, pl.LazyFrame]) -> bool:
-        """Whether the values in *tables* give the numbers the entry had when the map was read."""
-        values = self.values(tables)
-        return all(m.holds_at(values) for m in self.maps.values())
+    def gives(self, had: NumberColumns, tables: Mapping[str, pl.LazyFrame]) -> bool:
+        """Whether the values in *tables* give the numbers an entry *had*, but for rounding."""
+        numbers = self.apply(tables)
+        return numbers is not None and all(_are_close(given, had[column]) for column, given in numbers.items())
 
-    def at_columns(self, renumbered: Callable[[Ints], Ints]) -> EntryMap:
-        """This map once each column has the index *renumbered* gives it, in the order they have."""
-        return self if self.cells is None else replace(self, cells=(self.cells[0], renumbered(self.cells[1])))
+    def at_columns(self, moves: Ints) -> EntryMap:
+        """This map once each column's index is as much higher as *moves* says at it, which keeps their order."""
+        if self.cells is None:
+            return self
+        row, column = self.cells
+        return replace(self, cells=(row, column + moves[column]))
+
+
+def _are_close(given: Floats | Ints, had: Floats | Ints) -> bool:
+    """Whether two vectors have the same whole numbers, or the same numbers to 1e-9 of each and of the largest."""
+    if given.shape != had.shape or np.issubdtype(had.dtype, np.integer):
+        return np.array_equal(given, had)
+    largest = np.abs(had[np.isfinite(had)]).max(initial=0.0)
+    return np.allclose(given, had, rtol=1e-9, atol=1e-9 * largest)
 
 
 class ParametersAsVariables(QueryBuilder):
@@ -157,14 +129,17 @@ class ParametersAsVariables(QueryBuilder):
 
     #: The column of each one's first value.
     first_columns: Mapping[str, int]
+    #: The column after them all, which stands for the number one.
+    one: int
 
     @classmethod
     def of(cls, builder: QueryBuilder, names: Sequence[str], first: int) -> ParametersAsVariables:
         """*builder* with the parameters *names* as variables at the columns from *first*, one after the other."""
         rows = builder.scope.attached.parameter_rows
-        starts = accumulate((rows[name] for name in names), initial=first)
+        *starts, one = accumulate((rows[name] for name in names), initial=first)
         made = cls(builder.scope, builds=True, shared=builder.shared)
-        object.__setattr__(made, 'first_columns', dict(zip(names, starts, strict=False)))
+        object.__setattr__(made, 'first_columns', dict(zip(names, starts, strict=True)))
+        object.__setattr__(made, 'one', one)
         return made
 
     def _parameter_term(self, name: str) -> Term:
@@ -198,11 +173,3 @@ def degree_in(names: Collection[str], expression: program.Expression) -> int:
     if not program.parameters_of(*closed).isdisjoint(names):
         return 3
     return max((degree_in(names, child) for child in program.children(expression)), default=0)
-
-
-def positions_among(places: Ints, at: Ints) -> tuple[Ints, np.ndarray[tuple[int], np.dtype[np.bool_]]]:
-    """The position of each of *at* among the ascending *places*, and whether it is one of them."""
-    if not places.size:
-        return np.zeros(at.size, dtype=np.int64), np.zeros(at.size, dtype=np.bool_)
-    position = np.minimum(np.searchsorted(places, at), places.size - 1)
-    return position, places[position] == at

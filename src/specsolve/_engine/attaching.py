@@ -7,6 +7,7 @@ place that takes a shortcut.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
 from functools import cache, partial
@@ -88,8 +89,40 @@ def _plan(compiled: program.Program) -> AttachPlan:
     conditions = [(c, _names_in(c)) for c in _conditions(compiled)]
     assumptions = [(name, _names_in(a)) for name, a in compiled.assumptions.items()]
     return AttachPlan(
-        conditions, assumptions, filled_parameters(compiled), cache(partial(compared_dimensions, compiled))
+        conditions,
+        assumptions,
+        filled_parameters(compiled),
+        cache(partial(compared_dimensions, compiled)),
+        _shared_expressions(compiled),
+        _variable_order(compiled.variables),
     )
+
+
+def _shared_expressions(compiled: program.Program) -> frozenset[str]:
+    """The named expressions the math of *compiled* reads more than once."""
+    reads = Counter(n.name for n in program.walk(*compiled.roots) if isinstance(n, program.ExpressionReference))
+    return frozenset(name for name, count in reads.items() if count > 1)
+
+
+def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
+    """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
+
+    A ``where:`` that names a variable reads the coordinates it was built at,
+    so it cannot build first. A name is placed once, so a cycle ends the ordering.
+    """
+    seen, order = set[str](), list[str]()
+
+    def place(name: str) -> None:
+        if name not in seen:
+            seen.add(name)
+            where = variables[name].where
+            for read in [n for n in variables if where is not None and n in where.names_read]:
+                place(read)
+            order.append(name)
+
+    for name in variables:
+        place(name)
+    return order
 
 
 def compared_dimensions(compiled: program.Program) -> frozenset[str]:
@@ -99,7 +132,7 @@ def compared_dimensions(compiled: program.Program) -> frozenset[str]:
     give the same model.
     """
     compared = set[str]()
-    for node in _nodes_in(compiled):
+    for node in nodes_in(compiled):
         if isinstance(node, program.DimensionComparison):
             compared.add(node.name)
         elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
@@ -109,10 +142,10 @@ def compared_dimensions(compiled: program.Program) -> frozenset[str]:
 
 def _names_in(node: object) -> frozenset[str]:
     """Every string anywhere in *node*, so no name it reads is missed."""
-    return frozenset(part for part in _nodes_in(node) if isinstance(part, str))
+    return frozenset(part for part in nodes_in(node) if isinstance(part, str))
 
 
-def _nodes_in(node: object) -> Iterator[object]:
+def nodes_in(node: object) -> Iterator[object]:
     """*node*, a part of a program, and every part of it."""
     yield node
     if isinstance(node, Mapping):
@@ -122,7 +155,7 @@ def _nodes_in(node: object) -> Iterator[object]:
     else:
         parts = vars(node).values() if is_dataclass(node) else ()
     for part in parts:
-        yield from _nodes_in(part)
+        yield from nodes_in(part)
 
 
 @in_memory()
@@ -139,25 +172,17 @@ def _change(standing: AttachedSources, now: AttachedSources) -> Change:
             new, was = table.pipe(collected), standing.tables[d].pipe(collected)
             names = {m: m for m in now.program.mappings_of(d)} | dict.fromkeys(now.program.dimensions[d].over, d)
             relabelled |= {name for column, name in names.items() if not new.select(column).equals(was.select(column))}
-    reread, elsewhere, reordered = set[str](), set[str](), set[str]()
-    for name, table in now.parameters.items():
-        if table is not standing.parameters[name]:
-            reread.add(name)
-            dims = now.program.parameters[name].dims
-            new, was = table.pipe(collected), standing.parameters[name].pipe(collected)
-            if not lists_the_coordinates_of(new, was, dims):
-                (reordered if _has_the_coordinates_of(new, was, dims) else elsewhere).add(name)
-    return Change(frozenset(relabelled | reread), frozenset(relabelled | elsewhere), frozenset(reordered))
-
-
-def _has_the_coordinates_of(table: pl.DataFrame, other: pl.DataFrame, dims: tuple[str, ...]) -> bool:
-    """Whether *table* has the coordinates over *dims* that *other* has, in any order: neither repeats one, so equal heights and nothing new is the same set."""
-    here, there = table.select(*dims), other.select(*dims)
-    return (
-        table.height == other.height
-        and here.schema == there.schema
-        and not here.join(there, on=list(dims), how='anti').height
-    )
+    reread = {name for name, table in now.parameters.items() if table is not standing.parameters[name]}
+    elsewhere = {
+        name
+        for name in reread
+        if not lists_the_coordinates_of(
+            now.parameters[name].pipe(collected),
+            standing.parameters[name].pipe(collected),
+            now.program.parameters[name].dims,
+        )
+    }
+    return Change(frozenset(relabelled | reread), frozenset(relabelled | elsewhere))
 
 
 def filled_parameters(compiled: program.Program) -> frozenset[str]:

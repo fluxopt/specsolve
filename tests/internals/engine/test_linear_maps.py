@@ -71,6 +71,23 @@ class TestContract:
                 model.update({'price': price.with_columns(value=pl.lit(2.0))})
             assert read == [('constraint', 'enough')], 'the one entry with a number is read for its map'
 
+        def test_a_table_no_changed_parameter_is_in_is_not_written_again(self):
+            """`need` is in the constants alone, so the matrix of the build before is the one of this build."""
+            spec = named_spec(
+                'over_g',
+                {
+                    'parameters': {'price': {'dims': ['g']}, 'need': {'dims': ['g']}},
+                    'constraints': {'enough': {'dims': ['g'], 'expression': 'price * x >= need'}},
+                },
+            )
+            g = pl.DataFrame({'g': [*'abc']})
+            price, need = (g.with_columns(value=pl.lit(number)) for number in (2.0, 1.0))
+            with sps.build(spec, {'g': g, 'price': price, 'need': need}) as model:
+                before = model._built.tables
+                now = model.update({'need': price})._built.tables
+            assert now.rows is not before.rows, 'the constants are new'
+            assert now.matrix is before.matrix, 'no coefficient is written again'
+
 
 class TestEdgeCases:
     class TestAMapThatIsReadWrongly:

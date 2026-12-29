@@ -12,7 +12,7 @@ import numpy as np
 import polars as pl
 
 from specsolve._names import InternalColumn, PublicColumn
-from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers, EarlierIndices
+from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -136,12 +136,10 @@ class Solver(ABC):
 
     def __init__(self, tables: SinkTables, solver_options: Mapping[str, Any] | None = None) -> None:
         self._options = dict(solver_options or {})
-        #: The numbers of each column and of each row the solver holds, which [`_load`][] hands it.
-        self._columns, self._rows = tables.dense_columns(self._infinity()), tables.dense_rows(self._infinity())
         loaded = self._load(tables)
         self.handle = loaded.handle
         self._release: Callable[[], object] | None = loaded.release
-        #: The model the solver holds, let go of by [`close`][], and its numbers in memory no caller can write into.
+        #: The model the solver holds, let go of by [`close`][].
         self._tables: SinkTables | None = tables
 
     @property
@@ -157,31 +155,21 @@ class Solver(ABC):
         """Push the numbers of *tables* onto the loaded model, or say that it has to be loaded again.
 
         It takes a model of the same
-        [`structure`][specsolve._sinks.tables.SinkTables.same_structure]. A new
-        number in a quadratic constraint needs a load, since a sink loads that
-        row whole.
+        [`structure`][specsolve._sinks.tables.SinkTables.same_structure].
         """
         loaded = self._tables
         if loaded is None or not tables.same_structure(loaded):
             return False
-        coefficients = _changed(tables.matrix, loaded.matrix)
-        if (coefficients >= tables.row_starts[tables.linear_row_count]).any():
-            return False
-        was, rows_were = self._columns, self._rows
-        same_columns = tables.cols is loaded.cols and tables.obj is loaded.obj
-        columns = was if same_columns else tables.dense_columns(self._infinity())
-        rows = rows_were if tables.rows is loaded.rows else tables.dense_rows(self._infinity())
+        constants = _changed(tables.rows, loaded.rows, InternalColumn.CONSTANT)
         changed = ChangedNumbers(
-            columns=columns,
-            rows=rows,
-            costs=np.flatnonzero(columns.cost != was.cost),
-            bounds=np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)),
-            constants=np.flatnonzero(rows.constant != rows_were.constant),
-            coefficients=coefficients,
-            quadratic=bool(_changed(tables.quad, loaded.quad).size),
+            costs=_NOWHERE if tables.obj is loaded.obj else np.flatnonzero(tables.costs != loaded.costs),
+            bounds=_changed(tables.cols, loaded.cols, InternalColumn.LB, InternalColumn.UB),
+            constants=tables.rows[InternalColumn.ROW].to_numpy()[constants],
+            coefficients=_changed(tables.matrix, loaded.matrix, InternalColumn.COEFFICIENT),
+            quadratic=bool(_changed(tables.quad, loaded.quad, InternalColumn.COEFFICIENT).size),
         )
         self._push(tables, changed)
-        self._tables, self._columns, self._rows = tables, columns, rows
+        self._tables = tables
         return True
 
     @classmethod
@@ -203,11 +191,12 @@ class Solver(ABC):
         Raises:
             SpecsolveError: A start that does not span the loaded model.
         """
+        assert self._tables is not None, 'a solver is started before it is closed'
         if isinstance(given, Basis):
-            self._spans('column basis', given.columns, self._columns.cost.size)
-            self._spans('row basis', given.rows, self._rows.constant.size)
+            self._spans('column basis', given.columns, self._tables.column_count)
+            self._spans('row basis', given.rows, self._tables.row_count)
         elif given is not None:
-            self._spans('start', given, self._columns.cost.size)
+            self._spans('start', given, self._tables.column_count)
         self._start(given)
 
     def run(self, tables: SinkTables, *, basis: bool = False) -> SolveAnswer:
@@ -252,11 +241,12 @@ class Solver(ABC):
         Raises:
             SpecsolveError: A basis that does not span the model.
         """
-        if self._tables is None or self._is_discrete or (found := self._basis()) is None:
+        tables = self._tables
+        if tables is None or tables.is_discrete or (found := self._basis(tables)) is None:
             return None
         columns, rows = found
-        self._spans('column basis', columns, self._columns.cost.size)
-        self._spans('row basis', rows, self._rows.constant.size)
+        self._spans('column basis', columns, tables.column_count)
+        self._spans('row basis', rows, tables.row_count)
         return Basis(columns.astype(np.int8), rows.astype(np.int8))
 
     def _solution_if_readable(self, tables: SinkTables, status: SolveStatus) -> SolutionVectors:
@@ -296,7 +286,7 @@ class Solver(ABC):
 
     @abstractmethod
     def _load(self, tables: SinkTables) -> Loaded:
-        """Hand *tables* to the solver, their bounds, costs, senses and constants as ``_columns`` and ``_rows`` have them.
+        """Hand *tables* to the solver.
 
         A member whose library does not release on collection hands back a
         ``weakref.finalize`` on this solver over the native objects, never over
@@ -325,7 +315,7 @@ class Solver(ABC):
         """What the solve left, read only after one that left a primal; the dual only where asked."""
 
     @abstractmethod
-    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+    def _basis(self, tables: SinkTables) -> tuple[np.ndarray, np.ndarray] | None:
         """The [`BASIS_STATUSES`][] codes of the columns and of the rows the last solve left, or ``None`` where it left none."""
 
     @abstractmethod
@@ -357,40 +347,20 @@ def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit
     return None if values is None else pl.Series(PublicColumn.VALUE, values, dtype=pl.Float64)
 
 
-def _changed(table: pl.DataFrame, other: pl.DataFrame) -> Ints:
-    """The positions where *table* has another coefficient than *other*, which has one at each of its rows."""
+#: What is new where nothing is.
+_NOWHERE: Ints = np.empty(0, dtype=np.int64)
+
+
+def _changed(table: pl.DataFrame, other: pl.DataFrame, *columns: str) -> Ints:
+    """The rows of *table* with another number in one of *columns* than *other*, which is as tall, has there."""
     if table is other:
-        return np.empty(0, dtype=np.int64)
-    new, before = (t[InternalColumn.COEFFICIENT].to_numpy() for t in (table, other))
-    return np.flatnonzero(new != before)
+        return _NOWHERE
+    return np.flatnonzero(np.any([table[c].to_numpy() != other[c].to_numpy() for c in columns], axis=0))
 
 
 def _finite(bound: float | None) -> float | None:
     """*bound* unless it is infinite or ``nan``: what a search reports before it has proved anything."""
     return bound if bound is not None and math.isfinite(bound) else None
-
-
-def carried(basis: Basis, earlier: EarlierIndices, tables: SinkTables) -> Basis:
-    """*basis*, which a solver ended on for an earlier model, laid onto *tables*.
-
-    A column only *tables* has starts at a bound and a row basic, which enters
-    without moving the vertex.
-    """
-    columns = np.append(basis.columns, AT_LOWER)[earlier.columns]
-    rows = np.append(basis.rows, BASIC)[earlier.rows]
-    return seated(tables, *counted(columns, rows))
-
-
-def shifted(basis: Basis, earlier: EarlierIndices, tables: SinkTables) -> Basis | None:
-    """*basis* of a model with as many columns and rows, moved to where their coordinates went, or ``None`` where none did.
-
-    One that only *tables* has keeps the status of the one it replaces: where
-    every label is another, as in the next day of a daily pattern, the places
-    say more than the labels.
-    """
-    places = [np.arange(had.size) for had in (earlier.columns, earlier.rows)]
-    at = [np.where(had < 0, place, had) for had, place in zip((earlier.columns, earlier.rows), places, strict=True)]
-    return None if all(map(np.array_equal, at, places)) else carried(basis, EarlierIndices(*at), tables)
 
 
 def counted(columns: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

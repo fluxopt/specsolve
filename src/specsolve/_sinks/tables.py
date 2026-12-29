@@ -70,10 +70,8 @@ class Coefficients:
 
 @dataclass(frozen=True)
 class ChangedNumbers:
-    """Where a model's numbers differ from the ones a solver holds, each an index vector, and the vectors to read the new ones from."""
+    """Where a model's numbers differ from the ones a solver holds, each an index vector."""
 
-    columns: ColumnVectors
-    rows: RowVectors
     #: The columns with a new cost.
     costs: Ints
     #: The columns with a new lower or upper bound.
@@ -84,14 +82,6 @@ class ChangedNumbers:
     coefficients: Ints
     #: Whether a coefficient of the quadratic objective is new.
     quadratic: bool
-
-
-@dataclass(frozen=True)
-class EarlierIndices:
-    """The index each column and each row of a model had in an earlier one, ``-1`` for one that is new."""
-
-    columns: Ints
-    rows: Ints
 
 
 @dataclass(frozen=True)
@@ -204,8 +194,8 @@ class SinkTables:
         Bounds, costs, a linear row's constant, its coefficients, and the
         quadratic objective's coefficients may differ. The counts, each row's
         comparison and the columns it has a coefficient for, each column's type,
-        every SOS member and the pairs and constant of each quadratic constraint
-        may not.
+        every SOS member and any number of a quadratic constraint, which a sink
+        loads whole, may not.
         Every vector compared has an order contract, so two builds of one model
         agree.
         """
@@ -213,7 +203,6 @@ class SinkTables:
         return (
             (self.column_count, self.row_count) == (other.column_count, other.row_count)
             and self.objective_sense == other.objective_sense
-            and _same(self._quadratic_rows, other._quadratic_rows, InternalColumn.CONSTANT)
             and _same(self.cols, other.cols, InternalColumn.DOMAIN)
             and _same(self.rows, other.rows, InternalColumn.SENSE)
             and _same(self.quad, other.quad, *pairs)
@@ -221,12 +210,17 @@ class SinkTables:
             and _same(self.qmatrix, other.qmatrix, *self.qmatrix.columns)
             and _same(self.matrix, other.matrix, InternalColumn.COL)
             and (self.matrix is other.matrix or np.array_equal(self.row_starts, other.row_starts))
+            and self._same_quadratic_rows(other)
         )
 
-    @property
-    def _quadratic_rows(self) -> pl.DataFrame:
-        """The part of ``rows`` a sink may not load as linear constraints."""
-        return self.rows.slice(self.linear_row_count)
+    def _same_quadratic_rows(self, other: SinkTables) -> bool:
+        """Whether each row a sink may not load as a linear constraint has the constant and the coefficients it has in *other*, which has them at the same places."""
+        first = self.linear_row_count
+        coefficient = int(self.row_starts[first])
+        return first == self.row_count or (
+            _same(self.rows.slice(first), other.rows.slice(first), InternalColumn.CONSTANT)
+            and _same(self.matrix.slice(coefficient), other.matrix.slice(coefficient), InternalColumn.COEFFICIENT)
+        )
 
     def coefficients(self, at: Ints) -> Coefficients:
         """The coefficients at positions *at* of ``matrix``."""

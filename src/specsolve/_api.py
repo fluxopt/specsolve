@@ -31,7 +31,7 @@ from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
-from specsolve._encoding import encoded, read_start
+from specsolve._encoding import dimensions_of, encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
@@ -41,7 +41,6 @@ from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
 from specsolve._sources import (
     as_sources,
-    labels_of,
     mapping_columns,
     mapping_sources,
     tidy_sources,
@@ -146,12 +145,12 @@ def attach_sources(
     """
     if standing is None:
         tables, _ = tidy_sources(program, sources, lap)
-        return tables, attach(program, encoded(program, tables, lap), lap), None
+        return tables, attach(program, encoded(program, tables, dimensions_of(program, tables), lap), lap), None
     (read, model), kept = standing, _unchanged(program, changed)
     tables, revalued = tidy_sources(program, sources, lap, read, kept)
-    labels = {d: labels_of(program, tables, d) for d, v in program.dimensions.items() if (v.alias or d) not in kept}
-    model = relabelled(model, labels)
-    attached = encoded(program, tables, lap, model.attached, kept, revalued)
+    dimensions = dimensions_of(program, tables, model.attached.dimensions, kept)
+    model = relabelled(model, dimensions)
+    attached = encoded(program, tables, dimensions, lap, model.attached, kept, revalued)
     return tables, attach(program, attached, lap, model.attached), model
 
 
@@ -511,14 +510,14 @@ class Model:
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
         was, self._loaded = self._loaded, model
-        carries = was is not None and start == 'previous'
+        moved = was is not None and was.attached.dimensions != model.attached.dimensions
         self._solver = sinks.loaded(
             current,
             solver_name,
             model.tables,
             solver_options,
-            partial(readback.earlier_indices, was, model) if carries else None,
-            moved=carries and readback.has_moved(was, model),
+            partial(readback.carried_basis, was, model) if was is not None and start == 'previous' else None,
+            moved=moved,
         )
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
@@ -762,7 +761,8 @@ class Model:
         program rewritten with them; and ``assumptions``, the spec's
         assumptions checked. An update logs a ``shape``, ``encode`` and
         ``content`` row only for a parameter it reads again, and no
-        ``content`` row for one that lists the coordinates it had. The
+        ``content`` row for one that lists the coordinates it had, with
+        values of the type it had. The
         handoff's steps are ``match``, the ``start=`` matched to this build; ``capability``, the
         solver checked to take the model; ``push``, the loaded solver kept and the new
         numbers pushed onto it, or ``solver_instance``, a new solver instance

@@ -186,13 +186,13 @@ class TestContract:
             with sps.build(spec, TIMINGS_DATA | {'eff': eff}) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly._linear_query
+                real = assembly.Assembly._products
 
                 def slow(self, *args, **kwargs):
                     added[0] += 10.0
                     return real(self, *args, **kwargs)
 
-                monkeypatch.setattr(assembly.Assembly, '_linear_query', slow)
+                monkeypatch.setattr(assembly.Assembly, '_products', slow)
                 model.update({'eff': eff.with_columns(pl.col('value') * 0.5)})
                 took = model.timings().filter(phase='build', run=0).tail(len(READ_AGAIN))
             assert took.select('step', 'entry').rows() == READ_AGAIN, (

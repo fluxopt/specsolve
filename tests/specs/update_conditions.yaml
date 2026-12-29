@@ -1,4 +1,4 @@
-# Each place a condition reads a parameter: where a variable, a row and a case of an expression are, `x` beside a `y` its own condition reads, an entry it leaves empty, a `later` that is wherever a label has one before it, and an expression no entry reads. A label without a row in the data has a value in each.
+# Each place a condition reads a parameter: where a variable, a row and a case of an expression are, on its own and in arithmetic, `x` beside a `y` its own condition reads, an entry it leaves empty, a `later` that is wherever a label has one before it, and an expression no entry reads. A label without a row in the data has a value in each.
 dimensions: {g: {dtype: str, ordered: true}}
 parameters:
   'on': {dims: [g], missing: 0}
@@ -20,6 +20,7 @@ constraints:
   capped: {dims: [g], expression: picked <= cap}
   enough: {dims: [g], where: 'on > 0', expression: x + doubled >= 1}
   both: {dims: [g], expression: price * x + y >= 1}
+  dear: {dims: [g], where: 2 * price > 3, expression: price * x >= 0}
   lead: {dims: [g], where: flag, expression: later >= price}
   unmet: {dims: [g], where: cap > 1000, expression: x >= price}
 objective: {sense: minimize, expression: sum(x * charge) + 1.5 * sum(y) + sum(later)}

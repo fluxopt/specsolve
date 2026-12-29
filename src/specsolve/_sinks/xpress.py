@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import ChangedNumbers, RowVectors, SinkTables
+    from specsolve._sinks.tables import ChangedNumbers, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -85,7 +85,7 @@ class Xpress(Solver):
 
         p = xpress.problem()
         p.setControl({'outputlog': 0, **self._options})
-        cols, rows = self._columns, self._rows
+        cols = tables.dense_columns(xpress.infinity)
         p.addCols(
             objcoef=cols.cost,
             start=np.zeros(tables.column_count + 1, dtype=np.int64),
@@ -98,10 +98,11 @@ class Xpress(Solver):
             at = np.flatnonzero(cols.integral)
             p.chgColType(at, ['I'] * at.size)
 
+        rows = tables.dense_rows(xpress.infinity)
         linear = tables.linear_row_count
         coefficients, starts = tables.row_chunk(0, linear)
         p.addRows(
-            rowtype=_row_types(rows)[:linear],
+            rowtype=np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense[:linear]].tolist(),
             rhs=rows.constant[:linear],
             start=starts,
             colind=coefficients[InternalColumn.COL].to_numpy(),
@@ -121,19 +122,20 @@ class Xpress(Solver):
 
     def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
         """One call per vector, by index; column ``-1`` of the objective is minus its constant."""
-        p, columns = self.handle, changed.columns
+        p, infinity = self.handle, self._infinity()
         if changed.coefficients.size:
             new = tables.coefficients(changed.coefficients)
             p.chgMCoef(new.rows, new.columns, new.values)
         if (at := changed.bounds).size:
+            columns = tables.dense_columns(infinity)
             p.chgBounds(
                 np.concatenate([at, at]),
                 ['L'] * at.size + ['U'] * at.size,
                 np.concatenate([columns.lb[at], columns.ub[at]]),
             )
-        p.chgObj(np.append(changed.costs, -1), np.append(columns.cost[changed.costs], -tables.objective_constant))
+        p.chgObj(np.append(changed.costs, -1), np.append(tables.costs[changed.costs], -tables.objective_constant))
         if (at := changed.constants).size:
-            p.chgRHS(at, changed.rows.constant[at])
+            p.chgRHS(at, tables.dense_rows(infinity).constant[at])
 
     @classmethod
     def _infinity(cls) -> float:
@@ -198,7 +200,7 @@ class Xpress(Solver):
                 read = replace(read, dual=p.getDuals() if some else np.empty(0))
         return read
 
-    def _basis(self) -> tuple[np.ndarray, np.ndarray] | None:
+    def _basis(self, tables: SinkTables) -> tuple[np.ndarray, np.ndarray] | None:
         """``getBasis``, rows first, each status ``0`` at lower, ``1`` basic, ``2`` at upper, ``3`` superbasic; it raises after a barrier run without crossover."""
         import xpress
 
@@ -233,8 +235,3 @@ class Xpress(Solver):
             lower=columns[np.isin(sides, ['L', 'F'])],
             upper=columns[np.isin(sides, ['U', 'F'])],
         )
-
-
-def _row_types(rows: RowVectors) -> list[str]:
-    """The letter Xpress spells each row's comparison with."""
-    return np.array([SENSE_LETTERS[s] for s in SENSE_CODES])[rows.sense].tolist()
