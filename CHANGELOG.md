@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- docs(sweep): the sweep page says that changed data or a changed spec needs a new directory, since a resume refuses them ([#2549](https://github.com/fluxopt/specsolve/pull/2549))
 - feat(archive)!: an archive holds only your data, and its folder names the run rather than a specsolve_run column ([#2546](https://github.com/fluxopt/specsolve/pull/2546))
 - feat(archive): an archive reads back with your own files in it, such as checksums or notes ([#2544](https://github.com/fluxopt/specsolve/pull/2544))
 - fix(archive): an archived answer short of a column is refused by name, and a column you add to it is ignored ([#2542](https://github.com/fluxopt/specsolve/pull/2542))
