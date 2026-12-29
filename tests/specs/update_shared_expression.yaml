@@ -1,0 +1,11 @@
+# A named expression that a row's condition and its body both read, so the program holds it once and both lead to it.
+dimensions: {t: {dtype: int}}
+parameters:
+  a: {dims: [t]}
+variables:
+  x: {dims: [t], bounds: {lower: 0, upper: 10}}
+expressions:
+  scaled: {dims: [t], expression: 2 * a}
+constraints:
+  above: {dims: [t], where: scaled > 0, expression: x >= scaled}
+objective: {sense: minimize, expression: sum(x)}
