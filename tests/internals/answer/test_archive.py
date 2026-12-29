@@ -85,12 +85,20 @@ def archive_restamped(tree: Path, stamp: dict[str, object] | None, out: Path) ->
     return out
 
 
+def archive_sources_without_the_run(tree: Path) -> None:
+    """Every source of *tree*, a directory archive, written again without its run column, as a store of its own might."""
+    for source in (tree / 'sources').glob('*.parquet'):
+        pl.read_parquet(source).drop(InternalColumn.RUN).write_parquet(source)
+
+
 ARCHIVE_IN_ANOTHER_LAYOUT = {'layout': 0, 'specsolve': '0.0.1a359'}
 
 INTEGER = named_spec('archive_integer')
 
 
-def archive_question(archive: sps.types.Result | sps.types.Sweep) -> tuple[Spec, Mapping[str, object]]:
+def archive_question(
+    archive: sps.types.Result | sps.types.Sweep | sps.types.ArchivedInputs,
+) -> tuple[Spec, Mapping[str, object]]:
     """The pair every verb takes, read off an archive."""
     return archive.spec, archive.sources
 
@@ -550,6 +558,39 @@ class TestContract:
                 InternalColumn.RUN
             ].unique().to_list() == ['second'], (
                 'and the member is stamped with the run that wrote it, not the one it was read from'
+            )
+
+        @pytest.mark.parametrize(
+            'read',
+            [sps.read_archive, sps.scan_archive, sps.read_inputs],
+            ids=['read_archive', 'scan_archive', 'read_inputs'],
+        )
+        def test_an_archive_whose_sources_lost_the_run_column_reads_back_and_solves_again(
+            self, read: Callable[[Path], sps.types.Result | sps.types.ArchivedInputs], tmp_path: Path
+        ) -> None:
+            """The run column of a source is optional to every reader, so a store may rewrite the files to share them (#2539)."""
+            with sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path / 'case') as result:
+                objective = result.objective
+            archive_sources_without_the_run(tmp_path / 'case')
+            spec, sources = archive_question(read(tmp_path / 'case'))
+
+            given = sps.tidy(DISPATCH_YAML, dispatch_table_inputs())
+            back = sps.tidy(spec, sources)
+            assert back.keys() == given.keys(), 'every source is read back'
+            assert all(back[name].equals(table) for name, table in given.items()), 'as the table the solve read'
+            with sps.solve(spec, sources) as again:
+                assert again.objective == pytest.approx(objective, rel=1e-9), 'and they ask the same question'
+
+        def test_a_sweep_resumes_at_an_archive_whose_sources_lost_the_run_column(self, tmp_path: Path) -> None:
+            """The resume compares the sources without the run column, whether or not a file still has it (#2539)."""
+            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
+            axis = sps.EachLabel('scenario')
+            first = sps.solve_over(DISPATCH_YAML, sources, axis, archive=tmp_path / 'study')
+            archive_sources_without_the_run(tmp_path / 'study')
+            resumed = sps.solve_over(DISPATCH_YAML, sources, axis, archive=tmp_path / 'study')
+
+            assert resumed.records['solved_at'].equals(first.records['solved_at']), (
+                'the resume reads the finished slices back rather than solving them again'
             )
 
         def test_a_sweep_archive_holds_the_sources_it_was_cut_from(self, tmp_path: Path) -> None:
