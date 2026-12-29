@@ -2,9 +2,7 @@
 
 Every column specsolve names in a table shaped by a spec is a member of one of
 two enums. An [`InternalColumn`][] is reserved: it carries [`RESERVED_PREFIX`][],
-so no declared name can take it. A caller sees one only in an archive, the
-[`RUN`][specsolve._names.InternalColumn.RUN] stamp beside every table's
-dimensions there. A [`PublicColumn`][] is a plain word a caller writes in a
+so no declared name can take it, and no caller sees one. A [`PublicColumn`][] is a plain word a caller writes in a
 source table or reads in a table specsolve returns. A report with a fixed
 layout, as [`timings`][specsolve._api.Model.timings] or an archive's catalog, names
 its columns in its own schema, beside no dimension of a spec's.
@@ -99,16 +97,6 @@ class InternalColumn(enum.StrEnum):
 
     SOS_WEIGHT = f'{RESERVED_PREFIX}sos_weight'
     """A member's weight inside its set, which orders the set, in the sets a sink reads."""
-
-    # ------------------------------------------------------------------
-    # an archive
-    # ------------------------------------------------------------------
-
-    RUN = f'{RESERVED_PREFIX}run'
-    """The run a table came from, which an archive adds to every table it holds; read back, a table comes without it.
-
-    Unlike every other member, a file holds it, so its value is part of the archive layout.
-    """
 
     # ------------------------------------------------------------------
     # a build's own, dropped before a caller can read one

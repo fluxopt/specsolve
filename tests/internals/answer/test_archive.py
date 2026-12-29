@@ -17,7 +17,6 @@ from specsolve import _archive_layout as archive_layout
 from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
-from specsolve._names import InternalColumn
 from specsolve._sources import attachable
 from tests.helpers import PORT_REFERENCES, named_spec, port_sources, port_spec, rolling_archive
 from tests.models import (
@@ -85,10 +84,10 @@ def archive_restamped(tree: Path, stamp: dict[str, object] | None, out: Path) ->
     return out
 
 
-def archive_sources_without_the_run(tree: Path) -> None:
-    """Every source of *tree*, a directory archive, written again without its run column, as a store of its own might."""
+def archive_sources_written_again(tree: Path) -> None:
+    """Every source of *tree*, a directory archive, written again with polars' own writer, as a store of its own might."""
     for source in (tree / 'sources').glob('*.parquet'):
-        pl.read_parquet(source).drop(InternalColumn.RUN).write_parquet(source)
+        pl.read_parquet(source).write_parquet(source, compression='snappy')
 
 
 ARCHIVE_IN_ANOTHER_LAYOUT = {'layout': 0, 'specsolve': '0.0.1a359'}
@@ -141,7 +140,7 @@ def archive_answered(how: str, out: Path) -> Path:
 
 
 def archive_tables(answer: sps.types.Result | sps.types.Sweep) -> dict[str, pl.DataFrame]:
-    """Every table *answer* gives, by name: its values, and its rows without the run, which no answer is read by."""
+    """Every table *answer* gives, by name: its values and its rows."""
     if isinstance(answer, sps.types.Sweep):
         rows = {'records': answer.records, 'metrics': answer.metrics}
     else:
@@ -149,7 +148,7 @@ def archive_tables(answer: sps.types.Result | sps.types.Sweep) -> dict[str, pl.D
     return {
         'p': answer.primal('p'),
         'power_balance': answer.dual('power_balance'),
-        **{name: table.drop(InternalColumn.RUN) for name, table in rows.items()},
+        **rows,
     }
 
 
@@ -162,7 +161,7 @@ def _held_files(archive):
 
 def _labels_of(held: Path) -> set[str]:
     """The columns of a table's file that hold labels: neither the value nor one specsolve adds."""
-    return {column for column in archive_columns_of(held) if column != 'value' and not column.startswith('specsolve_')}
+    return {column for column in archive_columns_of(held) if column != 'value'}
 
 
 def _unpacked(packed: Path, into: Path) -> Path:
@@ -213,10 +212,7 @@ class TestContract:
             assert dispatch_result.is_ok
             out = archive / 'answer'
             table = pl.read_parquet(out / 'primal' / 'p.parquet')
-            assert set(table.columns) == {'snapshot', 'generator', 'value', 'specsolve_run'}, (
-                'the tidy columns, and the run every archived table carries'
-            )
-            assert table.height == dispatch_result.primal('p').height
+            assert table.equals(dispatch_result.primal('p')), 'the table the solve returned, and no column more'
             assert {p.stem for p in (out / 'dual').iterdir()} == set(sps.check(DISPATCH_YAML).constraints), (
                 'one dual file per constraint'
             )
@@ -233,7 +229,6 @@ class TestContract:
                 'dual_bound',
                 'optimality_gap',
                 'solved_at',
-                'specsolve_run',
                 'slice_axis',
                 'slice',
                 'solver',
@@ -251,7 +246,6 @@ class TestContract:
                 'dual_bound': None,
                 'optimality_gap': None,
                 'solved_at': dispatch_result.solved_at,
-                'specsolve_run': 'solution',
                 'slice_axis': None,
                 'slice': None,
                 **dispatch_result.provenance._asdict(),
@@ -404,11 +398,9 @@ class TestContract:
             archive = archive_written(DISPATCH_YAML, sources, tmp_path / 'dispatch')
             member = archive / 'sources' / 'load.parquet'
 
-            held = pl.read_parquet(member)
-            assert held.drop(InternalColumn.RUN).equals(sps.tidy(DISPATCH_YAML, sources)['load']), (
-                'the stray column is gone, as it is at attach, and the run column is the only one added'
+            assert pl.read_parquet(member).equals(sps.tidy(DISPATCH_YAML, sources)['load']), (
+                'the stray column is gone, as it is at attach, and no column is added'
             )
-            assert held[InternalColumn.RUN].unique().to_list() == ['dispatch'], 'stamped with the run that wrote it'
 
     class TestAZipAndADirectory:
         def test_a_zip_and_a_directory_hold_the_same_members_and_read_alike(self, tmp_path):
@@ -546,7 +538,7 @@ class TestContract:
             read: Callable[[Path], sps.types.Result | sps.types.Sweep],
             tmp_path,
         ) -> None:
-            """A scanned source is the member itself, first archive's `specsolve_run` and all, which the solve drops."""
+            """One input is one file whatever the archive is called; the archive's name was in every table."""
             sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path / 'first').close()
             sps.solve(*archive_question(read(tmp_path / 'first')), archive=tmp_path / 'second').close()
             first, second = sps.read_archive(tmp_path / 'first'), sps.read_archive(tmp_path / 'second')
@@ -554,24 +546,21 @@ class TestContract:
             assert all(second.sources[name].equals(table) for name, table in first.sources.items()), (
                 'the same tables are archived again, whichever reader gave them back'
             )
-            assert pl.read_parquet(tmp_path / 'second' / 'sources' / 'load.parquet')[
-                InternalColumn.RUN
-            ].unique().to_list() == ['second'], (
-                'and the member is stamped with the run that wrote it, not the one it was read from'
-            )
+            load = [(tmp_path / name / 'sources' / 'load.parquet').read_bytes() for name in ('first', 'second')]
+            assert load[0] == load[1], 'and the files are the same bytes, so two runs can share one'
 
         @pytest.mark.parametrize(
             'read',
             [sps.read_archive, sps.scan_archive, sps.read_inputs],
             ids=['read_archive', 'scan_archive', 'read_inputs'],
         )
-        def test_an_archive_whose_sources_lost_the_run_column_reads_back_and_solves_again(
+        def test_an_archive_whose_sources_were_written_again_reads_back_and_solves_again(
             self, read: Callable[[Path], sps.types.Result | sps.types.ArchivedInputs], tmp_path: Path
         ) -> None:
-            """The run column of a source is optional to every reader, so a store may rewrite the files to share them (#2539)."""
+            """A source is read as a table, so a store may rewrite the files to share them (#2539)."""
             with sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path / 'case') as result:
                 objective = result.objective
-            archive_sources_without_the_run(tmp_path / 'case')
+            archive_sources_written_again(tmp_path / 'case')
             spec, sources = archive_question(read(tmp_path / 'case'))
 
             given = sps.tidy(DISPATCH_YAML, dispatch_table_inputs())
@@ -581,12 +570,12 @@ class TestContract:
             with sps.solve(spec, sources) as again:
                 assert again.objective == pytest.approx(objective, rel=1e-9), 'and they ask the same question'
 
-        def test_a_sweep_resumes_at_an_archive_whose_sources_lost_the_run_column(self, tmp_path: Path) -> None:
-            """The resume compares the sources without the run column, whether or not a file still has it (#2539)."""
+        def test_a_sweep_resumes_at_an_archive_whose_sources_were_written_again(self, tmp_path: Path) -> None:
+            """The resume compares the sources as tables, not as files (#2539)."""
             sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
             axis = sps.EachLabel('scenario')
             first = sps.solve_over(DISPATCH_YAML, sources, axis, archive=tmp_path / 'study')
-            archive_sources_without_the_run(tmp_path / 'study')
+            archive_sources_written_again(tmp_path / 'study')
             resumed = sps.solve_over(DISPATCH_YAML, sources, axis, archive=tmp_path / 'study')
 
             assert resumed.records['solved_at'].equals(first.records['solved_at']), (
@@ -605,10 +594,6 @@ class TestContract:
             held = pl.read_parquet(tmp_path / 'study' / 'sources' / 'load.parquet')
             assert held['scenario'].unique().sort().to_list() == ['high', 'low'], (
                 'the member is the whole source the sweep was cut from, not one slice of it'
-            )
-            assert held[InternalColumn.RUN].unique().to_list() == ['study'], (
-                'stamped with the archive name as a solve archive is, '
-                'the sweep key belonging to the slices and not the data'
             )
 
         @pytest.mark.parametrize(
@@ -688,22 +673,22 @@ class TestContract:
 
     class TestTheCatalog:
         def test_the_catalog_says_what_each_file_holds_and_which_column_holds_each_dimension(self, tmp_path):
-            """``name`` was the only key, so a constraint named as a parameter was a second ``load``, no path or run."""
+            """``name`` was the only key, so a constraint named as a parameter was a second ``load``, with no path."""
             archive_written(
                 ARCHIVE_CATALOGED, archive_cataloged_sources(50.0), tmp_path / 'base', frozenset({'activity'})
             )
             assert pl.read_parquet(tmp_path / 'base' / 'catalog.parquet').rows() == [
-                ('base', 'answer/activity/load.parquet', 'load', 'constraint', None, None, 'bus', 'bus'),
-                ('base', 'answer/dual/load.parquet', 'load', 'constraint', None, None, 'bus', 'bus'),
-                ('base', 'answer/expression/spend.parquet', 'spend', 'expression', 'what the dispatch costs', None, None, None),
-                ('base', 'answer/primal/p.parquet', 'p', 'variable', None, None, 'generator', 'generator'),
-                ('base', 'sources/bus.parquet', 'bus', 'dimension', 'nodes', 'str', 'bus', 'bus'),
-                ('base', 'sources/cost.parquet', 'cost', 'parameter', None, 'float', 'generator', 'generator'),
-                ('base', 'sources/generator.parquet', 'generator', 'dimension', None, 'str', 'generator', 'generator'),
-                ('base', 'sources/generator.site.parquet', 'generator.site', 'mapping', None, None, 'generator', 'generator'),
-                ('base', 'sources/generator.site.parquet', 'generator.site', 'mapping', None, None, 'site', 'bus'),
-                ('base', 'sources/load.parquet', 'load', 'parameter', None, 'float', 'bus', 'bus'),
-                ('base', 'sources/p_max.parquet', 'p_max', 'parameter', 'rating', 'float', 'generator', 'generator'),
+                ('answer/activity/load.parquet', 'load', 'constraint', None, None, 'bus', 'bus'),
+                ('answer/dual/load.parquet', 'load', 'constraint', None, None, 'bus', 'bus'),
+                ('answer/expression/spend.parquet', 'spend', 'expression', 'what the dispatch costs', None, None, None),
+                ('answer/primal/p.parquet', 'p', 'variable', None, None, 'generator', 'generator'),
+                ('sources/bus.parquet', 'bus', 'dimension', 'nodes', 'str', 'bus', 'bus'),
+                ('sources/cost.parquet', 'cost', 'parameter', None, 'float', 'generator', 'generator'),
+                ('sources/generator.parquet', 'generator', 'dimension', None, 'str', 'generator', 'generator'),
+                ('sources/generator.site.parquet', 'generator.site', 'mapping', None, None, 'generator', 'generator'),
+                ('sources/generator.site.parquet', 'generator.site', 'mapping', None, None, 'site', 'bus'),
+                ('sources/load.parquet', 'load', 'parameter', None, 'float', 'bus', 'bus'),
+                ('sources/p_max.parquet', 'p_max', 'parameter', 'rating', 'float', 'generator', 'generator'),
             ], (
                 'one row per column that holds labels of each file, in path and column order: the constraint load and the '
             'parameter load are told apart by path, a mapping names each column and its dimension, a name over no '
@@ -711,8 +696,8 @@ class TestContract:
             )  # fmt: skip
 
         @pytest.mark.parametrize('sweep', [pytest.param(False, id='solve'), pytest.param(True, id='sweep')])
-        def test_every_parquet_file_an_archive_holds_carries_the_run(self, sweep: bool, tmp_path: Path) -> None:
-            """Every writer adds the run itself, so ``reasons.parquet`` and an activity, off the catalog, are checked."""
+        def test_no_file_an_archive_holds_has_a_column_of_specsolves_own(self, sweep: bool, tmp_path: Path) -> None:
+            """Every table had the archive's name in ``specsolve_run``; ``reasons.parquet`` and an activity are off the catalog."""
             integer = override(ARCHIVE_CATALOGED, [INTEGER_DISPATCH])
             out, sources = tmp_path / 'case', archive_cataloged_sources(50.0)
             if sweep:
@@ -732,9 +717,13 @@ class TestContract:
             assert {'answer/reasons.parquet', f'answer/{activity}'} <= held, (
                 'the case writes the two files the catalog test does not reach'
             )
-            assert not [path for path in held if InternalColumn.RUN not in pl.read_parquet_schema(out / path)], (
-                'a file without the run'
-            )
+            added = {
+                (path.split('/')[1].removesuffix('.parquet'), column)
+                for path in held
+                for column in archive_columns_of(out / path)
+                if column.startswith('specsolve_')
+            }
+            assert added == {('record', 'specsolve_version')}, 'the version the record names, and nothing else'
 
     class TestSeveralArchivesReadAsOneTable:
         def test_a_case_that_wrote_a_file_and_one_that_did_not_are_still_one_table(self, tmp_path: Path) -> None:
@@ -822,7 +811,6 @@ class TestContract:
                     ),
                     id='columns named after dimensions and axes',
                 ),
-                pytest.param(slice(None), lambda t: t.drop(InternalColumn.RUN), id='the run column gone'),
                 pytest.param(slice(None), lambda t: t.select(reversed(t.columns)), id='the columns in another order'),
             ],
         )
@@ -1044,7 +1032,7 @@ class TestEdgeCases:
                 'no dual/, there being none to write, no activity/, which was not asked for, '
             'and no spec.yaml, which the archive holds once, beside answer/'
             )  # fmt: skip
-            assert pl.read_parquet(out / 'reasons.parquet').drop(InternalColumn.RUN).sort('kind', 'name').rows() == [
+            assert pl.read_parquet(out / 'reasons.parquet').sort('kind', 'name').rows() == [
                 ('dual', '', str(no_dual.value)),
                 ('expression', 'price', str(no_price.value)),
             ], 'the whole kind for the duals, one name for the expression, each with the sentence the reader gives'
@@ -1100,16 +1088,14 @@ class TestEdgeCases:
                 model.solve(archive=tmp_path / 'dispatch').close()
             held = {name: pl.read_parquet(tmp_path / 'dispatch' / 'sources' / f'{name}.parquet') for name in given}
 
-            assert held['cost'].columns == ['generator', 'value', InternalColumn.RUN], (
-                'a positional sequence is spread over its labels'
-            )
+            assert held['cost'].columns == ['generator', 'value'], 'a positional sequence is spread over its labels'
             assert held['cost']['value'].to_list() == list(DISPATCH_COST), 'in label order'
-            assert held['snapshot'].columns == ['snapshot', InternalColumn.RUN], 'a bare range is a labels table'
+            assert held['snapshot'].columns == ['snapshot'], 'a bare range is a labels table'
             assert held['snapshot']['snapshot'].to_list() == list(range(DISPATCH_SNAPSHOTS)), (
                 'one row per label, in order'
             )
             assert held['generator']['generator'].to_list() == list(DISPATCH_GENERATORS), 'the labels the iterator gave'
-            assert held['load'].drop(InternalColumn.RUN).equals(tidy), 'the table read: stray gone, values as built'
+            assert held['load'].equals(tidy), 'the table read: stray gone, values as built'
 
         def test_an_archive_reads_back_an_undeclared_expression_however_its_rebuild_sums(self, tmp_path):
             """``osemosys_utopia`` sums in no fixed order, so builds differ in the last bit, which a digest once refused."""
@@ -1205,7 +1191,7 @@ class TestEdgeCases:
             ('north', 'sweep'),
             [pytest.param(500.0, False, id='infeasible'), pytest.param(50.0, True, id='integer-sweep-with-activities')],
         )
-        def test_every_archive_catalogs_the_files_it_holds_and_every_file_carries_the_run(self, north, sweep, tmp_path):
+        def test_every_archive_catalogs_the_files_it_holds_with_its_activities(self, north, sweep, tmp_path):
             """The catalog listed what the spec declares, so an infeasible solve's named tables it has no file for."""
             out, sources = tmp_path / 'case', archive_cataloged_sources(north)
             if sweep:
@@ -1223,13 +1209,6 @@ class TestEdgeCases:
             assert any(path.startswith(f'{ANSWER_DIR}/') for path in held) == sweep, 'the case leaves its tables'
             assert set(catalog['path']) == held, 'every source and answer file is listed by its path, and only those'
             assert catalog.select('path', 'column').is_duplicated().sum() == 0, 'a path and a column name one row'
-            assert catalog[InternalColumn.RUN].unique().to_list() == ['case'], (
-                'every row carries the archive it came from'
-            )
-            every = {path.relative_to(out).as_posix() for path in out.rglob('*.parquet')}
-            assert not [path for path in every if InternalColumn.RUN not in pl.read_parquet_schema(out / path)], (
-                'a file without the run'
-            )
 
         def test_a_query_the_catalog_drives_reads_every_file_of_a_rolling_horizon_as_written(self, tmp_path):
             """The catalog was built from the spec, so it missed a window's key column."""
@@ -1240,9 +1219,7 @@ class TestEdgeCases:
             catalog = pl.read_parquet(out / 'catalog.parquet')
             for (held,), rows in catalog.group_by('path'):
                 listed = set(rows['column'].drop_nulls())
-                labels = {
-                    c for c in archive_columns_of(out / str(held)) if c != 'value' and not c.startswith('specsolve_')
-                }
+                labels = {c for c in archive_columns_of(out / str(held)) if c != 'value'}
                 assert listed == labels, f'{held} holds the label columns its rows name, and no other'
             for path in ('answer/primal/soc', 'answer/horizon.parquet'):
                 assert catalog.filter(path=path).select('column', 'dim').rows() == [
@@ -1266,7 +1243,7 @@ class TestEdgeCases:
             catalog = pl.read_parquet(tmp_path / 'case' / 'catalog.parquet')
             places = catalog.filter(pl.col('path') == 'sources/p_max.parquet').select('column', 'dim').rows()
 
-            assert list(held) == ['g', 't', 'value', InternalColumn.RUN], (
+            assert list(held) == ['g', 't', 'value'], (
                 "the archived file is the tidy table: the declared order rather than the caller's, the stray column gone"
             )
             assert places == [('g', 'g'), ('t', 't')], (
@@ -1302,17 +1279,8 @@ class TestEdgeCases:
                 'every source and answer file is listed by its path, and every path is there'
             )
             assert catalog.select('path', 'column').is_duplicated().sum() == 0, 'a path and a column name one row'
-            assert catalog[InternalColumn.RUN].unique().to_list() == ['case'], (
-                'every row carries the archive it came from'
-            )
             for path, column in catalog.drop_nulls('column').select('path', 'column').iter_rows():
                 assert column in archive_columns_of(out / path), f'{path} holds the column {column!r} its row names'
-            assert all(InternalColumn.RUN in archive_columns_of(out / path) for path in held), (
-                'every file listed carries the run'
-            )
-            assert InternalColumn.RUN not in set(catalog['column']), (
-                'the run on every file holds no labels, so the catalog lists it nowhere'
-            )
 
         @pytest.mark.parametrize(
             ('windowed', 'path', 'column', 'dim'),

@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import polars as pl
-import polars.selectors as cs
 
 from specsolve import _parquet as parquet
 from specsolve._answer import ENTRIES
@@ -36,7 +35,7 @@ from specsolve._answer.layout import (
 )
 from specsolve._collect import collected
 from specsolve._inputs import as_program
-from specsolve._names import RESERVED_PREFIX, InternalColumn, PublicColumn
+from specsolve._names import PublicColumn
 from specsolve._sources import table_sources
 from specsolve.errors import LayoutError, SpecsolveError
 
@@ -47,7 +46,6 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
     from specsolve._answer import Output
-    from specsolve._answer.layout import TableWriter
     from specsolve._sweep.axes import Stitch
 
 #: The layout of the spec and the data an archive holds: ``spec.yaml``,
@@ -105,31 +103,29 @@ def write_archive(
     spec: Spec,
     tables: Mapping[str, pl.DataFrame | pl.LazyFrame],
     *,
-    answer: Callable[[Path, TableWriter], object],
+    answer: Callable[[Path], object],
     metrics: Callable[[], pl.DataFrame],
 ) -> Path:
     """Write a spec, its data and one solve's answer to *out*, a directory or a ``.zip``, landing whole or not at all.
 
-    *out*'s name without ``.zip`` is the run every table carries. *answer*
-    lays the answer out with the writer it is given. *metrics* is called once
-    every other member is written and packed, so a clock it reads covers them;
-    it is appended to a zip, since what packing costs is one of its clocks.
+    *answer* lays the answer out in the directory it is given. *metrics* is
+    called once every other member is written and packed, so a clock it reads
+    covers them; it is appended to a zip, since what packing costs is one of
+    its clocks.
     """
     zipped = out.suffix == '.zip'
-    run = out.name.removesuffix('.zip')
-    write = _writer_for(run)
     staging = _staging_for(out)
     part = staging / out.name
     tree = staging / 'tree' if zipped else part
     member = f'{ANSWER_DIR}/{METRICS_FILE}'
     try:
-        _write_inputs(tree, spec, tables, None, write)
-        answer(tree / ANSWER_DIR, write)
-        _write_catalog(as_program(spec), tree, run, {})
+        _write_inputs(tree, spec, tables, None)
+        answer(tree / ANSWER_DIR)
+        _write_catalog(as_program(spec), tree, {})
         if zipped:
             _pack(tree, part)
             shutil.rmtree(tree)
-        write(metrics(), tree / member)
+        write_whole(metrics(), tree / member)
         if zipped:
             with zipfile.ZipFile(part, 'a', compression=zipfile.ZIP_STORED) as appended:
                 appended.write(tree / member, member)
@@ -152,8 +148,8 @@ def sweep_archive(
     keys: pl.Series,
     stitch: Stitch | None,
     outputs: frozenset[Output],
-) -> Generator[tuple[Path, TableWriter], None, None]:
-    """A sweep's archive at *out*, yielding its stamped answer directory and the writer that adds the run.
+) -> Generator[Path, None, None]:
+    """A sweep's archive at *out*, yielding its stamped answer directory.
 
     The caller asks [`refuse_another_sweep`][] of *out* before it tidies
     *tables*. A directory archive is written where it lies, ``axis.json`` last
@@ -163,8 +159,6 @@ def sweep_archive(
     ``sweep.json`` lands after the files a scan reads beside it.
     """
     zipped = out.suffix == '.zip'
-    run = out.name.removesuffix('.zip')
-    write = _writer_for(run)
     staging = _staging_for(out) if zipped else None
     tree = out if staging is None else staging / 'tree'
     answer = tree / ANSWER_DIR
@@ -173,16 +167,16 @@ def sweep_archive(
     try:
         _refuse_other_inputs(tree, spec, tables, axis)
         if not (tree / AXIS_MEMBER).is_file():
-            _write_inputs(tree, spec, tables, axis, write)
+            _write_inputs(tree, spec, tables, axis)
         if not stamped:
             write_format(answer, outputs)
-            write(keys.to_frame(), answer / KEYS_FILE)
+            write_whole(keys.to_frame(), answer / KEYS_FILE)
             if stitch is not None:
-                write(stitch.horizon, answer / HORIZON_FILE)
+                write_whole(stitch.horizon, answer / HORIZON_FILE)
             (answer / MANIFEST_FILE).write_text(json.dumps(manifest))
-        yield answer, write
+        yield answer
         dim = str(axis['dim'])
-        _write_catalog(as_program(spec), tree, run, {dim: dim, keys.name: dim})
+        _write_catalog(as_program(spec), tree, {dim: dim, keys.name: dim})
         if staging is not None:
             _pack(tree, staging / out.name)
             (staging / out.name).replace(out)
@@ -253,9 +247,7 @@ def _refuse_other_inputs(
         f'{SOURCES_DIR}/{name}.parquet'
         for name in sorted(stored.keys() | tables.keys())
         if name not in stored.keys() & tables.keys()
-        or not parquet.read(stored[name])
-        .drop(InternalColumn.RUN, strict=False)
-        .equals(tables[name].lazy().pipe(collected))
+        or not parquet.read(stored[name]).equals(tables[name].lazy().pipe(collected))
     ]
     if differ:
         raise SpecsolveError(
@@ -265,37 +257,18 @@ def _refuse_other_inputs(
         )
 
 
-def _writer_for(run: str) -> TableWriter:
-    """The writer that lands a table whole with [`InternalColumn.RUN`][] set to *run*, in types parquet readers agree on.
-
-    An unsigned integer up to ``UInt32`` becomes ``Int64``; ``UInt64`` stays,
-    as ``Int64`` cannot hold it. A timestamp in a time zone becomes UTC.
-    """
-
-    def write(table: pl.DataFrame | pl.LazyFrame, path: Path) -> None:
-        archived = table.lazy().with_columns(
-            cs.by_dtype(pl.UInt8, pl.UInt16, pl.UInt32).cast(pl.Int64),
-            cs.datetime(time_zone='*').dt.convert_time_zone('UTC'),
-            pl.lit(run, dtype=pl.String).alias(InternalColumn.RUN),
-        )
-        write_whole(archived, path)
-
-    return write
-
-
 def _write_inputs(
     tree: Path,
     spec: Spec,
     tables: Mapping[str, pl.DataFrame | pl.LazyFrame],
     axis: Mapping[str, object] | None,
-    write: TableWriter,
 ) -> None:
     """The stamp, ``spec.yaml``, ``sources/`` and, for a sweep, ``axis.json``, into *tree*."""
     (tree / SOURCES_DIR).mkdir(parents=True, exist_ok=True)
     write_format(tree, layout=INPUTS_LAYOUT)
     (tree / SPEC_MEMBER).write_bytes(spec.to_yaml().encode())
     for name, source in tables.items():
-        write(source, tree / SOURCES_DIR / f'{name}.parquet')
+        write_whole(source, tree / SOURCES_DIR / f'{name}.parquet')
     if axis is not None:
         (tree / AXIS_MEMBER).write_text(json.dumps(axis))
 
@@ -320,7 +293,7 @@ class _Cataloged:
     dims: Mapping[str, str]
 
 
-def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[str, str]) -> None:
+def _write_catalog(program: Program, tree: Path, axis_dims: Mapping[str, str]) -> None:
     """``catalog.parquet``: what each file of *tree* holds, one row per column of labels as the file is written.
 
     ``path`` and ``column`` are the key, because a constraint may share its
@@ -338,14 +311,12 @@ def _write_catalog(program: Program, tree: Path, run: str, axis_dims: Mapping[st
         row
         for path, entry in files
         for row in _rows(
-            (run, path, entry.name, entry.kind, entry.description, entry.dtype),
+            (path, entry.name, entry.kind, entry.description, entry.dtype),
             tree / path,
             {**axis_dims, **entry.dims},
         )
     ]
-    schema = dict.fromkeys(
-        (InternalColumn.RUN, 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String
-    )
+    schema = dict.fromkeys(('path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'), pl.String)
     write_whole(pl.DataFrame(rows, schema=schema, orient='row').sort('path', 'column'), tree / CATALOG_MEMBER)
 
 
@@ -396,7 +367,7 @@ def _declared_files(program: Program) -> Iterator[_Cataloged]:
 def _rows(head: tuple[object, ...], file: Path, dims: Mapping[str, str]) -> list[tuple[object, ...]]:
     """*head* once per column of labels *file* is written with, and once with no column where it has none."""
     written = parquet.columns_of(min(file.glob('*.parquet')) if file.is_dir() else file)
-    labels = [column for column in written if column != PublicColumn.VALUE and not column.startswith(RESERVED_PREFIX)]
+    labels = [column for column in written if column != PublicColumn.VALUE]
     return [(*head, column, dims.get(column)) for column in labels] or [(*head, None, None)]
 
 

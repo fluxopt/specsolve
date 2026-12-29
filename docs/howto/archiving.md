@@ -119,12 +119,12 @@ stopped resumes. A `.zip` is packed once the sweep ends, and is not resumed.
 ## Store the inputs your own way
 
 **You may rewrite or link the files under `sources/`**, as long as each one
-keeps its name and its table. specsolve does not need their `specsolve_run`
-column: every reader takes a source without it, and so does a sweep that
-resumes. Without that column, runs with the same input can share one file.
+keeps its name and its table. Every reader takes them, and so does a sweep that
+resumes.
 
-Keep the column if you join values to their inputs across runs. Those
-[joins](warehouse.md#keys-across-runs) match on it.
+**Runs with the same input can share one file.** No file holds the name of its
+archive, so one version of specsolve writes the same input as the same bytes in
+every archive.
 
 ## What an archive will not take
 

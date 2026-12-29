@@ -48,7 +48,6 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
     from specsolve._answer import Output, Reasons
-    from specsolve._answer.layout import TableWriter
     from specsolve._answer.records import SolverSettings
     from specsolve._inputs import Label, Source
     from specsolve._sweep.axes import Axis, Stitch
@@ -65,7 +64,6 @@ class SliceFiles:
     directory: Path
     #: Every slice's key, whose type is every file's, never decided per file.
     keys: pl.Series
-    writer: TableWriter
 
     def write(self, position: int, key: Label, answer: Answer) -> Answer:
         """*answer* keyed and on disk, returned with its tables released.
@@ -83,18 +81,18 @@ class SliceFiles:
         if answer.reasons:
             known = read_reasons(self.directory)
             if (gathered := merged_reasons(known, answer.reasons)) != known:
-                write_reasons(self.directory, gathered, self.writer)
-        write_answer(self.directory, answer, self.writer, position)
+                write_reasons(self.directory, gathered)
+        write_answer(self.directory, answer, position)
         return replace(answer, tables={})
 
     def read_back(self, position: int, primals: Iterable[str] = ()) -> Answer | None:
-        """The slice at *position* if it is done: its rows without the run, as one solved now has none, and its *primals*, unkeyed."""
+        """The slice at *position* if it is done: its rows, and its *primals*, unkeyed."""
         if not (record := stored(self.directory, RECORD_FILE, position)).exists():
             return None
         files = {name: stored(self.directory, f'primal/{name}.parquet', position) for name in primals}
         return Answer(
-            row_of(Record, record)._replace(specsolve_run=None),
-            row_of(Metrics, stored(self.directory, METRICS_FILE, position))._replace(specsolve_run=None),
+            row_of(Record, record),
+            row_of(Metrics, stored(self.directory, METRICS_FILE, position)),
             {
                 'primal': {
                     name: parquet.read(file).drop(self.keys.name).lazy()

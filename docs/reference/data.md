@@ -203,8 +203,8 @@ attaches**, after every check above:
 | a dimension with members | one column per member, each tuple once |
 | a mapping, as `subject.mapping` | the subject's columns, then one named after the mapping |
 
-An [archive](../howto/archiving.md) holds these tables under `sources/`, each
-with `specsolve_run` added, and each goes back into `sources` as it is.
+An [archive](../howto/archiving.md) holds these tables under `sources/`, and
+each goes back into `sources` as it is.
 
 ### Column types in an archive
 
@@ -227,7 +227,7 @@ is never taken for one, whatever its name:
 | File | Needed columns |
 |---|---|
 | a table, such as `answer/primal/p.parquet` | its dimensions and `value`, and in a sweep the sweep's key |
-| `answer/record.parquet` and `answer/metrics.parquet` | every column but `specsolve_run` |
+| `answer/record.parquet` and `answer/metrics.parquet` | every column specsolve writes |
 
 **A file without a needed column is refused by name:**
 

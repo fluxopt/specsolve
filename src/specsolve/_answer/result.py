@@ -36,7 +36,6 @@ if TYPE_CHECKING:
     from mathspec.program import Program
     from mathspec.spec import Spec
 
-    from specsolve._answer.layout import TableWriter
     from specsolve._answer.records import Metrics, Provenance, Record, SolverSettings
     from specsolve._inputs import Source
 
@@ -694,7 +693,7 @@ class Result:
             names = tuple(self._carried(kind))
         return tidy_to_dataset(names, lambda name: self.to_dataarray(name, kind))
 
-    def _save(self, out: Path, write: TableWriter) -> Path:
+    def _save(self, out: Path) -> Path:
         """This answer into an archive's *out*; a solve that left no values writes the record alone; the archive holds the spec.
 
         The metrics are the archive's to write, once every other member is.
@@ -702,8 +701,8 @@ class Result:
         self._unclosed('the solution')
         write_format(out, frozenset(OUTPUT_KINDS[kind].output for kind in self._answer.tables if kind in OUTPUT_KINDS))
         whole = self._whole()
-        write_answer(out, replace(whole, metrics=None), write)
-        write_reasons(out, whole.reasons, write)
+        write_answer(out, replace(whole, metrics=None))
+        write_reasons(out, whole.reasons)
         return out
 
     def _whole(self) -> Answer:

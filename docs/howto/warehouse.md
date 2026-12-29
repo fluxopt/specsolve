@@ -10,11 +10,17 @@ to their labels. One archive is [archiving a solve](archiving.md).
 ```python
 import specsolve as sps
 
-sps.solve(spec, sources, archive='runs/base')
-sps.solve(spec, peak, archive='runs/peak')
-sps.solve_over(spec, by_scenario, sps.EachLabel('scenario'), archive='runs/scenarios')
-sps.solve_over(spec, longer, sps.EachWindow('t', horizon=4, lookahead=0), archive='runs/rolling')
+sps.solve(spec, sources, archive='runs/run=base')
+sps.solve(spec, peak, archive='runs/run=peak')
+sps.solve_over(spec, by_scenario, sps.EachLabel('scenario'), archive='runs/run=scenarios')
+sps.solve_over(spec, longer, sps.EachWindow('t', horizon=4, lookahead=0), archive='runs/run=rolling')
 ```
+
+**Name each folder `run=<name>`.** polars and DuckDB turn a folder of that form
+into a column, so every row says which run it is from. No file holds the name,
+so you can rename a folder at any time, `runs/base` to `runs/run=base`
+included. If your spec has a dimension called `run`, use another word before
+the `=`.
 
 **A sweep writes one file per slice, and each carries the sweep's key**:
 `scenario`, or `t_start` for a rolling horizon. To compare a base run with a
@@ -43,9 +49,13 @@ def files(*patterns):
     return sorted(file for pattern in patterns for file in glob(pattern))
 
 
-answers = pl.read_parquet(files('runs/*/answer/record.parquet', 'runs/*/answer/record/*.parquet'))
-metrics = pl.read_parquet(files('runs/*/answer/metrics.parquet', 'runs/*/answer/metrics/*.parquet'))
-catalog = pl.read_parquet('runs/*/catalog.parquet')
+answers = pl.read_parquet(
+    files('runs/*/answer/record.parquet', 'runs/*/answer/record/*.parquet'), hive_partitioning=True
+)
+metrics = pl.read_parquet(
+    files('runs/*/answer/metrics.parquet', 'runs/*/answer/metrics/*.parquet'), hive_partitioning=True
+)
+catalog = pl.read_parquet('runs/*/catalog.parquet', hive_partitioning=True)
 ```
 
 | glob | one row per | says |
@@ -54,44 +64,43 @@ catalog = pl.read_parquet('runs/*/catalog.parquet')
 | `answer/metrics.parquet`, `answer/metrics/*.parquet` | the same | how long each phase took |
 | `catalog.parquet` | column of labels of each file | [what a file holds](#what-a-file-holds) |
 
-**Every row names its archive in `specsolve_run`.** A sweep writes one row per
+**`hive_partitioning=True` adds the `run` column.** A sweep writes one row per
 slice, named in `slice_axis` and `slice`:
 
 ```python
-answers.select('specsolve_run', 'slice_axis', 'slice').sort('specsolve_run', 'slice')
-# specsolve_run  slice_axis      slice
-# base           null            null
-# peak           null            null
-# rolling        t_start         0
-# rolling        t_start         4
+answers.select('run', 'slice_axis', 'slice').sort('run', 'slice')
+# run        slice_axis  slice
+# base       null        null
+# peak       null        null
+# rolling    t_start     0
+# rolling    t_start     4
 # ...
-# scenarios      scenario        high
-# scenarios      scenario        low
+# scenarios  scenario    high
+# scenarios  scenario    low
 ```
 
 ## The value tables
 
-A value table holds the dimension columns, `value` and `specsolve_run`:
+A value table holds the dimension columns and `value`:
 
 ```python
-pl.read_parquet('runs/base/answer/primal/p.parquet').head(3)
-# t  generator  value  specsolve_run
-# 0  wind       15.0   base
-# 0  gas        0.0    base
-# 0  coal       5.0    base
+pl.read_parquet('runs/run=base/answer/primal/p.parquet').head(3)
+# t  generator  value
+# 0  wind       15.0
+# 0  gas        0.0
+# 0  coal       5.0
 ```
 
 **A sweep's files add its key column**, so union solves and sweeps by name:
 
 ```python
 paths = files('runs/*/answer/primal/p.parquet', 'runs/*/answer/primal/p/*.parquet')
-p = pl.concat([pl.read_parquet(file) for file in paths], how='diagonal')
+p = pl.concat([pl.read_parquet(file, hive_partitioning=True) for file in paths], how='diagonal')
 ```
 
 **A rolling horizon's files hold every row each window solved.** Where the
 windows look ahead, `answer/horizon.parquet` lists the rows of each window's
-horizon: join on `specsolve_run`, the key and the windowed dimension to keep
-those.
+horizon: join on `run`, the key and the windowed dimension to keep those.
 
 Every column has a type that parquet readers agree on
 ([the rule](../reference/data.md#column-types-in-an-archive)).
@@ -101,15 +110,15 @@ Every column has a type that parquet readers agree on
 **Join a value table to a dimension table on the run and the label:**
 
 ```python
-generators = pl.read_parquet('runs/*/sources/generator.parquet')
-p.join(generators, on=['specsolve_run', 'generator'])
+generators = pl.read_parquet('runs/*/sources/generator.parquet', hive_partitioning=True)
+p.join(generators, on=['run', 'generator'])
 ```
 
 **A mapping joins on the run and its subject's columns:**
 
 ```python
-sited = pl.read_parquet('runs/*/sources/generator.bus.parquet')
-p.join(sited, on=['specsolve_run', 'generator']).group_by('specsolve_run', 't', 'bus').agg(pl.col('value').sum())
+sited = pl.read_parquet('runs/*/sources/generator.bus.parquet', hive_partitioning=True)
+p.join(sited, on=['run', 'generator']).group_by('run', 't', 'bus').agg(pl.col('value').sum())
 ```
 
 | table | example | join |
@@ -124,8 +133,8 @@ p.join(sited, on=['specsolve_run', 'generator']).group_by('specsolve_run', 't', 
 is in.** `wind` is connected to both buses, so it counts twice:
 
 ```python
-reach = pl.read_parquet('runs/base/answer/expression/reach.parquet')
-reach['value'].sum() - p.filter(specsolve_run='base')['value'].sum()  # the output of wind, counted again
+reach = pl.read_parquet('runs/run=base/answer/expression/reach.parquet')
+reach['value'].sum() - p.filter(run='base')['value'].sum()  # the output of wind, counted again
 ```
 
 Declare such a total as a named expression and read it from
@@ -133,7 +142,7 @@ Declare such a total as a named expression and read it from
 
 ```sql
 select bus, sum(value) as reached
-from read_parquet('runs/base/answer/expression/reach.parquet')
+from read_parquet('runs/run=base/answer/expression/reach.parquet')
 group by bus
 order by bus;
 ```
@@ -145,7 +154,7 @@ path, not the name**, because a constraint can share a parameter's name:
 
 ```sql
 select name, kind, description, "column", dim
-from read_parquet('runs/base/catalog.parquet')
+from read_parquet('runs/run=base/catalog.parquet')
 where path = 'answer/primal/p.parquet'
 order by "column";
 ```
@@ -166,8 +175,8 @@ assert len(specs) == 1, 'one spec, or this compares nothing'
 **Find the sources that differ:**
 
 ```python
-base = sps.read_archive('runs/base')
-other = sps.read_archive('runs/peak')
+base = sps.read_archive('runs/run=base')
+other = sps.read_archive('runs/run=peak')
 
 moved = [name for name in sorted(base.sources) if not base.sources[name].equals(other.sources[name])]
 moved  # ['load']
@@ -177,17 +186,19 @@ moved  # ['load']
 ([the metrics](../reference/api.md#specsolve.types.Metrics)):
 
 ```python
-metrics.select('specsolve_run', 'slice', 'rows', 'nonzeros', 'build_seconds', 'solve_seconds').sort(
+metrics.select('run', 'slice', 'rows', 'nonzeros', 'build_seconds', 'solve_seconds').sort(
     pl.col('build_seconds') + pl.col('solve_seconds'), descending=True
 )
 ```
 
 ## Query it from a database
 
-DuckDB reads a directory archive as it is:
+DuckDB reads a directory archive as it is, and adds the `run` column without
+being asked:
 
+<!-- warehouse: not run, polars' own SQL adds no column for a folder -->
 ```sql
-select specsolve_run, slice, rows, nonzeros, build_seconds, solve_seconds
+select run, slice, rows, nonzeros, build_seconds, solve_seconds
 from (
     select * from read_parquet('runs/*/answer/metrics.parquet')
     union all
@@ -203,15 +214,15 @@ with no error:
 ```sql
 select *
 from read_parquet(['runs/*/answer/primal/p.parquet', 'runs/*/answer/primal/p/*.parquet'], union_by_name = true)
-order by specsolve_run, t;
+order by run, t;
 ```
 
 Join values to their sources on the columns both carry:
 
 ```sql
 select p.t, p.generator, p.value, s.bus
-from read_parquet('runs/base/answer/primal/p.parquet') p
-join read_parquet('runs/base/sources/generator.bus.parquet') s using (generator, specsolve_run);
+from read_parquet('runs/run=base/answer/primal/p.parquet') p
+join read_parquet('runs/run=base/sources/generator.bus.parquet') s using (generator);
 ```
 
 For Fabric Direct Lake or Unity Catalog, write one Delta Lake table per table:
