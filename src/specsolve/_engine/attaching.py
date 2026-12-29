@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import fields, is_dataclass, replace
-from functools import cache, partial
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -66,11 +65,7 @@ def attach(
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
     change = None if standing is None else _change(standing, attached)
 
-    conditions = (
-        _conditions(program)
-        if change is None
-        else [c for c, names in plan.conditions() if not change.names.isdisjoint(names)]
-    )
+    conditions = [c for c, names in plan.conditions if change is None or not change.names.isdisjoint(names)]
     settled = settle(conditions, Scope(program, attached, {}))
     if standing is not None:
         again = {atom for condition in conditions for atom in condition.atoms}
@@ -82,9 +77,7 @@ def attach(
     check_assumptions(
         program,
         attached,
-        program.assumptions
-        if change is None
-        else [name for name, names in plan.assumptions() if not change.names.isdisjoint(names)],
+        [name for name, names in plan.assumptions if change is None or not change.names.isdisjoint(names)],
     )
     lap('attach', 'assumptions', None)
     return attached
@@ -93,10 +86,10 @@ def attach(
 def _plan(compiled: program.Program) -> AttachPlan:
     """What attaching data to *compiled*, as written, takes."""
     return AttachPlan(
-        cache(lambda: [(c, _names_in(c)) for c in _conditions(compiled)]),
-        cache(lambda: [(name, _names_in(a)) for name, a in compiled.assumptions.items()]),
+        [(c, _names_in(c)) for c in _conditions(compiled)],
+        [(name, _names_in(a)) for name, a in compiled.assumptions.items()],
         filled_parameters(compiled),
-        cache(partial(compared_dimensions, compiled)),
+        compared_dimensions(compiled),
         _shared_expressions(compiled),
         _variable_order(compiled.variables),
     )
