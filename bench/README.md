@@ -694,8 +694,8 @@ and nonzero counts against specsolve's — on every bare `pytest bench`.
 ## The second window
 
 `test_window` prices what `model.update(x).solve()` costs before the solver
-runs — the rebuild, the digest a loaded solver is checked against, and then
-either a push of bounds, costs and constants or a load from scratch.
+runs — the rebuild, the check against the model a loaded solver holds, and then
+either a push of the numbers that changed or a load from scratch.
 Which of those two an update takes is decided by the data, so the test is
 parametrized by what the window moves:
 
@@ -868,9 +868,8 @@ row lands before `within`'s in `plain` and after every other row in `linked`,
 since rows come in the order of their constraints' names, so `add-row` times
 both places a loop adds a row. Every grid model HiGHS solves takes
 `rhs`, `cost` and `bound` at `tiny` too, so a change that slows an update down
-under one construct shows in that construct's cell. At `below`, a step that
-loads a new solver solves from cold and takes seconds, so the solver is that
-cell's cost. The table's last column is the share of steps that loaded a new
+under one construct shows in that construct's cell. At `below` a first solve
+takes seconds, so the solver is that cell's cost. The table's last column is the share of steps that loaded a new
 solver rather than pushing onto the loaded one, on each side, so a change that
 moves an update from one path to the other shows there. Its phase table splits
 a step into the tidy, the attach, the build, the handoff, the solve and the

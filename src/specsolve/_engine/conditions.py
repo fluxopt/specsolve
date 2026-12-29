@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, assert_never
 import polars as pl
 from mathspec import program
 
+from specsolve._attached import lists_the_coordinates_of
 from specsolve._collect import collected, collected_all, in_memory
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.tables import Grouping, mapping, table_join
@@ -465,6 +466,10 @@ class Placement:
         """
         share = values.slice(self.start, self.height)
         return self.table.with_columns(share).select(*self.dims, values.name)
+
+    def holds_the_coordinates_of(self, other: Placement) -> bool:
+        """Whether the entry is built at the coordinates *other* is, in the same order."""
+        return lists_the_coordinates_of(self.table.pipe(collected), other.table.pipe(collected), self.dims)
 
 
 def admitted(scope: Scope, dims: tuple[str, ...], condition: program.Mask) -> pl.DataFrame:

@@ -31,7 +31,7 @@ from specsolve._sinks.solver import (
 from specsolve._sinks.tables import SENSE_CODES, SENSE_LETTERS
 
 if TYPE_CHECKING:
-    from specsolve._sinks.tables import Ints, SinkTables
+    from specsolve._sinks.tables import ChangedNumbers, SinkTables
 
 
 #: Xpress solution status -> termination condition, copied from linopy's
@@ -120,24 +120,29 @@ class Xpress(Solver):
             p.chgObj([-1], [-tables.objective_constant])
         return Loaded(p, p.reset)
 
-    def _push(
-        self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
-    ) -> None:
-        """``chgMCoef`` for every coefficient in one call, then whole vectors by index."""
+    def _push(self, tables: SinkTables, changed: ChangedNumbers) -> None:
+        """One call per vector, by index; column ``-1`` of the objective is minus its constant."""
+        p, infinity = self.handle, self._infinity()
+        if changed.coefficients.size:
+            new = tables.coefficients(changed.coefficients)
+            p.chgMCoef(new.rows, new.columns, new.values)
+        if (at := changed.bounds).size:
+            columns = tables.dense_columns(infinity)
+            p.chgBounds(
+                np.concatenate([at, at]),
+                ['L'] * at.size + ['U'] * at.size,
+                np.concatenate([columns.lb[at], columns.ub[at]]),
+            )
+        p.chgObj(np.append(changed.costs, -1), np.append(tables.costs[changed.costs], -tables.objective_constant))
+        if (at := changed.constants).size:
+            p.chgRHS(at, tables.dense_rows(infinity).constant[at])
+
+    @classmethod
+    def _infinity(cls) -> float:
+        """``xpress.infinity``."""
         import xpress
 
-        p = self.handle
-        if len(rows):
-            p.chgMCoef(rows, cols, values)
-        vectors = tables.dense_columns(xpress.infinity)
-        every = np.arange(tables.column_count, dtype=np.int64)
-        p.chgBounds(
-            np.concatenate([every, every]),
-            ['L'] * tables.column_count + ['U'] * tables.column_count,
-            np.concatenate([vectors.lb, vectors.ub]),
-        )
-        p.chgObj(np.append(every, -1), np.append(vectors.cost, -tables.objective_constant))
-        p.chgRHS(np.arange(tables.row_count, dtype=np.int64), tables.dense_rows(xpress.infinity).constant)
+        return xpress.infinity
 
     def _start(self, given: Any) -> None:
         """``keepbasis = 0``; ``loadBasis`` with ``keepbasis`` back on; ``addMipSol`` over the columns given a value; or for an LP ``loadLPSol``, which needs every column's.
@@ -177,14 +182,12 @@ class Xpress(Solver):
             has_primal=solution in (xpress.SolStatus.OPTIMAL, xpress.SolStatus.FEASIBLE),
         )
 
-    def _solution(self, tables: SinkTables, *, dual: bool, basis: bool) -> SolutionVectors:
-        """``objval``, the solution, ``constant - slack`` per row, ``getDuals`` and ``getBasis``.
+    def _solution(self, tables: SinkTables, *, dual: bool) -> SolutionVectors:
+        """``objval``, the solution, ``constant - slack`` per row, and ``getDuals``.
 
         ``getSlacks`` and ``getDuals`` raise on a problem with no rows rather
         than return an empty array. ``getDuals`` raises where Xpress has none,
-        and ``getBasis`` after a barrier run without crossover, which read as
-        ``None``. ``getBasis`` returns rows first, each status ``0`` at lower,
-        ``1`` basic, ``2`` at upper, ``3`` superbasic.
+        which reads as ``None``.
         """
         import xpress
 
@@ -195,12 +198,18 @@ class Xpress(Solver):
         if dual:
             with contextlib.suppress(xpress.SolverError, xpress.ModelError):
                 read = replace(read, dual=p.getDuals() if some else np.empty(0))
-        if basis:
-            with contextlib.suppress(xpress.SolverError):
-                rows, columns = p.getBasis()
-                codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC)
-                read = replace(read, column_basis=recoded(columns, codes), row_basis=recoded(rows, codes))
         return read
+
+    def _basis(self, tables: SinkTables) -> tuple[np.ndarray, np.ndarray] | None:
+        """``getBasis``, rows first, each status ``0`` at lower, ``1`` basic, ``2`` at upper, ``3`` superbasic; it raises after a barrier run without crossover."""
+        import xpress
+
+        try:
+            rows, columns = self.handle.getBasis()
+        except xpress.SolverError:
+            return None
+        codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC)
+        return recoded(columns, codes), recoded(rows, codes)
 
     def _dual_bound(self, tables: SinkTables) -> float | None:
         """``bestbound``, where ``mipstatus`` from ``NO_SOL_FOUND`` up says a search ran; an LP's is its objective."""

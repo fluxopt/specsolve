@@ -1,0 +1,17 @@
+# A dispatch whose columns, rows and coefficients each come and go with the data: `on` masks p, `need` masks meet, and `eff` at 0 drops a coefficient.
+dimensions: {t: {dtype: int}, g: {dtype: str}}
+parameters:
+  'on': {dims: [t, g]}
+  cap: {dims: [t, g]}
+  eff: {dims: [t, g]}
+  cost: {dims: [t, g]}
+  need: {dims: [t]}
+  fuel: {dims: [g]}
+variables:
+  p: {dims: [t, g], where: 'on > 0', bounds: {lower: 0, upper: cap}}
+  short: {dims: [t], bounds: {lower: 0}}
+  unit: {dims: [g], bounds: {lower: 0, upper: 9}}
+constraints:
+  meet: {dims: [t], where: need > 0, expression: 'sum(eff * p, over=g) + short >= need'}
+  burn: {dims: [g], expression: 'sum(p, over=t) <= fuel + 5 * unit'}
+objective: {sense: minimize, expression: 'sum(cost * p) + sum(50 * short) + sum(20 * unit)'}

@@ -123,7 +123,7 @@ class TestContract:
             assert costs[2] == pytest.approx(whole, abs=0.1), 'the page says three hours close all of the gap'
             assert [row['columns'] for row in namespace['rows']] == [21, 28, 42], 'lookahead makes every window larger'
 
-        def test_one_model_solved_again_stays_on_the_fast_path_until_a_set_grows(self) -> None:
+        def test_one_model_solved_again_stays_loaded_until_a_set_grows(self) -> None:
             namespace, _ = run('change.md')
             numbers = namespace['after_numbers']
             assert (numbers.solver_instances, numbers.solves) == (1, 5), 'five answers came off one loaded model'

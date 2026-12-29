@@ -104,7 +104,7 @@ def _context(
 ) -> EvaluationContext:
     """*program* with *sources* attached through the package's own step, as both verbs read them."""
     refuse_tables_the_lane_does_not_build(program)
-    tidy, _ = attach_sources(program, as_sources(program, sources))
+    tidy, *_ = attach_sources(program, as_sources(program, sources))
     coords, tables = dimension_coords(program, tidy)
     dataset = load_parameters(program, tidy, coords, tables)
     given = given_rows(program, tidy, coords)

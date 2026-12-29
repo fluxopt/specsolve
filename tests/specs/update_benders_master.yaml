@@ -1,9 +1,0 @@
-# A Benders master: capacity bought at `invest`, and `theta` held above every optimality cut the data appends.
-dimensions: {generator: {dtype: str}, cut: {dtype: int}}
-parameters: {invest: {dims: [generator]}, cut_const: {dims: [cut]}, cut_slope: {dims: [cut, generator]}}
-variables:
-  cap: {dims: [generator], bounds: {lower: 0, upper: 100}}
-  theta: {dims: [], bounds: {lower: 0}}
-constraints:
-  optimality_cut: {dims: [cut], expression: 'theta >= cut_const + sum(cut_slope * cap, over=generator)'}
-objective: {sense: minimize, expression: sum(cap * invest) + theta}

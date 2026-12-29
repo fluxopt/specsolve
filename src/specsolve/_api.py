@@ -31,14 +31,20 @@ from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
-from specsolve._encoding import encoded, read_start
+from specsolve._encoding import dimensions_of, encoded, read_start
 from specsolve._engine import readback
-from specsolve._engine.assembly import Assembly, Measured, numbers_only
+from specsolve._engine.assembly import Assembly, Measured
 from specsolve._engine.attaching import attach
+from specsolve._engine.relabelling import relabelled
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, tidy_sources
+from specsolve._sources import (
+    as_sources,
+    mapping_columns,
+    mapping_sources,
+    tidy_sources,
+)
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -126,35 +132,46 @@ def attach_sources(
     program: Program,
     sources: Mapping[str, ReadSource],
     lap: Lap = untimed,
-    last: tuple[Mapping[str, pl.DataFrame], AttachedSources] | None = None,
+    standing: tuple[Mapping[str, pl.DataFrame], BuiltModel] | None = None,
     changed: Collection[str] = (),
-) -> tuple[dict[str, pl.DataFrame], AttachedSources]:
+) -> tuple[dict[str, pl.DataFrame], AttachedSources, BuiltModel | None]:
     """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
 
-    A parameter that the sources named *changed* leave alone, with its
-    dimensions' labels, is taken from *last* unread and unchecked. Dimensions,
-    mappings and assumptions are read every time, and a dimension whose labels
-    differ from *last*'s, as a file rewritten in place, counts as changed.
+    *standing* is the tables the standing build read, and that build. A source that
+    those named *changed* leave alone, with the labels it is over, is taken from
+    it unread and unchecked, and so is a condition or an assumption that reads
+    nothing that changed. The standing build comes back
+    [`relabelled`][specsolve._engine.relabelling.relabelled] with the labels the data has now.
     """
-    read, previous = last if last is not None else (None, None)
-    kept = frozenset() if read is None else _unchanged(program, changed)
-    tables = tidy_sources(program, sources, lap, read, kept)
-    if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
-        return attach_sources(program, sources, lap, last, {*changed, *relabelled})
-    return tables, attach(program, encoded(program, tables, lap, previous, kept), lap)
+    if standing is None:
+        tables, _ = tidy_sources(program, sources, lap)
+        return tables, attach(program, encoded(program, tables, dimensions_of(program, tables), lap), lap), None
+    (read, model), kept = standing, _unchanged(program, changed)
+    tables, revalued = tidy_sources(program, sources, lap, read, kept)
+    dimensions = dimensions_of(program, tables, model.attached.dimensions, kept)
+    model = relabelled(model, dimensions)
+    attached = encoded(program, tables, dimensions, lap, model.attached, kept, revalued)
+    return tables, attach(program, attached, lap, model.attached), model
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
-    """The parameters of *program* that a replacement of the sources named *changed* leaves as they were checked.
+    """The sources of *program* that a replacement of those named *changed* leaves as they were checked.
 
-    A parameter's checks read its own source and the labels of each of its
-    dimensions, an alias's being those of the dimension it aliases, and a
+    A source's checks read its own table and the labels of each dimension it
+    is over or maps to, an alias's being those of the dimension it aliases, and a
     ``missing: {by: ...}`` the table it reads a label from, so it is
     unchanged only where none of them is in *changed*.
     """
-    read = {
-        name: {name, *(program.dimensions[d].alias or d for d in p.dims), *_read_by(program, p)}
-        for name, p in program.parameters.items()
+
+    def labels(dims: Iterable[str]) -> set[str]:
+        own = {program.dimensions[d].alias or d for d in dims}
+        return own | {program.dimensions[m].alias or m for d in own for m in program.dimensions[d].over}
+
+    read = {name: {name, *labels(p.dims), *_read_by(program, p)} for name, p in program.parameters.items()}
+    read |= {d: labels([d]) for d, declared in program.dimensions.items() if declared.alias is None}
+    read |= {
+        source: {source, *labels([subject, *(d for _, d in mapping_columns(program, subject, mapping))])}
+        for subject, source, mapping in mapping_sources(program)
     }
     return frozenset(name for name, names in read.items() if not names & set(changed))
 
@@ -168,17 +185,6 @@ def _read_by(program: Program, p: Parameter) -> set[str]:
         return set()
     subject = program.dimensions[p.missing.by].alias or p.missing.by
     return {subject, mapping_source(subject, p.missing.column)}
-
-
-def _relabelled(
-    program: Program, tables: Mapping[str, pl.DataFrame], read: Mapping[str, pl.DataFrame], changed: Collection[str]
-) -> set[str]:
-    """The dimensions outside *changed* whose labels *tables* holds otherwise than *read*.
-
-    A dimension is read again on every update, so a file rewritten in place
-    at its path brings new labels though its name is not in *changed*.
-    """
-    return {d for d in tables.keys() & program.dimensions.keys() if d not in changed and not tables[d].equals(read[d])}
 
 
 def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Mapping[str, object]) -> pl.DataFrame:
@@ -224,7 +230,7 @@ def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Ma
             f'variable has no value until a solver picks one. Solve it with sps.solve(spec, sources), or '
             f'drop the decision to evaluate the arithmetic that remains.'
         )
-    _, attached = attach_sources(program, as_sources(program, sources))
+    _, attached, _ = attach_sources(program, as_sources(program, sources))
     return readback.expressions_of(attached, partial(expression_node, spec)).value(expression)
 
 
@@ -253,6 +259,8 @@ class Model:
         self._measured = Measured()
         #: Kept between solves and across rebuilds.
         self._solver: sinks.Solver | None = None
+        #: The build the solver was last given, which says where each of its columns and rows was.
+        self._loaded: BuiltModel | None = None
         #: ``None`` once a load, a build or [`close`][] changes what the solver holds.
         self._solved: SolveStatus | None = None
         self._build()
@@ -271,26 +279,15 @@ class Model:
         """Build from what is attached now; a failure closes the model rather than leaving it stale.
 
         What the build read is kept for an archive, since a path may be
-        rewritten by then. A change of numbers alone is spliced into the
-        standing build ([`Assembly.splice`][specsolve._engine.assembly.Assembly.splice]).
-        The loaded solver reads its [`structure`][specsolve._sinks.solver.Solver.structure]
-        before the previous build is released, since that read lets go of its tables.
+        rewritten by then.
         """
         lap = self._clock.lap
-        standing, measured = self._built, self._measured
-        last = None if standing is None else (self._tidied, standing.attached)
         try:
-            self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
-            if self._solver is not None:
-                self._solver.structure()
-                lap('handoff', 'digest')
-            self._built = None
-            self._solved = None
-            if standing is not None and changed and numbers_only(self._program, standing, measured, attached, changed):
-                self._built = Assembly(attached, measured, lap).splice(standing, changed)
-                return
+            standing = None if self._built is None else (self._tidied, self._built)
+            self._tidied, attached, was = attach_sources(self._program, self._sources, lap, standing, changed)
+            self._built = self._solved = None
             self._measured = Measured()
-            self._built = Assembly(attached, self._measured, lap).run()
+            self._built = Assembly(attached, self._measured, lap, was).run()
         except BaseException:
             self.close()
             raise
@@ -303,9 +300,10 @@ class Model:
             model.update({'cap_hat': capacity}).solve()
 
         ``model.update(x)`` answers what ``build(spec, sources | x)`` answers,
-        whatever changed. Data that changes which coordinates a condition admits
-        renumbers solver indices, so the model is rebuilt and solved cold rather
-        than pushed onto a loaded solver;
+        whatever changed. The loaded solver takes new numbers. A model that
+        gains or loses rows or columns, or a coefficient that is not zero, is
+        loaded into a new solver, where an LP starts from the basis the last
+        solve ended on;
         [`solver_instances`][specsolve._answer.records.Metrics.solver_instances] says which ran.
 
         Results taken before the update keep reading their own tables, and
@@ -349,7 +347,7 @@ class Model:
         """Hand the built model to a solver and solve it.
 
         A solver that can stay loaded is kept between calls, so an updated
-        model pushes only its numbers; [`diagnostics`][] counts the solves
+        model pushes only what is new; [`metrics`][] counts the solves
         that loaded it again.
 
         Args:
@@ -392,8 +390,9 @@ class Model:
                 for refuses.
             start: What the solve begins from; it changes how the solver gets
                 to the optimum, never which one. ``'previous'``, the default,
-                carries on from the last solve while the solver stays loaded,
-                and begins from nothing after an update that loads it again.
+                carries on from the last solve: in the solver it left loaded,
+                or, after an update that loads one again, an LP from the
+                basis it ended on. Other solver options begin from nothing.
                 ``None`` begins from nothing. An earlier answer, live or read
                 from an archive, or a
                 [`Start`][specsolve.types.Start] of tables keyed by reader, is
@@ -510,7 +509,16 @@ class Model:
         self._solved = None
         lap('handoff', 'capability')
         current, self._solver = self._solver, None
-        self._solver = sinks.loaded(current, solver_name, model.tables, solver_options)
+        was, self._loaded = self._loaded, model
+        moved = was is not None and was.attached.dimensions != model.attached.dimensions
+        self._solver = sinks.loaded(
+            current,
+            solver_name,
+            model.tables,
+            solver_options,
+            partial(readback.carried_basis, was, model) if was is not None and start == 'previous' else None,
+            moved=moved,
+        )
         reloaded = self._solver is not current
         lap('handoff', 'solver_instance' if reloaded else 'push')
         if not reloaded and start != 'previous':
@@ -737,11 +745,12 @@ class Model:
         ``objective``, which has no name; ``matrix``, every constraint's share
         stacked into one matrix in row order; and ``sink_tables``, the rest of
         what a solver is handed. An entry's seconds are its own: they hold when the
-        entries build in another order. An update that gives only new numbers
-        logs ``splice``, the entries it reads again and ``sink_tables``. The tidy's steps are ``read``, every
-        path read at once, and ``shape``, one row per dimension, mapping and
-        parameter, each shaped to its columns and their types, the first
-        parameter's also holding every parameter's shaping, and a last row
+        entries build in another order. An update logs an entry it gives new
+        numbers where it stands as ``revalued``, and one it leaves alone as
+        ``kept``, the objective under the name ``objective``. The tidy's steps
+        are ``read``, every path read at once, and ``shape``, one row per
+        dimension, mapping and parameter, each shaped to its columns and their
+        types, the first parameter's also holding every parameter's shaping, and a last row
         with no entry for the refusal that needs every source read. The
         attach's steps are ``encode``, one row per table and parameter,
         its labels turned into its dimensions' own type; ``content``, one row
@@ -751,10 +760,10 @@ class Model:
         ``specialize``, each condition the data decides read once and the
         program rewritten with them; and ``assumptions``, the spec's
         assumptions checked. An update logs a ``shape``, ``encode`` and
-        ``content`` row only for a parameter it reads again. The
-        handoff's steps are ``digest``, the loaded solver's fingerprint of its
-        model, read before a rebuild;
-        ``match``, the ``start=`` matched to this build; ``capability``, the
+        ``content`` row only for a parameter it reads again, and no
+        ``content`` row for one that lists the coordinates it had, with
+        values of the type it had. The
+        handoff's steps are ``match``, the ``start=`` matched to this build; ``capability``, the
         solver checked to take the model; ``push``, the loaded solver kept and the new
         numbers pushed onto it, or ``solver_instance``, a new solver instance
         given the model, the loaded one closed, as
@@ -779,7 +788,7 @@ class Model:
         if self._solver is not None:
             self._solver.close()
             self._solver = None
-        self._built = None
+        self._built = self._loaded = None
         self._solved = None
 
     def __enter__(self) -> Model:

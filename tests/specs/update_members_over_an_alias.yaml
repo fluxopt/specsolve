@@ -1,0 +1,4 @@
+# A dimension with members over an alias alone, never over the dimension it aliases.
+dimensions: {snapshot: {dtype: int}, start: {alias: snapshot}, plant: {dtype: str}, cover: {over: [start, plant], missing: absent}}
+variables: {x: {dims: [cover], bounds: {lower: 1}}}
+objective: {sense: minimize, expression: sum(x)}

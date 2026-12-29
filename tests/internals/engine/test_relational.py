@@ -35,7 +35,7 @@ from mathspec.program import (
 from mathspec.program import Dimension as DeclaredDimension
 
 import specsolve as sps
-from specsolve._attached import AttachedSources, Dimension, Positions
+from specsolve._attached import AttachedSources, AttachPlan, Dimension, Positions
 from specsolve._engine import assembly, conditions, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed, _share_facts, _sorted_query, magnitude_range
 from specsolve._engine.queries import QueryBuilder
@@ -677,8 +677,9 @@ class TestContract:
                 pytest.param('p_max', {'gg': ['w', 's'], 'value': [5.0, 5.0]}, 'is missing columns', id='a-parameter'),
             ],
         )
-        def test_a_parquet_path_short_of_a_column_is_refused_by_name(self, tmp_path, name, short, match):
-            """All parquet paths are read in one pass, and a file short of a column is left to the reader that names it."""
+        @pytest.mark.parametrize('given', [str, pl.scan_parquet], ids=['a-path', 'a-lazy-table'])
+        def test_a_parquet_path_short_of_a_column_is_refused_by_name(self, tmp_path, given, name, short, match):
+            """All parquet paths and lazy tables are read in one pass, and one short of a column is left to the reader that names it."""
             sources = {
                 'generator': pl.DataFrame({'generator': ['w', 's']}),
                 'bus': pl.DataFrame({'bus': ['n', 'e']}),
@@ -689,7 +690,7 @@ class TestContract:
             paths = {}
             for key, table in {**sources, name: pl.DataFrame(short)}.items():
                 table.write_parquet(path := tmp_path / f'{key}.parquet')
-                paths[key] = str(path)
+                paths[key] = given(path)
 
             with pytest.raises(DataError, match=match):
                 sps.tidy(TIMINGS_GROUPED, paths)
@@ -704,8 +705,8 @@ class TestRefusals:
             """A short or a long vector is another model's answer, refused by the base's `run` for whichever sink."""
 
             class Crooked(Highs):
-                def _solution(self, tables, *, dual, basis):
-                    read = super()._solution(tables, dual=dual, basis=basis)
+                def _solution(self, tables, *, dual):
+                    read = super()._solution(tables, dual=dual)
                     return replace(read, primal=[*read.primal, *([0.0] * length)][:length])
 
             monkeypatch.setitem(SOLVERS, 'highs', Crooked)
@@ -733,6 +734,7 @@ class TestRefusals:
                 tables={},
                 parameter_rows={'a': 3},
                 program=program,
+                plan=AttachPlan(program),
             )
             assert data.is_dense('a'), 'a table of three rows over three labels is taken for whole'
             with pytest.raises(SpecsolveError, match="parameter 'a' is as tall as the product"):
@@ -831,8 +833,8 @@ class TestEdgeCases:
             assert (odd / 'solution' / 'answer' / 'primal' / 'x.parquet').exists()
 
     class TestTheConstantSideOfAConstraint:
-        def test_a_rhs_read_again_out_of_order_is_spliced_in_row_order(self, monkeypatch):
-            """An update splices a constraint's rows over the ones it owns with no sort of its own, so they are handed over in row order."""
+        def test_a_rhs_read_again_out_of_order_is_put_in_row_order(self, monkeypatch):
+            """An update stacks each constraint's rows with no sort of its own, so they are handed over in row order."""
             t = [0, 1, 2]
             constant_query = assembly.constant_query
 

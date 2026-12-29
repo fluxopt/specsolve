@@ -215,8 +215,8 @@ def as_table(source: ReadSource) -> pl.LazyFrame | None:
     return source.lazy() if isinstance(source, pl.DataFrame) else None
 
 
-def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) -> pl.LazyFrame | None:
-    """A caller's table of any library as a lazy one, or ``None`` for any other shape.
+def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) -> pl.LazyFrame | pl.DataFrame | None:
+    """A caller's table of any library as a polars one, lazy unless it is in memory whole, or ``None`` for any other shape.
 
     Only [`as_sources`][specsolve._sources.as_sources] and
     [`as_parameter_source`][specsolve._sources.as_parameter_source] read what a
@@ -226,7 +226,7 @@ def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) ->
     Arrow interface it exposes: it is a sequence.
     """
     if isinstance(obj, (pl.LazyFrame, pl.DataFrame)):
-        return obj.lazy()
+        return obj
     if isinstance(obj, pl.Series):
         return None
     if 'pandas' in sys.modules:
@@ -236,7 +236,7 @@ def read_table(obj: Source, owner: str, members: Mapping[str, Sequence[str]]) ->
             return from_pandas(obj, owner, members)
     if isinstance(obj, ArrowTable):
         try:
-            return pl.DataFrame(obj).lazy()
+            return pl.DataFrame(obj)
         except (TypeError, ValueError, pl.exceptions.PolarsError):
             return None
     return None

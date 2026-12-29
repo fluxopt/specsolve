@@ -18,6 +18,20 @@ from tests.models import LP, MAX, MIP, QP, QUADRATIC_ROW, SOS_DATA, sos_spec
 
 gurobipy = pytest.importorskip('gurobipy', reason='the gurobi sink needs the [gurobi] extra')
 
+#: `QP` with the weight of the squares of ``p`` in the data.
+SCALED = override(
+    QP.spec,
+    [
+        {
+            'parameters': {'need': {'dims': []}, 'toll': {'dims': ['g']}, 'wear': {'dims': []}},
+            'objective': {
+                'sense': 'minimize',
+                'expression': 'sum(p * p * wear + p * q + q * q + q * toll, over=g)',
+            },
+        }
+    ],
+)
+
 
 def _mid_load(*args: Any, **kwargs: Any) -> None:
     raise RuntimeError('mid-load')
@@ -59,25 +73,13 @@ class TestEdgeCases:
     class TestWhatOnlyGurobiDoes:
         def test_a_pushed_quadratic_objective_replaces_rather_than_accumulates(self) -> None:
             """``setMObjective`` replaces the whole objective, so an update passes the linear cost again too."""
-            scaled = override(
-                QP.spec,
-                [
-                    {
-                        'parameters': {'need': {'dims': []}, 'toll': {'dims': ['g']}, 'wear': {'dims': []}},
-                        'objective': {
-                            'sense': 'minimize',
-                            'expression': 'sum(p * p * wear + p * q + q * q + q * toll, over=g)',
-                        },
-                    }
-                ],
-            )
             stiff = QP.sources | {'wear': pl.DataFrame({'value': [4.0]})}
-            with sps.build(scaled, QP.sources | {'wear': pl.DataFrame({'value': [1.0]})}) as model:
+            with sps.build(SCALED, QP.sources | {'wear': pl.DataFrame({'value': [1.0]})}) as model:
                 first = model.solve(solver_name='gurobi').objective
                 pushed = model.update(stiff).solve(solver_name='gurobi').objective
                 assert model.metrics().solver_instances == 1, 'the pattern did not move, so the coefficients are pushed'
             assert pushed != pytest.approx(first), 'a stiffer model is a different answer'
-            with sps.solve(scaled, stiff, solver_name='gurobi') as fresh:
+            with sps.solve(SCALED, stiff, solver_name='gurobi') as fresh:
                 assert pushed == pytest.approx(fresh.objective), 'neither the old curvature nor both are reported'
 
         @pytest.mark.parametrize(
@@ -192,3 +194,23 @@ class TestEdgeCases:
                 solver.close()
                 with pytest.raises(gurobipy.GurobiError, match='freed'):
                     _ = m.NumVars
+
+        @pytest.mark.parametrize('values', [pytest.param([4.0, 7.0], id='one'), pytest.param([3.0, 15.0], id='all')])
+        def test_new_costs_leave_the_pairs_of_a_quadratic_objective_where_they_are(
+            self, monkeypatch: pytest.MonkeyPatch, values: list[float]
+        ) -> None:
+            """``setMObjective`` sends every pair and every cost again, where a cost is one attribute of its column."""
+
+            def refused(*args: Any) -> None:
+                raise AssertionError('new costs rebuilt the objective')
+
+            monkeypatch.setattr(gurobipy.Model, 'setMObjective', refused)
+            new = pl.DataFrame({'g': ['a', 'b'], 'value': values})
+            sources = QP.sources | {'wear': pl.DataFrame({'value': [1.0]})}
+            with sps.build(SCALED, sources) as model:
+                first = model.solve(solver_name='gurobi').objective
+                pushed = model.update({'toll': new}).solve(solver_name='gurobi').objective
+                assert model.metrics().solver_instances == 1, 'the costs went into the loaded model'
+            assert pushed != pytest.approx(first), 'dearer columns are a different answer'
+            with sps.solve(SCALED, sources | {'toll': new}, solver_name='gurobi') as fresh:
+                assert pushed == pytest.approx(fresh.objective), 'the pairs stayed and the costs are the new ones'

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import polars as pl
 import pytest
+from mathspec import override
 
 import specsolve as sps
 from specsolve import _collect as collect
+from specsolve._answer import result
 from specsolve._collect import collected, collected_groups
 from specsolve._engine import assembly
 from specsolve._engine.scope import Scope
@@ -115,6 +117,45 @@ class TestContract:
                 assert set(engines) == {'in-memory'}, (
                     f'{engines.count("auto")} of {len(engines)} collects left the engine to polars at the limit'
                 )
+
+        @pytest.mark.parametrize(
+            ('limit', 'engine'),
+            [pytest.param(4, 'auto', id='over-the-limit'), pytest.param(10**6, 'in-memory', id='within-it')],
+        )
+        def test_a_small_model_s_answer_is_read_on_the_in_memory_engine(self, engines, monkeypatch, limit, engine):
+            """A read left to polars costs its fixed time per query, which is most of reading a small table (#2506)."""
+            solved = sps.solve(DISPATCH_YAML, dispatch_table_inputs())
+            monkeypatch.setattr(result, 'IN_MEMORY_REACH', limit)
+            engines.clear()
+            solved.primal('p')
+            assert engines == [engine], 'one table read is one collect, on the engine the size of the model picks'
+
+        @pytest.mark.parametrize(
+            'change',
+            [
+                pytest.param(lambda load, _: {'load': load.with_columns(pl.col('value') * 0.5)}, id='other-numbers'),
+                pytest.param(lambda load, _: {'load': load.filter(pl.col('snapshot') > 0)}, id='a-row-gone'),
+                pytest.param(lambda load, _: {'load': load.reverse()}, id='rows-in-another-order'),
+                pytest.param(
+                    lambda load, snapshot: {
+                        'load': load.with_columns(pl.col('snapshot') + 1),
+                        'snapshot': snapshot.with_columns(pl.col('snapshot') + 1),
+                    },
+                    id='the-next-window',
+                ),
+            ],
+        )
+        def test_an_update_of_a_small_model_leaves_no_collect_to_polars(self, engines, change):
+            """Encoding, comparing and relabelling the new data are queries of their own, beside the build's (#2506)."""
+            inputs = dispatch_table_inputs()
+            spec = override(DISPATCH_YAML, [{'parameters': {'load': {'missing': 0}}}])
+            with sps.build(spec, inputs) as model:
+                engines.clear()
+                model.update(change(inputs['load'], inputs['snapshot']))
+            assert engines, 'the update collected something'
+            assert set(engines) == {'in-memory'}, (
+                f'{engines.count("auto")} of {len(engines)} collects left the engine to polars'
+            )
 
 
 class TestEdgeCases:

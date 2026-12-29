@@ -25,6 +25,8 @@ TIMINGS_DATA = {'t': [0, 1, 2], 'load': pl.DataFrame({'t': [0, 1, 2], 'value': [
 
 TIMINGS_GROWN = {'t': [0, 1, 2, 3], 'load': pl.DataFrame({'t': [0, 1, 2, 3], 'value': [5.0, 4.0, 6.0, 1.0]})}
 
+TIMINGS_SHRUNK = {'t': [0, 1], 'load': pl.DataFrame({'t': [0, 1], 'value': [5.0, 4.0]})}
+
 TIMINGS_BUILD = [
     ('variables', 'p'),
     ('variables', 'q'),
@@ -44,8 +46,16 @@ TIMINGS_GROUPED_DATA = {
 }
 NUMBERS = {'load': pl.DataFrame({'t': [0, 1, 2], 'value': [7.0, 2.0, 3.0]})}
 
-#: What a numbers-only update logs in the build: the splice, the one entry the numbers feed, then the sink tables.
-SPLICED = [('splice', None), ('constraints', 'balance'), ('sink_tables', None)]
+#: What an update of `load`, which `balance` alone reads, logs in the build.
+READ_AGAIN = [
+    ('kept', 'p'),
+    ('kept', 'q'),
+    ('revalued', 'balance'),
+    ('kept', 'cap'),
+    ('kept', 'objective'),
+    ('matrix', None),
+    ('sink_tables', None),
+]
 
 
 def _by_phase(laps: pl.DataFrame) -> dict[str, float]:
@@ -85,15 +95,15 @@ class TestContract:
                 model.update(NUMBERS)
                 pending = model.timings().filter(run=1)
                 results.append(model.solve())
-                model.update(TIMINGS_GROWN)
+                model.update(TIMINGS_SHRUNK)
                 model.update(TIMINGS_DATA)
-                model.update(TIMINGS_GROWN)
+                model.update(TIMINGS_SHRUNK)
                 results.append(model.solve())
                 timings, metrics = model.timings(), model.metrics()
 
             assert set(pending.get_column('phase')) >= {'tidy', 'attach', 'build'}, 'an update opens the next run'
-            assert pending.filter(phase='build').select('step', 'entry').rows() == SPLICED, (
-                'balance again, and no matrix'
+            assert pending.filter(phase='build').select('step', 'entry').rows() == READ_AGAIN, (
+                'balance alone has new numbers'
             )
             assert timings.get_column('run').unique().sort().to_list() == [0, 1, 2], 'one run per result handed back'
             for run, result in enumerate(results):
@@ -101,7 +111,7 @@ class TestContract:
                     f'run {run}'
                 )
             assert _by_phase(timings) == pytest.approx(_clocks(metrics), rel=1e-12), 'the metrics are the log summed'
-            assert timings.filter(run=2, phase='build', step='matrix').height == 3, 'three builds, every one logged'
+            assert timings.filter(run=2, phase='build', entry='balance').height == 3, 'three updates, every one logged'
             assert timings.filter(step='solver_instance').height == metrics.solver_instances == 2, 'the load and reload'
             solve = timings.filter(phase='solve')
             assert solve.height == 3, 'one lap per solve'
@@ -144,25 +154,22 @@ class TestContract:
             assert max(s for entry, s in took.items() if entry != 'cap') < 10.0, 'and no other entry does'
 
         def test_a_slow_entry_read_again_shows_in_its_own_row(self, monkeypatch):
-            """Ten seconds added to `balance`'s constant, read again on the old indices, land in its row alone."""
+            """Ten seconds added to `balance`, whose constant alone changes, land in its row alone."""
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly._constant_and_coefficients
+                real = assembly.Assembly.entry_map
 
-                def slow(self, name, *args):
-                    if name == 'balance':
-                        added[0] += 10.0
-                    return real(self, name, *args)
+                def slow(self, *args):
+                    added[0] += 10.0
+                    return real(self, *args)
 
-                monkeypatch.setattr(assembly.Assembly, '_constant_and_coefficients', slow)
+                monkeypatch.setattr(assembly.Assembly, 'entry_map', slow)
                 model.update(NUMBERS)
-                took = model.timings().filter(phase='build', run=0).tail(3)
+                took = model.timings().filter(phase='build', run=0).tail(len(READ_AGAIN))
             rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
-            assert rows['balance'] >= 10.0, 'the slowed constraint carries its delay'
-            assert max(s for entry, s in rows.items() if entry != 'balance') < 10.0, (
-                'and neither the splice nor the sink tables do'
-            )
+            assert rows.pop('balance') >= 10.0, 'the slowed constraint carries its delay'
+            assert max(rows.values()) < 10.0, 'and no other lap does'
 
         def test_a_coefficient_read_again_lands_in_its_constraint_row(self, monkeypatch):
             """Ten seconds added to re-reading `balance`'s coefficients land in its row, not in a `matrix` row of their own."""
@@ -179,27 +186,25 @@ class TestContract:
             with sps.build(spec, TIMINGS_DATA | {'eff': eff}) as model:
                 added = [0.0]
                 monkeypatch.setattr(_clock, 'perf_counter', lambda: time.perf_counter() + added[0])
-                real = assembly.Assembly._linear_query
+                real = assembly.Assembly._products
 
                 def slow(self, *args, **kwargs):
                     added[0] += 10.0
                     return real(self, *args, **kwargs)
 
-                monkeypatch.setattr(assembly.Assembly, '_linear_query', slow)
+                monkeypatch.setattr(assembly.Assembly, '_products', slow)
                 model.update({'eff': eff.with_columns(pl.col('value') * 0.5)})
-                took = model.timings().filter(phase='build', run=0).tail(3)
-            assert took.select('step', 'entry').rows() == [
-                ('splice', None),
-                ('constraints', 'balance'),
-                ('sink_tables', None),
-            ], 'the coefficients are read again within the one constraint they scale'
+                took = model.timings().filter(phase='build', run=0).tail(len(READ_AGAIN))
+            assert took.select('step', 'entry').rows() == READ_AGAIN, (
+                'the coefficients are read again within the one constraint they scale'
+            )
             rows = dict(took.select(pl.coalesce('entry', 'step'), 'seconds').iter_rows())
             assert rows['balance'] >= 10.0, 'the slowed coefficients carry their delay in their constraint row'
 
         @pytest.mark.parametrize(
             ('module', 'slowed', 'row'),
             [
-                pytest.param('assembly', '_row_starts', 'matrix', id='matrix'),
+                pytest.param('assembly', '_stack', 'matrix', id='matrix'),
                 pytest.param('assembly', '_stack', 'sink_tables', id='sink-tables-stacking-the-columns'),
                 pytest.param('assembly', 'BuiltModel', 'sink_tables', id='sink-tables-making-the-built-model'),
             ],
@@ -212,7 +217,7 @@ class TestContract:
             real = getattr(owner, slowed)
 
             def slow(*args, **kwargs):
-                if slowed != '_stack' or args[1] == 'cols':
+                if slowed != '_stack' or (args[0] and args[1] == {'matrix': 'matrix', 'sink_tables': 'cols'}[row]):
                     added[0] += 10.0
                 return real(*args, **kwargs)
 
@@ -229,10 +234,8 @@ class TestContract:
             ('update', 'expected'),
             [
                 pytest.param(None, ['match', 'capability', 'solver_instance', 'start'], id='a-first-load'),
-                pytest.param(NUMBERS, ['digest', 'match', 'capability', 'push', 'start'], id='new-numbers-pushed'),
-                pytest.param(
-                    TIMINGS_GROWN, ['digest', 'match', 'capability', 'solver_instance', 'start'], id='a-reload'
-                ),
+                pytest.param(NUMBERS, ['match', 'capability', 'push', 'start'], id='new-numbers-pushed'),
+                pytest.param(TIMINGS_SHRUNK, ['match', 'capability', 'solver_instance', 'start'], id='a-reload'),
             ],
         )
         def test_a_handoff_logs_the_same_steps_on_every_solver(
@@ -279,10 +282,13 @@ class TestContract:
             assert attach == [*checked, ('encode', 'p_max'), ('content', 'p_max'), *settled], (
                 'attach: once each, in order'
             )
-            assert again == ([*read, ('shape', None)], [*checked, *settled]), (
-                'a kept parameter, p_max, is not read again'
+            assert again == (
+                [('read', None), ('shape', 'load'), ('shape', None)],
+                [('encode', 'load'), *settled],
+            ), (
+                'what the update did not name is not read again, and `load` at the coordinates it had is not checked again'
             )
-            assert refused == [('encode', 'generator'), ('content', 'generator'), ('encode', 'p_max')], (
+            assert refused == [('encode', 'p_max')], (
                 'the rows up to the refused content check, none for it or after it, and none for the kept load'
             )
 
@@ -316,7 +322,7 @@ class TestContract:
         @pytest.mark.parametrize(
             ('owner', 'slowed', 'row'),
             [
-                pytest.param(_sources, '_read_paths_at_once', ('tidy', 'read', None), id='reading-the-paths'),
+                pytest.param(_sources, '_read_at_once', ('tidy', 'read', None), id='reading-the-paths'),
                 pytest.param(_sources, '_labels_table', ('tidy', 'shape', 'bus'), id='a-dimension-s-labels'),
                 pytest.param(_sources, '_read_rows', ('tidy', 'shape', 'generator.bus'), id='a-mapping'),
                 pytest.param(_sources, 'checked_parameter', ('tidy', 'shape', 'load'), id='a-parameter-s-shape'),
@@ -329,7 +335,7 @@ class TestContract:
                     ('attach', 'content', 'load'),
                     id='a-parameter-s-content',
                 ),
-                pytest.param(attaching, 'filled_parameters', ('attach', 'fill', None), id='the-fill'),
+                pytest.param(attaching, '_written_in', ('attach', 'fill', None), id='the-fill'),
                 pytest.param(attaching, 'settle', ('attach', 'specialize', None), id='the-conditions-settled'),
                 pytest.param(attaching, 'specialized', ('attach', 'specialize', None), id='the-program-rewritten'),
                 pytest.param(attaching, 'check_assumptions', ('attach', 'assumptions', None), id='the-assumptions'),
@@ -369,7 +375,7 @@ class TestEdgeCases:
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 monkeypatch.setattr(assembly.Assembly, '_build_constraint', fails)
                 with pytest.raises(RuntimeError, match='the build fails here'):
-                    model.update(TIMINGS_DATA)
+                    model.update(TIMINGS_GROWN)
                 rebuilt = (
                     model.timings().filter(phase='build', run=0).select('step', 'entry').rows()[len(TIMINGS_BUILD) :]
                 )

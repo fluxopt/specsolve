@@ -70,7 +70,7 @@ CUTS = 200
 #: The steps one measurement takes at each size, so a measurement is long enough to time and short enough to repeat.
 STEPS = {'tiny': 20, 's': 5, 'below': 3, 'above': 3, 'l': 2}
 
-#: The sizes a run without ``--sizes`` takes. At ``below`` a step that loads a new solver solves cold, so a cell is
+#: The sizes a run without ``--sizes`` takes. At ``below`` a first solve takes seconds, so a cell is
 #: about a minute and the solve is its cost: it is taken where ``--sizes`` names it.
 UPDATE_SIZES = ('tiny', 's')
 

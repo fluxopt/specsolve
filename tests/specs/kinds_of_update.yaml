@@ -1,0 +1,21 @@
+# Each kind of update docs/howto/faster.md names: parameters that scale or shift, a divisor and a power, each beside its rewrite, a parameter a `where:` reads, and a dimension that gains labels.
+dimensions: {unit: {dtype: str}, cut: {dtype: int}}
+parameters:
+  cap: {dims: [unit]}
+  avail: {dims: [unit]}
+  eff: {dims: [unit]}
+  per_eff: {dims: [unit]}
+  xbar: {dims: [unit]}
+  dev: {dims: [unit]}
+  'on': {dims: [unit]}
+  most: {dims: [cut]}
+variables:
+  p: {dims: [unit], bounds: {lower: 0}}
+  q: {dims: [unit], where: 'on > 0', bounds: {lower: 0, upper: 10}}
+  value: {dims: [], bounds: {upper: 100}}
+constraints:
+  product: {dims: [unit], expression: 'p <= cap * avail'}
+  divided: {dims: [unit], expression: 'p / eff <= 90'}
+  inverse: {dims: [unit], expression: 'p * per_eff <= 80'}
+  cuts: {dims: [cut], expression: 'value <= most'}
+objective: {sense: maximize, expression: 'sum(3 * p) + sum(q) + value - sum(xbar * xbar) - sum(dev ** 2)'}

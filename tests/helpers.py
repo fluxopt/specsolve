@@ -30,6 +30,7 @@ import yaml as pyyaml
 from mathspec import override, to_spec
 
 import specsolve as sps
+from specsolve._names import InternalColumn
 from specsolve._sources import attachable, table_sources
 from tools import constructs
 
@@ -49,6 +50,13 @@ if TYPE_CHECKING:
 
 #: Every spec a test reads, one model to a file: ``<topic>_<name>.yaml``, or a bare name for a skeleton many topics vary.
 SPECS = Path(__file__).parent / 'specs'
+
+#: Each member's own iteration counter — the noise-free observable of warmth.
+SIMPLEX_ITERATIONS = {
+    'highs': lambda solver: int(solver.handle.getInfo().simplex_iteration_count),
+    'gurobi': lambda solver: int(solver.handle.IterCount),
+    'xpress': lambda solver: int(solver.handle.attributes.simplexiter),
+}
 
 
 def named_spec(name: str, *patches: Mapping[str, Any]) -> Spec:
@@ -243,7 +251,6 @@ def recomputed_row_values(built, result) -> Any:
     purely quadratic row owns no linear coefficients, and ``reduceat`` repeats the
     previous row on an empty span.
     """
-    from specsolve._names import InternalColumn
 
     tables = built.tables
     x = np.zeros(tables.column_count)

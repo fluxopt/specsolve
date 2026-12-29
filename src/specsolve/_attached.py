@@ -9,21 +9,147 @@ builds of one model agree on every index.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass, field, is_dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
+from mathspec import program
 
 from specsolve._collect import collected
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Iterable, Iterator
 
-    from mathspec import program
+
+@dataclass(frozen=True)
+class AttachPlan:
+    """What attaching data to the program *compiled*, as written, and building it take: each worked out once, when first asked for, as no data changes it."""
+
+    compiled: program.Program
+
+    @cached_property
+    def conditions(self) -> list[tuple[program.Mask, frozenset[str]]]:
+        """Each condition with every name in it, which only an update asks for."""
+        return [(c, _names_in(c)) for c in conditions_of(self.compiled)]
+
+    @cached_property
+    def assumptions(self) -> list[tuple[str, frozenset[str]]]:
+        """The name of each assumption with every name in it, which only an update asks for."""
+        return [(name, _names_in(a)) for name, a in self.compiled.assumptions.items()]
+
+    @cached_property
+    def filled(self) -> frozenset[str]:
+        """The parameters read under a divisor or a power, where a missing 0 is a number: ``x / (1 + d)``, ``g ** d``."""
+        named = tuple(e.expression for e in self.compiled.expressions.values())
+        nodes = program.walk(*self.compiled.roots, *named)
+        under = [
+            n.divisor if isinstance(n, program.Divide) else n
+            for n in nodes
+            if isinstance(n, program.Divide | program.Power)
+        ]
+        return program.parameters_of(*under)
+
+    @cached_property
+    def compared(self) -> frozenset[str]:
+        """The dimensions whose labels a comparison reads, each alias as the dimension it stands for; only an update asks for them.
+
+        Everything else reads a label's position, so other labels in their
+        places give the same model.
+        """
+        compared = set[str]()
+        for node in nodes_in(self.compiled):
+            if isinstance(node, program.DimensionComparison):
+                compared.add(node.name)
+            elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
+                compared.add(dict(self.compiled.dimension_tables[node.name].columns)[node.column])
+        return frozenset(self.compiled.dimensions[d].alias or d for d in compared)
+
+    @cached_property
+    def shared(self) -> frozenset[str]:
+        """The named expressions the math reads more than once."""
+        nodes = program.walk(*self.compiled.roots)
+        reads = Counter(n.name for n in nodes if isinstance(n, program.ExpressionReference))
+        return frozenset(name for name, count in reads.items() if count > 1)
+
+    @cached_property
+    def variable_order(self) -> list[str]:
+        """The variables, each after those its ``where:`` reads and in the program's order otherwise.
+
+        A ``where:`` that names a variable reads the coordinates it was built
+        at, so it cannot build first. A name is placed once, so a cycle ends the ordering.
+        """
+        variables, seen, order = self.compiled.variables, set[str](), list[str]()
+
+        def place(name: str) -> None:
+            if name not in seen:
+                seen.add(name)
+                where = variables[name].where
+                reads = frozenset[str]() if where is None else where.names_read
+                for read in [n for n in variables if n in reads]:
+                    place(read)
+                order.append(name)
+
+        for name in variables:
+            place(name)
+        return order
+
+    @cached_property
+    def constraint_order(self) -> list[str]:
+        """The constraints, the quadratic ones last."""
+        constraints = self.compiled.constraints
+        return sorted(constraints, key=lambda name: declares_quadratic(constraints[name]))
+
+
+def declares_quadratic(c: program.Constraint) -> bool:
+    """Whether constraint *c* multiplies two variable-carrying operands, either side."""
+    return program.is_quadratic(c.lhs) or program.is_quadratic(c.rhs)
+
+
+def conditions_of(compiled: program.Program) -> list[program.Mask]:
+    """Every ``where``, and every ``cases:`` region the rows and bounds read."""
+    entries = [*compiled.variables.values(), *compiled.constraints.values(), *compiled.assumptions.values()]
+    bounds = [b for v in compiled.variables.values() for b in (v.lower, v.upper) if b is not None]
+    regions = [
+        r.when
+        for node in program.walk(*compiled.roots, *bounds)
+        if isinstance(node, program.Cases)
+        for r in node.regions
+    ]
+    return [*(e.where for e in entries if e.where is not None), *regions]
+
+
+def _names_in(node: object) -> frozenset[str]:
+    """Every string anywhere in *node*, so no name it reads is missed."""
+    return frozenset(part for part in nodes_in(node) if isinstance(part, str))
+
+
+def nodes_in(node: object) -> Iterator[object]:
+    """*node*, a part of a program, and every part of it, in no order.
+
+    A program shares its parts: a named expression is one object wherever its
+    name stands. Such an object is given once, with what it holds, so the time
+    this takes grows with the size of the program and not with the number of
+    ways to a part.
+    """
+    seen, parts = set[int](), [node]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, Mapping):
+            parts.extend(part.values())
+        elif isinstance(part, tuple):
+            parts.extend(part)
+        elif is_dataclass(part):
+            if id(part) in seen:
+                continue
+            seen.add(id(part))
+            parts.extend(vars(part).values())
+        yield part
 
 
 @dataclass(frozen=True)
@@ -92,6 +218,13 @@ class Dimension:
         """How many labels the dimension has."""
         return self.labels.len()
 
+    def has_labels_of(self, other: Dimension) -> bool:
+        """Whether *other* has the same labels in the same order and type."""
+        same = self.labels.dtype == other.labels.dtype and self.labels.equals(other.labels)
+        if self.tuples is None or other.tuples is None:
+            return same and self.tuples is other.tuples
+        return same and self.tuples.dtype == other.tuples.dtype and self.tuples.equals(other.tuples)
+
     @cached_property
     def first(self) -> int | None:
         """The first label of consecutive ascending integers, so a label less it is its position, else ``None``."""
@@ -158,6 +291,55 @@ class Dimension:
         )
 
 
+def lists_the_coordinates_of(table: pl.DataFrame, other: pl.DataFrame, dims: Iterable[str]) -> bool:
+    """Whether *table* lists the coordinates over *dims* that *other* does, in the same order."""
+    return table.height == other.height and all(
+        table.schema[d] == other.schema[d] and table.get_column(d).equals(other.get_column(d)) for d in dims
+    )
+
+
+@dataclass(frozen=True, eq=False)
+class Relabelling:
+    """The labels a dimension had, and as many it has now, each in the place of its own."""
+
+    was: pl.Series
+    now: pl.Series
+
+    @cached_property
+    def _distance(self) -> int | None:
+        """How far each label moved, where all moved alike, as a time window's do, else ``None``."""
+        dtypes = (self.was.dtype, self.now.dtype)
+        if pl.UInt64 in dtypes or not (self.was.dtype.is_integer() or self.was.dtype.is_temporal()):
+            return None
+        moved = self.now.cast(pl.Int64) - self.was.cast(pl.Int64)
+        return int(moved[0]) if moved.min() == moved.max() else None
+
+    def of(self, column: pl.Series) -> pl.Series:
+        """*column*, all of whose values are labels a dimension had, with each as the one in its place now.
+
+        Labels that all moved by one distance are added to: a join costs ten
+        times that. A ``UInt64`` may not fit the ``Int64`` they are added in,
+        so its labels are joined.
+        """
+        if self.was.dtype == pl.Enum:
+            return self.now.gather(column.to_physical()).alias(column.name)
+        if self._distance is not None:
+            return (column.cast(pl.Int64) + self._distance).cast(self.now.dtype).alias(column.name)
+        places = pl.DataFrame({InternalColumn.LABEL: self.was, column.name: self.now})
+        listed = column.alias(InternalColumn.LABEL).to_frame()
+        found = listed.join(places, on=InternalColumn.LABEL, how='left', maintain_order='left')
+        return found.get_column(column.name)
+
+
+def at_labels(table: pl.DataFrame, changes: Mapping[str, Relabelling]) -> pl.DataFrame:
+    """*table* with each column in *changes*, by the relabelling of its dimension, at the labels that has now."""
+    table = table.clone()
+    for column, relabelling in changes.items():
+        if column in table.columns:
+            table.replace_column(table.get_column_index(column), relabelling.of(table.get_column(column)))
+    return table
+
+
 def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
     """The row-major product of *columns*' labels, one column per name."""
     tables = [
@@ -167,6 +349,16 @@ def label_product(columns: Mapping[str, Dimension]) -> pl.LazyFrame:
     for table in tables[1:]:
         product = product.join(table, how='cross', maintain_order='left_right')
     return product
+
+
+@dataclass(frozen=True)
+class Change:
+    """What the data of an update changes of the data in the standing build, by the name of each dimension, mapping and parameter."""
+
+    #: Every one read otherwise than it was.
+    names: frozenset[str]
+    #: Those of them with other labels, or with rows at other coordinates or in another order. The rest have new values alone.
+    at_other_coordinates: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -188,8 +380,11 @@ class AttachedSources:
     tables: Mapping[str, pl.LazyFrame]
     parameter_rows: Mapping[str, int]
     program: program.Program
+    plan: AttachPlan
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
+    #: What an update changes; `None` in a first build.
+    change: Change | None = None
 
     def positions(self, dims: tuple[str, ...]) -> Positions:
         """The product of *dims*, each coordinate at its row-major position."""

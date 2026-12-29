@@ -15,6 +15,7 @@ from mathspec import program as mp
 
 import specsolve as sps
 from specsolve import _api as api
+from specsolve import _attached
 from specsolve._engine import assembly, queries, readback
 from specsolve._engine.conditions import Placement
 from specsolve._engine.queries import QueryBuilder
@@ -145,6 +146,14 @@ def _written(tmp_path: Path, name: str, spec: Spec, sources: dict) -> str:
 
 
 DELAYED = named_spec('engine_delayed')
+
+
+@dataclasses.dataclass(frozen=True)
+class _Pair:
+    """A part of a program that holds two others, for a nest in which every level holds the one below twice."""
+
+    left: object
+    right: object
 
 
 def _delayed_sources(delay: list[int]) -> dict[str, Any]:
@@ -298,19 +307,12 @@ def _built(spec: Any, given: dict[str, Any]) -> tuple[bytes, ...]:
     """The built model to the last bit, the objective through the dense cost vector, since ``obj`` has no order."""
     with sps.build(to_spec(spec).expand(), given) as model:
         tables = model._built.tables
-        numbers = (
-            tables.matrix[InternalColumn.COEFFICIENT],
-            tables.cols[InternalColumn.LB],
-            tables.cols[InternalColumn.UB],
-            tables.quad[InternalColumn.COEFFICIENT],
-            tables.rows[InternalColumn.ROW],
-            tables.rows[InternalColumn.CONSTANT],
-        )
+        ordered = (tables.cols, tables.quad, tables.qmatrix, tables.rows, tables.matrix, tables.sos)
         return (
-            tables.structure,
-            f'{tables.objective_constant}'.encode(),
+            f'{tables.column_count} {tables.row_count} {tables.objective_sense} {tables.objective_constant}'.encode(),
             tables.dense_columns(float('inf')).cost.tobytes(),
-            *(column.to_numpy().tobytes() for column in numbers),
+            tables.row_starts.tobytes(),
+            *(column.to_physical().to_numpy().tobytes() for table in ordered for column in table),
         )
 
 
@@ -602,6 +604,25 @@ class TestEdgeCases:
                 metrics = model.metrics()
             assert (metrics.columns, metrics.rows) == (6 + rows, rows), (
                 f'`{where}` admits {rows} of the 6 of each entry'
+            )
+
+    class TestAPartOfAProgramThatSeveralHold:
+        def test_it_is_given_once(self) -> None:
+            nest: object = 'leaf'
+            for _ in range(18):
+                nest = _Pair(nest, nest)
+            given = [part for part in _attached.nodes_in(nest) if isinstance(part, _Pair)]
+            assert len(given) == 18, 'each of the 18 pairs is given once, not once for each of the ways to it'
+
+        def test_a_parameter_read_through_it_by_a_condition_and_a_body_decides_the_rows(self, tmp_path: Path) -> None:
+            spec = named_spec('update_shared_expression')
+            first, then = ({'t': [0, 1, 2], 'a': values} for values in ([1.0, 1.0, 1.0], [1.0, 0.0, 3.0]))
+            with sps.build(spec, first) as model:
+                model.update(then)
+                model.write(tmp_path / 'updated.lp')
+            updated = (tmp_path / 'updated.lp').read_text()
+            assert updated == _written(tmp_path, 'fresh', spec, then), (
+                'the update kept the row of a label whose condition no longer holds'
             )
 
     class TestWhatABuildSkips:
@@ -1028,7 +1049,7 @@ class TestEdgeCases:
                 assert (one_set.cols.equals(two_sets.cols), one_set.column_count, one_set.row_count) == (True, 2, 0), (
                     'the two builds differ in something other than their sets, so this proves nothing'
                 )
-                assert two_sets.structure != one_set.structure, 'the digest calls a regrouped set the same model'
+                assert not two_sets.same_structure(one_set), 'a regrouped set was taken for the same model'
 
         def test_a_set_that_runs_along_a_leading_dim_still_arrives_grouped(self):
             """A set along the leading dimension interleaves with every other in index order, and still arrives grouped by set."""

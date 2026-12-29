@@ -1,0 +1,67 @@
+"""The standing build at other labels, each in the place of an old one: what an update makes of it when a time window moves on."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+from specsolve._attached import Relabelling, at_labels
+from specsolve._collect import collected, in_memory
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    import polars as pl
+
+    from specsolve._attached import Dimension
+    from specsolve._engine.assembly import BuiltModel
+    from specsolve._engine.conditions import Placement
+
+
+@in_memory()
+def relabelled(standing: BuiltModel, dimensions: Mapping[str, Dimension]) -> BuiltModel:
+    """*standing* with each of the *dimensions* that has as many labels as it had, one in the place of another.
+
+    Every index and every number stays. A dimension whose labels a comparison
+    reads keeps its own
+    ([`compared`][specsolve._attached.AttachPlan.compared]),
+    and *standing* itself comes back where no label differs.
+    """
+    attached = standing.attached
+    program, plan, was = attached.program, attached.plan, attached.dimensions
+    changes = {
+        d: Relabelling(was[d].labels, now.labels)
+        for d, now in dimensions.items()
+        if now is not was[d] and now.size == was[d].size and (program.dimensions[d].alias or d) not in plan.compared
+    }
+    if not changes:
+        return standing
+
+    def table(old: pl.LazyFrame, columns: Mapping[str, str]) -> pl.LazyFrame:
+        """*old*, each of its *columns* over the dimension beside it, at the new labels."""
+        over = {column: changes[d] for column, d in columns.items() if d in changes}
+        return at_labels(old.pipe(collected), over).lazy() if over else old
+
+    def parameter(name: str, old: pl.LazyFrame) -> pl.LazyFrame:
+        return table(old, {d: d for d in program.parameters[name].dims})
+
+    def placement(old: Placement) -> Placement:
+        present = old.present
+        if present is not None:
+            present = replace(present, table=table(present.table, {d: d for d in present.keys}))
+        return replace(old, table=table(old.table, {d: d for d in old.dims}), present=present)
+
+    return replace(
+        standing,
+        attached=replace(
+            attached,
+            dimensions={**was, **{d: dimensions[d] for d in changes}},
+            parameters={name: parameter(name, old) for name, old in attached.parameters.items()},
+            given={name: parameter(name, old) for name, old in attached.given.items()},
+            tables={
+                name: table(old, dict(program.dimension_tables[name].columns)) for name, old in attached.tables.items()
+            },
+        ),
+        variables={name: placement(old) for name, old in standing.variables.items()},
+        constraints={name: placement(old) for name, old in standing.constraints.items()},
+    )
