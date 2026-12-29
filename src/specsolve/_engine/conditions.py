@@ -16,7 +16,7 @@ import polars as pl
 from mathspec import program
 
 from specsolve._attached import lists_the_coordinates_of
-from specsolve._collect import collected, collected_all, in_memory
+from specsolve._collect import collected, collected_all
 from specsolve._engine.scope import join_on, missing_value
 from specsolve._engine.tables import Grouping, mapping, table_join
 from specsolve._engine.terms import Presence, where_present
@@ -57,11 +57,11 @@ def narrowed(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) ->
 def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Condition, bool]:
     """Each atom of *conditions* the data settles: ``True`` where it holds everywhere, ``False`` where nowhere.
 
-    Each atom is read once over its parameter's own table, all in one batch
-    in memory: a model gates hundreds of entries on a few flags, and a read
-    per entry over its product was most of the cost of the entries that build
-    nothing. A missing row reads its missing value, which passes or fails at
-    every such coordinate at once.
+    Each atom is read once over its parameter's own table, all in one batch: a
+    model gates hundreds of entries on a few flags, and a read per entry over
+    its product was most of the cost of the entries that build nothing. A
+    missing row reads its missing value, which passes or fails at every such
+    coordinate at once.
     """
     attached = scope.attached
     out: dict[program.Condition, bool] = {}
@@ -74,8 +74,7 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
                 queried[atom] = _passing(scope, atom)
             else:
                 out[atom] = not _false_without_a_row(program.Mask(atom), atom.name, scope)
-    with in_memory():
-        counts = collected_all(queried.values())
+    counts = collected_all(queried.values())
     for atom, passed in zip(queried, counts, strict=True):
         if (holds := _settled(scope, atom, passed.item())) is not None:
             out[atom] = holds

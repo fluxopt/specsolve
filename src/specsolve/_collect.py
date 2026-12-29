@@ -29,7 +29,7 @@ try:
 except TypeError:  # a polars 1.x, the browser's 1.33 among them, takes no `join_order` and never reorders
     _AS_WRITTEN = pl.QueryOptFlags()
 
-#: The most columns or rows a model may have for its build, or a read of its answer, to collect in memory.
+#: The most rows a table of a variable, a constraint or the objective may have to be built in memory, and the most columns or rows of a model whose answer is read in memory.
 IN_MEMORY_REACH = 250_000
 
 _in_memory: ContextVar[bool] = ContextVar('in_memory', default=False)
