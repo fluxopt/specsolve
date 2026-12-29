@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from specsolve._attached import Dimension
     from specsolve._engine.assembly import BuiltModel
     from specsolve._engine.conditions import Placement
+    from specsolve._engine.terms import Factor
 
 
 def relabelled(standing: BuiltModel, dimensions: Mapping[str, Dimension]) -> BuiltModel:
@@ -51,8 +52,16 @@ def relabelled(standing: BuiltModel, dimensions: Mapping[str, Dimension]) -> Bui
             present = replace(present, table=table(present.table, {d: d for d in present.keys}))
         return replace(old, table=table(old.table, {d: d for d in old.dims}), present=present)
 
+    def factor(old: Factor) -> Factor:
+        over = {d: changes[d] for d in old.dims if d in changes}
+        return replace(old, values=at_labels(old.values, over)) if over else old
+
     return replace(
         standing,
+        factored={
+            key: {keys: share.with_each_factor(factor) for keys, share in shares.items()}
+            for key, shares in standing.factored.items()
+        },
         attached=replace(
             attached,
             dimensions={**was, **{d: dimensions[d] for d in changes}},

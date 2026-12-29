@@ -434,7 +434,7 @@ class _ExpressionQuery:
             table = pl.LazyFrame(
                 {InternalColumn.CONSTANT_TERM: [float(e.value)]}, schema={InternalColumn.CONSTANT_TERM: pl.Float64}
             )
-            return ExpressionTerms((Term((), table, 'constant'),))
+            return ExpressionTerms((Term((), table, 'constant', literal=True),))
         if isinstance(e, program.ParameterReference):
             return ExpressionTerms((self.builder._parameter_term(e.name),))
         if isinstance(e, program.VariableReference):
@@ -706,7 +706,7 @@ class _ExpressionQuery:
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
         table = p.table.select(*keep, *p.carried)
-        summed = Term(keep, table, p.kind, parameters=p.parameters)
+        summed = Term(keep, table, p.kind, parameters=p.parameters, factors=p.factors)
         return self.builder._empty_sums(
             summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable)
         )
@@ -727,7 +727,7 @@ class _ExpressionQuery:
         """Trade the dimensions *columns* drops for the ones it adds, through its table."""
         mapped = mapping(self.scope.attached.tables, columns)
         table, dims = table_join(p.table, mapped, columns, p.dims, p.carried)
-        return Term(dims, table, p.kind, parameters=p.parameters)
+        return Term(dims, table, p.kind, parameters=p.parameters, factors=p.factors)
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept where the region applies; the regions are disjoint.

@@ -144,6 +144,12 @@ class InternalColumn(enum.StrEnum):
     RIGHT_OPERAND = f'{RESERVED_PREFIX}right_operand'
     """The right operand's value while a join holds both operands of a product, a quotient or a power."""
 
+    FACTOR_ROW = f'{RESERVED_PREFIX}factor_row'
+    """The row of a factor's values a coefficient is multiplied or divided by, each factor's by its number (``.of(i)``)."""
+
+    TERM = f'{RESERVED_PREFIX}term'
+    """Which of an entry's terms a coefficient came from, by the term's number."""
+
     CONSTANT_TERM = f'{RESERVED_PREFIX}constant_term'
     """A constant term's value at a coordinate: bare in one term's table, by the term's number (``.of(i)``) where several are joined side by side."""
 
