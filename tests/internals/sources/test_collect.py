@@ -135,7 +135,7 @@ class TestContract:
         def test_each_entry_is_built_on_the_engine_its_own_size_picks(
             self, engines_of, monkeypatch, limit, build, left_to_polars
         ):
-            """A small entry of a large model pays the streaming engine's fixed time per query for nothing (#NNNN)."""
+            """A small entry of a large model pays the streaming engine's fixed time per query for nothing (#2541)."""
             monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', limit)
             build()
             assert {entry for entry, engines in engines_of.items() if 'auto' in engines} == left_to_polars, (
@@ -143,7 +143,7 @@ class TestContract:
             )
 
         def test_the_sources_are_read_and_attached_in_memory_whatever_the_size_of_the_model(self, engines):
-            """Each source is read whole, so streaming it saves no memory (#NNNN)."""
+            """Each source is read whole, so streaming it saves no memory (#2541)."""
             program = to_spec(override(DISPATCH_YAML, [{'parameters': {'load': {'missing': 0}}}])).program
             attach_sources(program, as_sources(program, dispatch_table_inputs()))
             assert set(engines) == {'in-memory'}, (
@@ -241,7 +241,7 @@ class TestEdgeCases:
 
     class TestTheEngineACollectRunsOn:
         def test_the_bounds_are_collected_in_memory(self, monkeypatch):
-            """Streaming them is faster on some models above the limit and slower on others, so they keep one engine (#NNNN)."""
+            """Streaming them is faster on some models above the limit and slower on others, so they keep one engine (#2541)."""
             monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
             engines = {}
             original = pl.LazyFrame.collect

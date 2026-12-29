@@ -535,7 +535,7 @@ class Assembly:
         """Variable *name*'s share of ``cols``: its bounds read off the data attached now, and its domain.
 
         Collected in memory at any size: the streaming engine is faster on some
-        models and slower on others, by at most 5% of a build (#NNNN). A bound
+        models and slower on others, by at most 5% of a build (#2541). A bound
         on an integer column is a [`whole_bound`][]. A bound that is one number
         is read once and not at each column, which would write it out as an array.
         """
@@ -1179,7 +1179,7 @@ def _share_facts(share: pl.DataFrame, keys: tuple[str, ...], space: int | None =
     """The one row [`_collapsed`][] decides on, as a query, so every share of a build step is read in one collect.
 
     A coefficient of zero counts as its smallest magnitude, since a filter that
-    skips it doubles the time 12 million coefficients take (#NNNN). Without
+    skips it doubles the time 12 million coefficients take (#2541). Without
     *space*, it also says whether two neighbouring rows tie on *keys*.
     """
     coeff = pl.col(InternalColumn.COEFFICIENT)
