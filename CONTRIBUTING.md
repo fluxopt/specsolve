@@ -222,10 +222,18 @@ takes its argument with it — four have had to be closed and re-filed for exact
 that. So write `bounds accept a parameter name or a number, not an expression
 (mathspec/model.py)`, not a line number inside the loop that enforces it.
 
-**`now` is the only order label**, capped at five; everything else is backlog.
-Grouping is sub-issue parentage — a track is a parent issue — because parentage
-is structural where a label mirroring a list is a copy that drifts.
-`blocked:upstream` and `blocked:decision` say what an issue waits on. A
+**An issue has one type label and one area label.** The type is `bug`,
+`bug:silent`, `feature`, `perf`, `docs`, `chore` or `decision`, and the area is
+one of the `area:` labels. `bug:silent` replaces `bug` where the user gets a
+wrong answer and no signal. Work outside the package, such as a benchmark, a CI
+job or this guide, needs no area. A PR takes its area by the same rule and has
+no type label, because its title already states the type. The [labels
+page](https://github.com/fluxopt/specsolve/labels) defines each label.
+
+**No label sets an order.** The work in flight is the open PRs that are ready
+for review. Grouping is sub-issue parentage — a track is a parent issue —
+because parentage is structural where a label mirroring a list is a copy that
+drifts. `blocked:upstream` and `blocked:decision` say what an issue waits on. A
 `decision` closes by *resolution*, not by work: on yes it becomes `roadmap`, on
 no it becomes a row in the table of what mathspec refuses.
 
