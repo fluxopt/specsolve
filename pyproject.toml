@@ -25,8 +25,9 @@ dependencies = [
     "mathspec>=0.5.0a2,<0.6",
     "polars>=1.33.1",
     "numpy>=1.26",
-    # 1.13 is the first highspy with the bulk `changeRowsBounds`; 1.16.0 fails four tests of the suite.
-    "highspy>=1.13,!=1.16.0",
+    # 1.13 is the first highspy with the bulk `changeRowsBounds`; 1.16.0 fails four tests of the suite; 2.0 is
+    # announced to count `time_limit` from zero at each run, which would lengthen the limit the sink sets (#2488).
+    "highspy>=1.13,!=1.16.0,<2",
 ]
 
 [project.optional-dependencies]

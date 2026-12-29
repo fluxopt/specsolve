@@ -580,29 +580,6 @@ class TestRefusals:
 
 
 class TestEdgeCases:
-    class TestABasisHighsHasNotCheckedIsCarriedOver:
-        @pytest.mark.parametrize(
-            ('share', 'options'),
-            [
-                pytest.param([1.0, 0.0], {'solver': 'ipm', 'presolve': 'off'}, id='interior-point'),
-                pytest.param([0.0, 0.0], {}, id='every-coefficient-zero'),
-            ],
-        )
-        def test_a_coefficient_stops_being_zero(self, share, options) -> None:
-            """HiGHS loads the model again from the basis of the last solve, which crashed the process (#2507)."""
-            spec = named_spec(
-                'over_t',
-                {
-                    'parameters': {'share': {'dims': ['t']}},
-                    'constraints': {'capped': {'dims': ['t'], 'expression': 'share * x <= 4'}},
-                    'objective': {'sense': 'maximize'},
-                },
-            )
-            with sps.build(spec, {'t': [0, 1], 'share': share}) as model:
-                model.solve(solver_options=options)
-                got = model.update({'share': [1.0, 1.0]}).solve(solver_options=options).objective
-            assert got == pytest.approx(8.0), 'both steps are capped at 4'
-
     class TestASourceIsReadWhenItIsPassed:
         @pytest.mark.parametrize('name', ['cut', 'most'], ids=['labels', 'a-table'])
         def test_an_update_keeps_a_source_that_can_be_read_once(self, name) -> None:
@@ -626,3 +603,50 @@ class TestEdgeCases:
                 _same(_seen(partial(model.update, eff), tmp_path), before)
                 after = _fresh(spec, {**sources, **eff, 'cut': labels}, tmp_path)
                 _same(_seen(partial(model.update, {'cut': path}), tmp_path), after)
+
+    class TestAModelWithNoCoefficient:
+        @pytest.mark.filterwarnings('ignore:HiGHS drops')
+        @pytest.mark.parametrize('eff', [0.0, 1e-13], ids=['all-zero', 'all-too-small-to-keep'])
+        def test_it_ends_on_a_basis_and_the_next_load_starts_from_it(self, eff, solver_name) -> None:
+            """Asked which variables are basic in such a model, HiGHS crashed the process (#2507)."""
+
+            def sources(*price: float) -> Tables:
+                t = pl.DataFrame({'t': range(len(price))})
+                numbers = {'eff': pl.lit(eff), 'need': pl.lit(-1.0), 'price': pl.Series(price)}
+                return {'t': t} | {name: t.with_columns(value=of_each) for name, of_each in numbers.items()}
+
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {name: {'dims': ['t']} for name in ('eff', 'need', 'price')},
+                    'constraints': {'served': {'dims': ['t'], 'expression': 'eff * x >= need'}},
+                    'objective': {'expression': 'sum(price * x)'},
+                },
+            )
+            with sps.build(spec, sources(1.0, -1.0)) as model:
+                before = model.solve(solver_name=solver_name, outputs={'basis'})
+                statuses = [
+                    t['value'].to_list() for t in (before.variable_basis('x'), before.constraint_basis('served'))
+                ]
+                assert statuses == [['at_lower', 'at_upper'], ['basic', 'basic']], 'each column at its cheaper bound'
+                after = model.update(sources(1.0, -1.0, -1.0)).solve(solver_name=solver_name)
+                assert after.objective == -20.0
+                assert model.metrics().solver_instances == 2, 'a row more loads the solver again, from that basis'
+
+    class TestABasisCrossoverLeft:
+        def test_the_next_load_starts_from_it(self) -> None:
+            """Interior point ends on it where presolve is off, and HiGHS crashed the process when asked which variables are basic (#2507)."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'share': {'dims': ['t']}},
+                    'constraints': {'capped': {'dims': ['t'], 'expression': 'share * x <= 4'}},
+                    'objective': {'sense': 'maximize'},
+                },
+            )
+            options = {'solver': 'ipm', 'presolve': 'off'}
+            with sps.build(spec, {'t': [0, 1], 'share': [1.0, 0.0]}) as model:
+                model.solve(solver_options=options)
+                got = model.update({'share': [1.0, 1.0]}).solve(solver_options=options).objective
+                assert model.metrics().solver_instances == 2, 'a zero that goes loads the solver again'
+            assert got == pytest.approx(8.0), 'both steps are capped at 4'
