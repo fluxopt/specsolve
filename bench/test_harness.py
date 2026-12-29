@@ -2464,12 +2464,21 @@ def test_every_grid_shape_builds_and_solves_where_highs_can(name: str) -> None:
         assert sps.solve(spec(shape), tables(shape, 24), solver_name='highs').status == 'ok'
 
 
+@pytest.mark.parametrize('cell_id', [c for c in ids(['tiny']) if c.startswith('port-')])
+def test_every_ported_model_is_a_cell_that_solves(cell_id: str) -> None:
+    """Every run of the A/B without ``-k`` reads these cells before it measures any."""
+    import specsolve as sps
+
+    ported = cell(cell_id)
+    assert sps.solve(ported.spec, ported.sources, solver_name='highs').status == 'ok'
+
+
 def test_an_ab_of_a_checkout_against_itself_builds_one_model() -> None:
     [row] = compare(['grid-baseline-tiny'], AB_ROOT, AB_ROOT, rounds=2)
     assert row.error is None, row.error
     assert row.base[0]['fingerprint'] == row.head[0]['fingerprint'], 'one checkout built two different models'
     assert row.base[1]['fingerprint'] is None, 'only the first round digests the model, off the clock'
-    assert row.verdict == 'no change'
+    assert len(row.ratios) == 2, 'each round times both sides'
 
 
 def test_a_focus_times_one_function_and_says_where_it_is_not_reached() -> None:

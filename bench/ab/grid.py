@@ -171,9 +171,9 @@ def cell(cell_id: str, cache: Path = DEFAULT_CACHE / 'ab') -> Cell:
     """The cell *cell_id* names, its tables written to parquet under *cache* on first use."""
     kind, rest = cell_id.split('-', 1)
     if kind == 'port':
-        from tests.helpers import expanded, port_sources, port_spec
+        from tests.helpers import port_sources, port_spec
 
-        return Cell(cell_id, expanded(port_spec(rest)), port_sources(rest))
+        return Cell(cell_id, to_spec(port_spec(rest)).expand(), port_sources(rest))
     if kind == 'pypsa':
         return _captured(cell_id, Path(__file__).parent / rest)
     name, size = rest.rsplit('-', 1)

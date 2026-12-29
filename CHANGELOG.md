@@ -7,7 +7,8 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
-- docs(about): a page says which decomposition method suits which model, and how the whole model checks a decomposed answer ([#2411](https://github.com/fluxopt/specsolve/pull/2411))
+- perf(engine): a small model builds about 5% faster, and one with ten million variables about 10% ([#2537](https://github.com/fluxopt/specsolve/pull/2537))
+- fix(engine): in the browser, a constraint may name a variable twice, and a model gives reduced costs and writes .lp and .mps files ([#2530](https://github.com/fluxopt/specsolve/pull/2530))
 - fix(data): a refusal over a dimension with members names every shape its labels can be written in ([#2482](https://github.com/fluxopt/specsolve/pull/2482))
 - fix(data): a pandas table with a column whose name is not a string is read, and that column is ignored ([#2468](https://github.com/fluxopt/specsolve/pull/2468))
 - fix(engine): a shift or a lookup of a named expression whose cases are all zero keeps the value given for what it cannot read ([#2462](https://github.com/fluxopt/specsolve/pull/2462))
@@ -24,6 +25,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 - feat(engine)!: a model declares mappings, dimensions with members and aliases as mathspec now does, and its data arrives as one table per mapping, at inputs layout 5 and answer layout 8 ([#2396](https://github.com/fluxopt/specsolve/pull/2396))
 - fix(solver): every way Gurobi words a nonconvex quadratic constraint under QCPDual gets the advice to drop QCPDual, rather than a raw GurobiError ([#2427](https://github.com/fluxopt/specsolve/pull/2427))
 - fix(solver): a HiGHS solve given a thread count runs at it, after an earlier solve in the same process used another ([#2426](https://github.com/fluxopt/specsolve/pull/2426))
+- docs(about): a page says which decomposition method suits which model, and how the whole model checks a decomposed answer ([#2411](https://github.com/fluxopt/specsolve/pull/2411))
 - fix(archive): evaluate on a carried sweep that stopped early reads the slices it solved, rather than raising KeyError ([#2392](https://github.com/fluxopt/specsolve/pull/2392))
 - fix(engine): a where clause with two grouped positions reads each one ([#2368](https://github.com/fluxopt/specsolve/pull/2368))
 - fix(api)!: reading a name a result does not hold raises SpecsolveError, as a sweep does, rather than KeyError, and Record.solve_status is gone ([#2388](https://github.com/fluxopt/specsolve/pull/2388))
