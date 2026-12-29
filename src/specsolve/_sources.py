@@ -20,7 +20,7 @@ from mathspec.errors import did_you_mean
 
 from specsolve._attached import Relabelling, at_labels, lists_the_coordinates_of
 from specsolve._clock import untimed
-from specsolve._collect import collected, collected_all, in_memory
+from specsolve._collect import collected, collected_all
 from specsolve._inputs import (
     as_table,
     is_dense_array,
@@ -304,7 +304,6 @@ def _sequence(owner: str, obj: Source) -> pl.Series:
     return read_column(obj, owner)
 
 
-@in_memory()
 def tidy_sources(
     program: Program,
     data: Mapping[str, ReadSource],
@@ -314,7 +313,6 @@ def tidy_sources(
 ) -> tuple[dict[str, pl.DataFrame], frozenset[str]]:
     """Read the caller's ``sources`` into the tables both lanes build against, as [`tidy`][specsolve._api.tidy] returns them.
 
-    Every read holds one table whole, so it runs on polars' in-memory engine.
     A source in *kept* is taken from the *standing* build's tables unread, with no lap. The
     parameters' lazy shaping runs before the first parameter's check, and is in
     its lap. A parameter read off a path is in no memory a caller can write

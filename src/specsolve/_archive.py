@@ -30,14 +30,16 @@ from specsolve._answer.layout import (
     other_layout,
     read_outputs,
     read_reasons,
+    row_at,
     stored,
+    table_at,
 )
+from specsolve._answer.records import Metrics, Record
 from specsolve._answer.result import read_result
 from specsolve._api import build
 from specsolve._archive_layout import ANSWER_DIR, AXIS_MEMBER, INPUTS_LAYOUT, SOURCES_DIR, SPEC_MEMBER, opened
 from specsolve._collect import collected
-from specsolve._inputs import expression_node
-from specsolve._names import InternalColumn
+from specsolve._inputs import as_program, expression_node
 from specsolve._sweep.axes import Stitch, as_built, axis_from
 from specsolve._sweep.solve_over import slice_sources
 from specsolve._sweep.sweep import Sweep, slice_tables
@@ -90,7 +92,7 @@ def read_inputs(path: str | Path, into: str | Path | None = None) -> ArchivedInp
 
     Raises:
         LanguageError: A ``spec.yaml`` the language does not accept.
-        LayoutError: A member outside the layout, an *into* given for a
+        LayoutError: A path with no ``spec.yaml``, an *into* given for a
             directory, or a spec and sources whose layout has changed since
             they were written.
         zipfile.BadZipFile: A file that is not a zip archive.
@@ -122,9 +124,10 @@ def read_archive(path: str | Path, into: str | Path | None = None) -> Result | S
 
     Raises:
         LanguageError: A ``spec.yaml`` the language does not accept.
-        LayoutError: A member outside the layout, an *into* given for a
-            directory, or a spec, sources or answer whose layout has changed
-            since it was written. Where only the answer's has,
+        LayoutError: A path with no ``spec.yaml``, an *into* given for a
+            directory, a spec, sources or answer whose layout has changed
+            since it was written, or a file of the answer short of a column
+            it is read by. Where only the answer is refused,
             [`read_inputs`][] still reads the spec and the sources.
         SpecsolveError: An answer that names a different spec than the one
             beside it.
@@ -139,7 +142,8 @@ def scan_archive(path: str | Path, into: str | Path | None = None) -> Result | S
 
     As [`read_archive`][], except that *into* is required for a zip, and kept,
     since the members have to outlive the value; a zip with no *into* raises
-    ``LayoutError``.
+    ``LayoutError``. Of a sweep's table it opens the first slice alone, so
+    polars refuses a later one short of a column at the call that reads it.
     """
     archive = Path(path)
     if into is None and not archive.is_dir():
@@ -164,7 +168,7 @@ def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
         )
     spec = to_spec(under / SPEC_MEMBER)
     sources: dict[str, Source] = {
-        member.stem: parquet.read(member).drop(InternalColumn.RUN, strict=False) if eager else member
+        member.stem: parquet.read(member) if eager else member
         for member in sorted((under / SOURCES_DIR).glob('*.parquet'))
     }
     axis_member = under / AXIS_MEMBER
@@ -185,7 +189,7 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
         )
     if inputs.axis is not None:
         return _read_sweep(saved, inputs, eager=eager)
-    answer = replace(read_result(saved, eager=eager), _spec=spec, _sources=sources)
+    answer = replace(read_result(saved, as_program(spec), eager=eager), _spec=spec, _sources=sources)
     if not answer.has_primal:
         return answer
     tables = answer._readable('primal', 'the solution')
@@ -216,29 +220,34 @@ def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
             f'solve writes no manifest.'
         )
     found = json.loads(manifest.read_text())
-    keys = parquet.read(under / KEYS_FILE, columns=[found['key_name']]).to_series()
-    rows = {file: _slice_rows(under, file, found['keys'], keys) for file in (RECORD_FILE, METRICS_FILE)}
+    key_name = found['key_name']
+    keys = table_at([under / KEYS_FILE], [key_name], eager=True).pipe(collected).to_series()
     spec, sources, axis = inputs.spec, inputs.sources, inputs.axis
     assert axis is not None, 'an archive is read as a sweep only where it carries an axis'
     sweep = Sweep(
-        key_name=keys.name,
-        records=rows[RECORD_FILE],
-        metrics=rows[METRICS_FILE],
+        key_name=key_name,
+        records=_slice_rows(under, RECORD_FILE, Record, found['keys'], keys),
+        metrics=_slice_rows(under, METRICS_FILE, Metrics, found['keys'], keys),
         spec=spec,
         sources=sources,
         axis=axis,
-        _slices=slice_tables(under, eager=eager),
+        _slices=slice_tables(under, as_program(spec), key_name, eager=eager),
         _reasons=read_reasons(under),
         _outputs=read_outputs(under),
-        _stitch=None
-        if found['stitch'] is None
-        else Stitch(found['stitch']['dim'], parquet.read(under / HORIZON_FILE).drop(InternalColumn.RUN, strict=False)),
+        _stitch=None if found['stitch'] is None else _stitch(under, key_name, found['stitch']['dim']),
     )
     return replace(sweep, _evaluate=_sweep_evaluator(sweep, spec, sources, axis))
 
 
-def _slice_rows(under: Path, file: str, written: list[str], keys: pl.Series) -> pl.DataFrame:
-    """Every slice's row of *file*, a record or the metrics, under its typed key.
+def _stitch(under: Path, key_name: str, dim: str) -> Stitch:
+    """The way back over *dim* from the windows of the sweep an archive holds under *under*."""
+    return Stitch(dim, table_at([under / HORIZON_FILE], [key_name, dim], eager=True).pipe(collected))
+
+
+def _slice_rows(
+    under: Path, file: str, row_type: type[Record] | type[Metrics], written: list[str], keys: pl.Series
+) -> pl.DataFrame:
+    """Every slice's row of *file*, a *row_type*, under its typed key.
 
     The key is matched on the text each row's ``slice`` holds rather than
     placed by position, so an interrupted fold's archive reads back the slices
@@ -253,7 +262,7 @@ def _slice_rows(under: Path, file: str, written: list[str], keys: pl.Series) -> 
             f'whether or not a slice produced values.'
         )
     typed = pl.col('slice').replace_strict(written, keys, return_dtype=keys.dtype).alias(keys.name)
-    return pl.concat([parquet.read(path) for path in files]).select(typed, pl.all())
+    return pl.concat([row_at(path, row_type) for path in files]).select(typed, pl.all())
 
 
 def _sweep_evaluator(

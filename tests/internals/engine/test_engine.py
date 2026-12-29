@@ -15,6 +15,7 @@ from mathspec import program as mp
 
 import specsolve as sps
 from specsolve import _api as api
+from specsolve import _collect as collect
 from specsolve._engine import assembly, attaching, queries, readback
 from specsolve._engine.conditions import Placement
 from specsolve._engine.queries import QueryBuilder
@@ -811,7 +812,7 @@ class TestEdgeCases:
                     request.applymarker(pytest.mark.xfail(reason=reason, strict=True))
             given = port_sources(port['name'])
             if above_the_limit:
-                monkeypatch.setattr(assembly, 'IN_MEMORY_REACH', 0)
+                monkeypatch.setattr(collect, 'IN_MEMORY_REACH', 0)
             dimensions = sps.check(to_spec(port['spec']).expand()).dimensions
             again = {
                 key: table.sample(fraction=1.0, shuffle=True, seed=seed)

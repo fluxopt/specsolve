@@ -586,15 +586,15 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Internal column**
 : A column specsolve names itself, a member of `_names.InternalColumn`: a dimension
-  table's label and position, the sink tables' columns, the archive's run,
-  and every column a build adds for a while and drops. One of several is told
-  apart by `InternalColumn.of`. The suite refuses such a name spelled, or built
-  from the prefix, anywhere else. A caller sees one only in an archive: the
-  run stamp, beside every table's dimensions there. Every other column a caller sees in a table shaped by a spec is
-  a plain word, a member of `_names.PublicColumn`: `value`, which a caller
-  writes in a source table and reads in every table an answer comes back as,
-  and is the one name a dimension is refused, and a constraint row's
-  `variable`, `coordinate` and `coefficient`, which a caller only reads.
+  table's label and position, the sink tables' columns, and every column a build
+  adds for a while and drops. One of several is told apart by
+  `InternalColumn.of`. The suite refuses such a name spelled, or built from the
+  prefix, anywhere else. No caller sees one. Every column a caller sees in a
+  table shaped by a spec is a plain word, a member of `_names.PublicColumn`:
+  `value`, which a caller writes in a source table and reads in every table an
+  answer comes back as, and is the one name a dimension is refused, and a
+  constraint row's `variable`, `coordinate` and `coefficient`, which a caller
+  only reads.
 
 **Admitted coordinates**
 : The coordinates of some dimensions that a condition admits, read off the
@@ -680,10 +680,6 @@ The names the code uses for its own parts. The names a caller meets are in
   reads an answer, a sweep keeps one per slice, and an archive's `answer/`
   holds one.
 
-**Run stamp**
-: The `specsolve_run` column an archive adds to every table. Names that start
-  with `specsolve_` are reserved.
-
 **Slice**, **horizon table** and **slice files**
 : A slice is one model of a sweep (`Slice`, `_sweep/axes.py`). A
   window's horizon table names the labels each slice keeps, so a windowed
@@ -705,9 +701,12 @@ The names the code uses for its own parts. The names a caller meets are in
   `_sweep/solve_over.py`).
 
 **Collect engine** and **parquet backend**
-: Which polars engine materialises a table: reading the sources always uses
-  the in-memory engine, and so do building a model and reading its answer
-  within `_collect.IN_MEMORY_REACH` columns and rows (`_collect.py`). Which library
+: Which polars engine materialises a table: reading and attaching the
+  sources always uses the in-memory engine. Building an entry and evaluating an
+  expression use it where no table they read or write has more than
+  `_collect.IN_MEMORY_REACH` rows. Reading an answer and matching a start use it
+  where the model has no more columns and rows than that. Above the limit, polars
+  chooses (`_collect.py`). Which library
   reads and writes a parquet file: polars, or pyarrow where polars has none, as
   in the browser (`_parquet.py`).
 

@@ -8,13 +8,14 @@ limit with an incumbent is ``ok``.
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, get_args
 
 import polars as pl
 
-from specsolve._collect import collected
+from specsolve._collect import collected, in_memory
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
@@ -189,10 +190,16 @@ class Answer:
             },
         )
 
+    @property
+    def most_rows(self) -> int:
+        """The most rows a table of a variable or a constraint can have, without bound where no solve counted them."""
+        return sys.maxsize if self.metrics is None else max(self.metrics.columns, self.metrics.rows)
+
     def in_memory(self) -> Answer:
         """This answer with every table read now, so it can outlive the model that answered."""
-        tables = {
-            kind: {name: table.pipe(collected).lazy() for name, table in named.items()}
-            for kind, named in self.tables.items()
-        }
+        with in_memory(self.most_rows):
+            tables = {
+                kind: {name: table.pipe(collected).lazy() for name, table in named.items()}
+                for kind, named in self.tables.items()
+            }
         return replace(self, tables=tables)

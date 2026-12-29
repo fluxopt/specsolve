@@ -57,11 +57,11 @@ def narrowed(scope: Scope, dims: tuple[str, ...], where: program.Mask | None) ->
 def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Condition, bool]:
     """Each atom of *conditions* the data settles: ``True`` where it holds everywhere, ``False`` where nowhere.
 
-    Each atom is read once over its parameter's own table, all in one batch
-    in memory: a model gates hundreds of entries on a few flags, and a read
-    per entry over its product was most of the cost of the entries that build
-    nothing. A missing row reads its missing value, which passes or fails at
-    every such coordinate at once.
+    Each atom is read once over its parameter's own table, all in one batch: a
+    model gates hundreds of entries on a few flags, and a read per entry over
+    its product was most of the cost of the entries that build nothing. A
+    missing row reads its missing value, which passes or fails at every such
+    coordinate at once.
     """
     attached = scope.attached
     out: dict[program.Condition, bool] = {}
@@ -74,8 +74,7 @@ def settle(conditions: Iterable[program.Mask], scope: Scope) -> dict[program.Con
                 queried[atom] = _passing(scope, atom)
             else:
                 out[atom] = not _false_without_a_row(program.Mask(atom), atom.name, scope)
-    with in_memory():
-        counts = collected_all(queried.values())
+    counts = collected_all(queried.values())
     for atom, passed in zip(queried, counts, strict=True):
         if (holds := _settled(scope, atom, passed.item())) is not None:
             out[atom] = holds
@@ -467,6 +466,7 @@ class Placement:
         share = values.slice(self.start, self.height)
         return self.table.with_columns(share).select(*self.dims, values.name)
 
+    @in_memory()
     def holds_the_coordinates_of(self, other: Placement) -> bool:
         """Whether the entry is built at the coordinates *other* is, in the same order."""
         return lists_the_coordinates_of(self.table.pipe(collected), other.table.pipe(collected), self.dims)

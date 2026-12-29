@@ -31,6 +31,7 @@ from specsolve._answer import ENTRIES, OUTPUTS
 from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
+from specsolve._collect import in_memory
 from specsolve._encoding import dimensions_of, encoded, read_start
 from specsolve._engine import readback
 from specsolve._engine.assembly import Assembly, Measured
@@ -103,8 +104,8 @@ def tidy(spec: SpecLike, sources: Mapping[str, Source]) -> dict[str, pl.DataFram
     """The tables a solve of *spec* attaches from *sources*, one per name the spec declares.
 
     Every source is read and checked as [`build`][] does. The tables are what
-    an archive holds under ``sources/``, less its ``specsolve_run`` column, so
-    a returned table goes back in as a source unchanged.
+    an archive holds under ``sources/``, so a returned table goes back in as a
+    source unchanged.
 
     Args:
         spec: As [`check`][] takes it.
@@ -128,6 +129,7 @@ def tidy(spec: SpecLike, sources: Mapping[str, Source]) -> dict[str, pl.DataFram
     return attach_sources(program, as_sources(program, sources))[0]
 
 
+@in_memory()
 def attach_sources(
     program: Program,
     sources: Mapping[str, ReadSource],
@@ -142,6 +144,8 @@ def attach_sources(
     it unread and unchecked, and so is a condition or an assumption that reads
     nothing that changed. The standing build comes back
     [`relabelled`][specsolve._engine.relabelling.relabelled] with the labels the data has now.
+
+    It runs on polars' in-memory engine, as each source is read whole.
     """
     if standing is None:
         tables, _ = tidy_sources(program, sources, lap)
@@ -374,8 +378,8 @@ class Model:
                 directory. What the build and its solves spent goes in beside
                 the answer, as
                 [`Metrics`][specsolve._answer.records.Metrics]. Each
-                source goes in as the table [`tidy`][] returns, with
-                ``specsolve_run`` added, and members are stored uncompressed.
+                source goes in as the table [`tidy`][] returns, and members are
+                stored uncompressed.
                 The answer returned carries the archived
                 [`sources`][specsolve._answer.result.Result.sources]: the paths
                 under ``sources/`` for a directory, the tables for a zip.

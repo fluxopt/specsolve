@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import polars as pl
+from mathspec import program
 from mathspec.program import MissingBy
 
 from specsolve._names import InternalColumn, PublicColumn
@@ -18,7 +19,6 @@ from specsolve._names import InternalColumn, PublicColumn
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
-    from mathspec import program
     from polars._typing import JoinStrategy, MaintainOrderJoin
 
     from specsolve._attached import AttachedSources
@@ -71,6 +71,14 @@ class Scope:
         ):
             return False
         return not self.attached.is_dense(parameter)
+
+    def most_rows(self, dims: tuple[str, ...], *expressions: program.Expression) -> int:
+        """The most rows a table of an entry over *dims* can have: its coordinates with no ``where``, or the rows of a variable, a parameter or a dual that *expressions* read."""
+        rows = [self.attached.product_size(dims)]
+        rows += [self.variables[name].height for name in program.variables_of(*expressions)]
+        rows += [self.attached.parameter_rows[name] for name in program.parameters_of(*expressions)]
+        rows += [self.attached.product_size(n.dims) for n in program.walk(*expressions) if isinstance(n, program.Dual)]
+        return max(rows)
 
     def product(self, dims: tuple[str, ...]) -> pl.LazyFrame:
         """The labels and positions of *dims*, crossed in row-major order; the empty product is one [`InternalColumn.UNIT`][] row.

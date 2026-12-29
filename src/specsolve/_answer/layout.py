@@ -15,16 +15,20 @@ import json
 from typing import TYPE_CHECKING
 
 import polars as pl
+import polars.selectors as cs
 
 from specsolve import _parquet as parquet
-from specsolve._answer import OUTPUTS, WHOLE, Answer, kinds_of
+from specsolve._answer import ENTRIES, OUTPUTS, WHOLE, Answer, kinds_of
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record, installed_version
-from specsolve._names import InternalColumn
+from specsolve._collect import collected
+from specsolve._names import PublicColumn
 from specsolve.errors import LayoutError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Collection, Iterable, Sequence
     from pathlib import Path
+
+    from mathspec.program import Program
 
     from specsolve._answer import Output, Reasons
 
@@ -43,10 +47,6 @@ REASONS_FILE = 'reasons.parquet'
 MANIFEST_FILE = 'sweep.json'
 KEYS_FILE = 'keys.parquet'
 HORIZON_FILE = 'horizon.parquet'
-
-#: How an answer's writer puts one table at one path: [`write_whole`][], or
-#: the writer an archive hands it.
-type TableWriter = Callable[[pl.DataFrame | pl.LazyFrame, Path], None]
 
 
 def write_format(directory: Path, outputs: Iterable[Output] | None = None, layout: int = ANSWER_LAYOUT) -> None:
@@ -79,18 +79,48 @@ def other_layout(directory: Path, layout: int = ANSWER_LAYOUT) -> str | None:
     return f'{which}, written by specsolve {writer},' if writer else which
 
 
-def row_of[R](row_type: Callable[..., R], file: Path) -> R:
-    """The one row of *file* as *row_type*, refused where its columns are not the ones *row_type* declares."""
-    columns = parquet.read(file).row(0, named=True)
-    declared = set(row_type._fields)  # pyrefly: ignore[missing-attribute] — every caller passes a NamedTuple
-    if (missing := sorted(declared - set(columns))) or (stray := sorted(set(columns) - declared)):
-        short = f'is short of {missing}' if missing else f'holds {stray}'
+def _refuse_short(file: Path, columns: Collection[str], needed: Iterable[str]) -> None:
+    """Refuse *file*, whose columns are *columns*, where it is short of one *needed* to read it."""
+    if missing := [column for column in needed if column not in columns]:
         raise LayoutError(
-            f'{str(file)!r} holds a saved {row_type.__name__} row that {short}, so it was written in a '
-            f'layout this package does not read. The layout changes before 1.0 and '
-            f'nothing reads an older one back: solve the model again and archive it.'
+            f'{str(file)!r} is short of {missing}, which specsolve needs to read this archive. Put the missing '
+            f'column back, or solve the model again and archive it.'
         )
-    return row_type(**columns)
+
+
+def table_at(files: Sequence[Path], needed: Sequence[str], *, eager: bool) -> pl.LazyFrame:
+    """The *needed* columns of the one table *files* make up, any other column a file has left unread.
+
+    Read now where *eager*, and then every file short of a column is refused by
+    name. Scanned, only the first file is opened, so a sweep of many slices
+    opens one per table, and polars refuses a later one at the collect.
+    """
+    for file in files if eager else files[:1]:
+        _refuse_short(file, parquet.columns_of(file), needed)
+    table = parquet.scan(files, columns=needed)
+    return table.pipe(collected).lazy() if eager else table
+
+
+def entry_columns(program: Program, kind: str) -> dict[str, tuple[str, ...]]:
+    """The columns each table of *kind* is read by, by name: the dimensions *program* declares the entry over, then its value."""
+    entries = {
+        'variable': program.variables,
+        'constraint': program.constraints,
+        'named expression': program.expressions,
+    }
+    return {name: (*entry.dims, PublicColumn.VALUE) for name, entry in entries[ENTRIES[kind]].items()}
+
+
+def row_at(file: Path, row_type: type[Record] | type[Metrics]) -> pl.DataFrame:
+    """The one row of *file* with the columns of *row_type*, refused where it is short of one."""
+    row = parquet.read(file)
+    _refuse_short(file, row.columns, row_type._fields)
+    return row.select(row_type._fields)
+
+
+def row_of[R: (Record, Metrics)](row_type: type[R], file: Path) -> R:
+    """The one row of *file* as a *row_type*, by [`row_at`][]'s rule."""
+    return row_type(**row_at(file, row_type).row(0, named=True))
 
 
 def stored(under: Path, file: str, position: int | None = None) -> Path:
@@ -98,20 +128,20 @@ def stored(under: Path, file: str, position: int | None = None) -> Path:
     return under / file if position is None else under / file.removesuffix('.parquet') / f'{position:06d}.parquet'
 
 
-def write_reasons(directory: Path, reasons: Reasons, write: TableWriter) -> None:
+def write_reasons(directory: Path, reasons: Reasons) -> None:
     """*reasons* as ``(kind, name, reason)`` rows, no file where there are none; an empty *name* is the whole kind."""
     rows = [
         {'kind': kind, 'name': name, 'reason': why} for kind, names in reasons.items() for name, why in names.items()
     ]
     if rows:
-        write(pl.DataFrame(rows), directory / REASONS_FILE)
+        write_whole(pl.DataFrame(rows), directory / REASONS_FILE)
 
 
 def read_reasons(directory: Path) -> dict[str, dict[str, str]]:
     """What [`write_reasons`][] wrote, as ``{kind: {name: reason}}``; empty where it wrote no file."""
     file = directory / REASONS_FILE
     rows: list[tuple[str, str, str]] = (
-        parquet.read(file, columns=['kind', 'name', 'reason']).rows() if file.is_file() else []
+        table_at([file], ['kind', 'name', 'reason'], eager=True).pipe(collected).rows() if file.is_file() else []
     )
     reasons: dict[str, dict[str, str]] = {}
     for kind, name, why in rows:
@@ -119,7 +149,7 @@ def read_reasons(directory: Path) -> dict[str, dict[str, str]]:
     return reasons
 
 
-def write_answer(under: Path, answer: Answer, write: TableWriter, position: int | None = None) -> None:
+def write_answer(under: Path, answer: Answer, position: int | None = None) -> None:
     """*answer*'s tables, metrics and record under *under*, per name or, at *position*, per slice.
 
     The record is written last, so a slice whose record landed is whole. The
@@ -127,18 +157,17 @@ def write_answer(under: Path, answer: Answer, write: TableWriter, position: int 
     """
     for kind, tables in answer.tables.items():
         for name, table in tables.items():
-            write(table, stored(under, f'{kind}/{name}.parquet', position))
+            write_whole(table, stored(under, f'{kind}/{name}.parquet', position))
     if answer.metrics is not None:
         metrics = pl.DataFrame([answer.metrics._asdict()], schema=METRICS_SCHEMA)
-        write(metrics, stored(under, METRICS_FILE, position))
-    write(pl.DataFrame([answer.record._asdict()], schema=RECORD_SCHEMA), stored(under, RECORD_FILE, position))
+        write_whole(metrics, stored(under, METRICS_FILE, position))
+    write_whole(pl.DataFrame([answer.record._asdict()], schema=RECORD_SCHEMA), stored(under, RECORD_FILE, position))
 
 
-def read_answer(under: Path, *, eager: bool) -> Answer:
-    """The answer one solve left under *under*, read now where *eager*, else scanned, so *under* has to outlive it.
+def read_answer(under: Path, program: Program, *, eager: bool) -> Answer:
+    """The answer to *program* one solve left under *under*, read now where *eager*, else scanned, so *under* has to outlive it.
 
-    An archive's [`InternalColumn.RUN`][] column is left on disk, so a table read out of one
-    equals the table the solve returned.
+    A table is read by its [`entry_columns`][], so it equals the one the solve returned.
     """
     if not (under / RECORD_FILE).is_file():
         raise LayoutError(
@@ -147,10 +176,11 @@ def read_answer(under: Path, *, eager: bool) -> Answer:
         )
     tables: dict[str, dict[str, pl.LazyFrame]] = {}
     for kind in ('primal', 'dual', 'expression', *kinds_of(read_outputs(under))):
-        files = sorted((under / kind).glob('*.parquet'))
-        read = [parquet.read(file).lazy() if eager else parquet.scan(file) for file in files]
+        needed = entry_columns(program, kind)
         tables[kind] = {
-            file.stem: table.drop(InternalColumn.RUN, strict=False) for file, table in zip(files, read, strict=True)
+            file.stem: table_at([file], needed[file.stem], eager=eager)
+            for file in sorted((under / kind).glob('*.parquet'))
+            if file.stem in needed
         }
     return Answer(
         row_of(Record, under / RECORD_FILE),
@@ -161,8 +191,16 @@ def read_answer(under: Path, *, eager: bool) -> Answer:
 
 
 def write_whole(table: pl.DataFrame | pl.LazyFrame, path: Path) -> None:
-    """*table* at *path*, written beside it and renamed into place so it arrives whole."""
+    """*table* at *path* in types parquet readers agree on, written beside it and renamed into place so it arrives whole.
+
+    An unsigned integer up to ``UInt32`` becomes ``Int64``; ``UInt64`` stays,
+    as ``Int64`` cannot hold it. A timestamp in a time zone becomes UTC.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + '.part')
-    parquet.write(table, part)
+    agreed = table.lazy().with_columns(
+        cs.by_dtype(pl.UInt8, pl.UInt16, pl.UInt32).cast(pl.Int64),
+        cs.datetime(time_zone='*').dt.convert_time_zone('UTC'),
+    )
+    parquet.write(agreed, part)
     part.replace(path)
