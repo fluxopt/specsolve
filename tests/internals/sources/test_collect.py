@@ -77,7 +77,7 @@ def engines_of(monkeypatch, engines) -> dict[str, set[str]]:
 
 
 def _build_dispatch() -> None:
-    """144 columns, summed by a constraint of 24 rows and by the objective."""
+    """144 columns, summed by a constraint of 48 rows and by the objective."""
     sps.build(DISPATCH_YAML, dispatch_table_inputs())
 
 
