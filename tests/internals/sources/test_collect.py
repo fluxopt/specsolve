@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import polars as pl
 import pytest
 from mathspec import override, to_spec
@@ -162,10 +164,27 @@ class TestContract:
             assert engines == [engine], 'one table read is one collect, on the engine the size of the model picks'
 
         @pytest.mark.parametrize(
+            ('columns', 'rows'), [pytest.param(16, 8, id='more-columns'), pytest.param(8, 16, id='more-rows')]
+        )
+        def test_an_answer_is_as_large_as_the_columns_or_the_rows_of_its_model(self, columns, rows):
+            """A value is read per column and a dual per row, so the longer of the two decides."""
+            answer = sps.solve(DISPATCH_YAML, dispatch_table_inputs())._answer
+            assert answer.metrics is not None, 'a solve hands back its metrics'
+            sized = replace(answer, metrics=answer.metrics._replace(columns=columns, rows=rows))
+            assert sized.most_rows == 16, 'the longer of the columns and the rows'
+
+        def test_an_answer_of_unknown_size_is_left_to_polars(self, engines):
+            """An answer no solve produced carries no metrics, so nothing says its tables are small."""
+            answer = sps.solve(DISPATCH_YAML, dispatch_table_inputs())._answer
+            engines.clear()
+            replace(answer, metrics=None).in_memory()
+            assert set(engines) == {'auto'}, 'every table of the answer is left to polars'
+
+        @pytest.mark.parametrize(
             ('expression', 'rows'),
             [
                 pytest.param('sum(p * cost, over=generator)', 144, id='the-columns-of-its-variable'),
-                pytest.param('dual(power_balance)', 48, id='the-rows-of-its-dual'),
+                pytest.param('sum(dual(power_balance))', 48, id='the-rows-of-its-dual'),
                 pytest.param('sum(load)', 48, id='the-rows-of-its-parameter'),
                 pytest.param('load + cost', 144, id='its-own-coordinates'),
             ],
