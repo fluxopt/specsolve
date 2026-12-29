@@ -30,7 +30,7 @@ from mathspec import program
 
 from specsolve import _sinks as sinks
 from specsolve._answer.result import Diagnostics
-from specsolve._attached import Positions, nodes_in
+from specsolve._attached import Positions, declares_quadratic, nodes_in
 from specsolve._collect import collected, collected_all, collected_groups, in_memory
 from specsolve._engine import conditions
 from specsolve._engine.attaching import is_empty
@@ -246,8 +246,6 @@ class Assembly:
         self.variables: dict[str, Placement] = {}
         self.constraints: dict[str, Placement] = {}
         self.scope = Scope(self.program, attached, self.variables)
-        assert attached.plan is not None, 'a program is attached before it is built'
-        self.order = attached.plan.variable_order
         self.builder = QueryBuilder(self.scope, builds=True, shared=attached.plan.shared)
         self.n_cols = 0
         self.n_rows = 0
@@ -269,21 +267,20 @@ class Assembly:
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced; one that raises returns no model.
 
-        Variables build in the order of the [`AttachPlan`][specsolve._attached.AttachPlan]. Quadratic constraints build
+        Variables and constraints build in the order of the [`AttachPlan`][specsolve._attached.AttachPlan]. Quadratic constraints build
         last, so their rows are a contiguous tail a sink takes as a slice. The
         matrix and ``rows`` leave in ``(ROW, COL)`` order, as ``SinkTables``
         promises: each constraint's share is in that order, over the rows after
         the last one's. The result is what a build of the same data from the start gives.
         """
         variables = self.program.variables
-        cols = {name: self._variable(name, variables[name]) for name in self.order}
+        cols = {name: self._variable(name, variables[name]) for name in self.attached.plan.variable_order}
         self.column_moves = self._column_moves()
         if self.column_moves is not None:
             self.new_tables |= {'matrix', 'qmatrix'}
         sos = self._sos()
         constraints = self.program.constraints
-        ordered = sorted(constraints.items(), key=lambda item: declares_quadratic(item[1]))
-        built = {name: self._constraint(name, c) for name, c in ordered}
+        built = {name: self._constraint(name, constraints[name]) for name in self.attached.plan.constraint_order}
         objective = self._objective()
 
         shares = list(built.values()) or [_NO_ROWS]
@@ -993,11 +990,6 @@ def _sums_in_row_order(placement: Placement, dims: tuple[str, ...]) -> bool:
         and set(condition_dims) <= set(over)
         and placement.dims[first : first + len(condition_dims)] == condition_dims
     )
-
-
-def declares_quadratic(c: program.Constraint) -> bool:
-    """Whether constraint *c* multiplies two variable-carrying operands, either side."""
-    return program.is_quadratic(c.lhs) or program.is_quadratic(c.rhs)
 
 
 def divisor_parameters(*expressions: program.Expression) -> frozenset[str]:
