@@ -199,7 +199,7 @@ class TestContract:
             first = min((tmp_path / 'sweep' / 'answer' / 'metrics').glob('*.parquet'))
             pl.read_parquet(first).drop('solver_instances').write_parquet(first)
 
-            with pytest.raises(sps.errors.LayoutError, match=r"Metrics row that is short of \['solver_instances'\]"):
+            with pytest.raises(sps.errors.LayoutError, match=r"000000\.parquet' is short of \['solver_instances'\]"):
                 _archiving(tmp_path / 'sweep')
 
         def test_scan_on_an_archived_sweep_says_what_it_does_hold(self, tmp_path):

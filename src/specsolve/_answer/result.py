@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     import pandas as pd
     import xarray as xr
+    from mathspec.program import Program
     from mathspec.spec import Spec
 
     from specsolve._answer.layout import TableWriter
@@ -737,9 +738,9 @@ class Result:
         return False
 
 
-def read_result(out: Path, *, eager: bool) -> Result:
-    """The result an archive holds under *out*, read into memory now where *eager*, else scanned, so *out* must outlive it."""
-    answer = read_answer(out, eager=eager)
+def read_result(out: Path, program: Program, *, eager: bool) -> Result:
+    """The answer to *program* an archive holds under *out*, read into memory now where *eager*, else scanned, so *out* must outlive it."""
+    answer = read_answer(out, program, eager=eager)
     expressions: dict[str, Callable[[], pl.DataFrame]] = {
         name: (lambda table=table: table.pipe(collected)) for name, table in answer.tables['expression'].items()
     }
