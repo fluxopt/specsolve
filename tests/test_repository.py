@@ -4,6 +4,7 @@ pixi tasks, the version pins, and every tracked file's freedom from conflict mar
 
 from __future__ import annotations
 
+import contextlib
 import re
 import subprocess
 import tomllib
@@ -21,6 +22,7 @@ PYPROJECT = tomllib.loads((REPO / 'pyproject.toml').read_text())
 PREAMBLE = '# Changelog\n\nProse the tool never reads.\n\n'
 HISTORY = '## [0.0.1-alpha.357](https://example.org/compare) (2026-09-25)\n\n* an old line\n'
 TAGS = {'v0.0.1-alpha.356', 'v0.0.1-alpha.357'}
+URL = 'https://example.org'
 
 
 def changelog(*blocks: str) -> str:
@@ -104,6 +106,39 @@ class TestTheReleaseAHeadingAsksFor:
     def test_a_heading_the_workflow_cannot_release_is_refused(self, text, tags, message):
         with pytest.raises(ChangelogError, match=re.escape(message)):
             pending(text, tags)
+
+    @pytest.mark.parametrize(
+        ('section', 'refused'),
+        [
+            pytest.param(
+                f'- feat!: specsolve requires mathspec 0.5.0a2 ([notes]({URL})) ([#1]({URL}))', False, id='links'
+            ),
+            pytest.param('- feat!: specsolve requires mathspec 0.5.0a2', False, id='the-version-alone'),
+            pytest.param(
+                f'- feat!: specsolve requires mathspec 0.4.0, where a file names a condition ([#1]({URL}))',
+                True,
+                id='what-the-language-does',
+            ),
+            pytest.param(
+                f'- feat!: specsolve requires mathspec 0.2.0 and uses its words ([#1]({URL}))',
+                True,
+                id='without-a-comma',
+            ),
+            pytest.param(
+                'specsolve requires mathspec 0.4.0. No import breaks.', False, id='prose-of-the-release-notes'
+            ),
+        ],
+    )
+    @pytest.mark.parametrize('heading', ['Upcoming version', '0.1.0 (2026-10-01)'], ids=['upcoming', 'a-new-release'])
+    def test_a_mathspec_bump_says_its_version_and_links_the_rest(self, heading, section, refused):
+        """What a version of mathspec changes is in mathspec's own changelog."""
+        text = changelog(f'## {heading}\n\n{section}\n\n')
+        with pytest.raises(ChangelogError, match="mathspec's own notes") if refused else contextlib.nullcontext():
+            pending(text, TAGS)
+
+    def test_a_bump_in_a_tagged_release_is_history(self):
+        text = changelog('## 0.1.0 (2026-10-01)\n\n- requires mathspec 0.2.0 and uses its words\n\n')
+        assert pending(text, TAGS | {'v0.1.0'}) is None, 'the notes of a published release stay as they were'
 
     @pytest.mark.parametrize(
         ('smaller', 'larger'),
