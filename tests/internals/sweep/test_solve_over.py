@@ -356,7 +356,7 @@ class TestContract:
             assert runs.keys == ['high', 'low', 'mid'], 'keys come back sorted, not in data order'
             assert runs.records.columns == [
                 'scenario', 'status', 'termination_condition', 'objective', 'has_primal', 'dual_bound', 'optimality_gap',
-                'solved_at', 'specsolve_run', 'slice_axis', 'slice', 'solver', 'solver_version', 'solver_options',
+                'solved_at', 'slice_axis', 'slice', 'solver', 'solver_version', 'solver_options',
                 'specsolve_version', 'mathspec_version',
             ], 'the record, keyed'  # fmt: skip
             assert set(runs.primal('p').columns) == {'scenario', 'snapshot', 'generator', 'value'}, (

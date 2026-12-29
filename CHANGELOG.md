@@ -8,6 +8,11 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 ## Upcoming version
 
 - perf(engine): a model of 100,000 to 1,000,000 columns builds up to 30% faster ([#2541](https://github.com/fluxopt/specsolve/pull/2541))
+- docs(sweep): the sweep page says that changed data or a changed spec needs a new directory, since a resume refuses them ([#2549](https://github.com/fluxopt/specsolve/pull/2549))
+- feat(archive)!: an archive holds only your data, and its folder names the run rather than a specsolve_run column ([#2546](https://github.com/fluxopt/specsolve/pull/2546))
+- feat(archive): an archive reads back with your own files in it, such as checksums or notes ([#2544](https://github.com/fluxopt/specsolve/pull/2544))
+- fix(archive): an archived answer short of a column is refused by name, and a column you add to it is ignored ([#2542](https://github.com/fluxopt/specsolve/pull/2542))
+- docs(archive): an archive still reads back when its inputs are rewritten or shared between runs ([#2540](https://github.com/fluxopt/specsolve/pull/2540))
 - perf(engine): a small model builds about 5% faster, and one with ten million variables about 10% ([#2537](https://github.com/fluxopt/specsolve/pull/2537))
 - docs(howto): making a solve faster says which updates are fast, and how to write a model so that more of them are ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
 - perf(engine): an update of two parameters that are multiplied together, such as the penalty term of progressive hedging or a capacity times its availability, writes the new numbers into the model rather than building it again ([#2507](https://github.com/fluxopt/specsolve/pull/2507))
