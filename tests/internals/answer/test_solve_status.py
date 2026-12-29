@@ -10,6 +10,7 @@ from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+import highspy
 import numpy as np
 import polars as pl
 import pytest
@@ -572,6 +573,12 @@ class TestEdgeCases:
                 _, stops_at = handle.getOptionValue('time_limit')
                 assert stops_at <= handle.getRunTime() + limit, 'a solve gets the limit given, and no more'
                 assert model.metrics().solver_instances == 1, 'the solver was kept, so its clock ran on'
+                handle.setOptionValue('time_limit', limit)
+                handle.clearSolver()
+                handle.run()
+                assert handle.getModelStatus() == highspy.HighsModelStatus.kTimeLimit, (
+                    'HiGHS now limits each run by itself, so `_limit_the_next_run` lengthens the limit: drop it'
+                )
 
         def test_a_highs_time_limit_does_not_grow_with_each_search(self):
             """A search for integers has a clock of its own, so the time earlier solves took is not added to its limit."""

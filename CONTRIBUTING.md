@@ -126,8 +126,9 @@ pixi update polars   # one package
 pixi update          # every package
 ```
 
-`pyproject.toml` keeps lower bounds only, so a user can install any newer
-version. Raising a bound is a floor change, as above.
+`pyproject.toml` keeps lower bounds, so a user can install any newer version. It
+caps a dependency only below a release that breaks this package, as it does
+mathspec, HiGHS and Gurobi. Raising a lower bound is a floor change, as above.
 
 ## The docs
 
