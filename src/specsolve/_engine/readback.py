@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
     from specsolve._answer import Output
     from specsolve._attached import AttachedSources
-    from specsolve._engine.prepared import StandingModel
+    from specsolve._engine.assembly import BuiltModel
     from specsolve._sinks.solver import InfeasibleSubsystemIndices, SolveAnswer
     from specsolve._sinks.tables import Ints, SinkTables
 
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 type ExpressionNode = Callable[[str | Mapping[str, object]], program.Expression]
 
 
-def row(model: StandingModel, name: str, coordinate: Mapping[str, object]) -> ConstraintRow:
+def row(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> ConstraintRow:
     """One built constraint row, spelled back out. See [`row`][specsolve._api.Model.row].
 
     Its terms are in the matrix's order, each coordinate one string, as a
@@ -91,7 +91,7 @@ def row(model: StandingModel, name: str, coordinate: Mapping[str, object]) -> Co
     )
 
 
-def _row_index(model: StandingModel, name: str, coordinate: Mapping[str, object]) -> tuple[int, dict[str, object]]:
+def _row_index(model: BuiltModel, name: str, coordinate: Mapping[str, object]) -> tuple[int, dict[str, object]]:
     """The solver row constraint *name* built at *coordinate*, and that coordinate in dimension order.
 
     Raises:
@@ -135,7 +135,7 @@ def _label(name: str, dim: str, value: object, dtype: pl.DataType) -> pl.Expr:
         ) from refused
 
 
-def infeasible_subsystem(model: StandingModel, found: InfeasibleSubsystemIndices) -> InfeasibleSubsystem:
+def infeasible_subsystem(model: BuiltModel, found: InfeasibleSubsystemIndices) -> InfeasibleSubsystem:
     """*found*'s solver indices as the entries and coordinates that built them, a row with its constant and its constraint's sense, a bound with its value."""
     rows = pl.DataFrame({InternalColumn.ROW: found.rows}).join(
         model.tables.rows.select(
@@ -191,7 +191,7 @@ def _members(
     return out
 
 
-def file_names(model: StandingModel) -> Names:
+def file_names(model: BuiltModel) -> Names:
     """Every column and row named by its entry at its coordinate, ``p(2030,wind)``, in solver order.
 
     A label keeps the characters both LP and MPS readers take back and writes
@@ -433,7 +433,7 @@ def _place(attached: AttachedSources, value: pl.Expr, *targets: _StartTarget) ->
 
 
 def result(
-    model: StandingModel,
+    model: BuiltModel,
     answer: SolveAnswer,
     solver_name: str,
     expression_node: ExpressionNode | None,
@@ -481,7 +481,7 @@ def result(
     )
 
 
-def _output(model: StandingModel, kind: str, answer: SolveAnswer) -> Mapping[str, pl.LazyFrame]:
+def _output(model: BuiltModel, kind: str, answer: SolveAnswer) -> Mapping[str, pl.LazyFrame]:
     """The tables of output *kind*, empty where a vector it needs is absent."""
     activity, basis = answer.activity, answer.basis
     statuses = BASIS_STATUSES.categories.cast(BASIS_STATUSES).alias(PublicColumn.VALUE)
@@ -503,7 +503,7 @@ def _output(model: StandingModel, kind: str, answer: SolveAnswer) -> Mapping[str
 
 
 def _per_entry(
-    model: StandingModel, entries: Literal['variables', 'constraints'], values: pl.Series | None
+    model: BuiltModel, entries: Literal['variables', 'constraints'], values: pl.Series | None
 ) -> dict[str, pl.LazyFrame]:
     """A vector over the columns or the rows as one table per entry, in file order, over the index tables a rebuild replaces; none without a vector."""
     if values is None:
@@ -528,7 +528,7 @@ def _by_coordinate(attached: AttachedSources, placement: conditions.Placement, v
 
 
 def _expressions(
-    model: StandingModel, answer: SolveAnswer, no_duals: str | None, expression_node: ExpressionNode | None
+    model: BuiltModel, answer: SolveAnswer, no_duals: str | None, expression_node: ExpressionNode | None
 ) -> Expressions:
     """What a result reads an expression through: at the solve's values, and none where the solve left no primal."""
     if answer.primal is None:
@@ -555,7 +555,7 @@ def _no_dual_ray_message(termination_condition: str, solver_name: str) -> str:
 
 
 def evaluator(
-    model: StandingModel,
+    model: BuiltModel,
     primals: Mapping[str, pl.DataFrame],
     duals: Mapping[str, pl.DataFrame] | None,
     no_duals: str | None,
@@ -570,12 +570,12 @@ def evaluator(
     return evaluate
 
 
-def discrete_variables(model: StandingModel) -> list[str]:
+def discrete_variables(model: BuiltModel) -> list[str]:
     """The variables *model* declared as anything but continuous."""
     return sorted(n for n, v in model.attached.program.variables.items() if v.domain != 'continuous')
 
 
-def _no_duals_message(model: StandingModel, termination_condition: str) -> str:
+def _no_duals_message(model: BuiltModel, termination_condition: str) -> str:
     """Why a solve that left values left no duals; a set prices nothing, even where a solver hands back a vector."""
 
     def listed(names: Sequence[str], one: str, many: str) -> str:
@@ -606,7 +606,7 @@ def _no_duals_message(model: StandingModel, termination_condition: str) -> str:
 
 
 def matched_start(
-    model: StandingModel, start: Result | Mapping[str, Mapping[str, pl.LazyFrame]], solver_name: str
+    model: BuiltModel, start: Result | Mapping[str, Mapping[str, pl.LazyFrame]], solver_name: str
 ) -> Basis | np.ndarray:
     """*start* laid onto *model* by coordinate: a basis for an LP given one, else a value per column, NaN where none is given.
 
@@ -647,7 +647,7 @@ def matched_start(
 
 
 @in_memory()
-def carried_basis(earlier: StandingModel, model: StandingModel, basis: Basis) -> Basis:
+def carried_basis(earlier: BuiltModel, model: BuiltModel, basis: Basis) -> Basis:
     """*basis* of *earlier*, an earlier build of the spec, laid onto *model* by coordinate.
 
     Where the two have as many columns and rows, a coordinate only *model* has
@@ -679,7 +679,7 @@ def carried_basis(earlier: StandingModel, model: StandingModel, basis: Basis) ->
     return seated(tables, *counted(into.columns, into.rows))
 
 
-def _slack_basis(model: StandingModel) -> Basis:
+def _slack_basis(model: BuiltModel) -> Basis:
     """Every column of *model* at a bound and every row basic: a row so added to a basis enters without moving the vertex."""
     tables = model.tables
     return Basis(np.full(tables.column_count, AT_LOWER, dtype=np.int8), np.full(tables.row_count, BASIC, dtype=np.int8))

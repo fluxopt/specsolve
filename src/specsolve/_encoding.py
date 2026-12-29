@@ -10,13 +10,14 @@ where the spec refuses that. [`read_start`][] reads a start's values the same wa
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import polars as pl
 from mathspec.program import Parameter, Program
 
 from specsolve._answer import ENTRIES
-from specsolve._attached import AttachedSources, Dimension, Positions, at_other_values, label_product
+from specsolve._attached import AttachedSources, Change, Dimension, Positions, label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected, in_memory
 from specsolve._inputs import mapping_source
@@ -103,7 +104,7 @@ def encoded(
             and name not in standing.given
             and all(dimensions[d] is standing.dimensions[d] for d in p.dims)
         ):
-            table = at_other_values(standing.parameters[name].pipe(collected), tidy[name])
+            table = _at_values(standing.parameters[name].pipe(collected), tidy[name])
             lap('attach', 'encode', name)
         else:
             table = _encoded_parameter(name, p, tidy[name], dimensions, lap)
@@ -116,6 +117,28 @@ def encoded(
         program=program,
         given=given,
     )
+
+
+@in_memory()
+def encoded_at_new_values(
+    standing: AttachedSources, tidy: Mapping[str, pl.DataFrame], lap: Lap = untimed
+) -> AttachedSources:
+    """*standing* at the values in *tidy*, the table of each parameter that changed.
+
+    Each lists the coordinates it had, and nothing but an entry's numbers reads
+    it, so every condition and every assumption stands as it did.
+    """
+    parameters = dict(standing.parameters)
+    for name, table in tidy.items():
+        parameters[name] = _at_values(parameters[name].pipe(collected), table).lazy()
+        lap('attach', 'encode', name)
+    return replace(standing, parameters=parameters, change=Change(frozenset(tidy), frozenset()))
+
+
+def _at_values(table: pl.DataFrame, tidy: pl.DataFrame) -> pl.DataFrame:
+    """A parameter's encoded *table* at the values in *tidy*, which lists the same coordinates in the same order."""
+    values = tidy.get_column(PublicColumn.VALUE).cast(table.schema[PublicColumn.VALUE])
+    return table.clone().replace_column(table.width - 1, values)
 
 
 def _encoded_parameter(

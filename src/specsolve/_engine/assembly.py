@@ -173,12 +173,6 @@ class Measured:
             if name in (had := getattr(was, known)):
                 getattr(self, known)[name] = had[name]
 
-    def copy(self) -> Measured:
-        """One that takes other ranges without changing these."""
-        return replace(
-            self, coefficients=dict(self.coefficients), bounds=dict(self.bounds), constant=dict(self.constant)
-        )
-
     def diagnostics(self) -> Diagnostics:
         """What the build did that the answer does not show, as the tables a caller reads."""
 
@@ -220,66 +214,6 @@ class BuiltModel:
     reads: Mapping[EntryKey, Reads]
     #: The map each entry's last new numbers came from, for the next update of the same parameters.
     maps: Mapping[EntryKey, EntryMap]
-
-    @property
-    def nonzeros(self) -> int:
-        """How many coefficients the matrix has."""
-        return self.measured.nonzeros
-
-    @property
-    def objective_constant(self) -> float:
-        """What the objective has beside its terms."""
-        return self.tables.objective_constant
-
-
-def at_new_numbers(
-    tables: sinks.SinkTables,
-    new_numbers: Mapping[EntryKey, NumberColumns],
-    variables: Mapping[str, Placement],
-    constraints: Mapping[str, Placement],
-    measured: Measured,
-) -> sinks.SinkTables:
-    """*tables* with each entry's *new_numbers* in the place of the ones it had, and the range of each measured.
-
-    The coefficients of an entry are replaced as a run, each with its
-    column, and so is how many each of its rows owns: one that became zero
-    leaves the matrix, and one that was zero enters it.
-    """
-    parts: dict[InternalColumn, list[tuple[slice, np.ndarray]]] = defaultdict(list)
-    new_tables: dict[str, object] = {}
-    for (kind, name), new in new_numbers.items():
-        coefficients, constant = new.get(InternalColumn.COEFFICIENT), new.get(InternalColumn.CONSTANT)
-        if kind == 'objective':
-            if coefficients is not None:
-                new_tables['obj'] = _coefficients(new)
-                measured.objective_range = magnitude_range(coefficients)
-            if constant is not None:
-                new_tables['objective_constant'] = float(constant[0])
-            continue
-        placement = (variables if kind == 'variable' else constraints)[name]
-        at = slice(placement.start, placement.start + placement.height)
-        for column in new.keys() & {*_BOUNDS, InternalColumn.CONSTANT}:
-            parts[column].append((at, new[column]))
-        if kind == 'variable':
-            bounds = (new.get(c, _numbers(tables.cols, c)[at]) for c in _BOUNDS)
-            measured.bounds[name] = magnitude_range(*bounds)
-        if constant is not None:
-            measured.constant[name] = magnitude_range(constant)
-        if coefficients is not None:
-            run = slice(int(tables.row_starts[at.start]), int(tables.row_starts[at.stop]))
-            parts[InternalColumn.ROW].append((at, np.bincount(new[InternalColumn.ROW], minlength=placement.height)))
-            parts[InternalColumn.COL].append((run, new[InternalColumn.COL]))
-            parts[InternalColumn.COEFFICIENT].append((run, coefficients))
-            measured.coefficients[name] = magnitude_range(coefficients)
-    if InternalColumn.ROW in parts:
-        sizes = _with_runs(np.diff(tables.row_starts), parts.pop(InternalColumn.ROW))
-        new_tables['row_starts'] = _row_starts([sizes])
-    for kind in ('cols', 'rows', 'matrix'):
-        table: pl.DataFrame = getattr(tables, kind)
-        columns = {c: _with_runs(_numbers(table, c), parts[c]) for c in table.columns if c in parts}
-        if columns:
-            new_tables[kind] = _with_columns(table, columns)
-    return tables.at_other_numbers(new_tables)
 
 
 class Assembly:
@@ -360,13 +294,7 @@ class Assembly:
             rows = {name: self._constraint(name, constraints[name]) for name in ordered}
             objective = self._objective()
 
-        tables = at_new_numbers(
-            self._stacked(cols, sos, rows, objective),
-            self.new_numbers,
-            self.variables,
-            self.constraints,
-            self.measured,
-        )
+        tables = self._at_new_numbers(self._stacked(cols, sos, rows, objective))
         self.measured.columns = self.n_cols
         self.measured.rows = self.n_rows
         self.measured.nonzeros = tables.matrix.height
@@ -419,6 +347,49 @@ class Assembly:
             o = self.program.objective
             return sinks.SinkTables(**tables, objective_sense=None if o is None else o.sense)
         return replace(self.standing.tables, **tables) if tables else self.standing.tables
+
+    def _at_new_numbers(self, tables: sinks.SinkTables) -> sinks.SinkTables:
+        """*tables* with the ``new_numbers`` of each entry in the place of the ones it had, and their ranges measured.
+
+        The coefficients of an entry are replaced as a run, each with its
+        column, and so is how many each of its rows owns: one that became zero
+        leaves the matrix, and one that was zero enters it.
+        """
+        parts: dict[InternalColumn, list[tuple[slice, np.ndarray]]] = defaultdict(list)
+        new_tables: dict[str, object] = {}
+        for (kind, name), new in self.new_numbers.items():
+            coefficients, constant = new.get(InternalColumn.COEFFICIENT), new.get(InternalColumn.CONSTANT)
+            if kind == 'objective':
+                if coefficients is not None:
+                    new_tables['obj'] = _coefficients(new)
+                    self.measured.objective_range = magnitude_range(coefficients)
+                if constant is not None:
+                    new_tables['objective_constant'] = float(constant[0])
+                continue
+            placement = (self.variables if kind == 'variable' else self.constraints)[name]
+            at = slice(placement.start, placement.start + placement.height)
+            for column in new.keys() & {*_BOUNDS, InternalColumn.CONSTANT}:
+                parts[column].append((at, new[column]))
+            if kind == 'variable':
+                bounds = (new.get(c, _numbers(tables.cols, c)[at]) for c in _BOUNDS)
+                self.measured.bounds[name] = magnitude_range(*bounds)
+            if constant is not None:
+                self.measured.constant[name] = magnitude_range(constant)
+            if coefficients is not None:
+                run = slice(int(tables.row_starts[at.start]), int(tables.row_starts[at.stop]))
+                parts[InternalColumn.ROW].append((at, np.bincount(new[InternalColumn.ROW], minlength=placement.height)))
+                parts[InternalColumn.COL].append((run, new[InternalColumn.COL]))
+                parts[InternalColumn.COEFFICIENT].append((run, coefficients))
+                self.measured.coefficients[name] = magnitude_range(coefficients)
+        if InternalColumn.ROW in parts:
+            sizes = _with_runs(np.diff(tables.row_starts), parts.pop(InternalColumn.ROW))
+            new_tables['row_starts'] = _row_starts([sizes])
+        for kind in ('cols', 'rows', 'matrix'):
+            table: pl.DataFrame = getattr(tables, kind)
+            columns = {c: _with_runs(_numbers(table, c), parts[c]) for c in table.columns if c in parts}
+            if columns:
+                new_tables[kind] = _with_columns(table, columns)
+        return tables.at_other_numbers(new_tables)
 
     def _variable(self, name: str, v: program.Variable) -> pl.DataFrame | None:
         """Variable *name*'s share of ``cols``, built, or ``None`` where the standing build has it.

@@ -117,6 +117,34 @@ class TestContract:
             dispatch.update(change)
             assert seen == checked, f'the update checked {sorted(seen)} again'
 
+        @pytest.mark.parametrize(
+            'given',
+            [
+                pytest.param(lambda t: t, id='a-table'),
+                pytest.param(lambda t: t.lazy(), id='a-lazy-table'),
+                pytest.param(
+                    lambda t: t.with_columns(note=pl.lit('x')).select('note', 'value', 'snapshot'), id='more-columns'
+                ),
+                pytest.param(lambda t: t['value'].to_list(), id='a-list'),
+                pytest.param(lambda t: t['value'].to_numpy(), id='an-array'),
+                pytest.param(lambda t: dict(t.iter_rows()), id='a-mapping'),
+                pytest.param(
+                    lambda t: pytest.importorskip('pandas').DataFrame(t.to_dict(as_series=False)), id='pandas'
+                ),
+            ],
+        )
+        def test_new_values_alone_are_all_it_reads(
+            self, dispatch, monkeypatch, given: Callable[[pl.DataFrame], Any]
+        ) -> None:
+            """Whatever shape they come in, no other source is read or checked for them."""
+
+            def refused(*_: object) -> None:
+                raise AssertionError('an update of values alone went through every source')
+
+            monkeypatch.setattr(_api, 'tidy_sources', refused)
+            solved = dispatch.update({'load': given(_load(10.0, 20.0, 30.0, 40.0)['load'])}).solve()
+            assert solved.objective == pytest.approx(100.0), 'wind serves all of the new load at a cost of 1'
+
     class TestHowLongASolverAndABuildLive:
         def test_a_solve_with_other_options_loads_the_model_again(self, dispatch, solver_name):
             """Options are recorded at the load, so they are part of what may be kept."""
@@ -172,7 +200,7 @@ class TestEdgeCases:
                 raise KeyboardInterrupt
 
             with monkeypatch.context() as patched:
-                patched.setattr(_api, '_unchanged', interrupted)
+                patched.setattr(_api, '_new_values_alone', interrupted)
                 with pytest.raises(KeyboardInterrupt):
                     dispatch.update(load)
             got = dispatch.update({'cost': pl.DataFrame(cost)}).solve().objective

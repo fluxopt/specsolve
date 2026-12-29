@@ -233,10 +233,8 @@ class SinkTables:
 
     def coefficients(self, at: Ints) -> Coefficients:
         """The coefficients at positions *at* of ``matrix``."""
-        many = at.size * 8 > self.matrix.height
-        rows = rows_of(np.diff(self.row_starts))[at] if many else np.searchsorted(self.row_starts, at, side='right') - 1
         columns, values = (self.matrix[c].to_numpy()[at] for c in (InternalColumn.COL, InternalColumn.COEFFICIENT))
-        return Coefficients(rows, columns.astype(np.int64), values)
+        return Coefficients(np.searchsorted(self.row_starts, at, side='right') - 1, columns.astype(np.int64), values)
 
     def row_chunk(self, lo: int, hi: int) -> tuple[pl.DataFrame, Ints]:
         """Rows ``[lo, hi)`` as a solver's CSR API takes them: the ``(COL, COEFFICIENT)`` coefficients they own, and the starts.

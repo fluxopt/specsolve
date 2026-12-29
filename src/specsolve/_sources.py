@@ -362,7 +362,7 @@ def tidy_sources(
         sources[source] = _in_own_memory(rows)
         lap('tidy', 'shape', source)
     revalued = (
-        dict[str, pl.DataFrame]() if standing is None else _at_new_values(program, standing, data, labels_by_dimension)
+        dict[str, pl.DataFrame]() if standing is None else at_new_values(program, standing, data, labels_by_dimension)
     )
     shaped = _shaped_parameters(program, data, labels_by_dimension, {*kept, *revalued})
     for name, p in program.parameters.items():
@@ -381,7 +381,7 @@ def tidy_sources(
     return sources, frozenset(revalued)
 
 
-def _at_new_values(
+def at_new_values(
     program: Program,
     standing: Mapping[str, pl.DataFrame],
     data: Mapping[str, ReadSource],
@@ -401,6 +401,8 @@ def _at_new_values(
     for name, source in data.items():
         if name in program.parameters:
             table = at_labels(standing[name], changes)
+            if isinstance(source, (pl.LazyFrame, pl.Series, Mapping)):
+                source = parameter_table(name, program.parameters[name], source, labels).pipe(collected)
             if (values := _new_values(source, table)) is not None:
                 revalued[name] = table.replace_column(table.width - 1, values)
     return revalued
@@ -421,28 +423,6 @@ def _new_values(source: ReadSource, was: pl.DataFrame) -> pl.Series | None:
     if not is_finite or not lists_the_coordinates_of(source, was, was.columns[:-1]):
         return None
     return pl.Series(PublicColumn.VALUE, numbers)
-
-
-@in_memory()
-def new_values(source: ReadSource, was: pl.DataFrame, labels: Callable[[str], pl.Series]) -> pl.Series | None:
-    """The values of *source* where it may differ from the tidy table *was* in finite numbers alone, else ``None``.
-
-    Unlike [`_new_values`][], it looks at every shape but a path: a lazy table is
-    collected, and one column, whose rows are in the order of the *labels* of
-    its dimension, and a mapping are read as a table.
-    """
-    if isinstance(source, pl.LazyFrame):
-        source = source.pipe(collected)
-    if was.width == 2 and isinstance(source, (pl.Series, Mapping)):
-        dim = was.columns[0]
-        if isinstance(source, Mapping):
-            keys, values = pl.Series(list(source), strict=False), pl.Series(list(source.values()), strict=False)
-        else:
-            keys, values = labels(dim), source
-        if keys.len() != values.len():
-            return None
-        source = pl.DataFrame([keys.alias(dim), values.alias(PublicColumn.VALUE)])
-    return _new_values(source, was)
 
 
 def _read_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:

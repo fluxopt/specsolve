@@ -587,6 +587,29 @@ class TestRefusals:
                 with pytest.raises(sps.errors.DataError, match=refused):
                     model.update(change)
 
+        @pytest.mark.parametrize(
+            'cap',
+            [
+                pytest.param([1.0], id='a-value-short'),
+                pytest.param([1.0, None], id='a-value-missing'),
+                pytest.param([1.0, float('nan')], id='not-a-number'),
+                pytest.param([1.0, float('inf')], id='infinite'),
+                pytest.param([True, False], id='booleans'),
+                pytest.param(['1', '2'], id='words'),
+                pytest.param([1, 2], id='whole-numbers'),
+                pytest.param({'a': 1.0}, id='a-label-short'),
+                pytest.param({'a': 1.0, 'z': 2.0}, id='a-label-the-dimension-lacks'),
+                pytest.param({'b': 2.0, 'a': 1.0}, id='labels-in-another-order'),
+                pytest.param(3.0, id='one-number'),
+            ],
+        )
+        def test_values_without_a_table_are_read_as_a_build_reads_them(self, cap, tmp_path) -> None:
+            """A list, a mapping or a number in the place of the table before is refused, or taken, as a build does."""
+            spec, sources = KINDS_OF_UPDATE.inputs
+            with sps.build(spec, sources) as model:
+                want = _fresh(spec, {**sources, 'cap': cap}, tmp_path)
+                _same(_seen(partial(model.update, {'cap': cap}), tmp_path), want)
+
         def test_a_refused_update_leaves_nothing_to_solve(self) -> None:
             """Half an update is no model, so the next call says that there is none."""
             with sps.build(*KINDS_OF_UPDATE.inputs) as model:

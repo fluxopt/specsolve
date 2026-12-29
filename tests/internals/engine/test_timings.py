@@ -261,15 +261,15 @@ class TestContract:
                 whole = _clocks(model.metrics())
                 model.update({'load': TIMINGS_GROUPED_DATA['load']})
                 again = _steps(model, 'tidy')[len(tidy) :], _steps(model, 'attach')[len(attach) :]
-                model.update({'load': TIMINGS_GROUPED_DATA['load']})
-                later = [
+                model.update({name: TIMINGS_GROUPED_DATA[name] for name in ('bus', 'load')})
+                beside_labels = [
                     _steps(model, 'tidy')[len(tidy) + len(again[0]) :],
                     _steps(model, 'attach')[len(attach) + len(again[1]) :],
                 ]
                 stray = pl.DataFrame({'generator': ['g1', 'g3'], 'value': [10.0, 10.0]})
                 with pytest.raises(sps.errors.DataError):
                     model.update({'p_max': stray})
-                refused = _steps(model, 'attach')[len(attach) + len(again[1]) :]
+                refused = _steps(model, 'attach')[sum(map(len, (attach, again[1], beside_labels[1]))) :]
 
             assert (sums['tidy'], sums['attach']) == pytest.approx((whole['tidy'], whole['attach']), rel=1e-12), (
                 'tidy and attach add up'
@@ -287,13 +287,13 @@ class TestContract:
             assert attach == [*checked, ('encode', 'p_max'), ('content', 'p_max'), *settled], (
                 'attach: once each, in order'
             )
-            assert again == (
-                [('read', None), ('shape', 'load'), ('shape', None)],
-                [('encode', 'load'), *settled],
-            ), (
-                'what the update did not name is not read again, and `load` at the coordinates it had is not checked again'
+            assert again == ([('shape', 'load')], [('encode', 'load')]), 'new values alone are read, and nothing else'
+            assert beside_labels == [
+                [('read', None), ('shape', 'bus'), ('shape', 'generator.bus'), ('shape', 'load'), ('shape', None)],
+                [*checked[:3], *settled],
+            ], (
+                'the mapping onto the labels passed is read again and `p_max` is not, and `load` at the coordinates it had is not checked again'
             )
-            assert later == [[('shape', 'load')], []], 'the update after it reads the values passed and nothing else'
             assert refused == [('encode', 'p_max')], (
                 'the rows up to the refused content check, none for it or after it, and none for the kept load'
             )

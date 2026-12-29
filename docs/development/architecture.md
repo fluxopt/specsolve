@@ -177,7 +177,7 @@ flowchart TB
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         KEPT["<b>kept</b> · in an update, one lap per entry it leaves alone<br/>its share of the standing build, its rows and columns renumbered"]
-        REVALUED["<b>revalued</b> · in an update, one lap per entry with new numbers<br/>the same, and the numbers its map gives worked out<br/><i>linear_maps.py</i>"]
+        REVALUED["<b>revalued</b> · in an update, one lap per entry with new numbers<br/>its share of the standing build, with the numbers its map gives<br/><i>linear_maps.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -253,8 +253,8 @@ flowchart TB
     accTitle: An update, fork by fork
     accDescr: An update passes through tidy and attach, build, and handoff. At each it asks what changed, and one branch keeps what the standing build or the loaded solver already holds.
     UPDATE["Model.update<br/>the names it is passed are the sources that changed"]
-    ALONE{{"are they all parameters that bring finite numbers alone,<br/>and does the build have a map of each<br/>for every entry that reads it?"}}
-    PREPARED["the maps applied, and nothing else read<br/>a <b>shape</b> lap for each parameter, a <b>revalued</b> one for each entry<br/><i>prepared.py</i>"]
+    ALONE{{"are they all parameters that bring finite numbers alone,<br/>and that no condition, assumption<br/>or missing row reads?"}}
+    ONLY["their values put in place of the old, and nothing else read<br/>a <b>shape</b> and an <b>encode</b> lap for each"]
 
     subgraph READS["tidy and attach"]
         direction TB
@@ -271,7 +271,7 @@ flowchart TB
         KEPT --> EVERY
     end
     UPDATE --> ALONE
-    ALONE -->|yes| PREPARED --> PLACES
+    ALONE -->|yes| ONLY --> STRUCTURE
     ALONE -->|no| TOUCHED
 
     subgraph BUILDS["build"]
@@ -289,17 +289,14 @@ flowchart TB
     subgraph HANDS["handoff, at the next solve"]
         direction TB
         SAME{{"where a solver is loaded:<br/>the same options, rows and columns,<br/>the same coefficients at zero,<br/>and every quadratic row's coefficient as it was loaded?"}}
-        PLACES{{"where a solver is loaded:<br/>the same options, the same build behind both models,<br/>and every coefficient zero where it was zero?"}}
         PUSHED["<b>push</b><br/>the bounds, costs, constants and linear coefficients<br/>that changed, onto the loaded solver"]
         LOADED["<b>solver_instance</b><br/>the solver closed and loaded again,<br/>an LP started from the basis it ended on, if any"]
-        PLACES -->|yes| PUSHED
-        PLACES -->|no, the tables worked out first| SAME
         SAME -->|yes| PUSHED
         SAME -->|no| LOADED
     end
 
     classDef fork stroke:#b7791f,stroke-width:2px
-    class ALONE,TOUCHED,LISTS,STRUCTURE,PLACES,SAME fork
+    class ALONE,TOUCHED,LISTS,STRUCTURE,SAME fork
 ```
 
 **What an update is passed decides the first forks** (`_api.attach_sources`): a
@@ -308,7 +305,12 @@ dimensions, so a parameter is kept only where none of them was passed. One
 whose new table lists the coordinates of the table before, in the same order,
 with finite numbers of the same type, passes every check that table passed, so
 its values alone are read
-(`_at_new_values`, `_sources.py`).
+(`at_new_values`, `_sources.py`).
+**Where every source passed is such a parameter, nothing else is read or
+checked** (`_api._new_values_alone`), unless a condition, an assumption or the
+filling of a missing row reads one of them. Then every condition and assumption
+stands as it did, and the build goes on from the data it had at the new values
+(`encoded_at_new_values`, `_encoding.py`).
 **A dimension with as many labels as before takes the new ones first**
 (`relabelled`, `_engine/relabelling.py`). The build reads a label by its
 place, so the standing build is put at the new labels, place by place, and what
@@ -349,25 +351,9 @@ values behind them. A constraint has no coefficient that is zero, and the map ha
 the row and column of each one, a zero one too. So the constraint's share of the
 matrix is written from the map, whichever of them are zero now.
 **New numbers go into the sink tables in one step, once every entry is decided**
-(`at_new_numbers`, `assembly.py`). The tables are the standing build's own where no
+(`Assembly._at_new_numbers`). The tables are the standing build's own where no
 entry was built, and one without a new number stays the same object, so the
 handoff has nothing to compare there.
-**An update of numbers alone is prepared once for each set of parameters**
-(`PreparedUpdate`, `_engine/prepared.py`). It has the coordinates each one lists
-and the map of each entry that reads one, all of them from the standing build. A
-parameter a condition, an assumption or a divisor reads has none, and one no
-update has changed since the first build has no map yet, so both take the way of
-a build. `Model` keeps the prepared updates until the next build. Applying one
-gives a `RevaluedModel`: the build it stands on, the new values and the new
-numbers of each entry. It reads as a `BuiltModel` does, and works its tables out
-when something reads them.
-Nothing it holds changes, so an answer reads the numbers it was solved at,
-whenever it reads them.
-**The solver takes the numbers the model has** (`new_numbers`,
-`Solver.take_numbers`). Two models of one build differ in the entries whose
-vectors are not the same object, so those alone are compared with the tables the
-solver has, which then get the new numbers. Where a coefficient became zero or stopped being zero, the tables
-are worked out and the solver is loaded again.
 **The loaded solver decides the last** (`Solver.take`, `_sinks/solver.py`): it
 has the tables it was last given, compares the new ones with them, and takes
 only what is new. Where the structure is another, as with a row or a column
@@ -524,7 +510,6 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and which entries an update keeps, revalues or builds |
-| `_engine/prepared.py` | an update of numbers alone, looked up once for each set of parameters and applied without a query, and the model it gives |
 | `_engine/relabelling.py` | the standing build at other labels, each in the place of an old one |
 | `_engine/linear_maps.py` | the numbers of an entry as a linear map of parameter values, which an update applies |
 | `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
@@ -676,12 +661,6 @@ The names the code uses for its own parts. The names a caller meets are in
   bound, a constant, a coefficient and a cost each have their own map. That of
   the coefficients has the cell of each, its row and column, also while it is
   zero.
-
-**Prepared update** and **revalued model**
-: A prepared update is what new values of some parameters do to the standing
-  build, whatever those are (`PreparedUpdate`, `prepared.py`). A revalued model
-  is that build at other values, whose tables are worked out when read
-  (`RevaluedModel`).
 
 **Push**
 : A loaded solver takes the numbers that changed pushed, in place of a reload,

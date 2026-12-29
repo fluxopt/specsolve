@@ -107,6 +107,9 @@ refuses to lack one. Each table and parameter has one row of each. `fill`,
 or a power reads written in, the program rewritten with the conditions the
 data decides, and the spec's assumptions checked.
 
+An update that brings new values alone logs one `shape` and one `encode` row for
+each parameter it names, and no other row of the two phases.
+
 ## The entry a build spends
 
 Filter the log to the build, and sort it, to find the entry that took the
@@ -118,15 +121,13 @@ print(model.timings().filter(phase='build').sort('seconds', descending=True))
 
 The build's steps follow it: one `variables`, `sos` or `constraints` row per entry,
 the `objective`, then `matrix`, which stacks every constraint into one matrix,
-and `sink_tables`, the rest of what the solver is handed, in an update with the
-new numbers written into it. An
+and `sink_tables`, the rest of what the solver is handed. An
 entry's seconds are its own: they hold when the entries build in another
 order.
 An update logs an entry that takes new numbers at the coordinates it had as
 `revalued`, and one it leaves alone as `kept`, the objective under the name
-`objective`. An entry with a row of its own step was built again. From the
-second update of the same parameters on, new numbers alone log a `shape` row per
-parameter and a `revalued` row per entry that reads one, and nothing else.
+`objective`. An entry with a row of its own step was built again. The new
+numbers go into the tables in `sink_tables`.
 
 ## The steps of a handoff
 

@@ -87,31 +87,21 @@ class EntryMap:
         Coefficients come with the row and the column of each, and none for a zero.
         """
         values = [collected(tables[name]).get_column(PublicColumn.VALUE) for name in self.parameters]
-        numbers = self.numbers_at([v.cast(pl.Float64).to_numpy() for v in values])
-        return None if numbers is None else self.placed(numbers)
-
-    def numbers_at(self, values: Sequence[Floats]) -> dict[InternalColumn, Floats] | None:
-        """The entry's numbers at the *values* of each parameter, a zero coefficient among them, or ``None`` where one is not finite."""
-        together = np.concatenate([*values, np.ones(1)])
-        columns: dict[InternalColumn, Floats] = {}
+        together = np.concatenate([*(v.cast(pl.Float64).to_numpy() for v in values), np.ones(1)])
+        columns: NumberColumns = {}
         for column, m in self.maps.items():
             if (numbers := m.apply(together)) is None:
                 return None
             columns[column] = numbers
+        if self.cells is not None:
+            numbers = columns[InternalColumn.COEFFICIENT]
+            at, (row, column) = slice(None) if numbers.all() else np.flatnonzero(numbers), self.cells
+            columns |= {
+                InternalColumn.ROW: row[at],
+                InternalColumn.COL: column[at],
+                InternalColumn.COEFFICIENT: numbers[at],
+            }
         return columns
-
-    def placed(self, numbers: Mapping[InternalColumn, Floats]) -> NumberColumns:
-        """*numbers* with the row and the column of each coefficient, and none for a zero."""
-        if self.cells is None:
-            return {**numbers}
-        coefficients, (row, column) = numbers[InternalColumn.COEFFICIENT], self.cells
-        at = slice(None) if coefficients.all() else np.flatnonzero(coefficients)
-        return {
-            **numbers,
-            InternalColumn.ROW: row[at],
-            InternalColumn.COL: column[at],
-            InternalColumn.COEFFICIENT: coefficients[at],
-        }
 
     def gives(self, had: NumberColumns, tables: Mapping[str, pl.LazyFrame]) -> bool:
         """Whether the values in *tables* give the numbers an entry *had*, but for rounding."""

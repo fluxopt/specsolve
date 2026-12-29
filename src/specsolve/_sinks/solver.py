@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import math
 from abc import ABC, abstractmethod
-from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
@@ -17,11 +16,11 @@ from specsolve._sinks.tables import SENSE_CODES, ChangedNumbers
 from specsolve.errors import SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence, Sized
+    from collections.abc import Callable, Mapping, Sequence, Sized
 
     from specsolve._answer import SolveStatus
     from specsolve._sinks.capabilities import Capabilities
-    from specsolve._sinks.tables import Floats, Ints, SinkTables
+    from specsolve._sinks.tables import Ints, SinkTables
 
 
 #: The dtype of a basis status, the one vocabulary every solver's is read
@@ -102,26 +101,6 @@ class InfeasibleSubsystemIndices:
     upper: Ints
 
 
-@dataclass(frozen=True)
-class NewNumbers:
-    """The *numbers* of one entry in one column of the sink tables a solver holds, in the places *at*."""
-
-    vector: Literal['lb', 'ub', 'cost', 'constant', 'coefficient']
-    #: Columns, rows, or positions in ``matrix``, as *vector* has it.
-    at: slice | Ints
-    numbers: Floats
-
-
-#: The sink table each vector of [`NewNumbers`][] is in, and its column there; ``obj`` lists the costs that are not zero.
-_COLUMNS: Mapping[str, tuple[Literal['cols', 'obj', 'rows', 'matrix'], InternalColumn]] = {
-    'lb': ('cols', InternalColumn.LB),
-    'ub': ('cols', InternalColumn.UB),
-    'cost': ('obj', InternalColumn.COEFFICIENT),
-    'constant': ('rows', InternalColumn.CONSTANT),
-    'coefficient': ('matrix', InternalColumn.COEFFICIENT),
-}
-
-
 class Solver(ABC):
     """One solver holding one model, subclassed once per member of ``SOLVERS``.
 
@@ -164,12 +143,6 @@ class Solver(ABC):
         self._tables: SinkTables | None = tables
 
     @property
-    def tables(self) -> SinkTables:
-        """The model the solver holds."""
-        assert self._tables is not None, 'a closed solver holds no model'
-        return self._tables
-
-    @property
     def _is_discrete(self) -> bool:
         """Whether the loaded model is discrete: every rule that depends on it reads this, never the solver's own attribute."""
         return self._tables is not None and self._tables.is_discrete
@@ -198,43 +171,6 @@ class Solver(ABC):
         self._push(tables, changed)
         self._tables = tables
         return True
-
-    def take_numbers(self, new: Iterable[NewNumbers], objective_constant: float) -> None:
-        """Push those of the *new* numbers that differ from the ones the solver holds onto the loaded model.
-
-        It is what [`take`][] does with the tables of a model that differs in
-        these alone, and no other number is looked at.
-        """
-        loaded = self.tables
-        now: dict[str, Floats] = {}
-        changed: defaultdict[str, list[Ints]] = defaultdict(list)
-        for n in new:
-            had = now[n.vector] if n.vector in now else _vector(loaded, n.vector)
-            found = np.flatnonzero(n.numbers != had[n.at])
-            if not found.size:
-                continue
-            if n.vector not in now:
-                now[n.vector] = had.copy()
-            at = found + n.at.start if isinstance(n.at, slice) else n.at[found]
-            now[n.vector][at] = n.numbers[found]
-            changed[n.vector].append(at)
-        tables: dict[str, pl.DataFrame] = {}
-        for vector, numbers in now.items():
-            table, column = _COLUMNS[vector]
-            of = tables.get(table, getattr(loaded, table)).clone()
-            if vector == 'cost':
-                at = np.flatnonzero(numbers)
-                of = pl.DataFrame({InternalColumn.COL: at, column: numbers[at]}, schema=of.schema)
-            else:
-                of.replace_column(of.get_column_index(column), pl.Series(column, numbers))
-            tables[table] = of
-        costs, lower, upper, constants, coefficients = (
-            np.concatenate(changed[vector]) if vector in changed else _NOWHERE
-            for vector in ('cost', 'lb', 'ub', 'constant', 'coefficient')
-        )
-        model = loaded.at_other_numbers({**tables, 'objective_constant': objective_constant})
-        self._push(model, ChangedNumbers(costs, np.union1d(lower, upper), constants, coefficients, quadratic=False))
-        self._tables = model
 
     @classmethod
     def is_available(cls) -> bool:
@@ -413,14 +349,6 @@ def _solver_vector(values: Any) -> pl.Series | None:  # pyrefly: ignore[explicit
 
 #: What is new where nothing is.
 _NOWHERE: Ints = np.empty(0, dtype=np.int64)
-
-
-def _vector(tables: SinkTables, vector: str) -> Floats:
-    """*vector* of [`NewNumbers`][], whole, as *tables* have it."""
-    if vector == 'cost':
-        return tables.costs
-    table, column = _COLUMNS[vector]
-    return getattr(tables, table).get_column(column).to_numpy()
 
 
 def _changed(table: pl.DataFrame, other: pl.DataFrame, *columns: str) -> Ints:
