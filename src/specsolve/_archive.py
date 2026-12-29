@@ -92,7 +92,7 @@ def read_inputs(path: str | Path, into: str | Path | None = None) -> ArchivedInp
 
     Raises:
         LanguageError: A ``spec.yaml`` the language does not accept.
-        LayoutError: A member outside the layout, an *into* given for a
+        LayoutError: A path with no ``spec.yaml``, an *into* given for a
             directory, or a spec and sources whose layout has changed since
             they were written.
         zipfile.BadZipFile: A file that is not a zip archive.
@@ -124,7 +124,7 @@ def read_archive(path: str | Path, into: str | Path | None = None) -> Result | S
 
     Raises:
         LanguageError: A ``spec.yaml`` the language does not accept.
-        LayoutError: A member outside the layout, an *into* given for a
+        LayoutError: A path with no ``spec.yaml``, an *into* given for a
             directory, a spec, sources or answer whose layout has changed
             since it was written, or a file of the answer short of a column
             it is read by. Where only the answer is refused,
