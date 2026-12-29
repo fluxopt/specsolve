@@ -14,13 +14,11 @@ knows only the math.
 
 ## What it will not become
 
-The closed language cannot say structure that needs the solver's answer to
-decide the next row, or imperative modelling of any kind. In return it gets
-validation before data, two builds of one language, and a build that holds
-only the rows that exist.
+A Python API that builds math. The model stays a file, so specsolve refuses a
+mistake in it before any data is read, and the test suite builds the same file
+a second time in linopy.
 [What mathspec refuses](https://mathspec.readthedocs.io/en/latest/about/limits/#what-mathspec-refuses)
-lists each refusal with its rewrite. Parity with another tool is not by itself
-a reason to add anything.
+lists what a file cannot say, and what to write instead.
 
 ## More
 

@@ -29,3 +29,15 @@ jobs:
           pixi exec -s uv uv run
           --with "mathspec @ git+https://github.com/energy-models/mathspec@main"
           pytest -q -n auto
+
+  links:
+    name: links into mathspec's docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: energy-models/mathspec
+          path: corpus
+      - run: python3 -m tools.mathspec_links corpus

@@ -176,6 +176,11 @@ Three rules on top of that, each enforced, so none has to be remembered:
 relative link escaping `docs/`, and every blob URL naming a file that exists.
 None is checkable by the build, which is why they are tests.
 
+**A link into mathspec's docs is checked nightly**, because a heading renamed
+there breaks it with no change here. The canary runs
+`tools/mathspec_links.py` over mathspec's `main`, which is what the `latest` in
+the link shows.
+
 Headings are slugged the way GitHub slugs them, so `#track-4--sink-capabilities`
 means the same thing in both places.
 
@@ -264,26 +269,13 @@ licence for churn.
 
 ## Changing the language
 
-**Triage first: macro, operator, or escape?** Most requests are compositions
-and cost nothing. A genuinely new shape earns an operator only if it clears the
-expressive ceiling — relational ∩ local, degree 2 in the math and 1 beside it. Unsayable math goes to a
-declared `escape:` island rather than into the language.
-
-Read, in order:
-
-1. [what mathspec refuses](https://mathspec.readthedocs.io/en/latest/about/limits/#what-mathspec-refuses) — parity with
-   another tool is not by itself a reason to add anything, and several
-   plausible-sounding features are refused there on purpose;
-2. [what a new operator has to satisfy](https://mathspec.readthedocs.io/en/latest/contributing/#what-a-new-operator-has-to-satisfy) —
-   the admissibility test;
-3. [the extension checklists](docs/development/architecture.md#extension-checklists), which sit directly under that
-   test. They stay there rather than moving here: *may I?* and *how?* are one
-   question, and splitting them invites answering the second without the first.
-
-A PR that adds, renames or retires a construct updates the [language
-reference](https://mathspec.readthedocs.io/en/latest/reference/language/).
-Rationale belongs in the PR description or a code comment; "this used to work
-differently" belongs in git.
+A construct is proposed, decided and documented in mathspec. Read
+[what it refuses](https://mathspec.readthedocs.io/en/latest/about/limits/#what-mathspec-refuses)
+and
+[what a new operator has to satisfy](https://mathspec.readthedocs.io/en/latest/contributing/#what-a-new-operator-has-to-satisfy)
+first. Once a release of mathspec has it,
+[the extension checklists](docs/development/architecture.md#extension-checklists)
+say what to build here.
 
 ## Adding a ported model
 

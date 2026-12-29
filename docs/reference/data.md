@@ -13,7 +13,7 @@ For a parameter declared `dims: [d1, d2]`, the value under its key is one of:
 - **a table exposing the Arrow PyCapsule protocol** (polars, pandas, pyarrow,
   duckdb) with columns `d1, d2, value`;
 - an **`int` or `float`**, one value for every
-  [coordinate](glossary.md#the-data) the parameter covers;
+  [coordinate](https://mathspec.readthedocs.io/en/latest/reference/glossary/#coordinate) the parameter covers;
 - a **`dict`** of label to value, over one dimension;
 - a **sequence** (list, tuple, range, iterator, `np.ndarray`, `pd.Index`, a
   polars `Series`) over one dimension, positional against its dimension's
@@ -51,10 +51,9 @@ refused: each holds labels in two places. Pass `series.to_numpy()` or
 `dtype`, `str` unless it declares one.** Another type is refused, and the message
 names the fix. [The type of a label](#the-type-of-a-label) lists the types.
 
-**A dimension's labels list each label once, in order.** On a dimension the
-spec declares `ordered: true`,
-[`shift`](https://mathspec.readthedocs.io/en/latest/reference/language/operators/#shift),
-`sum_back`, `position`, a curve and an SOS read that order. A label on two rows is refused:
+**A dimension's labels list each label once, in order**, which is the order an
+[`ordered: true`](https://mathspec.readthedocs.io/en/latest/reference/language/dimensions/#ordered)
+dimension counts along. A label on two rows is refused:
 `table.select('generator').unique(maintain_order=True)` keeps the first row of
 each label of a table, and `list(dict.fromkeys(labels))` the first of a bare
 sequence.
@@ -62,12 +61,12 @@ sequence.
 **A dimension nothing supplies raises.** Attach never reads labels out of the
 parameters, so a misspelled label, such as `gsa` for `gas`, is refused by name.
 
-**A dimension with members goes under its own name, and a mapping under
-`subject.mapping`**
-([the data contract](https://mathspec.readthedocs.io/en/latest/reference/language/mappings/#the-data-contract)).
-A dimension with members is a table of its tuples, one column per member. A
-mapping is a table keyed by its subject, the subject's column or one column per
-member, with one more column named after the mapping, such as `generator.bus`
+**A [dimension with members](https://mathspec.readthedocs.io/en/latest/reference/language/dimensions/#over)
+goes under its own name, and a
+[mapping](https://mathspec.readthedocs.io/en/latest/reference/language/mappings/) under
+`subject.mapping`.** A dimension with members is a table of its tuples, one
+column per member. A mapping is a table keyed by its subject, the subject's
+column or one column per member, with one more column named after the mapping, such as `generator.bus`
 with the columns `generator` and `bus`. A value matching no label is refused, a
 tuple is listed once, and a mapping holds one row per label of its subject. An
 alias takes the labels of the dimension it aliases and no source.
@@ -128,18 +127,12 @@ must be in the time zone of its dimension's labels.
 ## What attaching refuses and accepts
 
 **A coordinate has a value, or it has no row.** A null, NaN or infinite value
-is refused. A value that would be infinite is a row left out, and
-`missing: absent` reads it as no limit: a bound side stays open and a
-constraint row is dropped.
+is refused. For a limit that does not apply, leave out the row and declare the
+parameter
+[`missing: absent`](https://mathspec.readthedocs.io/en/latest/reference/language/absence/#missing-on-a-parameter).
 
-**A number the model computes is finite:**
-
-| The model reads | The build |
-|---|---|
-| `x / d` or `h / d`, `d` zero | refuses it: there is no quotient |
-
-A reported quotient by zero is absent
-([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)).
+**A build refuses a divisor that the data makes zero**
+([zero divisors](https://mathspec.readthedocs.io/en/latest/reference/language/absence/#zero-divisors-in-the-data)).
 
 ### Refused
 

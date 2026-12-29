@@ -661,7 +661,7 @@ is the full list.
 `mathspec`, not on this one.
 
 **Add an operator:** first
-[in mathspec](https://mathspec.readthedocs.io/en/latest/contributing/#adding-an-operator),
+[in mathspec](https://mathspec.readthedocs.io/en/latest/contributing/#add-an-operator),
 landed and tagged. Then here: the linopy lane's call, the query builder's case, the
 engine, and a differential test through a solver and the LP writer.
 [The nightly canary](https://github.com/fluxopt/specsolve/blob/main/.github/workflows/canary.yml)

@@ -1,10 +1,8 @@
 # Glossary
 
-The one definition of each word specsolve uses, in its code, its messages and
-these pages. The language itself is
-[mathspec's](https://mathspec.readthedocs.io/en/latest/reference/language/);
-the words for it are defined here, and
-[the words this project does not use](#words-this-project-does-not-use) end
+The one definition of each word specsolve adds to
+[the language](#the-language), in its code, its messages and these pages.
+[The words this project does not use](#words-this-project-does-not-use) end
 the page.
 
 > A **spec** is what you write: the math, with no data. A **model** is a spec
@@ -51,62 +49,17 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 
 ## The language
 
-**Entry**
-: One named item of a spec, under one of its sections: a dimension, a
-  parameter, a variable, a constraint, a named expression.
-
-**Dimension**
-: A set of labels that entries are indexed over, such as `generator`.
-
-**Label**
-: One member of a dimension, such as `wind` in `generator`. A dimension's
-  labels arrive in `sources` under its name, in order, each once
-  ([where coordinates come from](data.md#where-coordinates-come-from)). A
-  `str` label is a `String` in `tidy` and in every result
-  ([the type of a label](data.md#the-type-of-a-label)).
-
-**Coordinate**
-: One label from each of an entry's dimensions, written as a tuple, such as
-  `(wind, 2030-01-01 00:00)` for an entry over `generator` and `snapshot`. A
-  variable has one column, and a constraint one row, at each coordinate the
-  entry is built at. An entry over no dimensions has exactly one coordinate,
-  the empty one. xarray calls a dimension's labels its *coordinates*; here a
-  coordinate is one point, never a dimension's labels.
-
-**Parameter**
-: An entry the data fills: one number per coordinate of its dimensions.
-
-**Variable**
-: An entry the solver decides: one column of the model per coordinate.
-
-**Constraint**
-: An entry the solution must hold: one row of the model per coordinate.
-
-**Mapping**
-: A named map from the labels of one dimension, its subject, to the labels of
-  another, such as the bus each generator sits on, read `generator[bus]`. Its
-  rows arrive with the data under `generator.bus`.
-
-**Dimension table**
-: The columns a dimension carries beside its own: its members, the dimension
-  its alias names, and its mappings. A condition, `at` or `sum(by=)` reads one.
-
-**Condition**
-: A true-or-false expression, such as `p_max > 0`.
-
-**`where:`**
-: Narrows an entry to the coordinates where its condition is true, and
-  leaves the entry absent elsewhere
-  ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)).
+The words of a spec are mathspec's, and
+[its glossary](https://mathspec.readthedocs.io/en/latest/reference/glossary/) defines them:
+entry, dimension table, label, coordinate, mapping, condition, absence,
+operator and compile among them.
+[Its language reference](https://mathspec.readthedocs.io/en/latest/reference/language/) defines
+each key of the file, such as `parameters:`. specsolve uses two more:
 
 **Mask**
 : The condition of a `where:`, as it narrows an entry. A condition under
   `when:` or `holds:` narrows no entry, so it is not a mask. In Python a mask
   is a `program.Mask`.
-
-**Absent**
-: Holding no value at a coordinate. An absent value is not zero: a `where:`
-  leaves an entry absent, and so does a missing row under `missing: absent`.
 
 **Admitted**
 : Kept by a condition. A `where:` admits the coordinates where it is true,
@@ -115,20 +68,13 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
   absent term takes the row, and
   [`Diagnostics.omissions`](api.md#specsolve.types.Diagnostics) counts those.
 
-**Operator**
-: A construct built into the language, such as `sum`, `at` or `shift`. A file
-  cannot add one ([operators](https://mathspec.readthedocs.io/en/latest/reference/language/operators/)).
-
-**Compile**
-: To turn a spec into its program. Every function compiles the spec first, so
-  a spec the language refuses is refused before any data is read.
-
 ## The functions
 
 **check** · **build** · **solve** · **write**
 : `check` validates a spec with no data, and `build` returns a
   [Model](#the-chain). `solve` and `write` build and then solve or write a file
-  ([the API](api.md#run-a-spec)).
+  ([the API](api.md#run-a-spec)). Each compiles the spec first, so a spec the
+  language refuses is refused before any data is read.
 
 **evaluate**
 : Values an expression with no solver: of a spec with no variables, or of a
@@ -229,7 +175,8 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 
 ## Words this project does not use
 
-Each word on the left has a word above that means the same, or is vague.
+Each word on the left has a word above or in mathspec's glossary that means the
+same, or is vague.
 `tests/test_words.py` refuses it in code, messages and pages, and names the
 word to write. A plural is refused with its word.
 

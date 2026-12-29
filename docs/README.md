@@ -9,7 +9,9 @@ this page is the folder view on GitHub.
 explanation (`about/`). Development (`development/`) holds what a user does
 not need; its PyPSA pages stay in `examples/`. Each kind meets
 [the docs-writing skill](https://github.com/fluxopt/specsolve/blob/main/.claude/skills/docs-writing/SKILL.md).
-The language is documented in mathspec, and the nav links there.
+What a model file may contain is in mathspec's
+[language reference](https://mathspec.readthedocs.io/en/latest/reference/language/),
+and no page here restates it.
 
 **Two link rules**, enforced by `tests/test_docs_site.py`: inside `docs/`,
 link relatively; outside it, write the full GitHub URL, because the relative
