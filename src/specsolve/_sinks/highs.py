@@ -25,6 +25,7 @@ from specsolve._sinks.solver import (
     Loaded,
     SolutionVectors,
     Solver,
+    recoded,
 )
 from specsolve._sinks.tables import SENSE_CODES, RowVectors
 from specsolve.errors import SpecsolveError, SpecsolveWarning
@@ -278,12 +279,17 @@ class Highs(Solver):
         against 5 ms (#2497). A basis still ``alien``, as crossover leaves one and
         a model without a coefficient ends on one, is given back first, which has
         HiGHS check it: up to 1.16.1, ``getBasicVariables`` crashes the process on
-        it (ERGO-Code/HiGHS#4043).
+        it (ERGO-Code/HiGHS#4043). A quadratic optimum may leave a column or a
+        row between its bounds, which ``getBasis`` alone says (#2507).
         """
         h, cols = self.handle, tables.dense_columns(self._infinity())
         reported = h.getBasis()
         if not reported.valid:
             return None
+        if tables.quad.height:
+            codes = (AT_LOWER, BASIC, AT_UPPER, SUPERBASIC, SUPERBASIC)
+            columns, rows = ([s.value for s in side] for side in (reported.col_status, reported.row_status))
+            return recoded(columns, codes), recoded(rows, codes)
         if reported.alien:
             h.setBasis(reported)
         _, basic = h.getBasicVariables()
