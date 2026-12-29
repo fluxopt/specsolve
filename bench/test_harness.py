@@ -2464,6 +2464,15 @@ def test_every_grid_shape_builds_and_solves_where_highs_can(name: str) -> None:
         assert sps.solve(spec(shape), tables(shape, 24), solver_name='highs').status == 'ok'
 
 
+@pytest.mark.parametrize('cell_id', [c for c in ids(['tiny']) if c.startswith('port-')])
+def test_every_ported_model_is_a_cell_that_solves(cell_id: str) -> None:
+    """Every run of the A/B without ``-k`` reads these cells before it measures any."""
+    import specsolve as sps
+
+    ported = cell(cell_id)
+    assert sps.solve(ported.spec, ported.sources, solver_name='highs').status == 'ok'
+
+
 def test_an_ab_of_a_checkout_against_itself_builds_one_model() -> None:
     [row] = compare(['grid-baseline-tiny'], AB_ROOT, AB_ROOT, rounds=2)
     assert row.error is None, row.error
