@@ -58,7 +58,7 @@ def _by_scenario():
 #: What the page's first block takes from its reader: a spec, and data for each run.
 GIVEN = {'spec': SPEC, 'sources': _sources(), 'peak': _sources(scale=1.5), 'by_scenario': _by_scenario()}
 
-#: The run names the page writes, in the order a sorted glob returns them.
+#: The runs the page writes, each in a folder ``run=<name>``, in the order a sorted glob returns them.
 RUNS = ['base', 'peak', 'rolling', 'scenarios']
 
 _FENCE = re.compile(
@@ -111,7 +111,7 @@ def _disagreements(under):
 _RECORD = ['status', 'termination_condition', 'objective', 'has_primal', 'dual_bound', 'optimality_gap', 'solved_at']
 _PROVENANCE = ['solver', 'solver_version', 'solver_options', 'specsolve_version', 'mathspec_version']
 _PHASES = ['load', 'tidy', 'attach', 'build', 'handoff', 'solve', 'readback', 'write', 'archive']
-_SLICE = {'specsolve_run': pl.String, 'slice_axis': pl.String, 'slice': pl.String}
+_SLICE = {'slice_axis': pl.String, 'slice': pl.String}
 _FLOAT = {'objective', 'dual_bound', 'optimality_gap'}
 
 #: Every table a warehouse globs that has one schema across every kind of run.
@@ -125,13 +125,13 @@ STRICT = {
         **{f'{phase}_seconds': pl.Float64 for phase in _PHASES}, **_SLICE,
     },
     'catalog.parquet': dict.fromkeys(
-        ['specsolve_run', 'path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'], pl.String
+        ['path', 'name', 'kind', 'description', 'dtype', 'column', 'dim'], pl.String
     ),
-    'sources/generator.parquet': {'generator': pl.String, 'specsolve_run': pl.String},
-    'sources/p_max.parquet': {'generator': pl.String, 'value': pl.Float64, 'specsolve_run': pl.String},
-    'sources/generator.bus.parquet': {'generator': pl.String, 'bus': pl.String, 'specsolve_run': pl.String},
-    'sources/connection.parquet': {'generator': pl.String, 'bus': pl.String, 'specsolve_run': pl.String},
-    'sources/line.bus0.parquet': {'line': pl.String, 'bus0': pl.String, 'specsolve_run': pl.String},
+    'sources/generator.parquet': {'generator': pl.String},
+    'sources/p_max.parquet': {'generator': pl.String, 'value': pl.Float64},
+    'sources/generator.bus.parquet': {'generator': pl.String, 'bus': pl.String},
+    'sources/connection.parquet': {'generator': pl.String, 'bus': pl.String},
+    'sources/line.bus0.parquet': {'line': pl.String, 'bus0': pl.String},
 }  # fmt: skip
 
 
@@ -141,7 +141,9 @@ def _globs(member):
 
 
 def _stacked(runs, member, schema=None):
-    return pl.concat([pl.scan_parquet(runs / '*' / glob, schema=schema).collect() for glob in _globs(member)])
+    """*member* of every run as one table, with the ``run`` its folder names; read under *schema* where the files must hold exactly that."""
+    named = {'hive_partitioning': True, 'hive_schema': {'run': pl.String}}
+    return pl.concat([pl.scan_parquet(runs / '*' / glob, schema=schema, **named).collect() for glob in _globs(member)])
 
 
 #: ``p`` across the folder: each sweep adds its key.
@@ -151,14 +153,14 @@ P_UNION = {
     't': pl.Int64,
     'generator': pl.String,
     'value': pl.Float64,
-    'specsolve_run': pl.String,
+    'run': pl.String,
 }
 
 
 def _value_table(runs: Path, name: str = 'p') -> pl.DataFrame:
     """One answer table across every run, unioned by column name."""
     files = sorted([*runs.glob(f'*/answer/primal/{name}.parquet'), *runs.glob(f'*/answer/primal/{name}/*.parquet')])
-    return pl.concat([pl.read_parquet(file) for file in files], how='diagonal')
+    return pl.concat([pl.read_parquet(file, hive_partitioning=True) for file in files], how='diagonal')
 
 
 HOURS = [datetime(2026, 1, 1, hour) for hour in range(3)]
@@ -170,8 +172,10 @@ class TestContract:
             """Two single solves, a scenario sweep and a rolling horizon, every column a type every reader agrees on."""
             runs, namespace = page
             unrun = [code.splitlines()[0] for _, code, ran in _blocks() if not ran]
-            assert len(unrun) == 2, f'only the DuckDB-only and Delta Lake blocks are shown and not run: {unrun}'
-            assert sorted(path.name for path in runs.iterdir()) == RUNS, (
+            assert len(unrun) == 3, (
+                f'only the two DuckDB-only blocks and the Delta Lake one are shown and not run: {unrun}'
+            )
+            assert sorted(path.name for path in runs.iterdir()) == [f'run={name}' for name in RUNS], (
                 'two solves, a scenario sweep and a rolling one'
             )
             assert namespace['moved'] == ['load'], 'base and peak differ in their load alone'
@@ -183,9 +187,9 @@ class TestContract:
         def test_one_table_reads_every_run_under_one_strict_schema(self, member, runs):
             """A column added, dropped or retyped in one kind of run fails the read, as it fails a warehouse."""
             table = _stacked(runs, member, STRICT[member])
-            assert table['specsolve_run'].unique().sort().to_list() == RUNS, 'every run is in the one table'
+            assert table['run'].unique().sort().to_list() == RUNS, 'every run is in the one table'
             if member.startswith('answer/'):
-                assert table.select('specsolve_run', 'slice_axis', 'slice').sort('specsolve_run', 'slice').rows() == [
+                assert table.select('run', 'slice_axis', 'slice').sort('run', 'slice').rows() == [
                     ('base', None, None), ('peak', None, None), ('rolling', 't_start', '0'), ('rolling', 't_start', '4'),
                     ('scenarios', 'scenario', 'high'), ('scenarios', 'scenario', 'low'),
                 ], 'one row per solve and per slice, the slice named as text and null for a single solve'  # fmt: skip
@@ -202,15 +206,15 @@ class TestContract:
             """Every row of every run finds its label in its own run's table, and only there."""
             p = _value_table(runs)
             generators = _stacked(runs, 'sources/generator.parquet')
-            assert generators.select('specsolve_run', 'generator').is_duplicated().sum() == 0, 'run and label is a key'
+            assert generators.select('run', 'generator').is_duplicated().sum() == 0, 'run and label is a key'
             assert generators['generator'].is_duplicated().any(), 'and the label alone is not one across runs'
-            stray = p.join(generators, on=['specsolve_run', 'generator'], how='anti')
+            stray = p.join(generators, on=['run', 'generator'], how='anti')
             assert stray.is_empty(), 'every generator of the answer is a label of its run'
 
             held = sorted(runs.glob('*/sources/t.parquet'))
-            steps = pl.concat([pl.read_parquet(file) for file in held])
-            assert p.join(steps, on=['specsolve_run', 't'], how='anti').is_empty(), 'every step is a label of its run'
-            assert sorted(file.parent.parent.name for file in held) == RUNS, (
+            steps = pl.concat([pl.read_parquet(file, hive_partitioning=True) for file in held])
+            assert p.join(steps, on=['run', 't'], how='anti').is_empty(), 'every step is a label of its run'
+            assert sorted(file.parent.parent.name for file in held) == [f'run={name}' for name in RUNS], (
                 'every run holds the labels of t, a rolling horizon the whole of it'
             )
 
@@ -218,9 +222,9 @@ class TestContract:
             """A run's objective reaches each of its rows, and a sweep's through its slice."""
             record = _stacked(runs, 'answer/record.parquet')
             single = record.filter(pl.col('slice').is_null())
-            joined = _value_table(runs).join(single.select('specsolve_run', 'objective'), on='specsolve_run')
-            assert sorted(joined['specsolve_run'].unique()) == ['base', 'peak'], 'a single solve has one record row'
-            sweeps = record.filter(pl.col('slice').is_not_null()).group_by('specsolve_run').agg(pl.col('slice').sort())
+            joined = _value_table(runs).join(single.select('run', 'objective'), on='run')
+            assert sorted(joined['run'].unique()) == ['base', 'peak'], 'a single solve has one record row'
+            sweeps = record.filter(pl.col('slice').is_not_null()).group_by('run').agg(pl.col('slice').sort())
             assert sorted(sweeps.rows()) == [
                 ('rolling', ['0', '4']),
                 ('scenarios', ['high', 'low']),
@@ -229,10 +233,10 @@ class TestContract:
         def test_a_mapping_joins_on_run_and_its_subject(self, runs: Path) -> None:
             """Output per bus, through ``generator.bus``, balances the load less what the line moves."""
             sited = _stacked(runs, 'sources/generator.bus.parquet')
-            p = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'p.parquet')
-            per_bus = p.join(sited, on=['specsolve_run', 'generator']).group_by('t', 'bus').agg(pl.col('value').sum())
-            flow = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'f.parquet')
-            load = pl.read_parquet(runs / 'base' / 'sources' / 'load.parquet')
+            p = _value_table(runs).filter(run='base')
+            per_bus = p.join(sited, on=['run', 'generator']).group_by('t', 'bus').agg(pl.col('value').sum())
+            flow = pl.read_parquet(runs / 'run=base' / 'answer' / 'primal' / 'f.parquet')
+            load = pl.read_parquet(runs / 'run=base' / 'sources' / 'load.parquet')
             balance = (
                 load.join(per_bus, on=['t', 'bus'], suffix='_made')
                 .join(flow.select('t', pl.col('value').alias('flow')), on='t')
@@ -246,8 +250,8 @@ class TestContract:
             self, runs: Path
         ) -> None:
             """``reach`` gives each bus every connected generator's output, so its total counts ``wind`` twice."""
-            p = pl.read_parquet(runs / 'base' / 'answer' / 'primal' / 'p.parquet')
-            reach = pl.read_parquet(runs / 'base' / 'answer' / 'expression' / 'reach.parquet')
+            p = pl.read_parquet(runs / 'run=base' / 'answer' / 'primal' / 'p.parquet')
+            reach = pl.read_parquet(runs / 'run=base' / 'answer' / 'expression' / 'reach.parquet')
             wind = p.filter(pl.col('generator') == 'wind')['value'].sum()
             assert wind > 0, 'wind runs, so counting it twice shows'
             assert reach['value'].sum() == pytest.approx(p['value'].sum() + wind, rel=1e-9), (

@@ -162,8 +162,8 @@ def solve_over(
         return _swept(slicing, axis, options, starts, executor, None)
     refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
     tables = _archived_sources(program, axis, sources, slices[0].sources)
-    with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as (answer, write):
-        sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, write))
+    with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer:
+        sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys))
         sweep = replace(sweep, sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, program, keys.name, eager=True))

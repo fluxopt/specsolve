@@ -120,12 +120,6 @@ class Record(NamedTuple):
     #: When the solver returned, in UTC, or ``None`` for a solve that carried
     #: no clock, such as a result built by hand.
     solved_at: datetime | None = None
-    #: What the archive holding this answer was called — its file name without
-    #: a ``.zip``, so ``runs/nightly-2026-09-10.zip`` writes
-    #: ``nightly-2026-09-10`` and a directory called ``case.v2`` keeps both
-    #: halves of its name. Null until the archive is written. Every other
-    #: table the archive holds carries the same column, ``specsolve_run``.
-    specsolve_run: str | None = None
     #: What the sweep that solved this called its slices — ``scenario``,
     #: ``snapshot_start``, ``draw`` — and which slice this is, as text. Both
     #: null for a single solve. Fixed names rather than a column named for the
@@ -282,10 +276,6 @@ class Metrics(NamedTuple):
     #: [`Model.timings`][specsolve._api.Model.timings] and in
     #: [`Model.metrics`][specsolve._api.Model.metrics], not in this row.
     archive_seconds: float
-    #: What the archive holding this row was called, as
-    #: [`Record.specsolve_run`][]: its file name without a ``.zip``. Null
-    #: until one is written.
-    specsolve_run: str | None = None
     #: Which sweep slice this row is, as [`Record.slice_axis`][] and
     #: [`Record.slice`][] say it; null for a single solve.
     slice_axis: str | None = None

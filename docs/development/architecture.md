@@ -533,15 +533,15 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Internal column**
 : A column specsolve names itself, a member of `_names.InternalColumn`: a dimension
-  table's label and position, the sink tables' columns, the archive's run,
-  and every column a build adds for a while and drops. One of several is told
-  apart by `InternalColumn.of`. The suite refuses such a name spelled, or built
-  from the prefix, anywhere else. A caller sees one only in an archive: the
-  run stamp, beside every table's dimensions there. Every other column a caller sees in a table shaped by a spec is
-  a plain word, a member of `_names.PublicColumn`: `value`, which a caller
-  writes in a source table and reads in every table an answer comes back as,
-  and is the one name a dimension is refused, and a constraint row's
-  `variable`, `coordinate` and `coefficient`, which a caller only reads.
+  table's label and position, the sink tables' columns, and every column a build
+  adds for a while and drops. One of several is told apart by
+  `InternalColumn.of`. The suite refuses such a name spelled, or built from the
+  prefix, anywhere else. No caller sees one. Every column a caller sees in a
+  table shaped by a spec is a plain word, a member of `_names.PublicColumn`:
+  `value`, which a caller writes in a source table and reads in every table an
+  answer comes back as, and is the one name a dimension is refused, and a
+  constraint row's `variable`, `coordinate` and `coefficient`, which a caller
+  only reads.
 
 **Admitted coordinates**
 : The coordinates of some dimensions that a condition admits, read off the
@@ -599,10 +599,6 @@ The names the code uses for its own parts. The names a caller meets are in
   `OutputKind` in `OUTPUT_KINDS`). A `Result`
   reads an answer, a sweep keeps one per slice, and an archive's `answer/`
   holds one.
-
-**Run stamp**
-: The `specsolve_run` column an archive adds to every table. Names that start
-  with `specsolve_` are reserved.
 
 **Slice**, **horizon table** and **slice files**
 : A slice is one model of a sweep (`Slice`, `_sweep/axes.py`). A

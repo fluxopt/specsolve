@@ -164,9 +164,7 @@ class TestContract:
             assert get_args(Phase) == PHASES, 'a phase no Metrics column carries would be dropped from every archive'
             result = sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path / 'case')
             taken = sps.read_archive(tmp_path / 'case').metrics
-            assert taken == result.metrics._replace(specsolve_run='case'), (
-                'read_archive reads the row back, with its run'
-            )
+            assert taken == result.metrics, 'read_archive reads the row back'
             assert taken.phases['phase'].to_list() == list(PHASES), (
                 'the table a report pastes: one row per phase, in order'
             )
@@ -202,9 +200,7 @@ class TestContract:
                 {p: s for p, s in kept.items() if p != 'archive'}
             ), 'every second outside the archive is in exactly one answer'
             assert shared['archive'] <= kept['archive'], 'the landing comes after the row, so only the model holds it'
-            assert second == sps.read_archive(tmp_path / 'case.zip').metrics._replace(specsolve_run=None), (
-                'the answer carries its archived row'
-            )
+            assert second == sps.read_archive(tmp_path / 'case.zip').metrics, 'the answer carries its archived row'
 
         @pytest.mark.parametrize('suffix', [pytest.param('.zip', id='a zip'), pytest.param('', id='a directory')])
         @pytest.mark.parametrize('with_assumption', [False, True], ids=['the build attaches', 'the assumptions attach'])
@@ -269,7 +265,7 @@ class TestContract:
                 {phase: whole[phase] for phase in PHASES if phase != 'archive'}
             ), 'every second outside the archive is in exactly one answer'
             assert shared['archive'] <= whole['archive'], 'the landing comes after the row, so only the model holds it'
-            assert second.metrics == sps.read_archive(tmp_path / 'case.zip').metrics._replace(specsolve_run=None), (
+            assert second.metrics == sps.read_archive(tmp_path / 'case.zip').metrics, (
                 'the answer handed back carries the row its archive recorded'
             )
 

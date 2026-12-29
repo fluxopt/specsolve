@@ -158,7 +158,7 @@ class TestContract:
 
     class TestTheKeyASliceIsReadUnder:
         def test_a_slice_key_with_the_reserved_prefix_is_refused_in_any_letter_case(self) -> None:
-            """A query engine reads Specsolve_run as specsolve_run, so the reserved prefix is refused in any letter case."""
+            """A query engine reads Specsolve_x as specsolve_x, so the reserved prefix is refused in any letter case."""
             with pytest.raises(
                 sps.errors.SpecsolveError, match=re.escape("key_name='specsolve_case' starts with 'specsolve_'")
             ):
@@ -443,7 +443,7 @@ class TestRefusals:
     class TestTheKeyASliceIsReadUnder:
         @pytest.mark.parametrize('key_name', ['Specsolve_case', 'SPECSOLVE_CASE'], ids=str)
         def test_a_slice_key_with_the_reserved_prefix_is_refused_in_any_letter_case(self, key_name: str) -> None:
-            """A query engine reads Specsolve_run as specsolve_run, so the reserved prefix is refused in any letter case."""
+            """A query engine reads Specsolve_x as specsolve_x, so the reserved prefix is refused in any letter case."""
             with pytest.raises(
                 sps.errors.SpecsolveError, match=re.escape(f"key_name='{key_name}' starts with 'specsolve_'")
             ):
