@@ -1,0 +1,13 @@
+# Five scalar columns, one of them fixed, under four rows that bind from either side or not at all.
+variables:
+  x: {dims: [], bounds: {lower: 0, upper: 10}}
+  y: {dims: [], bounds: {lower: 0, upper: 10}}
+  z: {dims: [], bounds: {lower: 3, upper: 3}}
+  w: {dims: [], bounds: {lower: -10, upper: 10}}
+  u: {dims: [], bounds: {lower: 0, upper: 2}}
+constraints:
+  cap: {dims: [], expression: x + y <= 4}
+  floor: {dims: [], expression: x - y >= 1}
+  fixed: {dims: [], expression: w + z == 5}
+  loose: {dims: [], expression: x <= 100}
+objective: {sense: maximize, expression: x + 2*y + w + u}

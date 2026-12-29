@@ -1,0 +1,9 @@
+# `flag` and `on` have no row and `e` no label, so a `where` that needs them admits nothing and a count along `e` is 0.
+dimensions: {g: {}, t: {dtype: int}, e: {}}
+parameters:
+  flag: {dims: [g], dtype: bool, missing: absent}
+  cap: {dims: [g]}
+  'on': {dims: [g, e], dtype: bool, missing: absent}
+conditions: {flagged: {condition: flag}}
+variables: {x: {dims: [g, t], bounds: {lower: 0, upper: 1}}}
+objective: {sense: maximize, expression: sum(x)}

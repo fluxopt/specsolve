@@ -7,7 +7,7 @@ functions ``sps.solve`` calls internally.
     pixi run python examples/walkthrough/walkthrough.py
 
 Its output is committed as ``examples/walkthrough/walkthrough.out`` and asserted line for
-line by ``tests/test_walkthrough.py``, so everything printed is deterministic.
+line by ``tests/test_examples.py``, so everything printed is deterministic.
 
 A YAML math spec is a closed AST known before any data is touched: stages 1-3
 happen with no data attached at all; only stage 4 sees a number.
@@ -31,6 +31,7 @@ from specsolve._engine.assembly import Assembly, Measured
 from specsolve._names import InternalColumn
 from specsolve._sinks import WRITERS
 from specsolve._sinks.highs import Highs
+from specsolve._sources import as_sources
 
 if TYPE_CHECKING:
     from mathspec.spec import Spec
@@ -148,7 +149,7 @@ def sink_tables(program: Any) -> BuiltModel:
     program, and the engine assembles the model from them.
     """
     banner(4, 'program + data -> the sink tables', '_engine/assembly.py')
-    built = Assembly(attach_sources(program, SOURCES)[1], Measured(), untimed).run()
+    built = Assembly(attach_sources(program, as_sources(program, SOURCES))[1], Measured(), untimed).run()
     tables = built.tables
     for name, table in (
         ('cols', tables.cols),

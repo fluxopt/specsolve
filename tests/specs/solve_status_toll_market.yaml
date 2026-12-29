@@ -1,0 +1,8 @@
+# Forty labels, each a nonconvex quadratic where `toll < 0.25`, and one linear row that caps them at 8 a label: no column is an integer.
+dimensions: {g: {dtype: int}}
+parameters: {toll: {dims: [g]}}
+variables:
+  p: {dims: [g], bounds: {lower: 0, upper: 10}}
+  q: {dims: [g], bounds: {lower: 0, upper: 10}}
+constraints: {cap: {dims: [], expression: 'sum(p + q, over=g) <= 320'}}
+objective: {sense: maximize, expression: 'sum(p * q - toll * p * p - q * q, over=g)'}

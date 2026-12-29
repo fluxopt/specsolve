@@ -1,0 +1,7 @@
+# An integer variable, which leaves the duals undefined, and an expression that reads one, which cannot be evaluated.
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {load: {dims: [t]}}
+variables: {p: {dims: [t], bounds: {lower: 0}, domain: integer}}
+constraints: {meet: {dims: [t], expression: p >= load}}
+expressions: {twice: 2 * p, price: dual(meet)}
+objective: {sense: minimize, expression: sum(p)}

@@ -30,7 +30,7 @@ from specsolve._engine.terms import presences_of
 from specsolve._messages import coordinate_expr, reported_divisor_message, unknown_name_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve._sinks.solver import AT_LOWER, BASIC, BASIS_STATUSES, Basis, seated
-from specsolve._sinks.tables import SENSE_CODES
+from specsolve._sinks.tables import SENSE_CODES, rows_of
 from specsolve._sinks.writers import Blocks, Names
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
@@ -187,7 +187,7 @@ def _members(
             .sort(index, *carried)
             .select(*placement.dims, *carried)
         )
-        out[name] = _as_strings(table, attached, placement.dims).pipe(collected)
+        out[name] = _as_labels(table, attached, placement.dims).pipe(collected)
     return out
 
 
@@ -323,7 +323,7 @@ def reduced_costs(tables: SinkTables, primal: pl.Series, dual: pl.Series) -> pl.
         return np.bincount(cols.to_numpy(), weights=weights, minlength=tables.column_count)
 
     obj, quad, matrix, qmatrix = tables.obj, tables.quad, tables.matrix, tables.qmatrix
-    coefficient_rows = np.repeat(np.arange(tables.row_count), np.diff(tables.row_starts))
+    coefficient_rows = rows_of(np.diff(tables.row_starts))
     reduced = np.zeros(tables.column_count, dtype=np.float64)
     reduced += summed(obj[InternalColumn.COL], obj[InternalColumn.COEFFICIENT].to_numpy())
     reduced -= summed(matrix[InternalColumn.COL], matrix[InternalColumn.COEFFICIENT].to_numpy() * y[coefficient_rows])
@@ -345,9 +345,14 @@ def slacks(tables: SinkTables, activity: pl.Series) -> pl.Series:
     return pl.Series(PublicColumn.VALUE, slack, dtype=pl.Float64)
 
 
-def _as_strings[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSources, dims: Sequence[str]) -> F:
-    """*table* with its ``Enum`` dimensions cast back to ``String``, which a caller's own data joins against."""
-    return table.with_columns(pl.col(d).cast(pl.String) for d in dims if attached.dimensions[d].labels.dtype == pl.Enum)
+def _as_labels[F: (pl.DataFrame, pl.LazyFrame)](table: F, attached: AttachedSources, dims: Sequence[str]) -> F:
+    """*table* with those of *dims* that attaching encoded back in the labels a caller wrote.
+
+    A caller joins a dimension column against its own data: polars refuses
+    ``Enum`` against ``String``, and a tuple's position is no label of the
+    caller's at all ([`Dimension.decoded`][specsolve._attached.Dimension.decoded]).
+    """
+    return table.with_columns(decoded for d in dims if (decoded := attached.dimensions[d].decoded(d)) is not None)
 
 
 def reordered(
@@ -376,7 +381,7 @@ def reordered(
         if not dims:
             aligned.append(stored[PublicColumn.VALUE])
             continue
-        order = _as_strings(placement.table.select(*dims).pipe(collected), attached, dims).with_row_index(
+        order = _as_labels(placement.table.select(*dims).pipe(collected), attached, dims).with_row_index(
             InternalColumn.INDEX_ORDER
         )
         joined = order.join(stored, on=list(dims), how='left').sort(InternalColumn.INDEX_ORDER)
@@ -459,7 +464,7 @@ def expression_table(name: str, expr: program.Expression, builder: QueryBuilder)
         InternalColumn.EXPRESSION_ROW, *dims, pl.col(InternalColumn.CONSTANT_TERM).alias(PublicColumn.VALUE)
     ).pipe(collected)
     ordered = conditions.in_position_order(out, InternalColumn.EXPRESSION_ROW).drop(InternalColumn.EXPRESSION_ROW)
-    return _as_strings(ordered, builder.scope.attached, dims)
+    return _as_labels(ordered, builder.scope.attached, dims)
 
 
 @dataclass(frozen=True)
@@ -471,7 +476,7 @@ class _StartTarget:
     given: Mapping[str, pl.LazyFrame]
 
 
-def _place(value: pl.Expr, *targets: _StartTarget) -> None:
+def _place(attached: AttachedSources, value: pl.Expr, *targets: _StartTarget) -> None:
     """*value* off each table a target is given, written into its array at the same coordinate's solver index.
 
     Both sides join as strings, so ``3`` and ``'3'`` are one label. A table
@@ -489,7 +494,7 @@ def _place(value: pl.Expr, *targets: _StartTarget) -> None:
             before = target.given.get(name)
             if before is None or set(before.collect_schema().names()) != {*dims, PublicColumn.VALUE}:
                 continue
-            here = placement.by_coordinate(positions).select(
+            here = _as_labels(placement.by_coordinate(positions), attached, dims).select(
                 *(pl.col(dim).cast(pl.String) for dim in dims),
                 pl.col(PublicColumn.VALUE).alias(InternalColumn.INDEX_ORDER),
             )
@@ -599,9 +604,21 @@ def _per_entry(
         return {}
     placements = getattr(model, entries)
     return {
-        name: _as_strings(placements[name].by_coordinate(values), model.attached, placements[name].dims)
+        name: _by_coordinate(model.attached, placements[name], values)
         for name in getattr(model.attached.program, entries)
     }
+
+
+def _by_coordinate(attached: AttachedSources, placement: conditions.Placement, values: pl.Series) -> pl.LazyFrame:
+    """*values* [by coordinate][specsolve._engine.conditions.Placement.by_coordinate] of *placement*, its dimension columns as the caller wrote them ([`_as_labels`][]).
+
+    An entry built at every tuple of one dimension with members holds them in
+    position order, so its labels are that dimension's own tuples, read without a gather.
+    """
+    dims = placement.dims
+    if placement.dense and len(dims) == 1 and (tuples := attached.dimensions[dims[0]].tuples) is not None:
+        return pl.LazyFrame([tuples, values.slice(placement.start, placement.height)])
+    return _as_labels(placement.by_coordinate(values), attached, dims)
 
 
 def _expressions(
@@ -704,7 +721,11 @@ def matched_start(
     if not given.get('primal'):
         raise SpecsolveError(_nothing_to_start_message(discrete))
     values = np.full(model.tables.column_count, np.nan)
-    _place(pl.col(PublicColumn.VALUE).cast(pl.Float64), _StartTarget(values, model.variables, given['primal']))
+    _place(
+        model.attached,
+        pl.col(PublicColumn.VALUE).cast(pl.Float64),
+        _StartTarget(values, model.variables, given['primal']),
+    )
     if not discrete:
         _refuse_an_lp_start_the_solver_cannot_take(solver_name, values)
     return values
@@ -720,6 +741,7 @@ def _matched_basis(model: BuiltModel, columns: Mapping[str, pl.LazyFrame], rows:
     column_statuses = np.full(tables.column_count, AT_LOWER, dtype=np.int8)
     row_statuses = np.full(tables.row_count, BASIC, dtype=np.int8)
     _place(
+        model.attached,
         pl.col(PublicColumn.VALUE).cast(BASIS_STATUSES).to_physical(),
         _StartTarget(column_statuses, model.variables, columns),
         _StartTarget(row_statuses, model.constraints, rows),

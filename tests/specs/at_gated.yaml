@@ -1,0 +1,9 @@
+# A binary per component that gates the rate of each of its flows, which together meet a need of 12.
+dimensions: {flow: {dtype: str}, component: {dtype: str}, t: {dtype: int, ordered: true}}
+mappings: {flow: {component: {dim: component}}}
+parameters: {cost: {dims: [flow]}, oncost: {dims: [component]}}
+variables: {rate: {dims: [flow, t], bounds: {lower: 0, upper: 10}}, 'on': {dims: [component, t], domain: binary}}
+constraints:
+  gate: {dims: [flow, t], expression: 'rate <= at(on, by=flow[component]) * 10'}
+  need: {dims: [t], expression: 'sum(rate, over=flow) >= 12'}
+objective: {sense: minimize, expression: sum(rate * cost) + sum(on * oncost)}

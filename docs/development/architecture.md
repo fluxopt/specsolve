@@ -6,7 +6,7 @@ this page.
 
 [The walkthrough](walkthrough.md) runs the pipeline stage by stage. Its output,
 [walkthrough.out](https://github.com/fluxopt/specsolve/blob/main/examples/walkthrough/walkthrough.out),
-is asserted line for line by `tests/test_walkthrough.py`.
+is asserted line for line by `tests/test_examples.py`.
 
 ## The pipeline
 
@@ -79,9 +79,14 @@ flowchart TB
 
 - **The language is another package.** `mathspec` reads a file and compiles it
   to a `Program`. It cannot import anything here.
+- **A source's shape is decided once, where a verb receives it.**
+  `_sources.as_sources` turns every shape [the data contract](../reference/data.md)
+  accepts into a read source, and refuses one its kind alone rules out. Every
+  verb calls it on the sources it is given, so a pandas table is converted
+  once however often a build, an update or a sweep reads it.
 - **Both lanes read data through one function.**
-  `_sources.tidy_sources` reads every shape [the data contract](../reference/data.md)
-  accepts into tidy polars tables, and refuses a source that is not one.
+  `_sources.tidy_sources` reads the read sources into tidy polars tables, and
+  refuses what needs a dimension's labels to refuse.
 - **Data reaches a build through one function, in seven steps.**
   `_api.attach_sources` reads a caller's sources and returns them twice: as
   the tidy tables, and as a build reads them. `tidy_sources` reads each
@@ -110,9 +115,8 @@ is one mark (`Clock`, `_clock.py`): each public call starts it with
 phase and moves the mark, so the laps tile the call and a step between two
 named ones is in the phase of the one after it. `lap` refuses a name that has
 no `Metrics` column.
-`tests/internals/answer/test_phases.py` holds the phases' sum to the wall time of a call, within
-the return from one call and the entry into the next (50–110 µs, #2180), and
-slows each step to find it in its own phase.
+`tests/internals/answer/test_phases.py` holds the phases' sum to the CPU time of the calls,
+within the return from one call and the entry into the next (50–110 µs, #2180).
 
 **One build and solve, phase by phase.** Each band is a phase, titled with
 the function that clocks it. A bold word is a step, as
@@ -130,6 +134,8 @@ flowchart TB
 
     subgraph LOAD["load · Model.__init__"]
         READSPEC["read, checked and compiled by mathspec<br/><i>as_spec and as_program, _inputs.py</i>"]
+        READSOURCES["<b>read sources</b> · once per source<br/>a table, a path or one column, by its kind<br/><i>as_sources, _sources.py</i>"]
+        READSPEC --> READSOURCES
     end
     SPECFILE --> READSPEC
     READSPEC --> PROGRAM(["Spec and Program"])
@@ -140,7 +146,8 @@ flowchart TB
         SHAPE["<b>shape</b> · once per entry, then once over all<br/>its columns, their types, no null, each label once"]
         READ --> SHAPE
     end
-    DATA --> READ
+    DATA --> READSOURCES
+    READSOURCES --> READ
     PROGRAM --> READ
     SHAPE --> TABLES(["the tidy tables<br/>what sps.tidy returns and an archive holds"])
 
@@ -148,8 +155,8 @@ flowchart TB
         direction TB
         subgraph ENC["encoded, _encoding.py"]
             direction TB
-            ENCODE["<b>encode</b> · per relation and parameter<br/>each column into its dimension's type"]
-            CONTENT["<b>content</b> · per relation and parameter<br/>every label known, no coordinate twice, no refused gap"]
+            ENCODE["<b>encode</b> · per table and parameter<br/>each column into its dimension's type"]
+            CONTENT["<b>content</b> · per table and parameter<br/>every label known, no coordinate twice, no refused gap"]
             ENCODE --> CONTENT
         end
         subgraph ATT["attach, _engine/attaching.py"]
@@ -252,7 +259,7 @@ flowchart TB
         TOUCHED{{"for each parameter:<br/>was its own source replaced,<br/>or the labels of one of its dimensions?"}}
         AGAIN["read and checked again<br/>a <b>shape</b>, an <b>encode</b> and a <b>content</b> lap for it"]
         KEPT["taken as the standing build read it<br/>no lap"]
-        EVERY["every time: each dimension and relation,<br/>then <b>fill</b>, <b>specialize</b> and <b>assumptions</b>"]
+        EVERY["every time: each dimension and mapping,<br/>then <b>fill</b>, <b>specialize</b> and <b>assumptions</b>"]
         TOUCHED -->|yes| AGAIN
         TOUCHED -->|no| KEPT
         AGAIN --> EVERY
@@ -302,9 +309,9 @@ takes the `instance` branch at the handoff.
 **Three modules hold the public API.** `specsolve` holds what a caller calls,
 `specsolve.types` every type a call returns, and `specsolve.errors` what a call
 raises or warns, the language's errors included. Every other module starts
-with an underscore and is internal. `tests/test_architecture.py` pins each
-`__all__` and refuses a new module named without one, and
-[the Python API](../reference/api.md) renders the docstrings.
+with an underscore and is internal. `tests/test_architecture.py` refuses a
+public name outside `__all__` and a new module named without an underscore, and
+[the Python API](../reference/api.md) renders exactly what each `__all__` holds.
 
 **Nothing in the public API constructs math or reaches the program.** The YAML file
 is the model, and Python runs it.
@@ -360,8 +367,8 @@ absence is pushed into the operand first
 | `Multiply` | `x * y` | one-to-one | a join on the shared dimensions, a constant factor with a reduction under it added up to one value per coordinate first; two variable factors pair into a quadratic term |
 | `Divide` | `x / p` | one-to-one | a **left** join, so a divisor parameter with no row leaves a null to report; where the divisor is absent, so is the quotient; a divisor with a reduction under it is added up to one value per coordinate first; at a read, a divisor that is zero makes the quotient absent |
 | `Power` | `p ** q` | one-to-one | an inner join and `pow`, each side with a reduction under it added up to one value per coordinate first |
-| `Sum` | `sum(x)`, `sum(x, over=d)`, `sum(x, over=c, by=r[d])` | many-to-one | the summed dimensions projected away — no aggregate; over the axes of a `Join` under it, one inner join with the relation's table on the columns the join matches, the dropped dimensions traded for the added ones, and a bare relation fans a label out to every group |
-| `Join` | `at(x, by=r[d])` | one-to-one | the relation's table joined on the columns read, the key coming back, fanning out; a `Join` that opens axes stands only under the `Sum` over them |
+| `Sum` | `sum(x)`, `sum(x, over=d)`, `sum(x, over=c, by=t[m])` | many-to-one | the summed dimensions projected away — no aggregate; over the axes of a `Join` under it, one inner join with the dimension's table on the columns the join matches, the dropped dimensions traded for the added ones, and a dimension with members fans a label out to every group |
+| `Join` | `at(x, by=t[m])` | one-to-one | the dimension's table joined on the columns read, the key coming back, fanning out; a `Join` that opens axes stands only under the `Sum` over them |
 | `Translate` | `shift(x, along=d, offset=n)` | one-to-one | a remap through the dimension's `POSITION`, modulo its size under `wrap` |
 | `WindowSum` | `sum_back(x, along=d, window=w)` | one-to-many | a row lands at every position whose window reaches it — no aggregate |
 | `Cases` | a named expression's `cases:` block | one-to-one | each region's value cut to its own condition and the lists of terms concatenated |
@@ -372,7 +379,7 @@ upstream. The engine raises `DataError` about the data, and `SpecsolveError`
 for the one construct the language accepts and this lane cannot build (#1137).
 
 **Neither reduction aggregates.** A `Sum` drops columns or, through a
-relation, swaps them, and a `WindowSum` replicates rows. Every duplicate collapses once, in the
+table, swaps them, and a `WindowSum` replicates rows. Every duplicate collapses once, in the
 terminal `SUM(coeff) GROUP BY row, col` at assembly.
 
 ## The relational lane
@@ -439,7 +446,7 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_engine/scope.py` | the program, its attached data, and the variables' index tables built so far |
 | `_engine/queries.py` | program → lazy queries, as terms |
 | `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant, and where each is present |
-| `_engine/relations.py` | a relation's table as a relation join reads it, and `shift` and `sum_back` |
+| `_engine/tables.py` | a dimension table as a join reads it, and `shift` and `sum_back` |
 | `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
 | `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
 | `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and the splice that keeps a build's indices |
@@ -479,14 +486,24 @@ The names the code uses for its own parts. The names a caller meets are in
   literal, and an entry it empties holds no row (`attaching.specialized`). The
   attached sources hold the specialized program, and a build reads it.
 
+**Read source**
+: A source as `as_sources` leaves it for every reader after a verb's entry
+  (`ReadSource`, `_inputs.py`): a path, which stays one until `tidy_sources`
+  reads every path at once, a polars table, one polars column for any
+  sequence, a `{label: value}` dict, or one number. numpy, pandas and plain
+  Python sequences become a column by one rule, `_inputs.read_column`.
+
 **Attached sources**
 : The caller's data as every query reads it (`AttachedSources`,
   `_attached.py`). `tidy_sources` checks each source's shape: its columns,
   their types and no null. `encoded` checks its content: its labels are its
   dimensions', no coordinate has two rows, and none lacks one where the spec
-  refuses that. A column of string labels is an `Enum` in the labels' order
-  inside the build, and `readback` returns it as a `String`
-  ([the type of a label](../reference/data.md#the-type-of-a-label)).
+  refuses that. Inside the build, a column of string labels is an `Enum` in
+  the labels' order, and a column over a dimension with members each tuple's
+  position. `readback` returns the `Enum` as a `String` and a position as its
+  tuple's struct
+  ([the type of a label](../reference/data.md#the-type-of-a-label)). The
+  engine reads a member from the dimension's table, never off a label.
 
 **Positions**
 : The product of some dimensions, each coordinate at its row-major position,
@@ -495,17 +512,17 @@ The names the code uses for its own parts. The names a caller meets are in
   columns, or by position, keyed by that position, where it is dense
   (`AttachedSources.dense_values`).
 
-**Query builder**, **expression query**, **condition query** and **relation join**
+**Query builder**, **expression query**, **condition query** and **table join**
 : `QueryBuilder` (`queries.py`) turns a program's expressions into polars
   lazy queries, as an expression's terms (`ExpressionTerms`). An expression
   query is one call of it: the builder, and where the expression stands —
   the context a message names, whether a product of two variables is
   admitted, whether a quotient is reported (`_ExpressionQuery`). A condition
   query turns one `where` into a boolean column of a table, joining each
-  leaf's parameter or relation onto the table once (`_ConditionQuery`,
-  `conditions.py`). A relation join matches a table to a relation on the
+  leaf's parameter or dimension table onto the table once (`_ConditionQuery`,
+  `conditions.py`). A table join matches a table to a dimension table on the
   dimensions the call joins on, and trades them for the ones it adds
-  (`relations.relation_join`); join is mathspec's word.
+  (`tables.table_join`); join is mathspec's word.
 
 **Term**, **presence** and **region**
 : One additive term of an expression, over its own dimensions: linear,
@@ -632,7 +649,7 @@ Each word on the left is a retired name for a part of the code.
 | `left-hand side`, `left-hand sides` | the row's terms; activity, for their value at the solution |
 | `lhs` | the row's terms; `lhs` only for a constraint's left side as written |
 | `rhs` | constant, for a row's number; `rhs` only for a constraint's right side as written |
-| `walk`, `walked` | join, for reading a table through a relation (`relation_join`) |
+| `walk`, `walked` | join, for reading a table through a dimension table (`table_join`) |
 
 ## Extension checklists
 

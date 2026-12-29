@@ -1,0 +1,10 @@
+# A free column beside bounded ones, `spill` the objective never names, and `idle` nothing names.
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {load: {dims: [t]}}
+variables:
+  p: {dims: [t], bounds: {lower: 0, upper: 100}}
+  slack: {dims: [t]}
+  spill: {dims: [t], bounds: {lower: 0, upper: 5}}
+  idle: {dims: [t], bounds: {lower: 1, upper: 7}}
+constraints: {meet: {dims: [t], expression: p + slack + spill == load}}
+objective: {sense: minimize, expression: 'sum(p, over=t) + sum(slack * 2, over=t)'}

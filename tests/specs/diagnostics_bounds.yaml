@@ -1,0 +1,10 @@
+# One variable whose bounds are the outlier, its `cap` a real cap and a 1e9 standing for uncapped, and one with no finite bound.
+dimensions: {unit: {dtype: str}}
+parameters: {cap: {dims: [unit]}, cost: {dims: [unit]}}
+variables:
+  capped: {dims: [unit], bounds: {lower: 0, upper: cap}}
+  free: {dims: [unit], bounds: {lower: 0}}
+constraints:
+  small_rhs: {dims: [unit], expression: capped + free >= 1}
+  large_rhs: {dims: [unit], expression: capped <= 250000}
+objective: {sense: minimize, expression: 'sum(capped * cost + free * cost, over=unit)'}

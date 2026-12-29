@@ -1,0 +1,8 @@
+# A flow reads a `level` over a pair of labels through two mappings that may leave a flow out; the 1000x penalty on `level` tells a dropped row from a binding one.
+dimensions: {flow: {dtype: str}, component: {dtype: str}, kind: {dtype: str}}
+mappings: {flow: {component: {dim: component, missing: absent}, kind: {dim: kind, missing: absent}}}
+variables:
+  level: {dims: [component, kind], bounds: {lower: 0, upper: 10}}
+  take: {dims: [flow], bounds: {lower: 0, upper: 10}}
+constraints: {link: {dims: [flow], expression: 'take <= at(level, by=flow[component, kind])'}}
+objective: {sense: maximize, expression: sum(take) - 1000 * sum(level)}

@@ -1,0 +1,5 @@
+# Two sites choose among four sizes, each taking up to its cap at a value per unit; a test adds the set.
+dimensions: {site: {dtype: str}, size: {dtype: int, ordered: true}}
+parameters: {value: {dims: [site, size]}, cap: {dims: [site, size]}}
+variables: {take: {dims: [site, size], bounds: {lower: 0, upper: cap}}}
+objective: {sense: maximize, expression: 'sum(sum(take * value, over=site), over=size)'}

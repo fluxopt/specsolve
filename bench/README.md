@@ -247,11 +247,11 @@ variables -> Actions -> Variables.
 runner reachable from a `pull_request` runs a contributor's code on your
 machine — GitHub says not to do it, and the published benchmark is
 `workflow_dispatch` only so that it cannot happen here.
-`test_no_fork_can_reach_a_runner_we_own` in `tests/test_architecture.py` fails the
-moment a fork-reachable trigger is added to a workflow that names an owned
-runner. On top of that, keep *Fork pull request workflows* set to require
-approval for all outside collaborators, and prefer a throwaway cloud box to a
-machine that holds anything.
+`test_every_workflow_parses_names_real_files_and_no_fork_reaches_a_runner_we_own`
+in `tests/test_repository.py` fails the moment a fork-reachable trigger is added
+to a workflow that names an owned runner. On top of that, keep *Fork pull
+request workflows* set to require approval for all outside collaborators, and
+prefer a throwaway cloud box to a machine that holds anything.
 
 Nothing else should run on it while the ladder does: the harness refuses to
 start on a machine already under load, and a shared box makes the numbers
@@ -580,7 +580,7 @@ verdict off the SQL"), not to cover the language:
 | `storage` | a cyclic `shift` recurrence | the self-join, and the only locality class with no linopy cost analogue: xarray shifts an array, we join a term stream against itself on `snapshot.ord - 1` |
 | `commitment` | dispatch gated by a binary `u`, `p <= p_max * u` | the MILP of the comparison, so integrality reaches every sink at scale |
 | `curves` | dispatch with each unit's cost bounded below by its own convex piecewise curve, five breakpoints, `method: lp` | a `shift` along `bp` in every segment row, and the curve's assumptions: PyPSA's spec declares 27 curves. specsolve builds the expansion of `piecewise.yaml`, linopy `add_piecewise_formulation(method='lp')`. The two agree on counts and objective, not row by row: linopy divides each segment row by its step in `p`, the expansion multiplies by it |
-| `milp` | the A/B grid's `milp` shape over `(snapshot, node, tech)`: a binary `u` that switches dispatch `p` (`p <= ub * u`), a row mask on a relation's label, a `sum(by=)` into regions | the constructs in one model, as specsolve alone: no other arm has a formulation, so CodSpeed keeps its history and the comparison tables have no row for it |
+| `milp` | the A/B grid's `milp` shape over `(snapshot, node, tech)`: a binary `u` that switches dispatch `p` (`p <= ub * u`), a row mask on a mapping's label, a `sum(by=)` into regions | the constructs in one model, as specsolve alone: no other arm has a formulation, so CodSpeed keeps its history and the comparison tables have no row for it |
 
 **`nodal` is the case worth explaining.** It is dispatch over nodes and
 technologies, and a technology only generates at a node where it is installed:
@@ -819,6 +819,8 @@ pixi run -e bench ab perf/ordering perf/bounds \
     --focus specsolve._attached:AttachedSources.dense_values      # one function
 pixi run -e bench ab origin/main perf/stream-build --op solve   # the solve, where HiGHS can
 pixi run -e bench ab HEAD HEAD -k tiny                         # an A/A, to see the noise
+pixi run -e bench ab origin/main perf/append-rows --op update  # the updates a loop makes, alone
+pixi run -e bench ab HEAD HEAD --op update -k add-row          # one kind of update, as plain numbers
 ```
 
 Each ref is checked out as a detached worktree. Each round starts one worker
@@ -837,16 +839,42 @@ may assume: the dimension count, terms per row, a term over fewer dimensions,
 parameter rows sorted, shuffled or reversed, a dimension's own labels shuffled,
 `int` or `str` labels, four kinds of upper bound, a wrapped `shift`, a
 quadratic row, a binary or integer variable, a binary that switches a variable
-on and off (`p <= ub * u`), a sum through a relation into a coarser dimension, a row that sums one dimension away, and seven masks: on the
-row (one that keeps every row, half, 1%, or a relation's label), on a variable
+on and off (`p <= ub * u`), a sum through a mapping into a coarser dimension, a row that sums one dimension away, and seven masks: on the
+row (one that keeps every row, half, 1%, or a mapping's label), on a variable
 (half, or where a sparse parameter has a row), and on both. `milp` combines a
-binary that switches `p`, a relation's mask and a grouped sum. The names follow
+binary that switches `p`, a mapping's mask and a grouped sum. The names follow
 the ladder's: dimensions `snapshot`, `node` and `tech`, dispatch `p`, status `u`. Each cell moves one axis
 from the baseline, and `worst` moves all of them. The sizes `below` and `above`
 put the model either side of 250,000 columns. The ladder's own cases come after
 the grid, at each size of the run that is also one of their rungs: `s` or `l`. Last come the 43 referenced
 models of `examples/ports` as `port-<name>`, at their published size: real
 formulations, as a check on a grid this harness chose.
+
+**`--op update` times what a loop pays between two solves**, and nothing
+else: it runs the update cells of `ab/updates.py` instead of the grid. A cell
+is one change to one model at one size. Its model is built and solved once per
+worker, then each measurement takes a few steps of the change: `update`,
+`solve` on one thread, and a read of the objective and one variable. Its
+milliseconds are per step. The eight changes are the kinds a user makes to a
+model between solves: a row's constant (`rhs`), the objective's coefficients
+(`cost`), a column's bound (`bound`), a coefficient inside the matrix
+(`coefficient`), a row added (`add-row`) or removed (`drop-row`), a column
+added (`add-column`), and a coordinate a `where` drops (`presence`). Two models
+take all eight, at `tiny` and `s` unless `--sizes` names others: `plain`, whose
+sums are plain ones, and `linked`, whose cut is labelled by its future and its
+step and reads its variable through `at`, whose column enters a sum grouped
+through a mapping, and whose `where` compares a mapping's label. A new cut's
+row lands before `within`'s in `plain` and after every other row in `linked`,
+since rows come in the order of their constraints' names, so `add-row` times
+both places a loop adds a row. Every grid model HiGHS solves takes
+`rhs`, `cost` and `bound` at `tiny` too, so a change that slows an update down
+under one construct shows in that construct's cell. At `below`, a step that
+loads a new solver solves from cold and takes seconds, so the solver is that
+cell's cost. The table's last column is the share of steps that loaded a new
+solver rather than pushing onto the loaded one, on each side, so a change that
+moves an update from one path to the other shows there. Its phase table splits
+a step into the tidy, the attach, the build, the handoff, the solve and the
+readback, so what specsolve costs a step is the total less the solve.
 
 **`--sizes pypsa` adds PyPSA's own `carbon_management`** as
 `pypsa-carbon_management`: 2,131,927 columns, 4,418,981 rows and 9,787,131

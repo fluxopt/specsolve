@@ -31,9 +31,9 @@ PyPSA's global constraints: four limits over four different selected sets — th
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{gen\_placement}: \mathcal{E} \to \mathcal{B} \times \mathcal{C},\ \mathrm{link\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{link\_to}: \mathcal{L} \to \mathcal{B}`$ — network nodes |
-| $`\mathcal{C}`$ | index $`c`$ — `carrier` with $`\mathrm{gen\_placement}: \mathcal{E} \to \mathcal{B} \times \mathcal{C}`$ — what a generator burns, and what a global limit selects on |
-| $`\mathcal{E}`$ | index $`e`$ — `generator` with $`\mathrm{gen\_placement}: \mathcal{E} \to \mathcal{B} \times \mathcal{C}`$ — generating units, each sitting on a bus and burning a carrier |
+| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{bus}: \mathcal{E} \to \mathcal{B},\ \mathrm{link\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{link\_to}: \mathcal{L} \to \mathcal{B}`$ — network nodes |
+| $`\mathcal{C}`$ | index $`c`$ — `carrier` with $`\mathrm{carrier}: \mathcal{E} \to \mathcal{C}`$ — what a generator burns, and what a global limit selects on |
+| $`\mathcal{E}`$ | index $`e`$ — `generator` with $`\mathrm{bus}: \mathcal{E} \to \mathcal{B},\ \mathrm{carrier}: \mathcal{E} \to \mathcal{C}`$ — generating units, each sitting on a bus and burning a carrier |
 | $`\mathcal{L}`$ | index $`l`$ — `link` with $`\mathrm{link\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{link\_to}: \mathcal{L} \to \mathcal{B}`$ — controllable connections, each joining two buses |
 | $`\mathcal{T}`$ | index $`t`$ — `snapshot` — dispatch periods |
 
@@ -98,19 +98,19 @@ p^{\mathrm{nom}}_{e} \ge 0 \qquad \forall\, e \in \mathcal{E}
 **`carrier_capacity_at_bus`**
 
 ```math
-\sum_{e \in \mathcal{E} \,:\, \mathrm{gen\_placement.bus}(e) = b \wedge \mathrm{gen\_placement.carrier}(e) = c} p^{\mathrm{nom}}_{e} \le \mathrm{bus\_capacity\_cap}_{b,c} \qquad \forall\, b \in \mathcal{B},\ c \in \mathcal{C} \,:\, \mathrm{bus\_capacity\_cap}_{b,c} \text{ is defined}
+\sum_{e \in \mathcal{E} \,:\, \mathrm{bus}(e) = b \wedge \mathrm{carrier}(e) = c} p^{\mathrm{nom}}_{e} \le \mathrm{bus\_capacity\_cap}_{b,c} \qquad \forall\, b \in \mathcal{B},\ c \in \mathcal{C} \,:\, \mathrm{bus\_capacity\_cap}_{b,c} \text{ is defined}
 ```
 
 **`carrier_energy`**
 
 ```math
-\sum_{t \in \mathcal{T}} \sum_{e \in \mathcal{E} \,:\, \mathrm{gen\_placement.carrier}(e) = c} p_{e,t} \le \mathrm{energy\_cap}_{c} \qquad \forall\, c \in \mathcal{C} \,:\, \mathrm{energy\_cap}_{c} \text{ is defined}
+\sum_{t \in \mathcal{T}} \sum_{e \in \mathcal{E} \,:\, \mathrm{carrier}(e) = c} p_{e,t} \le \mathrm{energy\_cap}_{c} \qquad \forall\, c \in \mathcal{C} \,:\, \mathrm{energy\_cap}_{c} \text{ is defined}
 ```
 
 **`nodal_balance`**
 
 ```math
-\sum_{e \in \mathcal{E} \,:\, \mathrm{gen\_placement.bus}(e) = b} p_{e,t} + \sum_{l \in \mathcal{L} \,:\, \mathrm{link\_to}(l) = b} g_{l,t} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{link\_from}(l) = b} g_{l,t} \right) = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
+\sum_{e \in \mathcal{E} \,:\, \mathrm{bus}(e) = b} p_{e,t} + \sum_{l \in \mathcal{L} \,:\, \mathrm{link\_to}(l) = b} g_{l,t} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{link\_from}(l) = b} g_{l,t} \right) = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
 ```
 
 **`transmission_cost`**
@@ -170,19 +170,13 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: controllable connections, each joining two buses
         dtype: str
 
-    relations:
-      gen_placement:
-        description: the bus a generator sits on and the carrier it burns
-        key: generator
-        values: [bus, carrier]
-      link_from:
-        description: the bus a link leaves
-        key: link
-        values: bus
-      link_to:
-        description: the bus a link arrives at
-        key: link
-        values: bus
+    mappings:
+      generator:
+        bus: {dim: bus, description: the bus a generator sits on and the carrier it burns}
+        carrier: {dim: carrier, description: the bus a generator sits on and the carrier it burns}
+      link:
+        link_from: {dim: bus, description: the bus a link leaves}
+        link_to: {dim: bus, description: the bus a link arrives at}
 
     parameters:
       load:
@@ -259,8 +253,8 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: what is generated at a bus plus what arrives over the links meets the load there
         dims: [snapshot, bus]
         expression: >-
-          sum(p, over=generator, by=gen_placement[bus])
-          + sum(g, over=link, by=link_to[bus]) - sum(g, over=link, by=link_from[bus])
+          sum(p, over=generator, by=generator[bus])
+          + sum(g, over=link, by=link[link_to]) - sum(g, over=link, by=link[link_from])
           == load
 
       carrier_energy:
@@ -270,7 +264,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
           selection PyPSA makes by querying its own table
         dims: [carrier]
         where: energy_cap
-        expression: sum(sum(p, over=generator, by=gen_placement[carrier]), over=snapshot) <= energy_cap
+        expression: sum(sum(p, over=generator, by=generator[carrier]), over=snapshot) <= energy_cap
 
       carrier_capacity_at_bus:
         description: >-
@@ -279,7 +273,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
           so no selector column and no mask stand between the two
         dims: [bus, carrier]
         where: bus_capacity_cap
-        expression: sum(p_nom, over=generator, by=gen_placement[bus, carrier]) <= bus_capacity_cap
+        expression: sum(p_nom, over=generator, by=generator[bus, carrier]) <= bus_capacity_cap
 
       transmission_volume:
         description: >-
@@ -337,7 +331,9 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         n.add('Carrier', 'DC')
 
         generators: pd.DataFrame = (
-            tables['generator'].set_index('generator').join(tables['gen_placement'].set_index('generator'))
+            tables['generator']
+            .set_index('generator')
+            .join([tables['generator.bus'].set_index('generator'), tables['generator.carrier'].set_index('generator')])
         )
         p_max_pu: pd.DataFrame = tables['p_max_pu'].pivot(index='snapshot', columns='generator', values='value')
         n.add(
@@ -355,8 +351,8 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         n.add(
             'Link',
             links.index,
-            bus0=tables['link_from'].set_index('link')['bus'],
-            bus1=tables['link_to'].set_index('link')['bus'],
+            bus0=tables['link.link_from'].set_index('link')['link_from'],
+            bus1=tables['link.link_to'].set_index('link')['link_to'],
             carrier='DC',
             p_nom_extendable=True,
             length=tables['link_length'].set_index('link')['value'],

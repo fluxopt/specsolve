@@ -1,0 +1,8 @@
+# A cheap `p` capped at 3 and a dear `q` meeting the rest of a load.
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {load: {dims: [t]}}
+variables: {p: {dims: [t], bounds: {lower: 0}}, q: {dims: [t], bounds: {lower: 0}}}
+constraints:
+  balance: {dims: [t], expression: p + q == load}
+  cap: {dims: [t], expression: p <= 3}
+objective: {sense: minimize, expression: 'sum(p + 2 * q, over=t)'}

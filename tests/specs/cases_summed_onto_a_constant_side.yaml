@@ -1,0 +1,7 @@
+# A region over one `k` whose value, summed over `t`, caps a variable over `k` alone.
+dimensions: {k: {dtype: str}, t: {dtype: int, ordered: true}}
+parameters: {hi: {dims: [k, t]}, lo: {dims: [k, t]}}
+variables: {x: {dims: [k], bounds: {lower: 0, upper: 100}}}
+expressions: {bound: {dims: [k, t], cases: {a: {when: k == 'a', expression: hi}}, otherwise: lo}}
+constraints: {cap: {dims: [k], expression: 'x <= sum(bound, over=t)'}}
+objective: {sense: maximize, expression: sum(x)}

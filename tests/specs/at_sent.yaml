@@ -1,0 +1,10 @@
+# What each connection sends, read onto every unit and port with ``missing=0``.
+dimensions:
+  unit: {dtype: str}
+  port: {dtype: str}
+  connection: {over: [unit, port], missing: absent}
+variables:
+  sent: {dims: [connection], bounds: {lower: 0}}
+constraints:
+  send_limit: {dims: [unit, port], expression: 'at(sent, by=connection[port, unit], missing=0) <= 1'}
+objective: {sense: maximize, expression: sum(sent)}

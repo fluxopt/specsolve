@@ -1,0 +1,4 @@
+# Bounds and an objective, and not one row.
+dimensions: {t: {dtype: int, ordered: true}}
+variables: {p: {dims: [t], bounds: {lower: 0, upper: 10}}}
+objective: {sense: maximize, expression: 'sum(p, over=t)'}

@@ -17,7 +17,7 @@ is written in.
 
 A model is one YAML file, called a **spec**. Save this one as `dispatch.yaml`:
 
-<!-- The fence includes examples/dispatch.yaml, which tests/test_tutorial_models.py solves. -->
+<!-- The fence includes examples/dispatch.yaml, which tests/test_tutorials.py solves. -->
 <!-- doctest: skip -->
 ```yaml title="dispatch.yaml"
 --8<-- "examples/dispatch.yaml"

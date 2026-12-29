@@ -1,0 +1,7 @@
+# Lines, each sent from a bus, received at one unless the mapping leaves it out, and run at a voltage, each flow up to its cap.
+dimensions: {bus: {dtype: str}, line: {dtype: str}, kv: {dtype: int}}
+mappings: {line: {send: {dim: bus}, recv: {dim: bus, missing: absent}, kv: {dim: kv}}}
+parameters: {cap: {dims: [line]}, price: {dims: [line]}}
+variables: {f: {dims: [line], bounds: {lower: 0, upper: cap}}}
+constraints: {ceiling: {dims: [line], expression: f <= cap}}
+objective: {sense: maximize, expression: sum(f * price)}

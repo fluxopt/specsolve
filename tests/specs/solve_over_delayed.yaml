@@ -1,0 +1,6 @@
+# `x` over `t` and `g`, each row at least the row `delay` snapshots before it less one, its sum minimized: an offset read from data, for a windowed sweep to cut.
+dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+parameters: {delay: {dims: [g], dtype: int}}
+variables: {x: {dims: [t, g], bounds: {lower: 0, upper: 10}}}
+constraints: {c: {dims: [t, g], expression: 'x >= shift(x, along=t, offset=delay, edge=0) - 1'}}
+objective: {sense: minimize, expression: sum(x)}

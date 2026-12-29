@@ -1,0 +1,5 @@
+# Two free-signed scalars whose sum is minimized; a test adds the rows whose slack it reads.
+variables:
+  x: {dims: [], bounds: {lower: -10, upper: 10}, domain: continuous}
+  y: {dims: [], bounds: {lower: -10, upper: 10}}
+objective: {sense: minimize, expression: x + y}

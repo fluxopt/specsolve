@@ -1,0 +1,6 @@
+# A pure LP: every sink takes it whole.
+dimensions: {g: {dtype: str}}
+parameters: {cost: {dims: [g]}}
+variables: {p: {dims: [g], bounds: {lower: 0, upper: 10}}}
+constraints: {total: {dims: [], expression: 'sum(p, over=g) <= 5'}}
+objective: {sense: minimize, expression: 'sum(p * cost, over=g)'}

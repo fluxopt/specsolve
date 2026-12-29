@@ -1,0 +1,7 @@
+# `e` is `x` at the steps `flag` holds and `x` plus its cost at the rest, read one step back.
+dimensions: {t: {dtype: int, ordered: true}}
+parameters: {cost: {dims: [t]}, flag: {dims: [t], missing: absent}}
+variables: {x: {dims: [t], bounds: {lower: 0, upper: 100}}}
+expressions: {e: {dims: [t], cases: {flagged: {when: flag, expression: x}}, otherwise: x + cost}}
+constraints: {c: {dims: [t], expression: 'shift(e, along=t, offset=1) >= 5'}}
+objective: {sense: minimize, expression: sum(x)}

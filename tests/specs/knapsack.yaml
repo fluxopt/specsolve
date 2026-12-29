@@ -1,0 +1,6 @@
+# Items to take or leave, each with a worth and a weight, under one capacity.
+dimensions: {item: {dtype: str}}
+parameters: {worth: {dims: [item]}, weight: {dims: [item]}, capacity: {dims: []}}
+variables: {take: {dims: [item], domain: binary}}
+constraints: {fits: {dims: [], expression: 'sum(weight * take, over=item) <= capacity'}}
+objective: {sense: maximize, expression: sum(take * worth)}

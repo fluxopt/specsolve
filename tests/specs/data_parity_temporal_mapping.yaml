@@ -1,0 +1,7 @@
+# A mapping whose target is a temporal dimension.
+dimensions: {g: {}, d: {dtype: datetime, ordered: true}}
+mappings: {g: {d: {dim: d}}}
+parameters: {p_max: {dims: [g]}, cap: {dims: [d]}}
+variables: {x: {dims: [g], bounds: {lower: 0, upper: p_max}}}
+constraints: {k: {dims: [d], expression: 'sum(x, over=g, by=g[d]) <= cap'}}
+objective: {sense: maximize, expression: 'sum(x, over=g)'}

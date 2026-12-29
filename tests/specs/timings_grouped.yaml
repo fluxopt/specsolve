@@ -1,0 +1,7 @@
+# Generators placed at buses by a mapping, each bus's load met by the generators at it.
+dimensions: {generator: {dtype: str}, bus: {dtype: str}}
+mappings: {generator: {bus: {dim: bus}}}
+parameters: {p_max: {dims: [generator]}, load: {dims: [bus]}}
+variables: {p: {dims: [generator], bounds: {lower: 0, upper: p_max}}}
+constraints: {balance: {dims: [bus], expression: 'sum(p, over=generator, by=generator[bus]) >= load'}}
+objective: {sense: minimize, expression: 'sum(p, over=generator)'}

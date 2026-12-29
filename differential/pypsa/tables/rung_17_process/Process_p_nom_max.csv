@@ -1,4 +1,2 @@
 process,scenario,value
 conv_ext,base,40.0
-conv_fix,base,inf
-conv_set,base,inf

@@ -25,7 +25,7 @@
       1.0
     ]
   },
-  "gen_bus": {
+  "generator.bus": {
     "generator": [
       "cheap_a",
       "peak_b"
@@ -47,12 +47,12 @@
       "wire"
     ]
   },
-  "link_from": {
+  "link.link_from": {
     "link": [
       "ship",
       "wire"
     ],
-    "bus": [
+    "link_from": [
       "port_a",
       "port_a"
     ]
@@ -67,12 +67,12 @@
       20.0
     ]
   },
-  "link_to": {
+  "link.link_to": {
     "link": [
       "ship",
       "wire"
     ],
-    "bus": [
+    "link_to": [
       "port_b",
       "port_b"
     ]

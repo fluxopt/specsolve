@@ -100,9 +100,9 @@ def read(paths: dict[str, str]) -> Raw:
         cap=column('cap').to_numpy(),
         neg_cap=column('neg_cap').to_numpy(),
         load=column('load').to_numpy(),
-        gen_bus=positions(column('gen_bus', 'bus').to_numpy()),
-        line_from=positions(column('line_from', 'bus').to_numpy()),
-        line_to=positions(column('line_to', 'bus').to_numpy()),
+        gen_bus=positions(column('generator.bus', 'bus').to_numpy()),
+        line_from=positions(column('line.line_from', 'line_from').to_numpy()),
+        line_to=positions(column('line.line_to', 'line_to').to_numpy()),
         n_snap=len(column('snapshot', 'snapshot')),
         n_bus=len(buses),
     )

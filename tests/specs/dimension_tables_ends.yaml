@@ -1,0 +1,10 @@
+# A nodal balance read off one table of a line's two ends, with a line whose two ends are one bus left out.
+dimensions: {line: {dtype: str}, bus: {dtype: str}}
+mappings: {line: {bus0: {dim: bus}, bus1: {dim: bus}}}
+parameters: {load: {dims: [bus]}, cost: {dims: [bus]}}
+variables:
+  f: {dims: [line], where: 'line[bus0] != line[bus1]', bounds: {lower: 0, upper: 10}}
+  gen: {dims: [bus], bounds: {lower: 0, upper: 10}}
+constraints:
+  balance: {dims: [bus], expression: 'gen + sum(f, over=line, by=line[bus1]) - sum(f, over=line, by=line[bus0]) == load'}
+objective: {sense: minimize, expression: sum(gen * cost)}

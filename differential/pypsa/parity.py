@@ -109,7 +109,7 @@ import specsolve as sps  # noqa: E402
 from specsolve._engine.conditions import narrowed  # noqa: E402
 from specsolve._engine.scope import Scope  # noqa: E402
 from specsolve._names import InternalColumn  # noqa: E402
-from specsolve._sources import tidy_sources  # noqa: E402
+from specsolve._sources import attachable, table_sources, tidy_sources  # noqa: E402
 
 
 def rungs() -> list[str]:
@@ -304,10 +304,10 @@ def spread(table: object, dims: list[str], scenarios: object) -> object:
 
 def prepared(spec: Path, tables: dict[str, object]) -> dict[str, object]:
     """`prep.sources`'s *tables* cut to what *spec* declares — specsolve refuses a key the spec does not take."""
-    declared = mathspec.to_spec(spec)
-    names = {*declared.dimensions, *declared.parameters, *declared.relations}
-    dims = {name: p.dims for name, p in declared.parameters.items()} | {
-        name: list(relation.key_roles) for name, relation in declared.relations.items()
+    program = mathspec.to_spec(spec).program
+    names = attachable(program)
+    dims = {name: p.dims for name, p in program.parameters.items()} | {
+        name: [column for column, _ in columns] for name, columns in table_sources(program).items()
     }
     return {
         name: spread(flattened(name, table, dims.get(name, [])), dims.get(name, []), tables['scenario'])
@@ -1110,7 +1110,7 @@ def coverage(stamped: dict[str, dict]) -> list[str]:
         fed = set().union(*(stamp['attached_nonempty'] for stamp in stamps))
         gaps.extend(
             f'{name}: no rung feeds {unfed}'
-            for unfed in sorted({*declared.parameters, *declared.relations} - fed)
+            for unfed in sorted({*declared.parameters, *table_sources(declared.program)} - fed)
             if answers(unfed)
         )
         program = declared.program

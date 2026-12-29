@@ -24,19 +24,12 @@ dimensions:
     dtype: int
     ordered: true
 
-relations:
-  gen_bus:
-    description: the bus a generator sits on
-    key: generator
-    values: bus
-  from:
-    description: the bus a line leaves
-    key: line
-    values: bus
-  to:
-    description: the bus a line arrives at
-    key: line
-    values: bus
+mappings:
+  generator:
+    bus: {dim: bus, description: the bus a generator sits on}
+  line:
+    from: {dim: bus, description: the bus a line leaves}
+    to: {dim: bus, description: the bus a line arrives at}
 
 parameters:
   p_nom:
@@ -111,9 +104,9 @@ constraints:
       a branch dissipates half at either end
     dims: [snapshot, bus]
     expression: >-
-      sum(p, over=generator, by=gen_bus[bus])
-      + sum(f, over=line, by=to[bus]) - sum(f, over=line, by=from[bus])
-      - 0.5 * sum(loss, over=line, by=from[bus]) - 0.5 * sum(loss, over=line, by=to[bus])
+      sum(p, over=generator, by=generator[bus])
+      + sum(f, over=line, by=line[to]) - sum(f, over=line, by=line[from])
+      - 0.5 * sum(loss, over=line, by=line[from]) - 0.5 * sum(loss, over=line, by=line[to])
       == load
 
   within_rating_forward:

@@ -1,0 +1,6 @@
+# Items `i`, each taken up to once, priced per period `t` and as many as a budget on their summed cost allows.
+dimensions: {i: {dtype: int}, t: {dtype: int, ordered: true}}
+parameters: {cost: {dims: [i, t]}}
+variables: {x: {dims: [i], bounds: {lower: 0, upper: 1}}}
+constraints: {budget: {dims: [], expression: sum(cost * x) <= 1e6}}
+objective: {sense: maximize, expression: sum(x)}

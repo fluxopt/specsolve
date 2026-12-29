@@ -1,4 +1,4 @@
-# The scaling twin of tests/test_milp.py's COMMITMENT_YAML: a binary
+# The scaling twin of tests/models.py's COMMITMENT_YAML: a binary
 # commitment u gates a continuous dispatch p, so `vtype` streams through every
 # sink. The only case whose variables are not all continuous.
 dimensions:

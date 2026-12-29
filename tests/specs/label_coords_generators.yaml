@@ -1,0 +1,7 @@
+# Generators on buses through a partial mapping, each bus meeting its load at least cost.
+dimensions: {generator: {dtype: str}, bus: {dtype: str}}
+mappings: {generator: {bus: {dim: bus, missing: absent}}}
+parameters: {cost: {dims: [generator]}, load: {dims: [bus]}}
+variables: {p: {dims: [generator], bounds: {lower: 0, upper: 10}}}
+constraints: {balance: {dims: [bus], expression: 'sum(p, over=generator, by=generator[bus]) >= load'}}
+objective: {sense: minimize, expression: sum(p * cost)}

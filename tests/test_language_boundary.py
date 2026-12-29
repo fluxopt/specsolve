@@ -1,76 +1,69 @@
-"""The streaming language boundary: out-of-subset constructs are load errors.
-
-There is no runtime fallback — the streaming subset IS the language
-(docs/development/architecture.md), and both lanes are inside it: `tests.linopy_lane`
-builds the same file through `as_program`, the one function every verb compiles a spec through.
-Errors must carry the construct and its context, verbatim.
-"""
+"""The streaming subset is the language, so a construct outside it is a load error naming its context."""
 
 from __future__ import annotations
 
 import pytest
+from mathspec import override, to_spec
 
 import specsolve as sps
-from specsolve.errors import LanguageError
-from tests.conftest import EXAMPLES_DIR, SPEC_PATHS, expanded, schema_of
+from tests.models import DISPATCH_YAML
 
-DISPATCH = EXAMPLES_DIR / 'dispatch.yaml'
-
-
-def _objective(expression: str) -> dict:
-    return {'objective.expression': expression}
+#: ``examples/dispatch.yaml``, loaded, to vary.
+DISPATCH = to_spec(DISPATCH_YAML)
 
 
-class TestTheLanguageBoundary:
-    @pytest.mark.parametrize('path', SPEC_PATHS, ids=lambda p: p.name)
-    def test_every_shipped_example_is_inside_the_language(self, path):
-        """Every dimension rule, over the corpus this repository ships, and then compiling."""
-        expanded(path, 'piecewise')
+class TestContract:
+    class TestWhatTheLanguageAdmits:
+        @pytest.mark.parametrize(
+            'patch',
+            [
+                pytest.param({'variables': {'p': {'domain': 'binary', 'bounds': {}}}}, id='binary-variable'),
+                pytest.param({'variables': {'p': {'where': 'snapshot > 2'}}}, id='where-on-a-dimension-roadmap-5b'),
+                pytest.param({'objective': {'expression': 'sum(p * cost)'}}, id='affine-product'),
+                pytest.param({'objective': {'expression': 'sum(p * p)'}}, id='degree-two-in-the-objective'),
+                pytest.param(
+                    {'constraints': {'power_balance': {'expression': 'sum(p * p, over=generator) == load'}}},
+                    id='degree-two-in-a-constraint',
+                ),
+            ],
+        )
+        def test_inside_the_language(self, patch: dict) -> None:
+            """Each of these compiles with no data attached, so both lanes accept it."""
+            sps.check(override(DISPATCH, [patch]))
 
-    @pytest.mark.parametrize(
-        'patch',
-        [
-            pytest.param({'variables.p.domain': 'binary', 'variables.p.bounds': {}}, id='binary-variable'),
-            pytest.param({'variables.p.where': 'snapshot > 2'}, id='where-on-a-dimension-roadmap-5b'),
-            pytest.param(_objective('sum(p * cost)'), id='affine-product'),
-            pytest.param(_objective('sum(p * p)'), id='degree-two-in-the-objective'),
-            pytest.param(
-                {'constraints.power_balance.expression': 'sum(p * p, over=generator) == load'},
-                id='degree-two-in-a-constraint',
-            ),
-        ],
-    )
-    def test_inside_the_language(self, patch):
-        """Each of these compiles, so both lanes accept it."""
-        schema_of(DISPATCH, **patch)
+        @pytest.mark.parametrize(
+            ('patch', 'says'),
+            [
+                pytest.param(
+                    {'objective': {'expression': 'sum(cost / p)'}},
+                    'divisor contains variables',
+                    id='a-divisor-the-file-writes',
+                ),
+                pytest.param(
+                    {
+                        'expressions': {'price': 'dual(power_balance)'},
+                        'objective': {'sense': 'minimize', 'expression': 'sum(p * cost) + sum(price)'},
+                    },
+                    'a dual exists only after a solve',
+                    id='an-expression-the-math-reads-is-checked-where-it-is-read',
+                ),
+            ],
+        )
+        def test_outside_the_language(self, patch: dict, says: str) -> None:
+            """The refusal reaches the caller through `check`, with no data attached."""
+            with pytest.raises(sps.errors.LanguageError, match=says):
+                sps.check(override(DISPATCH, [patch]))
 
-    @pytest.mark.parametrize(
-        ('patch', 'match'),
-        [
-            pytest.param(_objective('sum(cost / p)'), 'divisor contains variables', id='an-expression-the-file-writes'),
-            pytest.param(
-                {
-                    'expressions': {'price': 'dual(power_balance)'},
-                    'objective': {'sense': 'minimize', 'expression': 'sum(p * cost) + sum(price)'},
-                },
-                'a dual exists only after a solve',
-                id='an-expression-the-math-reads-is-checked-where-it-is-read',
-            ),
-        ],
-    )
-    def test_outside_the_language_is_a_load_error(self, patch, match):
-        """The refusal reaches the caller through ``sps.check``, with no data attached."""
-        with pytest.raises(LanguageError, match=match):
-            sps.check(schema_of(DISPATCH, **patch))
-
-    def test_an_unknown_operator_names_its_context_and_teaches_the_rewrite(self):
-        """The message is the whole test: an error that pointed at another lane
-        would be telling the user to leave the language rather than restate it."""
-        patch = {'constraints.power_balance.expression': 'my_helper(p, over=generator) == load'}
-        with pytest.raises(LanguageError, match='my_helper') as exc:
-            schema_of(DISPATCH, **patch)
-
-        reason = str(exc.value)
-        assert 'power_balance' in reason, 'the reason carries its context'
-        assert 'macro' in reason, 'and the rewrite, rather than a pointer to another lane'
-        assert 'linopy' not in reason.lower()
+        def test_an_unknown_operator_names_its_context_and_teaches_the_rewrite(self) -> None:
+            """An error that pointed at another lane would tell the user to leave the language rather than restate it."""
+            with pytest.raises(sps.errors.LanguageError) as refused:
+                sps.check(
+                    override(
+                        DISPATCH,
+                        [{'constraints': {'power_balance': {'expression': 'my_helper(p, over=generator) == load'}}}],
+                    )
+                )
+            message = str(refused.value)
+            for words in ('my_helper', 'power_balance', 'macro'):
+                assert words in message, f'the refusal names the operator, its context and the rewrite: {message}'
+            assert 'linopy' not in message.lower(), f'the refusal points at no other lane: {message}'

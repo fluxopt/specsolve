@@ -1,0 +1,13 @@
+# Each of three units bounded above by the limit of the kind a mapping gives it, and capped at 7.
+dimensions:
+  f: {dtype: str}
+  kind: {dtype: str}
+mappings:
+  f: {kind: {dim: kind}}
+parameters:
+  limit: {dims: [kind]}
+variables:
+  x: {dims: [f], bounds: {lower: 0, upper: 'at(limit, by=f[kind])'}}
+constraints:
+  c: {dims: [f], expression: x <= 7}
+objective: {sense: maximize, expression: sum(x)}

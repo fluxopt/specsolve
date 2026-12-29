@@ -1,0 +1,16 @@
+# A dispatch already decided, so a spec with no variables whose expressions are a calculation.
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  generator: {dtype: str}
+  node: {dtype: str}
+parameters:
+  dispatch: {dims: [snapshot, generator]}
+  cost: {dims: [generator]}
+mappings:
+  generator:
+    node: {dim: node}
+expressions:
+  cost_by_gen: dispatch * cost
+  total_cost: sum(dispatch * cost)
+  served: sum(dispatch, over=generator)
+  by_node: sum(dispatch, over=generator, by=generator[node])

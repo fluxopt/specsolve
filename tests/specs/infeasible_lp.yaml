@@ -1,0 +1,8 @@
+# `p` per snapshot held above a need by one row and below a cap by another, bounded only below by zero.
+dimensions: {snapshot: {dtype: int, ordered: true}}
+parameters: {need: {dims: [snapshot]}, cap: {dims: [snapshot]}}
+variables: {p: {dims: [snapshot], bounds: {lower: 0}}}
+constraints:
+  demand: {dims: [snapshot], expression: p >= need}
+  limit: {dims: [snapshot], expression: p <= cap}
+objective: {sense: minimize, expression: sum(p)}

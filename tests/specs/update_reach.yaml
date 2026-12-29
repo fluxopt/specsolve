@@ -1,0 +1,10 @@
+# Which plants may serve which zone, and how well, with `levy` the objective's constant.
+dimensions: {zone: {dtype: str}, plant: {dtype: str}}
+parameters:
+  reach: {dims: [zone, plant], missing: 0}
+  cost: {dims: [plant]}
+  demand: {dims: [zone]}
+  levy: {dims: []}
+variables: {p: {dims: [plant], bounds: {lower: 0, upper: 100}}}
+constraints: {meet: {dims: [zone], expression: 'sum(reach * p, over=plant) >= demand'}}
+objective: {sense: minimize, expression: sum(p * cost) + levy}

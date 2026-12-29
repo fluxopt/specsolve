@@ -1,0 +1,8 @@
+# Flows on lines, each line read at the bus it leaves and the bus it reaches, balanced against a load at every bus.
+dimensions: {bus: {dtype: str}, line: {}}
+mappings: {line: {from: {dim: bus}, to: {dim: bus}}}
+parameters: {cap: {dims: [line]}, load: {dims: [bus]}}
+variables: {f: {dims: [line], bounds: {lower: 0, upper: cap}}}
+constraints:
+  balance: {dims: [bus], expression: 'sum(f, over=line, by=line[to]) - sum(f, over=line, by=line[from]) == load'}
+objective: {sense: minimize, expression: sum(f)}

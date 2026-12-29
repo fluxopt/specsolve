@@ -1,0 +1,4 @@
+# `x` over three integer dimensions declared out of their name order, at least 0, its sum minimized. A test adds the condition and the row it is about.
+dimensions: {a: {dtype: int}, b: {dtype: int}, c: {dtype: int}}
+variables: {x: {dims: [c, a, b], bounds: {lower: 0}}}
+objective: {sense: minimize, expression: sum(x)}

@@ -22,7 +22,7 @@
       0.9
     ]
   },
-  "gen_bus": {
+  "generator.bus": {
     "generator": [
       "wind",
       "gas",
@@ -47,22 +47,22 @@
       "mid_south"
     ]
   },
-  "link_from": {
+  "link.link_from": {
     "link": [
       "north_mid",
       "mid_south"
     ],
-    "bus": [
+    "link_from": [
       "north",
       "mid"
     ]
   },
-  "link_to": {
+  "link.link_to": {
     "link": [
       "north_mid",
       "mid_south"
     ],
-    "bus": [
+    "link_to": [
       "mid",
       "south"
     ]
@@ -208,7 +208,7 @@
       "bat"
     ]
   },
-  "storage_bus": {
+  "storage.bus": {
     "storage": [
       "bat"
     ],

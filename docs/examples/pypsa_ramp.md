@@ -28,8 +28,8 @@ PyPSA linear optimal power flow with a limit on how fast a generator may change 
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{link\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{link\_to}: \mathcal{L} \to \mathcal{B}`$ — network nodes |
-| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B}`$ — generating units, each sitting on one bus |
+| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{link\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{link\_to}: \mathcal{L} \to \mathcal{B}`$ — network nodes |
+| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B}`$ — generating units, each sitting on one bus |
 | $`\mathcal{L}`$ | index $`l`$ — `link` with $`\mathrm{link\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{link\_to}: \mathcal{L} \to \mathcal{B}`$ — controllable connections, each joining two buses |
 | $`\mathcal{T}`$ | index $`t`$ — `snapshot` — dispatch periods |
 
@@ -77,7 +77,7 @@ PyPSA linear optimal power flow with a limit on how fast a generator may change 
 **`nodal_balance`**
 
 ```math
-\sum_{g \in \mathcal{G} \,:\, \mathrm{gen\_bus}(g) = b} p_{g,t} + \sum_{l \in \mathcal{L} \,:\, \mathrm{link\_to}(l) = b} f_{l,t} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{link\_from}(l) = b} f_{l,t} \right) = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
+\sum_{g \in \mathcal{G} \,:\, \mathrm{bus}(g) = b} p_{g,t} + \sum_{l \in \mathcal{L} \,:\, \mathrm{link\_to}(l) = b} f_{l,t} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{link\_from}(l) = b} f_{l,t} \right) = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
 ```
 
 **`ramp_down`**
@@ -120,19 +120,12 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: controllable connections, each joining two buses
         dtype: str
 
-    relations:
-      gen_bus:
-        description: the bus a generator sits on
-        key: generator
-        values: bus
-      link_from:
-        description: the bus a link leaves
-        key: link
-        values: bus
-      link_to:
-        description: the bus a link arrives at
-        key: link
-        values: bus
+    mappings:
+      generator:
+        bus: {dim: bus, description: the bus a generator sits on}
+      link:
+        link_from: {dim: bus, description: the bus a link leaves}
+        link_to: {dim: bus, description: the bus a link arrives at}
 
     parameters:
       p_nom:
@@ -176,9 +169,9 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: what is generated at a bus plus what arrives over the links meets the load there
         dims: [snapshot, bus]
         expression: >-
-          sum(p, over=generator, by=gen_bus[bus])
-          + sum(f, over=link, by=link_to[bus])
-          - sum(f, over=link, by=link_from[bus])
+          sum(p, over=generator, by=generator[bus])
+          + sum(f, over=link, by=link[link_to])
+          - sum(f, over=link, by=link[link_from])
           == load
 
       ramp_up:
@@ -225,7 +218,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         n.add(
             'Generator',
             generators.index,
-            bus=tables['gen_bus'].set_index('generator')['bus'],
+            bus=tables['generator.bus'].set_index('generator')['bus'],
             p_nom=tables['p_nom'].set_index('generator')['value'],
             marginal_cost=tables['marginal_cost'].set_index('generator')['value'],
             ramp_limit_up=tables['ramp_limit_up'].set_index('generator')['value'],
@@ -234,8 +227,8 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         n.add(
             'Link',
             links.index,
-            bus0=tables['link_from'].set_index('link')['bus'],
-            bus1=tables['link_to'].set_index('link')['bus'],
+            bus0=tables['link.link_from'].set_index('link')['link_from'],
+            bus1=tables['link.link_to'].set_index('link')['link_to'],
             p_nom=tables['rating'].set_index('link')['value'],
             p_min_pu=-1.0,
             efficiency=1.0,

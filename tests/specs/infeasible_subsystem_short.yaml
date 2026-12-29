@@ -1,0 +1,8 @@
+# Two technologies whose caps fall short of the demand in one snapshot.
+dimensions: {snapshot: {dtype: int, ordered: true}, tech: {dtype: str}}
+parameters: {demand: {dims: [snapshot]}, cap: {dims: [tech]}}
+variables: {p: {dims: [snapshot, tech], bounds: {lower: 0, upper: cap}}}
+constraints:
+  balance: {dims: [snapshot], expression: 'sum(p, over=tech) == demand'}
+  ramp: {dims: [tech], expression: 'sum(p, over=snapshot) <= 1000'}
+objective: {sense: minimize, expression: sum(p)}

@@ -1,0 +1,11 @@
+# A variable absent where `cap` is 0, a scalar beside it, and a constraint whose middle row a `where` leaves out, so the rows after it renumber.
+dimensions: {i: {dtype: int}, j: {dtype: int}}
+parameters: {a: {dims: [i, j], missing: absent}, cap: {dims: [j]}}
+variables:
+  x: {dims: [j], where: cap > 0, bounds: {lower: 0, upper: 10}}
+  total: {dims: [], bounds: {lower: 0}}
+constraints:
+  c: {dims: [i], where: i != 1, expression: 'sum(a * x, over=j) >= 4'}
+  counted: {dims: [], expression: 'total == sum(x, over=j)'}
+  capped: {dims: [j], expression: x <= cap}
+objective: {sense: minimize, expression: total}

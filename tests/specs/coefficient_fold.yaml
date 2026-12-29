@@ -1,0 +1,17 @@
+# Parameters of every kind a coefficient folds: dense, absent where missing, filled, boolean, scalar, and a case.
+dimensions: {i: {dtype: int, ordered: true}, j: {}}
+parameters:
+  a: {dims: [i]}
+  b: {dims: [i]}
+  c: {dims: [j]}
+  d: {dims: [i], missing: absent}
+  e: {dims: [i], missing: 0}
+  flag: {dims: [i], dtype: bool, missing: false}
+  s: {dims: []}
+  r: {dims: []}
+variables:
+  x: {dims: [i], bounds: {lower: 0, upper: 10}}
+  y: {dims: [i, j], bounds: {lower: 0, upper: 10}}
+expressions:
+  capped: {dims: [i], cases: {flagged: {when: flag, expression: a}}, otherwise: 5}
+objective: {sense: maximize, expression: sum(x) + sum(y)}

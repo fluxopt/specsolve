@@ -103,7 +103,7 @@
       0.3516658529
     ]
   },
-  "gen_bus": {
+  "generator.bus": {
     "generator": [
       "manchester_wind",
       "manchester_gas",
@@ -139,7 +139,7 @@
       102.6769530076
     ]
   },
-  "gen_carrier": {
+  "generator.carrier": {
     "generator": [
       "manchester_wind",
       "manchester_gas",
@@ -216,7 +216,7 @@
       0.2
     ]
   },
-  "line_from": {
+  "line.line_from": {
     "line": [
       "london_manchester",
       "manchester_norwich",
@@ -226,7 +226,7 @@
       "norwich_london",
       "bremen_frankfurt"
     ],
-    "bus": [
+    "line_from": [
       "london",
       "manchester",
       "bremen_dc",
@@ -276,7 +276,7 @@
       40000.0
     ]
   },
-  "line_to": {
+  "line.line_to": {
     "line": [
       "london_manchester",
       "manchester_norwich",
@@ -286,7 +286,7 @@
       "norwich_london",
       "bremen_frankfurt"
     ],
-    "bus": [
+    "line_to": [
       "manchester",
       "norwich",
       "norwich_dc",
@@ -338,14 +338,14 @@
       0.8765342
     ]
   },
-  "link_from": {
+  "link.link_from": {
     "link": [
       "norwich_converter",
       "norway_converter",
       "bremen_converter",
       "dc_link"
     ],
-    "bus": [
+    "link_from": [
       "norwich",
       "norway",
       "bremen",
@@ -394,14 +394,14 @@
       1000.0
     ]
   },
-  "link_to": {
+  "link.link_to": {
     "link": [
       "norwich_converter",
       "norway_converter",
       "bremen_converter",
       "dc_link"
     ],
-    "bus": [
+    "link_to": [
       "norwich_dc",
       "norway_dc",
       "bremen_dc",

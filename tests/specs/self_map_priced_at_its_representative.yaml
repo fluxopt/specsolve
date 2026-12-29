@@ -1,0 +1,7 @@
+# Each snapshot capped at the price of the snapshot that stands for it, and sold at its own.
+dimensions: {snapshot: {dtype: int, ordered: true}}
+mappings: {snapshot: {rep: {dim: snapshot}}}
+parameters: {price: {dims: [snapshot]}}
+variables: {p: {dims: [snapshot], bounds: {lower: 0, upper: 5}}}
+constraints: {capped: {dims: [snapshot], expression: 'p <= at(price, by=snapshot[rep])'}}
+objective: {sense: maximize, expression: sum(p * price)}

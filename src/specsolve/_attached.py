@@ -67,15 +67,21 @@ class Dimension:
     """One dimension's labels, collected once for everything that reads them."""
 
     name: str
-    #: The labels in arrival order; ``String`` ones as an ``Enum``, so a physical code is a position.
+    #: The labels in arrival order; ``String`` ones as an ``Enum``, so a physical code is a position, and the
+    #: tuples of a dimension with members as their positions.
     labels: pl.Series
     #: The cast of column [`name`][] into the labels' type, null off the labels, or ``None`` where
     #: none is needed. Shared, as a cast to an ``Enum`` of many labels costs a fixed time per expression.
     encoding: pl.Expr | None
+    #: A dimension with members' labels as they arrived, one struct per tuple, row for row with
+    #: [`labels`][]; ``None`` for any other dimension.
+    tuples: pl.Series | None = None
 
     @classmethod
     def of(cls, name: str, labels: pl.Series) -> Dimension:
         """The dimension *name* over *labels*."""
+        if isinstance(labels.dtype, pl.Struct):
+            return cls(name, pl.int_range(labels.len(), dtype=pl.Int64, eager=True).alias(name), None, labels)
         if labels.dtype != pl.String:
             return cls(name, labels, None)
         ordered = pl.Enum(labels)
@@ -109,6 +115,29 @@ class Dimension:
         if self.encoding is None:
             return None
         return self.encoding if column == self.name else pl.col(column).cast(self.labels.dtype, strict=False)
+
+    def with_positions(self, table: pl.DataFrame, column: str) -> pl.DataFrame:
+        """*table* with the structs in *column* as the positions of their tuples, null off them; as it is for a dimension without members.
+
+        A join on the struct hashes each struct once where a ``replace_strict``
+        costs several times that.
+        """
+        if self.tuples is None:
+            return table
+        positions = pl.DataFrame({column: self.tuples, InternalColumn.POSITION: self.labels})
+        matched = table.select(column).join(positions, on=column, how='left', maintain_order='left')
+        return table.with_columns(matched.get_column(InternalColumn.POSITION).alias(column))
+
+    def decoded(self, column: str) -> pl.Expr | None:
+        """An encoded *column* back in the type a caller joins against, or ``None`` where it already is.
+
+        An ``Enum`` label becomes its ``String``, and a tuple's position its struct.
+        """
+        if self.tuples is not None:
+            return pl.lit(self.tuples).gather(pl.col(column)).alias(column)
+        if self.labels.dtype == pl.Enum:
+            return pl.col(column).cast(pl.String)
+        return None
 
     def holds(self, column: pl.Expr) -> pl.Expr:
         """Whether each value of an encoded *column* is one of the labels; a null is not."""
@@ -145,7 +174,8 @@ class AttachedSources:
     """The data a program is built against, every column over a dimension in the type of its [`labels`][specsolve._attached.Dimension.labels].
 
     ``parameters`` are tidy ``(dims…, value)``, a ``float`` one in ``Float64``;
-    ``relations`` hold no row for a key that maps nowhere. ``given`` holds the
+    ``tables`` hold each dimension's table, one row per label and one column
+    per column, a null where a mapping gives the label none. ``given`` holds the
     coordinates the data gave a filled parameter, which a bare name in a
     ``where`` asks about, and ``settled`` the atoms the data settles
     ([`settle`][specsolve._engine.conditions.settle]). ``program`` is as
@@ -155,7 +185,7 @@ class AttachedSources:
 
     parameters: Mapping[str, pl.LazyFrame]
     dimensions: Mapping[str, Dimension]
-    relations: Mapping[str, pl.LazyFrame]
+    tables: Mapping[str, pl.LazyFrame]
     parameter_rows: Mapping[str, int]
     program: program.Program
     given: Mapping[str, pl.LazyFrame] = field(default_factory=dict)

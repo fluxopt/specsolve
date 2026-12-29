@@ -7,19 +7,19 @@
       "b3"
     ]
   },
-  "from": {
+  "line.from": {
     "line": [
       "l0",
       "l1",
       "l2"
     ],
-    "bus": [
+    "from": [
       "b0",
       "b1",
       "b2"
     ]
   },
-  "gen_bus": {
+  "generator.bus": {
     "generator": [
       "cheap",
       "dear",
@@ -264,13 +264,13 @@
       5
     ]
   },
-  "to": {
+  "line.to": {
     "line": [
       "l0",
       "l1",
       "l2"
     ],
-    "bus": [
+    "to": [
       "b1",
       "b2",
       "b3"

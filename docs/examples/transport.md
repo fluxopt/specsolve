@@ -8,9 +8,10 @@ A network: generators sit on buses, lines connect buses, and power balances at e
 
 $$\sum_{g \thinspace:\thinspace \mathrm{bus}(g) = b} p_{g,s} \quad+\quad \sum_{\ell \thinspace:\thinspace \mathrm{to}(\ell) = b} f_{\ell,s} \quad-\quad \sum_{\ell \thinspace:\thinspace \mathrm{from}(\ell) = b} f_{\ell,s} \quad=\quad d_{b,s}$$
 
-Each sum runs over the generators or lines a relation sends to bus $b$.
-$\mathrm{bus}$, $\mathrm{to}$ and $\mathrm{from}$ are relations the dimensions
-declare, not sets in their own right. Load is $d$ here, because $\ell$ is
+Each sum runs over the generators or lines a mapping sends to bus $b$.
+$\mathrm{bus}$, $\mathrm{to}$ and $\mathrm{from}$ are the mappings
+`generator[bus]`, `line[line_to]` and `line[line_from]`, not sets in their own
+right. Load is $d$ here, because $\ell$ is
 already the line index.
 
 ## The model
@@ -25,8 +26,8 @@ Least-cost dispatch over a network, where a generator sits on a bus, a line join
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$ — network nodes |
-| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B}`$ — generating units, each sitting on one bus |
+| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$ — network nodes |
+| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B}`$ — generating units, each sitting on one bus |
 | $`\mathcal{L}`$ | index $`\ell`$ — `line` with $`\mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$ — transmission lines, each joining two buses |
 | $`\mathcal{S}`$ | index $`s`$ — `snapshot` — dispatch periods |
 
@@ -73,7 +74,7 @@ Least-cost dispatch over a network, where a generator sits on a bus, a line join
 **`gen_at_bus`**
 
 ```math
-\mathit{gen\_at\_bus}_{b,s} = \sum_{g \in \mathcal{G} \,:\, \mathrm{gen\_bus}(g) = b} p_{g,s} \qquad \forall\, b \in \mathcal{B},\ s \in \mathcal{S}
+\mathit{gen\_at\_bus}_{b,s} = \sum_{g \in \mathcal{G} \,:\, \mathrm{bus}(g) = b} p_{g,s} \qquad \forall\, b \in \mathcal{B},\ s \in \mathcal{S}
 ```
 
 **`net_inflow`**
@@ -124,19 +125,12 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: transmission lines, each joining two buses
         dtype: str
 
-    relations:
-      gen_bus:
-        description: the bus a generator sits on
-        key: generator
-        values: bus
-      line_from:
-        description: the bus a line leaves
-        key: line
-        values: bus
-      line_to:
-        description: the bus a line arrives at
-        key: line
-        values: bus
+    mappings:
+      generator:
+        bus: {dim: bus, description: the bus a generator sits on}
+      line:
+        line_from: {dim: bus, description: the bus a line leaves}
+        line_to: {dim: bus, description: the bus a line arrives at}
 
     parameters:
       p_max:
@@ -171,10 +165,10 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
 
     expressions:
       gen_at_bus:
-        expression: sum(p, over=generator, by=gen_bus[bus])
+        expression: sum(p, over=generator, by=generator[bus])
         description: what the generators sitting on a bus produce there
       net_inflow:
-        expression: sum(f, over=line, by=line_to[bus]) - sum(f, over=line, by=line_from[bus])
+        expression: sum(f, over=line, by=line[line_to]) - sum(f, over=line, by=line[line_from])
         description: flow arriving at a bus minus flow leaving it, so a negative value is a net export
 
     constraints:
@@ -214,11 +208,14 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         snapshots, buses = load.indexes['snapshot'], load.indexes['bus']
 
         gen_at = pd.DataFrame(0.0, index=buses, columns=p_max.index)
-        for gen, bus in zip(tables['gen_bus']['generator'], tables['gen_bus']['bus'], strict=True):
+        for gen, bus in zip(tables['generator.bus']['generator'], tables['generator.bus']['bus'], strict=True):
             gen_at.loc[bus, gen] = 1.0
         flow_in = pd.DataFrame(0.0, index=buses, columns=cap.index)
         for line, src, dst in zip(
-            tables['line_from']['line'], tables['line_from']['bus'], tables['line_to']['bus'], strict=True
+            tables['line.line_from']['line'],
+            tables['line.line_from']['line_from'],
+            tables['line.line_to']['line_to'],
+            strict=True,
         ):
             flow_in.loc[dst, line] += 1.0
             flow_in.loc[src, line] -= 1.0

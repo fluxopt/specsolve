@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import polars as pl
+from mathspec.program import MissingBy
 
 from specsolve._names import InternalColumn, PublicColumn
 
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 def missing_value(program: program.Program, name: str) -> float | bool | None:
     """The value a missing row of *name* reads as; ``None`` under ``refused``, ``absent``, or for a non-parameter."""
     entry = program.parameters.get(name)
-    if entry is None or isinstance(entry.missing, str):
+    if entry is None or isinstance(entry.missing, (str, MissingBy)):
         return None
     return entry.missing
 
@@ -59,9 +60,15 @@ class Scope:
     """Kept by [`admitted`][specsolve._engine.conditions.admitted]."""
 
     def absent(self, parameter: str) -> bool:
-        """Whether *parameter* is ``missing: absent`` and short of a row, so a read of it carries a presence."""
+        """Whether a missing row of *parameter* may read ``absent`` and the data is short of a row, so a read of it carries a presence.
+
+        Under ``missing: {by: ...}`` attaching has written every row a value
+        stands in for, so a row still missing is one that reads ``absent``.
+        """
         entry = self.program.parameters[parameter]
-        if entry.missing != 'absent':
+        if entry.missing != 'absent' and not (
+            isinstance(entry.missing, MissingBy) and 'absent' in entry.missing.readings
+        ):
             return False
         return not self.attached.is_dense(parameter)
 

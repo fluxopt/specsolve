@@ -1,0 +1,5 @@
+# `p` over every pair of `g` and `t`, capped by a parameter over both.
+dimensions: {g: {}, t: {dtype: int}}
+parameters: {cap: {dims: [g, t]}}
+variables: {p: {dims: [g, t], bounds: {lower: 0, upper: cap}}}
+objective: {sense: maximize, expression: sum(p)}

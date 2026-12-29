@@ -29,9 +29,9 @@ PyPSA linear optimal power flow over passive AC lines under Kirchhoff's voltage 
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$ — network nodes |
+| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$ — network nodes |
 | $`\mathcal{C}`$ | index $`c`$ — `cycle` — one independent loop of the network |
-| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B}`$ — generating units, each sitting on one bus |
+| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B}`$ — generating units, each sitting on one bus |
 | $`\mathcal{L}`$ | index $`l`$ — `line` with $`\mathrm{line\_from}: \mathcal{L} \to \mathcal{B},\ \mathrm{line\_to}: \mathcal{L} \to \mathcal{B}`$ — passive AC lines, each joining two buses |
 | $`\mathcal{T}`$ | index $`t`$ — `snapshot` — dispatch periods |
 
@@ -84,7 +84,7 @@ PyPSA linear optimal power flow over passive AC lines under Kirchhoff's voltage 
 **`nodal_balance`**
 
 ```math
-\sum_{g \in \mathcal{G} \,:\, \mathrm{gen\_bus}(g) = b} p_{g,t} + \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_to}(l) = b} f_{l,t} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_from}(l) = b} f_{l,t} \right) = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
+\sum_{g \in \mathcal{G} \,:\, \mathrm{bus}(g) = b} p_{g,t} + \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_to}(l) = b} f_{l,t} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{line\_from}(l) = b} f_{l,t} \right) = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
 ```
 
 </details>
@@ -118,19 +118,12 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: one independent loop of the network
         dtype: str
 
-    relations:
-      gen_bus:
-        description: the bus a generator sits on
-        key: generator
-        values: bus
-      line_from:
-        description: the bus a line leaves
-        key: line
-        values: bus
-      line_to:
-        description: the bus a line arrives at
-        key: line
-        values: bus
+    mappings:
+      generator:
+        bus: {dim: bus, description: the bus a generator sits on}
+      line:
+        line_from: {dim: bus, description: the bus a line leaves}
+        line_to: {dim: bus, description: the bus a line arrives at}
 
     parameters:
       p_nom:
@@ -177,9 +170,9 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         description: what is generated at a bus plus what arrives over the lines meets the load there
         dims: [snapshot, bus]
         expression: >-
-          sum(p, over=generator, by=gen_bus[bus])
-          + sum(f, over=line, by=line_to[bus])
-          - sum(f, over=line, by=line_from[bus])
+          sum(p, over=generator, by=generator[bus])
+          + sum(f, over=line, by=line[line_to])
+          - sum(f, over=line, by=line[line_from])
           == load
 
       kirchhoff_voltage_law:
@@ -229,15 +222,15 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         n.add(
             'Generator',
             generators.index,
-            bus=tables['gen_bus'].set_index('generator')['bus'],
+            bus=tables['generator.bus'].set_index('generator')['bus'],
             p_nom=tables['p_nom'].set_index('generator')['value'],
             marginal_cost=tables['marginal_cost'].set_index('generator')['value'],
         )
         n.add(
             'Line',
             lines.index,
-            bus0=tables['line_from'].set_index('line')['bus'],
-            bus1=tables['line_to'].set_index('line')['bus'],
+            bus0=tables['line.line_from'].set_index('line')['line_from'],
+            bus1=tables['line.line_to'].set_index('line')['line_to'],
             x=tables['reactance'].set_index('line')['value'],
             r=0.0,
             s_nom=tables['s_nom'].set_index('line')['value'],

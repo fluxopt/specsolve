@@ -15,8 +15,9 @@ For a parameter declared `dims: [d1, d2]`, the value under its key is one of:
 - an **`int` or `float`**, one value for every
   [coordinate](glossary.md#the-data) the parameter covers;
 - a **`dict`** of label to value, over one dimension;
-- a **sequence** (list, tuple, `np.ndarray`) over one dimension, positional
-  against its dimension's labels.
+- a **sequence** (list, tuple, range, iterator, `np.ndarray`, `pd.Index`, a
+  polars `Series`) over one dimension, positional against its dimension's
+  labels.
 
 **A number, a dict and a sequence are dense**, so declare a constant as
 `dims: []`. A sequence carries no labels, so its dimension's labels come from
@@ -26,14 +27,25 @@ For a parameter declared `dims: [d1, d2]`, the value under its key is one of:
 declared dimension, and a named one by its name. A name outside the declared
 dimensions raises.
 
-**A `MultiIndex` and an `xr.DataArray` are refused.** Pass
-`series.reset_index()` or `array.to_series().reset_index()`.
+**A `pd.Series` with a `MultiIndex` attaches by the names of its levels**, one
+per dimension, in any order. Levels with other names are refused.
+
+**An `xr.DataArray` is refused.** Pass `array.to_series()`.
+
+**A sequence and a pandas column are read by one rule.** A missing value is a
+null, whether it is written `None`, `NaN`, `NaT` or `pd.NA`. A nullable
+pandas column, such as `Int64`, keeps its type, and a `Categorical` is read as
+its values. Values of two types in one column are refused rather than
+converted, `[1, 2.5]` included: `.astype(float)` or `.astype(str)` says which
+was meant.
 
 ## Where coordinates come from
 
 **Each dimension's labels are a key in `sources` named after the dimension**:
 a table with a column of that name, a parquet path, or a bare sequence of
-labels. Other columns of the table are ignored.
+labels. Other columns of the table are ignored. A `pd.Series` and a `dict` are
+refused: each holds labels in two places. Pass `series.to_numpy()` or
+`series.index`, and `list(mapping)` for a dict's keys.
 
 **A dimension's labels, and every column over the dimension, are of its declared
 `dtype`, `str` unless it declares one.** Another type is refused, and the message
@@ -50,11 +62,38 @@ sequence.
 **A dimension nothing supplies raises.** Attach never reads labels out of the
 parameters, so a misspelled label, such as `gsa` for `gas`, is refused by name.
 
-**A relation goes under
-[its own name](https://mathspec.readthedocs.io/en/latest/reference/language/relations/#the-data-contract)**,
-as a table of its rows with one column per column it declares. A value matching
-no label is refused. A keyed relation holds one row per key; a bare relation
-holds each row at most once.
+**A dimension with members goes under its own name, and a mapping under
+`subject.mapping`**
+([the data contract](https://mathspec.readthedocs.io/en/latest/reference/language/mappings/#the-data-contract)).
+A dimension with members is a table of its tuples, one column per member. A
+mapping is a table keyed by its subject, the subject's column or one column per
+member, with one more column named after the mapping, such as `generator.bus`
+with the columns `generator` and `bus`. A value matching no label is refused, a
+tuple is listed once, and a mapping holds one row per label of its subject. An
+alias takes the labels of the dimension it aliases and no source.
+
+**A label of a dimension with members is a struct of its members**, one field
+per member, in the order the members sort in. A parameter over the dimension
+holds that struct in the dimension's column, or one column per member in its
+place. Either is matched by name, and each member read as a column over it is.
+A pandas Series with a `MultiIndex` has one level per member. A `dict` is keyed by a tuple of the
+members in that order, and a pandas index or column holds the same tuples. A
+sequence runs along the tuples in the order the dimension lists them.
+
+**A tuple lists the members in alphabetical order, not in the order `over:`
+writes them.** With `trade: {over: [to_bus, from_bus]}`, the key `('A', 'B')`
+is from A to B. Where two members have the same type, attaching cannot see that
+a tuple is the wrong way round, so use one column per member.
+
+```python
+units = pl.DataFrame({'period': [1, 1, 2], 'plant': ['a', 'b', 'a']})
+cap = units.with_columns(value=pl.Series([1.0, 2.0, 4.0]))
+packed_cap = cap.select(pl.struct('period', 'plant').alias('unit'), 'value')
+same_cap = {(1, 'a'): 1.0, (1, 'b'): 2.0, (2, 'a'): 4.0}
+also_cap = pd.Series(same_cap.values(), index=list(same_cap))
+```
+
+A result holds the same struct, and its pandas table one tuple per label.
 
 ## The type of a label
 
@@ -88,18 +127,18 @@ must be in the time zone of its dimension's labels.
 
 ## What attaching refuses and accepts
 
-**A coordinate has a value, or it has no row.** A null or NaN value is
-refused.
+**A coordinate has a value, or it has no row.** A null, NaN or infinite value
+is refused. A value that would be infinite is a row left out, and
+`missing: absent` reads it as no limit: a bound side stays open and a
+constraint row is dropped.
 
 **A number the model computes is finite:**
 
 | The model reads | The build |
 |---|---|
 | `x / d` or `h / d`, `d` zero | refuses it: there is no quotient |
-| `x * p`, `p` infinite | refuses it: there is no coefficient |
-| `h` in a constant, `h` infinite | keeps it: `x <= inf` never binds |
 
-An infinite bound never binds either. A reported quotient by zero is absent
+A reported quotient by zero is absent
 ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)).
 
 ### Refused
@@ -112,25 +151,32 @@ An infinite bound never binds either. A reported quotient by zero is absent
 | a dict or a sequence for a parameter over more than one dimension | |
 | a sequence whose length is not the dimension's | |
 | a sequence for a dimension nothing else supplies labels for | names the three ways to supply them |
-| a key naming neither a parameter, a dimension nor a relation | names the near miss |
-| a relation table short of a column it declares | names them, and what each is |
-| a relation table with a null in any column | |
-| a map with both authors, or neither | names them, and says which way out |
-| a labels table carrying a column named after a relation with a column over it | names the key it belongs under |
+| a column or a sequence holding values of more than one type | names the types, and the conversion |
+| values that are neither numbers, strings nor datetimes, such as a pandas `Period` | names the type, and `.dt.to_timestamp()` |
+| a numpy array of more than one dimension | |
+| a `pd.Series` or a `dict` as a dimension's labels | names what to pass instead |
+| a dimension's labels holding a null, `NaN` or `pd.NA` included | names how to drop it |
+| a key naming neither a parameter, a dimension nor a mapping | names the near miss |
+| a key naming an alias | names the dimension whose labels it takes |
+| a declared mapping with no source | names the `subject.mapping` key |
+| a mapping or a dimension with members whose table is short of a column | names the columns it needs |
+| a mapping or a dimension with members whose table holds a null | names the rows |
+| a labels table carrying a column named after a mapping of that dimension | names the key it belongs under |
 | a datetime label finer than a microsecond | names a label, and the rounding |
 | a table missing a declared dimension column, or `value` | names the columns needed |
 | a dimension's labels, or a column over it, of another type than its `dtype` | names both types, and the `dtype` to declare or the column to convert |
 | a label the dimension does not have | names the parameter and the strays |
+| a pandas Series with a `MultiIndex` whose levels are not named after the dimensions, or the members of one that has some | names its levels, and the names needed |
+| a column over a dimension with members that is not a struct of exactly its members | names the members, and the `pl.struct` that packs them |
+| a `dict` key, or a label beside tuples in a pandas index or column, over a dimension with members that is not a tuple of one label per member | names the members, in the order the tuple takes them |
 | two rows for one coordinate | |
-| a relation with two values for one key | |
-| a dimension carrying relations, with no labels | |
+| a mapping with two rows for one label of its subject | names the labels |
+| a dimension with members holding one tuple twice | names the tuples |
+| a mapping row for a tuple its dimension does not list | names the tuples |
 | a dimension nothing can supply labels for | names both ways to fix it |
-| a dimension the spec declares and the caller also supplies | names the entry and the colliding key |
-| a relation whose map the spec declares and the caller also supplies | names the map and the colliding column |
-| a declared map whose labels nothing supplies | names the map, and asks only for the labels |
-| a declared map keyed by something the labels do not carry | names the relation and the strays |
 | a column that is not the declared `dtype` | names both, and the entry the data would satisfy |
-| a parameter or a relation with no row at a coordinate, under the default `missing: refused` | names the first such coordinate and how many more have no row ([a missing row](https://mathspec.readthedocs.io/en/latest/reference/language/absence/#missing-on-a-parameter)) |
+| a parameter, a mapping or a dimension with members with no row at a coordinate, under the default `missing: refused` | names the first such coordinate and how many more have no row ([a missing row](https://mathspec.readthedocs.io/en/latest/reference/language/absence/#missing-on-a-parameter)) |
+| a parameter with no row at a coordinate whose label reads `refused` under `missing: {by: ...}` | names the first such coordinate, its label, and how many more share it |
 | a `missing: 0` divisor parameter with no row where the spec divides by it | names the parameter and how many rows ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)) |
 | a constant term with no value where its comparison's row is built, from parameters none of which declares a `missing:` value | names the constraint and the parameters |
 
@@ -142,7 +188,7 @@ An infinite bound never binds either. A reported quotient by zero is absent
 | a table with no rows whose column over a dimension is of another type | read in the declared type |
 | a datetime label in nanoseconds or milliseconds | stored in microseconds |
 | a pandas `datetime64[s]` column, which `pd.to_datetime` gives a date | stored in microseconds |
-| a coordinate with no row, of a parameter declared `missing: absent` or a value | read as its `missing:` says ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)); `diagnostics().sparse_parameters` names the short parameters ([`Diagnostics`](api.md#specsolve.types.Diagnostics)) |
+| a coordinate with no row, of a parameter declared `missing: absent`, a value, or `missing: {by: ...}` | read as its `missing:` says ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)); `diagnostics().sparse_parameters` names the short parameters ([`Diagnostics`](api.md#specsolve.types.Diagnostics)) |
 | a value that is readable and wrong | bound as given |
 
 ## The tables a solve reads
@@ -153,8 +199,9 @@ attaches**, after every check above:
 | Declared | Columns |
 |---|---|
 | a dimension | `<dim>`: each label once, in position order, so a label's row is its position |
-| a parameter | its dimensions, then `value` |
-| a relation | the columns it declares |
+| a parameter | its dimensions, then `value`; a column over a dimension with members holds a struct of the members |
+| a dimension with members | one column per member, each tuple once |
+| a mapping, as `subject.mapping` | the subject's columns, then one named after the mapping |
 
 An [archive](../howto/archiving.md) holds these tables under `sources/`, each
 with `specsolve_run` added, and each goes back into `sources` as it is.

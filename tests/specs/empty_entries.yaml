@@ -1,0 +1,12 @@
+# `e` has no label, so `y`, `over_nothing` and `sized` span nothing, and `admits_nothing`'s `where` admits no row.
+dimensions: {g: {}, e: {}}
+parameters: {cap: {dims: [g]}, size: {dims: [e]}}
+variables:
+  x: {dims: [g], bounds: {lower: 0, upper: cap}}
+  y: {dims: [e], bounds: {lower: 0, upper: size}}
+constraints:
+  live: {dims: [g], expression: 'x + sum(y, over=e) <= 1'}
+  over_nothing: {dims: [e], expression: y <= size}
+  admits_nothing: {dims: [g], where: cap > 100, expression: x >= 1}
+assumptions: {sized: {holds: size > 0}}
+objective: {sense: maximize, expression: sum(x)}

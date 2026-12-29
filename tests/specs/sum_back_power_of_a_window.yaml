@@ -1,0 +1,6 @@
+# Two to the power of a window whose width `w` is absent where its data has no row, weighing `p` and `q` in one row per `s`.
+dimensions: {s: {dtype: int, ordered: true}, t: {dtype: str}}
+parameters: {a: {dims: [s, t]}, w: {dims: [t], dtype: int, missing: absent}}
+variables: {p: {dims: [s, t], bounds: {lower: 0, upper: 1}}, q: {dims: [s, t], bounds: {lower: 0, upper: 1}}}
+constraints: {c: {dims: [s], expression: 'sum((p + q) * 2 ** sum_back(a, along=s, window=w), over=t) <= 1'}}
+objective: {sense: maximize, expression: sum(p + q)}

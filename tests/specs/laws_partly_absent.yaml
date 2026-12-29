@@ -1,0 +1,7 @@
+# `x` over `f` and `t`, and `y` beside it absent where `gate` is not set; a test adds the row it states.
+dimensions: {f: {dtype: str}, t: {dtype: int, ordered: true}}
+parameters: {gate: {dims: [f], dtype: bool, missing: false}, w: {dims: [f]}}
+variables:
+  x: {dims: [f, t], bounds: {lower: 0, upper: 100}}
+  y: {dims: [f, t], where: gate, bounds: {lower: 0, upper: 50}}
+objective: {sense: maximize, expression: sum(x)}

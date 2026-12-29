@@ -1,0 +1,15 @@
+# A flow's take capped by its component's level plus a boost that is built only where ``gate`` holds.
+dimensions:
+  flow: {dtype: str}
+  component: {dtype: str}
+mappings:
+  flow: {component: {dim: component}}
+parameters:
+  gate: {dims: [component], dtype: bool}
+variables:
+  level: {dims: [component], bounds: {lower: 0, upper: 10}}
+  boost: {dims: [component], where: gate, bounds: {lower: 0, upper: 10}}
+  take: {dims: [flow], bounds: {lower: 0, upper: 10}}
+constraints:
+  link: {dims: [flow], expression: 'take <= at(level + boost, by=flow[component], missing=0)'}
+objective: {sense: maximize, expression: 'sum(take) - 0.5 * sum(level) - 0.5 * sum(boost)'}

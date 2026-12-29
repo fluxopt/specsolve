@@ -23,7 +23,24 @@ import pypsa
 import yaml
 
 HERE = Path(__file__).resolve().parent
-UNBOUNDED = ('Generator_p_nom_max', 'Link_p_nom_max', 'StorageUnit_p_nom_max', 'Store_e_nom_max')
+ABSENT = (
+    'Generator_p_nom_max',
+    'Line_s_nom_max',
+    'Link_p_nom_max',
+    'Process_p_nom_max',
+    'StorageUnit_p_nom_max',
+    'Store_e_nom_max',
+    'Transformer_s_nom_max',
+    'Generator_e_sum_min',
+    'Generator_e_sum_max',
+    'Link_e_sum_min',
+    'Link_e_sum_max',
+    'Process_e_sum_min',
+    'Process_e_sum_max',
+    'Store_e_sum_min',
+    'Store_e_sum_max',
+    'Line_x_pu_eff',
+)
 
 
 def captured() -> tuple[object, dict[str, object]]:
@@ -45,16 +62,16 @@ class _CapturedError(Exception):
     """Raised from the intercepted `from_spec`, so PyPSA builds no linopy model."""
 
 
-def with_unbounded_absent(text: str) -> str:
-    """*text* with `missing: absent` under each parameter in `UNBOUNDED`, the rest of the file as PyPSA wrote it."""
-    for name in UNBOUNDED:
+def with_absent(text: str) -> str:
+    """*text* with `missing: absent` under each parameter in `ABSENT`, the rest of the file as PyPSA wrote it."""
+    for name in ABSENT:
         entry = re.search(rf'^(\s+){name}:\n', text, re.MULTILINE)
         text = f'{text[: entry.end()]}{entry.group(1)}  missing: absent\n{text[entry.end() :]}'
     return text
 
 
 def table(name: str, value: object) -> pl.DataFrame:
-    """The source *name* as a table, a DataArray's NaN cells dropped."""
+    """The source *name* as a table, a DataArray's NaN and infinite cells dropped."""
     if isinstance(value, pd.Index):
         return pl.DataFrame({name: _labels(value)})
     if isinstance(value, pd.DataFrame):
@@ -66,7 +83,7 @@ def table(name: str, value: object) -> pl.DataFrame:
         pl.Series(d, _labels(value.coords[d].values)).gather(g.ravel()) for d, g in zip(value.dims, grids, strict=True)
     ]
     out = pl.DataFrame([*columns, pl.Series('value', value.values.ravel())])
-    return out.filter(pl.col('value').is_not_nan()) if out.schema['value'].is_float() else out
+    return out.filter(pl.col('value').is_finite()) if out.schema['value'].is_float() else out
 
 
 def _labels(values: object) -> np.ndarray | list:
@@ -94,7 +111,7 @@ def as_declared(frame: pl.DataFrame, dtypes: dict[str, str]) -> pl.DataFrame:
 
 def main() -> None:
     spec, sources = captured()
-    text = with_unbounded_absent(spec.to_yaml())
+    text = with_absent(spec.to_yaml())
     (HERE / 'spec.yaml').write_text(text)
     declared = yaml.safe_load(text)['dimensions']
     dtypes = {name: (entry or {}).get('dtype', 'str') for name, entry in declared.items()}

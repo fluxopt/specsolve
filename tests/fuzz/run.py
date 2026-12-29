@@ -1,12 +1,7 @@
-"""Run a campaign over a range of seeds and group what broke.
+"""Run a campaign over a range of seeds, each in a worker of its own, and group what broke by its signature.
 
-Each seed is one model and its data (:mod:`tests.fuzz.generate`), checked by
-every oracle in :mod:`tests.fuzz.check` in a worker process of its own, so a
-hang or a crash costs one seed. The first seed of each kind of finding is
-written to ``--out`` as a reproduction: the spec, the data, and what broke.
-
-    pixi run python -m tests.fuzz --seeds 0:2000 --jobs 8 --out fuzz-findings
-    pixi run python -m tests.fuzz --seeds 1234 -v       # one seed, every detail
+pixi run python -m tests.fuzz --seeds 0:2000 --jobs 8 --out fuzz-findings
+pixi run python -m tests.fuzz --seeds 1234 -v       # one seed, every detail
 """
 
 from __future__ import annotations
@@ -111,13 +106,7 @@ def _to_stderr(message: str) -> None:
 
 
 def _campaign(seeds: range, jobs: int, solve: bool) -> dict[int, dict[str, Any]]:
-    """Every seed's record, each checked in a worker of its own.
-
-    A seed that hangs keeps its worker busy, so after a hang the pool is ended,
-    which kills that worker, and the seeds still without a record go to a new
-    pool. Otherwise every seed queued behind stuck workers would be reported as
-    a hang of its own.
-    """
+    """Every seed's record; after a hang the pool is ended and the seeds without a record go to a new one."""
     records: dict[int, dict[str, Any]] = {}
     remaining = list(seeds)
     while remaining:
@@ -143,17 +132,13 @@ def _failed(seed: int, oracle: str, summary: str, signature: str) -> dict[str, A
 
 
 def _found(records: dict[int, dict[str, Any]]) -> dict[str, list[str]]:
-    """Each seed with a finding, and the signatures it has, sorted: the shape a baseline file holds."""
+    """Each seed with a finding and its sorted signatures: the shape a baseline file holds."""
     found = {str(seed): sorted({f['signature'] for f in r['findings']}) for seed, r in records.items()}
     return {seed: signatures for seed, signatures in found.items() if signatures}
 
 
 def against_baseline(found: dict[str, list[str]], baseline: dict[str, list[str]], seeds: range) -> list[str]:
-    """What differs from *baseline* over *seeds*: a finding it does not hold, and one it holds that did not recur.
-
-    Both directions fail, as a strict ``xfail`` does: a fix that removes a
-    finding leaves the baseline stale until it is written again.
-    """
+    """What differs from *baseline* over *seeds*, both ways, as a strict ``xfail`` fails both ways."""
     problems = []
     for seed in seeds:
         now, then = set(found.get(str(seed), ())), set(baseline.get(str(seed), ()))
@@ -171,11 +156,7 @@ _GENERATED = re.compile(r'\b(?:[tgbhk]|[pvecmr]\d+)\b')
 
 
 def kind(signature: str) -> str:
-    """*signature* without the place and the names it prints, cut to its first clause, so one defect is one kind.
-
-    One defect reads as one kind wherever it shows: in a constraint or the
-    objective, on either side, over any dimension.
-    """
+    """*signature* without the place and the names it prints, cut to its first clause, so one defect is one kind."""
     return _GENERATED.sub('_', _PLACE.sub('', signature))[:120].split('; ')[0]
 
 

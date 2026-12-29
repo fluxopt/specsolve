@@ -1,0 +1,5 @@
+# `x` over the labels `d`, each held under its own `cap` and their sum maximized.
+dimensions: {d: {}}
+parameters: {cap: {dims: [d]}}
+variables: {x: {dims: [d], bounds: {lower: 0, upper: cap}}}
+objective: {sense: maximize, expression: sum(x)}

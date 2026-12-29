@@ -1,0 +1,10 @@
+# Two variables in one row, and a coefficient that only data knows.
+dimensions: {t: {dtype: int, ordered: true}, g: {dtype: str}}
+parameters: {p_max: {dims: [g]}, load: {dims: [t]}}
+variables:
+  p: {dims: [t, g], bounds: {lower: 0, upper: p_max}}
+  u: {dims: [t, g], domain: binary}
+constraints:
+  commit: {dims: [t, g], expression: p <= p_max * u}
+  balance: {dims: [t], expression: 'sum(p, over=g) == load'}
+objective: {sense: minimize, expression: sum(p)}

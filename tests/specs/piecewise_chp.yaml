@@ -1,0 +1,39 @@
+# A combined heat and power unit: power, fuel and heat tied to one curve.
+dimensions:
+  snapshot: {dtype: int, ordered: true}
+  bp: {dtype: int, ordered: true}
+
+parameters:
+  load: {dims: [snapshot]}
+  power_bp: {dims: [bp]}
+  fuel_bp: {dims: [bp]}
+  heat_bp: {dims: [bp]}
+
+variables:
+  power:
+    dims: [snapshot]
+    bounds: {lower: 0, upper: 100}
+  fuel:
+    dims: [snapshot]
+    bounds: {lower: 0}
+  heat:
+    dims: [snapshot]
+    bounds: {lower: 0}
+
+piecewise:
+  chp:
+    along: bp
+    dims: [snapshot]
+    links:
+      power: [power, power_bp]
+      fuel: [fuel, fuel_bp]
+      heat: [heat, heat_bp]
+
+constraints:
+  balance:
+    dims: [snapshot]
+    expression: power == load
+
+objective:
+  sense: minimize
+  expression: sum(fuel, over=snapshot)

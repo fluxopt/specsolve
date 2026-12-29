@@ -1,0 +1,12 @@
+# A flow per generator and bus bounded by the rating of the connection that lists the pair.
+dimensions:
+  generator: {dtype: str}
+  bus: {dtype: str}
+  connection: {over: [generator, bus], missing: absent}
+parameters:
+  rating: {dims: [connection]}
+variables:
+  p: {dims: [generator, bus], bounds: {lower: 0, upper: 'at(rating, by=connection[generator, bus])'}}
+constraints:
+  c: {dims: [generator, bus], expression: p <= 7}
+objective: {sense: maximize, expression: sum(p)}

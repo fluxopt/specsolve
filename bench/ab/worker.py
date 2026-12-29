@@ -1,11 +1,13 @@
 """A process that measures cells for one checkout, one request per line on stdin.
 
-    python -m bench.ab.worker --tree <checkout> [--op solve] [--focus module:Class.method] [--memory]
+    python -m bench.ab.worker --tree <checkout> [--op solve|update] [--focus module:Class.method] [--memory]
 
 Each request is a JSON line ``{"cell": <id>, "fingerprint": <path or null>}``, and each
 answer one JSON line: the seconds, the peak resident memory of the process, the
 model's size and, where asked, a digest of what the build or the solve
-produced. The numbers behind the digest are saved at the path, so that two
+produced. With ``--op update`` a measurement is one cell's steps on a model the
+worker keeps between measurements, and its seconds and phases are per step
+(`bench.ab.updates`). The numbers behind the digest are saved at the path, so that two
 digests that differ can be compared number by number. The first request for a cell builds it once off the
 clock, so every timed build is a warm one. With ``--memory`` nothing runs off
 the clock, and the peak is that of a process asked once.
@@ -36,8 +38,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import polars as pl
 
 import specsolve as sps
+from bench.ab import updates
 from bench.ab.grid import Cell, cell
 from bench.arms.specsolve import _tables
 
@@ -45,7 +49,7 @@ from bench.arms.specsolve import _tables
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--tree', type=Path, required=True)
-    parser.add_argument('--op', choices=('build', 'solve'), default='build')
+    parser.add_argument('--op', choices=('build', 'solve', 'update'), default='build')
     parser.add_argument('--focus')
     parser.add_argument('--memory', action='store_true')
     args = parser.parse_args()
@@ -54,14 +58,15 @@ def main() -> None:
     if not loaded.is_relative_to(args.tree.resolve()):
         raise SystemExit(f'specsolve was imported from {loaded}, not from the checkout under test {args.tree}')
 
-    run = _build if args.op == 'build' else _solve
+    run = {'build': _build, 'solve': _solve, 'update': _update}[args.op]
+    named = updates.update_cell if args.op == 'update' else cell
     clock = _Clock(args.focus) if args.focus else None
     warm: set[str] = set()
     for line in sys.stdin:
         request = json.loads(line)
         try:
             record = _measure(
-                cell(request['cell']), run, clock, warm, memory=args.memory, fingerprint=request['fingerprint']
+                named(request['cell']), run, clock, warm, memory=args.memory, fingerprint=request['fingerprint']
             )
         except Exception as e:  # one cell that fails must not end the run of every cell after it
             record = {'error': f'{type(e).__name__}: {e}'.splitlines()[0]}
@@ -69,7 +74,13 @@ def main() -> None:
 
 
 def _measure(
-    target: Cell, run: Any, clock: _Clock | None, warm: set[str], *, memory: bool, fingerprint: str | None
+    target: Cell | updates.UpdateCell,
+    run: Any,
+    clock: _Clock | None,
+    warm: set[str],
+    *,
+    memory: bool,
+    fingerprint: str | None,
 ) -> dict[str, Any]:
     """One timed run of *target*, after a run off the clock the first time this process sees it.
 
@@ -90,10 +101,12 @@ def _measure(
     start = time.perf_counter()
     out = run(target)
     seconds = time.perf_counter() - start
+    steps = getattr(out, 'steps', 1)
     return {
-        'seconds': clock.seconds if clock else seconds,
+        'seconds': (clock.seconds if clock else seconds) / steps,
         'calls': clock.calls if clock else None,
-        'total_seconds': seconds,
+        'total_seconds': seconds / steps,
+        'loads': getattr(out, 'loads', None),
         'peak_mb': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
         'phases': out.phases,
         **out.sizes,
@@ -158,7 +171,7 @@ class _Built:
         self.phases = _clocked(metrics)
 
     def numbers(self) -> dict[str, np.ndarray]:
-        """The fields ``tests/test_order.py`` holds two builds of one model to."""
+        """The fields two builds of one model are held to."""
         tables = _tables(self.model)
         #: Each field's spellings, oldest first; the first keys the fingerprint, so two refs compare.
         fields = (
@@ -207,6 +220,68 @@ def _solve(target: Cell) -> _Solved:
     result = sps.solve(target.spec, target.sources, solver_name='highs')
     assert result.metrics is not None, 'a solve hands back what it took'
     return _Solved(result, result.metrics)
+
+
+#: The standing model of the update cell a worker is on, kept between its measurements so every step continues the last;
+#: moving to another cell closes it, so a worker holds one model at a time.
+_STANDING: dict[str, _Standing] = {}
+
+#: Every solve of an update cell: one thread, so a step's solve is the same work on both sides.
+ONE_THREAD = {'threads': 1}
+
+
+class _Standing:
+    """An update cell's model, the sources it was built from, and the next step its change takes."""
+
+    def __init__(self, target: updates.UpdateCell) -> None:
+        self.sources = target.model.sources(target.size)
+        self.model = sps.build(target.model.spec, self.sources)
+        self.model.solve(solver_name='highs', solver_options=ONE_THREAD).close()
+        self.step = 0
+
+
+class _Updated:
+    """What one measurement of an update cell took per step: its phases, and the share of its steps that loaded a new solver.
+
+    The fingerprint is the last step's status and objective, so a change that
+    solves another model differs.
+    """
+
+    def __init__(self, standing: _Standing, laps: Any, steps: int, loads: int, status: str, objective: float) -> None:
+        metrics = standing.model.metrics()
+        self.sizes = {'columns': metrics.columns, 'rows': metrics.rows}
+        self.steps = steps
+        self.loads = loads / steps
+        self.phases = {
+            phase: seconds / steps
+            for phase, seconds in laps.group_by('phase', maintain_order=True).agg(pl.col('seconds').sum()).iter_rows()
+            if seconds
+        }
+        self._last = (status, objective)
+
+    def numbers(self) -> dict[str, np.ndarray]:
+        return {'status': np.array([self._last[0]]), 'objective': np.array([self._last[1]])}
+
+
+def _update(target: updates.UpdateCell) -> _Updated:
+    """*target*'s steps on its standing model, each an update, a solve and the readback a loop takes before its next step."""
+    if target.id not in _STANDING:
+        for done in _STANDING.values():
+            done.model.close()
+        _STANDING.clear()
+        _STANDING[target.id] = _Standing(target)
+    standing = _STANDING[target.id]
+    model, change, read = standing.model, target.model.changes[target.change], target.model.read
+    laps_before, loads_before = model.timings().height, model.metrics().solver_instances
+    status, objective = '', float('nan')
+    for _ in range(target.steps):
+        model.update(change(standing.sources, standing.step))
+        with model.solve(solver_name='highs', solver_options=ONE_THREAD) as result:
+            status, objective = result.status, result.objective
+            result.primal(read)
+        standing.step += 1
+    loads = model.metrics().solver_instances - loads_before
+    return _Updated(standing, model.timings().slice(laps_before), target.steps, loads, status, objective)
 
 
 def _clocked(metrics: Any) -> dict[str, float]:

@@ -1,0 +1,9 @@
+# Three constraints that differ only in scale: `badly_scaled` spans nine orders of magnitude, `signed` carries `ordinary`'s coefficients negated.
+dimensions: {unit: {dtype: str}}
+parameters: {small: {dims: [unit]}, large: {dims: [unit]}, cost: {dims: [unit]}}
+variables: {p: {dims: [unit], bounds: {lower: 0, upper: 10}}}
+constraints:
+  ordinary: {dims: [unit], expression: p * small >= 1}
+  badly_scaled: {dims: [unit], expression: p * large <= 10000000}
+  signed: {dims: [unit], expression: 0 - p * small >= -100}
+objective: {sense: minimize, expression: 'sum(p * cost, over=unit)'}

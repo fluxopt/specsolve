@@ -1,0 +1,9 @@
+# `dimension_tables_units` with `period` a datetime, so a field of the struct is a timestamp.
+dimensions:
+  period: {dtype: datetime, ordered: true}
+  plant: {dtype: str}
+  unit: {over: [plant, period], missing: absent}
+parameters: {cap: {dims: [unit]}}
+variables: {x: {dims: [unit], bounds: {lower: 0, upper: 10}}}
+constraints: {capped: {dims: [unit], expression: x <= cap}}
+objective: {sense: maximize, expression: sum(x)}

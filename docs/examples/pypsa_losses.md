@@ -33,8 +33,8 @@ PyPSA transmission losses, tangent form: the quadratic loss on a line, underesti
 
 | Symbol | Meaning |
 |---|---|
-| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{from}: \mathcal{L} \to \mathcal{B},\ \mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{to}: \mathcal{L} \to \mathcal{B}`$ — network nodes |
-| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{gen\_bus}: \mathcal{G} \to \mathcal{B}`$ — generating units, each sitting on one bus |
+| $`\mathcal{B}`$ | index $`b`$ — `bus` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B},\ \mathrm{from}: \mathcal{L} \to \mathcal{B},\ \mathrm{to}: \mathcal{L} \to \mathcal{B}`$ — network nodes |
+| $`\mathcal{G}`$ | index $`g`$ — `generator` with $`\mathrm{bus}: \mathcal{G} \to \mathcal{B}`$ — generating units, each sitting on one bus |
 | $`\mathcal{L}`$ | index $`l`$ — `line` with $`\mathrm{from}: \mathcal{L} \to \mathcal{B},\ \mathrm{to}: \mathcal{L} \to \mathcal{B}`$ — passive branches, each joining two buses |
 | $`\mathcal{S}`$ | index $`s`$ — `segment` — the tangent points the loss curve is approximated at |
 | $`\mathcal{T}`$ | index $`t`$ — `snapshot` — dispatch periods |
@@ -103,7 +103,7 @@ f_{l,t} \in \mathbb{R} \qquad \forall\, l \in \mathcal{L},\ t \in \mathcal{T}
 **`nodal_balance`**
 
 ```math
-\sum_{g \in \mathcal{G} \,:\, \mathrm{gen\_bus}(g) = b} p_{g,t} + \sum_{l \in \mathcal{L} \,:\, \mathrm{to}(l) = b} f_{l,t} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{from}(l) = b} f_{l,t} \right) - 0.5 \cdot \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{from}(l) = b} \mathit{loss}_{l,t} \right) - 0.5 \cdot \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{to}(l) = b} \mathit{loss}_{l,t} \right) = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
+\sum_{g \in \mathcal{G} \,:\, \mathrm{bus}(g) = b} p_{g,t} + \sum_{l \in \mathcal{L} \,:\, \mathrm{to}(l) = b} f_{l,t} - \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{from}(l) = b} f_{l,t} \right) - 0.5 \cdot \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{from}(l) = b} \mathit{loss}_{l,t} \right) - 0.5 \cdot \left( \sum_{l \in \mathcal{L} \,:\, \mathrm{to}(l) = b} \mathit{loss}_{l,t} \right) = \mathrm{load}_{b,t} \qquad \forall\, b \in \mathcal{B},\ t \in \mathcal{T}
 ```
 
 **`within_rating_forward`**
@@ -152,19 +152,12 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         dtype: int
         ordered: true
 
-    relations:
-      gen_bus:
-        description: the bus a generator sits on
-        key: generator
-        values: bus
-      from:
-        description: the bus a line leaves
-        key: line
-        values: bus
-      to:
-        description: the bus a line arrives at
-        key: line
-        values: bus
+    mappings:
+      generator:
+        bus: {dim: bus, description: the bus a generator sits on}
+      line:
+        from: {dim: bus, description: the bus a line leaves}
+        to: {dim: bus, description: the bus a line arrives at}
 
     parameters:
       p_nom:
@@ -239,9 +232,9 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
           a branch dissipates half at either end
         dims: [snapshot, bus]
         expression: >-
-          sum(p, over=generator, by=gen_bus[bus])
-          + sum(f, over=line, by=to[bus]) - sum(f, over=line, by=from[bus])
-          - 0.5 * sum(loss, over=line, by=from[bus]) - 0.5 * sum(loss, over=line, by=to[bus])
+          sum(p, over=generator, by=generator[bus])
+          + sum(f, over=line, by=line[to]) - sum(f, over=line, by=line[from])
+          - 0.5 * sum(loss, over=line, by=line[from]) - 0.5 * sum(loss, over=line, by=line[to])
           == load
 
       within_rating_forward:
@@ -309,8 +302,8 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         n.add(
             'Line',
             lines.index,
-            bus0=tables['from'].set_index('line')['bus'],
-            bus1=tables['to'].set_index('line')['bus'],
+            bus0=tables['line.from'].set_index('line')['from'],
+            bus1=tables['line.to'].set_index('line')['to'],
             r=tables['r'].set_index('line')['value'],
             x=tables['x'].set_index('line')['value'],
             s_nom=tables['s_nom'].set_index('line')['value'],
@@ -320,7 +313,7 @@ The tabs start from [the instance's tables](../howto/data.md) — one table per 
         n.add(
             'Generator',
             generators.index,
-            bus=tables['gen_bus'].set_index('generator')['bus'],
+            bus=tables['generator.bus'].set_index('generator')['bus'],
             p_nom=tables['p_nom'].set_index('generator')['value'],
             marginal_cost=tables['marginal_cost'].set_index('generator')['value'],
         )

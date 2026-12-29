@@ -45,7 +45,7 @@ class InternalColumn(enum.StrEnum):
     """
 
     # ------------------------------------------------------------------
-    # a dimension's table
+    # a dimension table
     # ------------------------------------------------------------------
 
     LABEL = f'{RESERVED_PREFIX}label'
@@ -127,10 +127,10 @@ class InternalColumn(enum.StrEnum):
     """True where a ``cases:`` region applies at the coordinate, and null where it does not: by the region's number, or bare where one region is read alone."""
 
     ADDED = f'{RESERVED_PREFIX}added'
-    """A dimension a relation join adds, by its name, kept aside until the one the join drops is gone: a self-map adds the one it drops."""
+    """A dimension a join through a table adds, by its name, kept aside until the one the join drops is gone: a self-map adds the one it drops."""
 
     GROUP = f'{RESERVED_PREFIX}group'
-    """One group-making value column of a partition's relation, by its role rather than its dimension.
+    """One group-making column of a partition's table, by its role rather than its dimension.
 
     A group can read two columns over one dimension, and the operand can carry that dimension itself.
     """
@@ -180,8 +180,8 @@ class InternalColumn(enum.StrEnum):
     WHERE_GROUP_OFFSET = f'{RESERVED_PREFIX}where_group_offset'
     """A coordinate's rank inside its group less the rank a ``where`` names; numbered."""
 
-    WHERE_RELATION = f'{RESERVED_PREFIX}where_relation'
-    """A relation's value column a ``where`` reads, or with no column its presence; numbered."""
+    WHERE_TABLE = f'{RESERVED_PREFIX}where_table'
+    """A table's column a ``where`` reads, or with no column its presence; numbered."""
 
     WHERE_REDUCTION = f'{RESERVED_PREFIX}where_reduction'
     """What one leaf of a ``where`` reduces its own product to; numbered, and never shared, since two leaves can reduce one table."""

@@ -1,0 +1,8 @@
+# `take` capped by `level` a per-entity number of `steps` back along `t`, the vacated edge filled with zero; the 1000x penalty on `level` tells a dropped row from a binding one by the objective alone.
+dimensions: {g: {dtype: str}, t: {dtype: int, ordered: true}}
+parameters: {steps: {dims: [g], dtype: int}}
+variables:
+  level: {dims: [g, t], bounds: {lower: 0, upper: 10}}
+  take: {dims: [g, t], bounds: {lower: 0, upper: 10}}
+constraints: {link: {dims: [g, t], expression: 'take <= shift(level, along=t, offset=steps, edge=0)'}}
+objective: {sense: maximize, expression: sum(take) - 1000 * sum(level)}
