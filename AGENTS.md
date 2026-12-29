@@ -373,6 +373,10 @@ is one nobody finishes.
 - **A body the work has overtaken is rewritten**, not appended to in a comment.
 - **The stack is the base branch**, not pin hashes and retarget notes in prose.
 - **Mark it**, evidence in `<details>`.
+- **Label it as you open it**, by
+  [the label rule](CONTRIBUTING.md#filing-issues). Take the name from
+  `gh api repos/fluxopt/specsolve/labels`, never from the title's scope: GitHub
+  creates any label it does not know, so a guess becomes a new label.
 
 ## Branch and worktree
 
@@ -400,15 +404,17 @@ git worktree add ../wt/<topic> -b <type>/<topic> origin/main
   before rebasing or reviving anything.
 - **`pixi run check` before pushing** — the required check's own gates, in
   seconds. `pixi run test-bench` too when the change touches `bench/`.
-- Finishing is: committed, pushed, PR open, URL reported, CI's state as it
-  stands — not CI green. Waiting on it is a choice the work has to earn.
+- Finishing is: committed, pushed, PR open and labelled, URL reported, CI's
+  state as it stands — not CI green. Waiting on it is a choice the work has to
+  earn.
 
 ## Issues
 
 Filing conventions and labels: [CONTRIBUTING.md](CONTRIBUTING.md#filing-issues).
-On top of them: findings, issue bodies and your own earlier analysis are
-**claims to check** — re-read the code, fix what is still valid, name what you
-skipped. A body invalidated by a rewrite is closed and re-filed, not annotated.
+**Label an issue in the call that files it.** Findings, issue bodies and your own
+earlier analysis are **claims to check** — re-read the code, fix what is still
+valid, name what you skipped. A body invalidated by a rewrite is closed and
+re-filed, not annotated.
 
 ## Working with the user
 
