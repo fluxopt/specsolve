@@ -1,0 +1,8 @@
+{
+ "platform": "Linux-6.18.44-fc-v1252-x86_64-with-glibc2.39",
+ "cpus": 4,
+ "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+ "mem_gb": 15.7,
+ "polars": "2.2.0",
+ "harness_commit": "93dd1862110498918643d4d8bd9a5c5f4dee752f"
+}
