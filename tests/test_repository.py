@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from tools.changelog import LEGACY, PATH, RELEASE, ChangelogError, missing_line, notes, order, pending, sections
+from tools.labels import area_fault
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((REPO / '.github' / 'workflows').glob('*.y*ml'))
@@ -207,6 +208,39 @@ class TestTheReleaseAHeadingAsksFor:
         if owes:
             assert 'under "## Upcoming version"' in reason, 'the message says where the line goes'
             assert 'the label "no changelog"' in reason, 'and how a PR that owes none says so'
+
+
+ENGINE = {'name': 'area:engine', 'description': 'Lowering and the executor'}
+API = {'name': 'area:api', 'description': 'Entry points and sweeps'}
+GUESSED = {'name': 'area:sweep', 'description': None}
+OTHER = {'name': 'dependencies', 'description': None}
+
+
+class TestTheAreaLabelAPrOwes:
+    @pytest.mark.parametrize(
+        ('labels', 'files', 'says'),
+        [
+            pytest.param([ENGINE], ['src/specsolve/_api.py'], None, id='the-package-with-one-area'),
+            pytest.param(
+                [], ['docs/index.md', 'src/specsolve/_api.py'], 'has no area label', id='the-package-with-none'
+            ),
+            pytest.param([OTHER], ['src/specsolve/_api.py'], 'has no area label', id='another-label-is-not-an-area'),
+            pytest.param([], ['tools/labels.py', 'tests/test_src/a.py'], None, id='outside-the-package-with-none'),
+            pytest.param([API], ['docs/index.md'], None, id='outside-the-package-with-one'),
+            pytest.param([ENGINE, API], ['docs/index.md'], '"area:engine", "area:api"', id='two-areas'),
+            pytest.param([GUESSED], ['docs/index.md'], '"area:sweep" has no description', id='a-guessed-area'),
+            pytest.param(
+                [ENGINE, GUESSED], ['src/a.py'], '"area:sweep" has no description', id='a-guess-beside-an-area'
+            ),
+        ],
+    )
+    def test_a_pr_that_changes_the_package_has_one_area_the_labels_page_defines(self, labels, files, says):
+        fault = area_fault(labels, files)
+        if says is None:
+            assert fault is None, 'the labels fit the files, so nothing is refused'
+        else:
+            assert fault is not None, 'the labels do not fit the files, so the check refuses the PR'
+            assert says in fault, 'the message names what is wrong with the labels'
 
 
 class TestTheWorkflowsAndTheTasks:
