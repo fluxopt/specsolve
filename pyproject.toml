@@ -114,6 +114,10 @@ specsolve = { path = ".", editable = true }
 [tool.pixi.feature.dev.pypi-dependencies]
 specsolve = { path = ".", editable = true, extras = ["gurobi", "xpress"] }
 
+# Some how-tos run on Gurobi, under the size-limited licence in gurobipy's wheel.
+[tool.pixi.feature.docs.pypi-dependencies]
+specsolve = { path = ".", editable = true, extras = ["gurobi"] }
+
 [tool.pixi.feature.floors]
 # pyyaml has no win-64 wheel. linux-aarch64 lets `pixi install` solve on the CodSpeed runner.
 platforms = ["linux-64", "linux-aarch64"]
