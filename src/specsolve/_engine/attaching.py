@@ -7,16 +7,14 @@ place that takes a shortcut.
 
 from __future__ import annotations
 
-from collections import Counter
-from collections.abc import Mapping
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import fields, replace
 from typing import TYPE_CHECKING
 
 import polars as pl
 from mathspec import program
 from mathspec.program import MissingBy, assumption_message
 
-from specsolve._attached import AttachPlan, Change, label_product, lists_the_coordinates_of
+from specsolve._attached import AttachPlan, Change, conditions_of, label_product, lists_the_coordinates_of
 from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed, settle
@@ -27,7 +25,7 @@ from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Mapping
 
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
@@ -40,7 +38,7 @@ def attach(
 
     A missing value is written in, in label order, so a sum adds its terms in
     one order at every build ([`_whole`][]); a ``missing: 0`` parameter stays
-    sparse unless a divisor or a power reads it ([`filled_parameters`][]). Each atom of a
+    sparse unless a divisor or a power reads it ([`filled_parameters`][specsolve._attached.filled_parameters]). Each atom of a
     ``where`` is read once ([`settle`][specsolve._engine.conditions.settle])
     for the assumptions and the build both, and the result holds the program
     [`specialized`][] to it. The assumptions are checked against *program*
@@ -53,7 +51,7 @@ def attach(
             missing row that a ``missing: {by: ...}`` reads as ``refused``.
     """
     parameters, rows, given = dict(data.parameters), dict(data.parameter_rows), dict(data.given)
-    plan = _plan(program) if standing is None or standing.plan is None else standing.plan
+    plan = AttachPlan(program) if standing is None or standing.plan is None else standing.plan
     for name, p in program.parameters.items():
         if name in given or not _written_in(p, name in plan.filled) or rows[name] >= data.product_size(p.dims):
             continue
@@ -65,7 +63,7 @@ def attach(
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
     change = None if standing is None else _change(standing, attached)
 
-    conditions = [c for c, names in plan.conditions if change is None or not change.names.isdisjoint(names)]
+    conditions = conditions_of(program) if change is None else _reading(change.names, plan.conditions)
     settled = settle(conditions, Scope(program, attached, {}))
     if standing is not None:
         again = {atom for condition in conditions for atom in condition.atoms}
@@ -77,93 +75,15 @@ def attach(
     check_assumptions(
         program,
         attached,
-        [name for name, names in plan.assumptions if change is None or not change.names.isdisjoint(names)],
+        program.assumptions if change is None else _reading(change.names, plan.assumptions),
     )
     lap('attach', 'assumptions', None)
     return attached
 
 
-def _plan(compiled: program.Program) -> AttachPlan:
-    """What attaching data to *compiled*, as written, takes."""
-    return AttachPlan(
-        [(c, _names_in(c)) for c in _conditions(compiled)],
-        [(name, _names_in(a)) for name, a in compiled.assumptions.items()],
-        filled_parameters(compiled),
-        compared_dimensions(compiled),
-        _shared_expressions(compiled),
-        _variable_order(compiled.variables),
-    )
-
-
-def _shared_expressions(compiled: program.Program) -> frozenset[str]:
-    """The named expressions the math of *compiled* reads more than once."""
-    reads = Counter(n.name for n in program.walk(*compiled.roots) if isinstance(n, program.ExpressionReference))
-    return frozenset(name for name, count in reads.items() if count > 1)
-
-
-def _variable_order(variables: Mapping[str, program.Variable]) -> list[str]:
-    """The names of *variables*, each after those its ``where:`` reads and in *variables*' order otherwise.
-
-    A ``where:`` that names a variable reads the coordinates it was built at,
-    so it cannot build first. A name is placed once, so a cycle ends the ordering.
-    """
-    seen, order = set[str](), list[str]()
-
-    def place(name: str) -> None:
-        if name not in seen:
-            seen.add(name)
-            where = variables[name].where
-            reads = frozenset[str]() if where is None else where.names_read
-            for read in [n for n in variables if n in reads]:
-                place(read)
-            order.append(name)
-
-    for name in variables:
-        place(name)
-    return order
-
-
-def compared_dimensions(compiled: program.Program) -> frozenset[str]:
-    """The dimensions whose labels *compiled* compares, each alias as the dimension it stands for.
-
-    Everything else reads a label's position, so other labels in their places
-    give the same model.
-    """
-    compared = set[str]()
-    for node in nodes_in(compiled):
-        if isinstance(node, program.DimensionComparison):
-            compared.add(node.name)
-        elif isinstance(node, program.DimensionTableComparison | program.DimensionTablePairComparison):
-            compared.add(dict(compiled.dimension_tables[node.name].columns)[node.column])
-    return frozenset(compiled.dimensions[d].alias or d for d in compared)
-
-
-def _names_in(node: object) -> frozenset[str]:
-    """Every string anywhere in *node*, so no name it reads is missed."""
-    return frozenset(part for part in nodes_in(node) if isinstance(part, str))
-
-
-def nodes_in(node: object) -> Iterator[object]:
-    """*node*, a part of a program, and every part of it, in no order.
-
-    A program shares its parts: a named expression is one object wherever its
-    name stands. Such an object is given once, with what it holds, so the time
-    this takes grows with the size of the program and not with the number of
-    ways to a part.
-    """
-    seen, parts = set[int](), [node]
-    while parts:
-        part = parts.pop()
-        if isinstance(part, Mapping):
-            parts.extend(part.values())
-        elif isinstance(part, tuple):
-            parts.extend(part)
-        elif is_dataclass(part):
-            if id(part) in seen:
-                continue
-            seen.add(id(part))
-            parts.extend(vars(part).values())
-        yield part
+def _reading[T](changed: frozenset[str], named: Iterable[tuple[T, frozenset[str]]]) -> list[T]:
+    """Those of *named*, each with the names it reads, that read one of *changed*."""
+    return [item for item, names in named if not changed.isdisjoint(names)]
 
 
 def _change(standing: AttachedSources, now: AttachedSources) -> Change:
@@ -190,18 +110,6 @@ def _change(standing: AttachedSources, now: AttachedSources) -> Change:
         )
     }
     return Change(frozenset(relabelled | reread), frozenset(relabelled | elsewhere))
-
-
-def filled_parameters(compiled: program.Program) -> frozenset[str]:
-    """The parameters read under a divisor or a power, where a missing 0 is a number: ``x / (1 + d)``, ``g ** d``."""
-    named = tuple(e.expression for e in compiled.expressions.values())
-    nodes = program.walk(*compiled.roots, *named)
-    under = [
-        n.divisor if isinstance(n, program.Divide) else n
-        for n in nodes
-        if isinstance(n, program.Divide | program.Power)
-    ]
-    return program.parameters_of(*under)
 
 
 def check_assumptions(program: program.Program, attached: AttachedSources, names: Iterable[str]) -> None:
@@ -276,19 +184,6 @@ def rules_out(where: program.Mask | None, attached: AttachedSources) -> bool:
 def is_empty(entry: program.Variable | program.Constraint, attached: AttachedSources) -> bool:
     """Whether *entry* holds nothing: a dimension without a label, or a ``where`` ruled out."""
     return any(not attached.dimensions[d].size for d in entry.dims) or rules_out(entry.where, attached)
-
-
-def _conditions(compiled: program.Program) -> list[program.Mask]:
-    """Every ``where``, and every ``cases:`` region the rows and bounds read."""
-    entries = [*compiled.variables.values(), *compiled.constraints.values(), *compiled.assumptions.values()]
-    bounds = [b for v in compiled.variables.values() for b in (v.lower, v.upper) if b is not None]
-    regions = [
-        r.when
-        for node in program.walk(*compiled.roots, *bounds)
-        if isinstance(node, program.Cases)
-        for r in node.regions
-    ]
-    return [*(e.where for e in entries if e.where is not None), *regions]
 
 
 def _holds(mask: program.Mask, *, value: bool) -> bool:

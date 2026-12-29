@@ -9,7 +9,7 @@ import pytest
 from mathspec import override
 
 import specsolve as sps
-from specsolve import _clock, _encoding, _sources
+from specsolve import _attached, _clock, _encoding, _sources
 from specsolve._answer.records import PHASES
 from specsolve._engine import assembly, attaching, readback
 from specsolve._sinks.highs import Highs
@@ -335,7 +335,7 @@ class TestContract:
                     ('attach', 'content', 'load'),
                     id='a-parameter-s-content',
                 ),
-                pytest.param(attaching, 'filled_parameters', ('attach', 'fill', None), id='the-fill'),
+                pytest.param(_attached, 'filled_parameters', ('attach', 'fill', None), id='the-fill'),
                 pytest.param(attaching, 'settle', ('attach', 'specialize', None), id='the-conditions-settled'),
                 pytest.param(attaching, 'specialized', ('attach', 'specialize', None), id='the-program-rewritten'),
                 pytest.param(attaching, 'check_assumptions', ('attach', 'assumptions', None), id='the-assumptions'),
