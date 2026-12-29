@@ -8,9 +8,9 @@
 ``CHANGELOG.md`` is edited by hand. Above the first release sits at most one
 ``## Upcoming version``. A release PR renames it to ``## 0.1.0 (2026-10-01)``,
 and the merge to ``main`` releases the first version heading that has no tag.
-Only the heading lines are read; the prose under them is the release notes as
-written. Standard library only, because the release workflow runs it on the
-runner's own Python.
+The prose under a heading is the release notes as written, and one line of it is
+read: a mathspec bump, which gives the version and links the rest. Standard
+library only, because the release workflow runs it on the runner's own Python.
 """
 
 from __future__ import annotations
@@ -33,6 +33,10 @@ LEGACY = re.compile(r'\[(?P<version>[^\]]+)\]\(\S+\) \(\d{4}-\d{2}-\d{2}\)')
 #: A tag this repository has cut, in either spelling.
 TAG = re.compile(r'v(?P<release>\d+\.\d+\.\d+)(?:(?:-(?P<legacy>alpha)\.|(?P<pre>a|b|rc))(?P<number>\d+))?')
 PRE_RANK = {'alpha': 0, 'a': 0, 'b': 1, 'rc': 2}
+#: A line that announces a mathspec bump, and what it says after the version.
+BUMP = re.compile(r'^- .*\brequires mathspec \d\S*(?P<rest>.*)$', re.MULTILINE)
+#: Links and the punctuation around them, with no prose.
+LINKS = re.compile(r'(?:[\s(),]|\[[^\]]*\]\([^)]*\))*')
 #: The PR types a changelog reader wants to hear about, each of which adds a line.
 NEEDS_LINE = frozenset({'feat', 'fix', 'perf', 'refactor', 'docs', 'revert'})
 #: The label that lets a PR of one of those types add no line.
@@ -40,7 +44,7 @@ OPT_OUT = 'no changelog'
 
 
 class ChangelogError(ValueError):
-    """The headings do not describe a release this repository can cut."""
+    """The changelog does not describe a release this repository can cut."""
 
 
 @dataclass(frozen=True)
@@ -75,8 +79,9 @@ def pending(text: str, tags: set[str]) -> str | None:
     Raises:
         ChangelogError: If a heading above the first release is not
             ``Upcoming version``, if there are two of those, if no release
-            heading exists, or if the first release heading is new but its
-            version, date or section is not one this repository can release.
+            heading exists, if the first release heading is new but its
+            version, date or section is not one this repository can release, or
+            if a mathspec bump above the last release says what it changes.
     """
     found = sections(text)
     upcoming = 0
@@ -85,6 +90,7 @@ def pending(text: str, tags: set[str]) -> str | None:
             upcoming += 1
             if upcoming > 1:
                 raise ChangelogError(f'there are two "## {UPCOMING}" headings. Keep one, above every release.')
+            _check_bumps(section)
             continue
         legacy = LEGACY.fullmatch(section.heading)
         if legacy is not None:
@@ -122,12 +128,23 @@ def _new_release(version: str, day: str, section: Section, tags: set[str]) -> st
         ) from None
     if not section.body.strip():
         raise ChangelogError(f'"## {section.heading}" has nothing under it, and its text is the release notes.')
+    _check_bumps(section)
     newest = max((key for key in map(order, tags) if key is not None), default=None)
     key = order(tag)
     if newest is not None and key is not None and key <= newest:
         latest = max(t for t in tags if order(t) == newest)
         raise ChangelogError(f'{version} is not newer than the latest tag, {latest}. Pick a higher version.')
     return version
+
+
+def _check_bumps(section: Section) -> None:
+    """Refuse a mathspec bump that goes on after the version with anything but links."""
+    for bump in BUMP.finditer(section.body):
+        if LINKS.fullmatch(bump['rest']) is None:
+            raise ChangelogError(
+                f'"{bump[0][:80]}…" says what mathspec changes. End the line at the version and link '
+                f"mathspec's own notes. What specsolve itself changes is a line of its own."
+            )
 
 
 def notes(text: str, version: str) -> str:

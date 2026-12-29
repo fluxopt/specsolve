@@ -15,8 +15,12 @@ opts it out, for a change no reader of the changelog needs to hear about.
 ```markdown
 ## Upcoming version
 
-- feat(language): a coordinate may declare its own label space ([#123](https://github.com/fluxopt/specsolve/pull/123))
+- fix(data): a parquet path that does not exist is refused by name ([#123](https://github.com/fluxopt/specsolve/pull/123))
 ```
+
+What a new version of mathspec changes is in
+[mathspec's changelog](https://github.com/energy-models/mathspec/blob/main/CHANGELOG.md).
+The line here gives the version and the link, and so do the release notes.
 
 ## Cutting a release
 
@@ -31,7 +35,8 @@ opts it out, for a change no reader of the changelog needs to hear about.
    A version is `X.Y.Z`, with an optional `aN`, `bN` or `rcN` for a
    pre-release. The `ci` check refuses a heading the release workflow cannot
    act on: a version that is not newer than the latest tag, a date that is not a
-   day, or a section with nothing under it. You can also put a new, empty
+   day, or a section with nothing under it. It also refuses a line that says
+   what a mathspec bump changes. You can also put a new, empty
    `## Upcoming version` above the release.
 
 2. Merge it. [`release.yaml`](.github/workflows/release.yaml) then:

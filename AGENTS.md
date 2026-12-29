@@ -82,7 +82,8 @@ something, change it: rename, move, delete. No alias, no deprecation cycle, no
 closed schema's own error names the valid keys, which is the whole migration
 story. **A test asserting the old behaviour is not a blocker**; say in the PR
 what coverage moved where. A release that breaks a model file or an import
-raises the minor version, and its notes name the break. A change to what a
+raises the minor version, and its notes name the break, or link mathspec's notes
+where mathspec made it. A change to what a
 result, a sweep or an archive writes to disk also raises a layout number, so a
 file in the old layout is refused by name: `INPUTS_LAYOUT` in
 `_archive_layout.py` for an archive's `spec.yaml`, `sources/` and `axis.json`,
@@ -113,9 +114,12 @@ an existing file or output holds still raises it.
 - Rationale and alternatives belong in the PR description, with the numbers
   above; "previously this used to…", "renamed from…", "as of the polars
   rewrite…" belong in git. Neither belongs in the code.
-- **Docs move with the change.** A construct added, renamed or retired updates
-  the [language reference](https://mathspec.readthedocs.io/en/latest/reference/language/) — its ten rules if
-  the change moves a law, and it lives in mathspec now; structure updates
+- **What mathspec does or changes, mathspec says**, in
+  [its docs](https://mathspec.readthedocs.io/en/latest/reference/language/) and
+  [its changelog](https://github.com/energy-models/mathspec/blob/main/CHANGELOG.md).
+  A sentence that holds for any other tool that reads a spec is mathspec's:
+  link to it, and write here only what specsolve does with the spec.
+- **Docs move with the change.** Structure updates
   [ARCHITECTURE](docs/development/architecture.md), diagrams included.
 - **After a decision in conversation, sweep for what now contradicts it**, stale
   rationale included: a stale sentence outranks correct code in every reader's
@@ -308,8 +312,15 @@ cases the table decides and a writer still gets wrong:
   changelog has.
 - **A dependency bump that changes what this package accepts is `feat`/`fix` on
   that outcome**, not `build` on the bump — the type names the problem solved,
-  for the same reason the subject does. A mathspec bump that only follows the
-  pin is `build`.
+  for the same reason the subject does.
+
+**A mathspec bump is the exception, because the outcome is mathspec's to say.**
+One that breaks a model file is titled
+`feat!: specsolve requires mathspec X.Y.Z`, one that only adds to the language
+drops the `!`, and one that only follows the pin is `build`. The changelog line
+links mathspec's notes after the version and says nothing more, which
+`python -m tools.changelog check` holds it to. What specsolve itself changes in
+the same PR, such as the tables a source takes, is a second line.
 
 Then the subject:
 
