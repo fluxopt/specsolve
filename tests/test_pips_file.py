@@ -49,6 +49,27 @@ STORAGE_DATA = {
     'price': _SNAPSHOTS.select('snapshot', value='price'),
 }
 
+#: A loose row from each side, and an equality after them with a dual of its own.
+LOOSE = Model(
+    'loose',
+    named_spec(
+        'over_t',
+        {
+            'parameters': {'need': {'dims': ['t']}},
+            'variables': {'y': {'dims': ['t']}},
+            'constraints': {
+                'meet': {'dims': ['t'], 'expression': 'x >= need'},
+                'below': {'dims': ['t'], 'expression': 'x <= 8'},
+                'tie': {'dims': ['t'], 'expression': 'y == 2 * x'},
+                'above': {'dims': ['t'], 'expression': 'y >= 0 - 5'},
+            },
+            'objective': {'expression': 'sum(x) + sum(4 * y)'},
+        },
+    ),
+    {'t': range(4), 'need': pl.DataFrame({'t': range(4), 'value': [3.0, 1.0, 4.0, 2.0]})},
+    unique_duals=True,
+)
+
 #: Each linear model that has one optimum, and the cut it is written in.
 CUT = [
     pytest.param(LP, ('t', 3), id='lp'),
@@ -57,6 +78,7 @@ CUT = [
     pytest.param(DISPATCH, ('snapshot', 2), id='dispatch'),
     pytest.param(BUSY_DISPATCH, ('snapshot', 4), id='busy-dispatch'),
     pytest.param(STORAGE, ('snapshot', 3), id='a-block-per-snapshot'),
+    pytest.param(LOOSE, ('t', 2), id='loose-rows'),
 ]
 
 #: What each vector is called by the ``pipsipmpp`` package, and by PIPS-IPM++'s own tool.
