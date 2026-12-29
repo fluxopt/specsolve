@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass, replace
-from functools import cached_property
 from itertools import count
 from typing import TYPE_CHECKING, Literal, assert_never
 
@@ -120,6 +119,8 @@ class Values:
     Attributes:
         table: ``(dims…, CONSTANT_TERM)``, one row per coordinate.
         dims: The dimensions *table* is over.
+        reads: The parameters the values are of or were derived from, so
+            those of an update that changes none of them stand.
         parameter: The parameter whose table *table* is, row for row, so an
             update reads the values it has then with no query; ``None`` of
             values a query of the model derived.
@@ -127,6 +128,7 @@ class Values:
 
     table: pl.DataFrame
     dims: tuple[str, ...]
+    reads: frozenset[str]
     parameter: str | None = None
 
     def at_the_rows_of(self, had: Values) -> Values | None:
@@ -219,17 +221,16 @@ class Term:
         """This term holding *factors*, for as long as a constant one holds its table."""
         return replace(self, _factors=(self.table, factors))
 
-    @cached_property
-    def by_row(self) -> Term:
-        """[`read_by_row`][specsolve._engine.terms.Term.read_by_row] of this term, its values collected once however many terms read them."""
-        return self.read_by_row()
+    def read_by_row(self, reads: frozenset[str], parameter: str | None = None) -> Term:
+        """This constant term as the number one and one factor: its own values, collected, read by row.
 
-    def read_by_row(self, parameter: str | None = None) -> Term:
-        """This constant term as the number one and one factor: its own values, collected, read by row; *parameter* names the one whose table they are."""
+        Args:
+            reads: The parameters the values are of or were derived from.
+            parameter: The one whose table they are, row for row, if any.
+        """
         column = InternalColumn.FACTOR_ROW.of(next(_FACTOR_NUMBERS))
-        values = Values(
-            self.table.select(*self.dims, InternalColumn.CONSTANT_TERM).pipe(collected), self.dims, parameter
-        )
+        table = self.table.select(*self.dims, InternalColumn.CONSTANT_TERM).pipe(collected)
+        values = Values(table, self.dims, reads, parameter)
         table = values.table.lazy().with_row_index(column).with_columns(pl.lit(1.0).alias(InternalColumn.SCALE))
         return replace(self, table=table).with_factors((Factor(column, values),))
 
@@ -476,12 +477,14 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
     at its primal.
 
     Under a variable a value of the data is never multiplied in: it is a
-    factor of the term ([`_by_row`][]). So is one under a constant term that
+    factor of the term ([`_by_row`][]), so a constant *b* that is not a
+    literal holds its factors there. So is one under a constant term that
     holds its factors.
     """
     if op != '**' and b.kind == 'constant':
         if a.kind != 'constant' and not b.literal:
-            return _by_row(a, b if b.factors else b.by_row, op)
+            assert b.factors, 'a value of the data meets a variable read by row'
+            return _by_row(a, b, op)
         if a.kind == 'constant' and (a.factors or b.factors) and all(p.factors or p.literal for p in (a, b)):
             return _by_row(a, b, op)
     quadratic, operand = b.kind == 'linear', InternalColumn.RIGHT_OPERAND

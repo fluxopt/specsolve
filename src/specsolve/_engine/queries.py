@@ -109,6 +109,16 @@ def _refuse_a_negative_window(scope: Scope, width: str) -> None:
         raise DataError(negative_window_message(width, negative[PublicColumn.VALUE].to_list()))
 
 
+def _read_by_row(constants: tuple[Term, ...], operand: program.Expression) -> tuple[Term, ...]:
+    """*constants* of *operand* as a variable's coefficient takes them: each that a query derived collected and read by row.
+
+    Its values are derived from the parameters *operand* reads and from none
+    other, so an update that changes none of those leaves them standing.
+    """
+    reads = program.parameters_of(operand)
+    return tuple(p if p.literal or p.factors else p.read_by_row(reads) for p in constants)
+
+
 def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
     """Constant *terms* over one set of dimensions and no presence added up to one term, else *terms* as they are.
 
@@ -250,14 +260,15 @@ class QueryBuilder:
     def parameter_term(self, name: str) -> Term:
         """[`_parameter_term`][] of *name* read by row, the same term at every read, so its values are collected once."""
         if name not in self._parameter_terms:
-            self._parameter_terms[name] = self._parameter_term(name).read_by_row(name)
+            self._parameter_terms[name] = self._parameter_term(name).read_by_row(frozenset({name}), name)
         return self._parameter_terms[name]
 
     def parameter_values(self, name: str) -> Values:
         """The values of parameter *name* as attached, as a term that reads it by row holds them."""
         dims = self.scope.program.parameters[name].dims
         value = pl.col(PublicColumn.VALUE).cast(pl.Float64).alias(InternalColumn.CONSTANT_TERM)
-        return Values(self.scope.attached.parameters[name].select(*dims, value).pipe(collected), dims, name)
+        table = self.scope.attached.parameters[name].select(*dims, value).pipe(collected)
+        return Values(table, dims, frozenset({name}), name)
 
     def _parameter_term(self, name: str) -> Term:
         """A parameter as a constant term, present only at its rows under ``missing: absent``.
@@ -648,10 +659,11 @@ class _ExpressionQuery:
         assert self.admits_quadratic or not (a.linear and b.linear), (
             f'in {self.context}: a quadratic product in an affine position'
         )
-        a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
         products = tuple(combined(t, u) for t in a.linear for u in b.linear)
-        products += tuple(combined(t, c) for t in a.linear + a.quadratic for c in b_one)
-        products += tuple(combined(t, c) for t in b.linear + b.quadratic for c in a_one)
+        for of, other, operand in ((a, b, e.right), (b, a, e.left)):
+            if variables := of.linear + of.quadratic:
+                one = _read_by_row(_one_coefficient(other.constant), operand)
+                products += tuple(combined(t, c) for t in variables for c in one)
         return ExpressionTerms(products + _constant_products(a, b))
 
     def _factor(self, operand: program.Expression) -> ExpressionTerms:
@@ -695,6 +707,8 @@ class _ExpressionQuery:
                 )
                 present = present.select(InternalColumn.PRESENT)
             divisor = replace(divisor, presences=(*divisor.presences, Presence(present, divisor.dims)))
+        if a.linear or a.quadratic:
+            (divisor,) = _read_by_row((divisor,), e.divisor)
         return map_terms(a, lambda p: combined(spread_term(self.scope, p, divisor.dims), divisor, '/'))
 
     def _shaped(
