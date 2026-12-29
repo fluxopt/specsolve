@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- docs: the glossary, the data contract and About link mathspec's docs rather than restate them ([#2551](https://github.com/fluxopt/specsolve/pull/2551))
 - feat(archive)!: an archive holds only your data, and its folder names the run rather than a specsolve_run column ([#2546](https://github.com/fluxopt/specsolve/pull/2546))
 - feat(archive): an archive reads back with your own files in it, such as checksums or notes ([#2544](https://github.com/fluxopt/specsolve/pull/2544))
 - fix(archive): an archived answer short of a column is refused by name, and a column you add to it is ignored ([#2542](https://github.com/fluxopt/specsolve/pull/2542))
