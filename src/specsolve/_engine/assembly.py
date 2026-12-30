@@ -697,38 +697,28 @@ class Assembly:
     ) -> NumberColumns | None:
         """The coefficients of entry *key* with only those read again that *share* gives off the values at the positions *changed*, the others as the standing build has them.
 
-        ``None`` where the standing build does not hold one coefficient for
-        ``None`` where one read again is zero and the standing build has it,
-        or is not and the standing build left it out: a coefficient then
-        enters or leaves the tables, so all of them are read again.
+        ``None`` where one read again is zero, or the standing build does not
+        hold one coefficient for each of the share's: a coefficient then
+        leaves or enters the tables, so all of them are read again.
 
         Raises:
             DataError: A divisor without a value where the model divided, or a coefficient that is not finite.
         """
-        at = share.reading(changed)
         tables, is_objective = self._standing_build.tables, key[0] == 'objective'
         was = None if is_objective else self._standing_build.constraints[key[1]]
         had = tables.obj if was is None else tables.row_chunk(was.start, was.start + was.height)[0]
-        runs, of_runs, firsts = share.runs_with(at)
+        if had.height != share.size:
+            return None
+        runs, of_runs, firsts = share.runs_with(share.reading(changed))
         given = share.numbers(of_runs)
         _refuse_undefined_numbers(given, divisors, subject)
         numbers = given.to_numpy()
         if firsts is not None:
             numbers = np.add.reduceat(numbers, firsts) if firsts.size else numbers[:0]
-        places, present = runs, numbers != 0
-        if had.height != share.size:
-            keyed = tables.obj if was is None else tables.matrix_chunk(was.start, was.start + was.height)
-            stand = _as_one_key(self._at_new_columns(keyed), 0 if was is None else was.start, self.n_cols)
-            first = runs if share.runs is None else share.runs[runs]
-            wanted = _as_one_key(share.keys[first], share.start, self.n_cols)
-            places = np.searchsorted(stand, wanted)
-            if not np.array_equal(np.append(stand, -1)[places] == wanted, present):
-                return None
-            places, numbers = places[present], numbers[present]
-        elif not present.all():
+        if not numbers.all():
             return None
         coefficients = _numbers(had, InternalColumn.COEFFICIENT).copy()
-        coefficients[places] = numbers
+        coefficients[runs] = numbers
         if was is None:
             columns = _numbers(self._at_new_columns(had), InternalColumn.COL)
             return {InternalColumn.COL: columns, InternalColumn.COEFFICIENT: coefficients}
@@ -1383,14 +1373,6 @@ def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:
         .cast(_DTYPES[InternalColumn.LARGER_COL])
         .alias(InternalColumn.LARGER_COL),
     )
-
-
-def _as_one_key(table: pl.DataFrame, start: int, n_cols: int) -> Ints:
-    """Each ``COL`` of *table*, or each ``(ROW, COL)`` with its rows counted from *start*, as one integer that orders as the key does."""
-    cols = _numbers(table, InternalColumn.COL).astype(np.int64)
-    if InternalColumn.ROW not in table.columns:
-        return cols
-    return (_numbers(table, InternalColumn.ROW).astype(np.int64) - start) * n_cols + cols
 
 
 def _zeros_stand(had: Factored, now: Factored) -> bool:

@@ -178,8 +178,8 @@ class TestContract:
                 pytest.param(lambda step: [step, step + 1, step + 2], id='a-window-that-moves'),
             ],
         )
-        def test_the_first_one_runs_as_many_queries_as_the_ones_after_it(self, monkeypatch, labels) -> None:
-            """The build settled where each number is read, so the first update has nothing to find out for the next."""
+        def test_the_first_one_runs_one_query_more_than_the_ones_after_it(self, monkeypatch, labels) -> None:
+            """The build settled where each number is read, so the first update finds only which coefficients read `a`, which the next ones are told."""
             engine, queries = _collect._engine, []
             monkeypatch.setattr(_collect, '_engine', lambda: queries.append(1) or engine())
 
@@ -193,7 +193,8 @@ class TestContract:
                     queries.clear()
                     model.update(given(step))
                     ran.append(len(queries))
-            assert len(set(ran)) == 1, f'the three updates ran {ran} queries'
+            assert ran[0] - ran[1] == 1, f'the first update ran {ran[0]} queries and the second {ran[1]}'
+            assert ran[1] == ran[2], f'the second and third updates ran {ran[1:]} queries'
 
     class TestAnUpdateReadsAParameterOffItsOwnTable:
         @pytest.mark.parametrize(
