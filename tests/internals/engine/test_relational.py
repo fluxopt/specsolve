@@ -35,7 +35,7 @@ from mathspec.program import (
 from mathspec.program import Dimension as DeclaredDimension
 
 import specsolve as sps
-from specsolve._attached import AttachedSources, Dimension, Positions
+from specsolve._attached import AttachedSources, AttachPlan, Dimension, Positions
 from specsolve._engine import assembly, conditions, queries, readback
 from specsolve._engine.assembly import Assembly, _collapsed, _share_facts, _sorted_query, magnitude_range
 from specsolve._engine.queries import QueryBuilder
@@ -734,6 +734,7 @@ class TestRefusals:
                 tables={},
                 parameter_rows={'a': 3},
                 program=program,
+                plan=AttachPlan(program),
             )
             assert data.is_dense('a'), 'a table of three rows over three labels is taken for whole'
             with pytest.raises(SpecsolveError, match="parameter 'a' is as tall as the product"):

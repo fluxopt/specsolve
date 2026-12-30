@@ -14,7 +14,7 @@ import polars as pl
 from mathspec import program
 from mathspec.program import MissingBy, assumption_message
 
-from specsolve._attached import AttachPlan, Change, conditions_of, label_product, lists_the_coordinates_of
+from specsolve._attached import Change, conditions_of, label_product, lists_the_coordinates_of
 from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed, settle
@@ -38,7 +38,7 @@ def attach(
 
     A missing value is written in, in label order, so a sum adds its terms in
     one order at every build ([`_whole`][]); a ``missing: 0`` parameter stays
-    sparse unless a divisor or a power reads it ([`filled_parameters`][specsolve._attached.filled_parameters]). Each atom of a
+    sparse unless a divisor or a power reads it ([`filled`][specsolve._attached.AttachPlan.filled]). Each atom of a
     ``where`` is read once ([`settle`][specsolve._engine.conditions.settle])
     for the assumptions and the build both, and the result holds the program
     [`specialized`][] to it. The assumptions are checked against *program*
@@ -51,7 +51,7 @@ def attach(
             missing row that a ``missing: {by: ...}`` reads as ``refused``.
     """
     parameters, rows, given = dict(data.parameters), dict(data.parameter_rows), dict(data.given)
-    plan = AttachPlan(program) if standing is None or standing.plan is None else standing.plan
+    plan = data.plan
     for name, p in program.parameters.items():
         if name in given or not _written_in(p, name in plan.filled) or rows[name] >= data.product_size(p.dims):
             continue
@@ -68,7 +68,7 @@ def attach(
     if standing is not None:
         again = {atom for condition in conditions for atom in condition.atoms}
         settled |= {atom: holds for atom, holds in standing.settled.items() if atom not in again}
-    attached = replace(attached, settled=settled, plan=plan, change=change)
+    attached = replace(attached, settled=settled, change=change)
     same = standing is not None and settled == standing.settled
     attached = replace(attached, program=standing.program if same else specialized(program, attached))
     lap('attach', 'specialize', None)

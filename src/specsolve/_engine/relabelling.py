@@ -24,12 +24,11 @@ def relabelled(standing: BuiltModel, dimensions: Mapping[str, Dimension]) -> Bui
 
     Every index and every number stays. A dimension whose labels a comparison
     reads keeps its own
-    ([`compared_dimensions`][specsolve._attached.compared_dimensions]),
+    ([`compared`][specsolve._attached.AttachPlan.compared]),
     and *standing* itself comes back where no label differs.
     """
     attached = standing.attached
     program, plan, was = attached.program, attached.plan, attached.dimensions
-    assert plan is not None, 'a standing build has its data attached'
     changes = {
         d: Relabelling(was[d].labels, now.labels)
         for d, now in dimensions.items()

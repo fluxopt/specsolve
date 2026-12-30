@@ -10,7 +10,7 @@ import polars as pl
 import pytest
 from mathspec import program
 
-from specsolve._attached import AttachedSources, Dimension
+from specsolve._attached import AttachedSources, AttachPlan, Dimension
 from specsolve._engine.conditions import Placement, admitted, narrowed
 from specsolve._engine.factored import Factored, places_of
 from specsolve._engine.queries import QueryBuilder, Solution, _ExpressionQuery
@@ -90,6 +90,7 @@ def attached() -> AttachedSources:
         tables=TABLES,
         parameter_rows={},
         program=PROGRAM,
+        plan=AttachPlan(PROGRAM),
         given={},
     )
 
@@ -219,6 +220,7 @@ class TestContract:
                 tables={},
                 parameter_rows={'load': 3},
                 program=PROGRAM,
+                plan=AttachPlan(PROGRAM),
                 given={},
             )
             q = QueryBuilder(Scope(PROGRAM, sources, VARIABLES))
