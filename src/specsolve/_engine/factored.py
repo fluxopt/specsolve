@@ -103,8 +103,8 @@ class Factored:
             after the other behind the number one.
         start: The row of the model the entry's first row was when *keys*
             were collected, which the rows in *keys* count from.
-        runs: Of a share in key order, where each run of tied keys starts,
-            or ``None`` where no two tie; ``None`` of a share in no order.
+        runs: Where each run of tied keys starts in a share that is in key
+            order and has two that tie; ``None`` of any other.
         _read_at: What [`reading`][specsolve._engine.factored.Factored.reading]
             answered, which stands with the places, so every copy of the
             share at other values or other columns shares it.
@@ -118,22 +118,21 @@ class Factored:
     _read_at: dict[tuple[int, ...], Ints] = field(default_factory=dict, compare=False, repr=False)
 
     @classmethod
-    def read(
-        cls,
-        share: pl.DataFrame,
-        keys: tuple[str, ...],
-        terms: Sequence[Term],
-        start: int = 0,
-        *,
-        in_key_order: bool = False,
-    ) -> Factored:
+    def read(cls, share: pl.DataFrame, keys: tuple[str, ...], terms: Sequence[Term], start: int = 0) -> Factored:
         """The factored share *share* holds: the [`places_of`][] *terms* beside *keys*, its rows counted from *start*."""
-        runs = None
-        if in_key_order:
-            tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys]).fill_null(value=False)
-            first = share.lazy().select(tied.not_().arg_true()).pipe(collected).to_series()
-            runs = None if first.len() == share.height else first.to_numpy()
-        return cls(share.select(*keys), share.drop(*keys), values_of(terms), start, runs)
+        places = [c for c in share.columns if c not in keys]
+        return cls(share[list(keys)] if keys else share.select(), share[places], values_of(terms), start)
+
+    def with_runs(self) -> Factored:
+        """This share, which is in key order, knowing where each run of tied keys starts."""
+        keys = self.keys.columns
+        tied = pl.all_horizontal([pl.col(k) == pl.col(k).shift(1) for k in keys]).fill_null(value=False)
+        first = self.keys.lazy().select(tied.not_().arg_true()).pipe(collected).to_series()
+        return replace(self, runs=first.to_numpy())
+
+    def coefficients(self) -> pl.DataFrame:
+        """Each of the share's keys beside the number its terms gave there at the values it has now."""
+        return self.keys.hstack([self.numbers()])
 
     @property
     def size(self) -> int:

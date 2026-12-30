@@ -981,23 +981,29 @@ class Assembly:
     ) -> dict[tuple[str, ...], _CollapsedShare]:
         """Each of entry *key*'s *shares*, collected for the *terms* it is keyed by, collapsed; one whose terms hold factors is kept as a [`Factored`][specsolve._engine.factored.Factored] for the updates after.
 
-        A constraint's factored share counts its rows from the constraint's first.
+        A constraint's factored share counts its rows from the constraint's
+        first. One over a space of *spaces*, which is in no order, is sorted
+        where two of its keys tie, as an update sums a run of them.
         """
-        spaces = spaces or {}
+        spaces, tables = dict(spaces or {}), dict(zip(terms, shares, strict=True))
         start = self.constraints[key[1]].start if key[0] == 'constraint' else 0
-        by_keys = dict(zip(terms, shares, strict=True))
-        plain = [keys for keys, of_share in terms.items() if not holds_factors(of_share)]
-        facts = collected_all(_share_facts(by_keys[keys], keys, spaces.get(keys)) for keys in plain)
-        collapsed = {
-            keys: _collapsed(by_keys[keys], fact, keys, divisors, subject, spaces.get(keys))
-            for keys, fact in zip(plain, facts, strict=True)
-        }
+        factored = dict[tuple[str, ...], Factored]()
         for keys, of_share in terms.items():
-            if keys not in collapsed:
-                share = Factored.read(by_keys[keys], keys, of_share, start, in_key_order=True)
-                self.factored.setdefault(key, {})[keys] = share
-                collapsed[keys] = _factored_share(share, divisors, subject)
-        return collapsed
+            if holds_factors(of_share):
+                share, space = tables[keys], spaces.pop(keys, None)
+                if space is not None and _names_one_twice(share.get_column(keys[0]), space):
+                    share = share.sort(keys)
+                factored[keys] = Factored.read(share, keys, of_share, start)
+                tables[keys] = factored[keys].coefficients()
+        facts = collected_all(_share_facts(tables[keys], keys, spaces.get(keys)) for keys in terms)
+        for keys, fact in zip(terms, facts, strict=True):
+            if keys in factored:
+                tied = bool(fact.item(0, InternalColumn.REPEATED))
+                self.factored.setdefault(key, {})[keys] = factored[keys].with_runs() if tied else factored[keys]
+        return {
+            keys: _collapsed(tables[keys], fact, keys, divisors, subject, spaces.get(keys))
+            for keys, fact in zip(terms, facts, strict=True)
+        }
 
     def _constant_places(self, constant: Sequence[Term], placement: Placement | None = None) -> pl.LazyFrame | None:
         """The constant terms of an entry as a factored share, each value beside the row of *placement* it adds to, or beside none for an objective's.
@@ -1164,26 +1170,18 @@ class Assembly:
         """The objective's quadratic part sorted by its pair, and its linear part in no order, each only where it has a term."""
         column = pl.col(InternalColumn.COL).cast(_DTYPES[InternalColumn.COL]).alias(InternalColumn.COL)
         parts = {
-            _PAIR: (
-                terms.quadratic,
-                [
-                    _without_zeros(p.table).select(*_ordered_pair(), *coefficient)
-                    for p, coefficient in zip(terms.quadratic, coefficient_columns(terms.quadratic), strict=True)
-                ],
-            ),
-            _COLUMN: (
-                terms.linear,
-                [
-                    _without_zeros(p.table).select(column, *coefficient)
-                    for p, coefficient in zip(terms.linear, coefficient_columns(terms.linear), strict=True)
-                ],
-            ),
+            _PAIR: [
+                _without_zeros(p.table).select(*_ordered_pair(), *coefficient)
+                for p, coefficient in zip(terms.quadratic, coefficient_columns(terms.quadratic), strict=True)
+            ],
+            _COLUMN: [
+                _without_zeros(p.table).select(column, *coefficient)
+                for p, coefficient in zip(terms.linear, coefficient_columns(terms.linear), strict=True)
+            ],
         }
         return {
-            keys: pl.concat(tables)
-            if keys == _COLUMN and not holds_factors(of_share)
-            else _sorted_query(pl.concat(tables), keys, (self.n_cols,) * len(keys))
-            for keys, (of_share, tables) in parts.items()
+            keys: pl.concat(tables) if keys == _COLUMN else _sorted_query(pl.concat(tables), keys, (self.n_cols,) * 2)
+            for keys, tables in parts.items()
             if tables
         }
 
@@ -1396,20 +1394,13 @@ def _refuse_undefined_numbers(given: pl.Series, divisors: Collection[str], subje
 
 
 def _factored_share(factored: Factored, divisors: Collection[str], subject: str) -> _CollapsedShare:
-    """*factored*, in key order, at the values it holds, collapsed: each run of tied keys summed, a zero left out; what a build and an update both make its coefficients of.
+    """*factored* at the values it holds, collapsed as the share of a build is ([`_collapsed`][]).
 
     Raises:
         DataError: A divisor without a value where the model divided, or a coefficient that is not finite.
     """
-    given = factored.numbers()
-    _refuse_undefined_numbers(given, divisors, subject)
-    keys, numbers = factored.keys, given.to_numpy()
-    if factored.runs is not None:
-        keys, numbers = keys[factored.runs], np.add.reduceat(numbers, factored.runs)
-    if not numbers.all():
-        keys, numbers = keys.filter(pl.Series(numbers != 0)), numbers[numbers != 0]
-    coefficients = pl.Series(InternalColumn.COEFFICIENT, numbers, dtype=pl.Float64)
-    return _CollapsedShare(keys.with_columns(coefficients), magnitude_range(numbers))
+    share, keys = factored.coefficients(), tuple(factored.keys.columns)
+    return _collapsed(share, collected(_share_facts(share, keys)), keys, divisors, subject)
 
 
 def _constants_by_row(
@@ -1520,6 +1511,13 @@ def _sorted_query(share: pl.LazyFrame, keys: tuple[str, ...], sizes: tuple[int, 
     return share.sort(order.of(pl.col)) if order.size < 2**63 else share.sort(*keys)
 
 
+def _names_one_twice(indices: pl.Series, space: int) -> bool:
+    """Whether two of *indices*, each below *space*, are the same, found by marking that space, which costs no sort."""
+    seen = np.zeros(space, dtype=bool)
+    seen[indices.to_numpy()] = True
+    return int(np.count_nonzero(seen)) != indices.len()
+
+
 def _collapsed(
     share: pl.DataFrame,
     facts: pl.DataFrame,
@@ -1533,7 +1531,7 @@ def _collapsed(
     Without *space*, *share* runs in key order and a run of tied keys is summed
     off neighbouring rows, since a group-by would hand them back in no order.
     Given *space*, the count of indices its one key ranges over, *share* needs
-    no order: a repeat is found by marking that space, which costs no sort.
+    no order ([`_names_one_twice`][]).
 
     Raises:
         DataError: A coefficient without a value or not finite ([`refuse_undefined`][]).
@@ -1541,9 +1539,7 @@ def _collapsed(
     coeff = pl.col(InternalColumn.COEFFICIENT)
     refuse_undefined([facts], divisors, subject)
     if space is not None:
-        seen = np.zeros(space, dtype=bool)
-        seen[share.get_column(keys[0]).to_numpy()] = True
-        repeated = int(np.count_nonzero(seen)) != share.height
+        repeated = _names_one_twice(share.get_column(keys[0]), space)
         if repeated:
             share = share.group_by(*keys).agg(coeff.sum())
     elif repeated := bool(facts.item(0, InternalColumn.REPEATED)):
