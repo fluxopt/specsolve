@@ -12,9 +12,9 @@ is asserted line for line by `tests/test_examples.py`.
 
 A spec compiles to a **closed program known before any data is touched**, so
 it can be built two ways that mean the same thing. The package's build is the
-_relational lane_ (`_engine/`, `_sinks/` and the modules both read), a program
+*relational lane* (`_engine/`, `_sinks/` and the modules both read), a program
 built as tables a sink reads. The test suite's
-is _the linopy lane_ (`tests/linopy_lane/`), a `linopy.Model`.
+is *the linopy lane* (`tests/linopy_lane/`), a `linopy.Model`.
 
 ```mermaid
 flowchart TB
@@ -401,8 +401,8 @@ is the model, and Python runs it.
 
 ## Hard rules
 
-_`tests/test_architecture.py` encodes these, and CI's bare-install job proves
-the dependency claims._
+*`tests/test_architecture.py` encodes these, and CI's bare-install job proves
+the dependency claims.*
 
 0. **The layers are ordered, and imports prove it.** Every module imports only
    downward, at module level. An undeclared in-function import fails the build
@@ -439,23 +439,23 @@ subclasses.
 absence is pushed into the operand first
 ([#1142](https://github.com/fluxopt/specsolve/issues/1142)).
 
-| program node          | the file writes                                       | fan-in      | the relational query                                                                                                                                                                                                                                                                                                             |
-| --------------------- | ----------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Constant`            | a number                                              | one-to-one  | a one-row constant term                                                                                                                                                                                                                                                                                                          |
-| `ParameterReference`  | a declared name                                       | one-to-one  | its table as `(dims…, cval)`, read by row: the number one and one factor, the table its values                                                                                                                                                                                                                                   |
-| `VariableReference`   | a declared name                                       | one-to-one  | `(dims…, col_index, coeff=1)`, plus where it exists; at a read, its primal as a constant term with the same presence, a zero at every absent coordinate under `missing: 0`                                                                                                                                                       |
-| `Dual`                | `dual(c)`                                             | one-to-one  | at a read only: the constraint's rows beside its share of the dual vector, a constant term present exactly where a row stands                                                                                                                                                                                                    |
-| `Negate`              | `-x`                                                  | one-to-one  | the value column negated                                                                                                                                                                                                                                                                                                         |
-| `Add`                 | `x + y`, `x - y`                                      | one-to-one  | the two lists of terms concatenated                                                                                                                                                                                                                                                                                              |
-| `Multiply`            | `x * y`                                               | one-to-one  | a join on the shared dimensions, a constant operand with a reduction under it added up to one value per coordinate first; two variable operands pair into a quadratic term; a value of the data beside a variable is not multiplied in, and stays a factor of the term                                                           |
-| `Divide`              | `x / p`                                               | one-to-one  | a **left** join, so a divisor parameter with no row leaves a null to report; where the divisor is absent, so is the quotient; a divisor with a reduction under it is added up to one value per coordinate first; at a read, a divisor that is zero makes the quotient absent; a divisor under a variable is a factor of the term |
-| `Power`               | `p ** q`                                              | one-to-one  | an inner join and `pow`, each side with a reduction under it added up to one value per coordinate first                                                                                                                                                                                                                          |
-| `Sum`                 | `sum(x)`, `sum(x, over=d)`, `sum(x, over=c, by=t[m])` | many-to-one | the summed dimensions projected away — no aggregate; over the axes of a `Join` under it, one inner join with the dimension's table on the columns the join matches, the dropped dimensions traded for the added ones, and a dimension with members fans a label out to every group                                               |
-| `Join`                | `at(x, by=t[m])`                                      | one-to-one  | the dimension's table joined on the columns read, the key coming back, fanning out; a `Join` that opens axes stands only under the `Sum` over them                                                                                                                                                                               |
-| `Translate`           | `shift(x, along=d, offset=n)`                         | one-to-one  | a remap through the dimension's `POSITION`, modulo its size under `wrap`                                                                                                                                                                                                                                                         |
-| `WindowSum`           | `sum_back(x, along=d, window=w)`                      | one-to-many | a row lands at every position whose window reaches it — no aggregate                                                                                                                                                                                                                                                             |
-| `Cases`               | a named expression's `cases:` block                   | one-to-one  | each region's value cut to its own condition and the lists of terms concatenated                                                                                                                                                                                                                                                 |
-| `ExpressionReference` | the name of an `expressions:` entry                   | one-to-one  | its body, queried where the name stands                                                                                                                                                                                                                                                                                          |
+| program node | the file writes | fan-in | the relational query |
+| --- | --- | --- | --- |
+| `Constant` | a number | one-to-one | a one-row constant term |
+| `ParameterReference` | a declared name | one-to-one | its table as `(dims…, cval)`, read by row: the number one and one factor, the table its values |
+| `VariableReference` | a declared name | one-to-one | `(dims…, col_index, coeff=1)`, plus where it exists; at a read, its primal as a constant term with the same presence, a zero at every absent coordinate under `missing: 0` |
+| `Dual` | `dual(c)` | one-to-one | at a read only: the constraint's rows beside its share of the dual vector, a constant term present exactly where a row stands |
+| `Negate` | `-x` | one-to-one | the value column negated |
+| `Add` | `x + y`, `x - y` | one-to-one | the two lists of terms concatenated |
+| `Multiply` | `x * y` | one-to-one | a join on the shared dimensions, a constant operand with a reduction under it added up to one value per coordinate first; two variable operands pair into a quadratic term; a value of the data beside a variable is not multiplied in, and stays a factor of the term |
+| `Divide` | `x / p` | one-to-one | a **left** join, so a divisor parameter with no row leaves a null to report; where the divisor is absent, so is the quotient; a divisor with a reduction under it is added up to one value per coordinate first; at a read, a divisor that is zero makes the quotient absent; a divisor under a variable is a factor of the term |
+| `Power` | `p ** q` | one-to-one | an inner join and `pow`, each side with a reduction under it added up to one value per coordinate first |
+| `Sum` | `sum(x)`, `sum(x, over=d)`, `sum(x, over=c, by=t[m])` | many-to-one | the summed dimensions projected away — no aggregate; over the axes of a `Join` under it, one inner join with the dimension's table on the columns the join matches, the dropped dimensions traded for the added ones, and a dimension with members fans a label out to every group |
+| `Join` | `at(x, by=t[m])` | one-to-one | the dimension's table joined on the columns read, the key coming back, fanning out; a `Join` that opens axes stands only under the `Sum` over them |
+| `Translate` | `shift(x, along=d, offset=n)` | one-to-one | a remap through the dimension's `POSITION`, modulo its size under `wrap` |
+| `WindowSum` | `sum_back(x, along=d, window=w)` | one-to-many | a row lands at every position whose window reaches it — no aggregate |
+| `Cases` | a named expression's `cases:` block | one-to-one | each region's value cut to its own condition and the lists of terms concatenated |
+| `ExpressionReference` | the name of an `expressions:` entry | one-to-one | its body, queried where the name stands |
 
 **The engine only builds.** Every refusal about the shape of a file is made
 upstream. The engine raises `DataError` about the data, and `SpecsolveError`
@@ -508,43 +508,43 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 
 ## Module map
 
-| Module                    | Role                                                                                                                                                                          |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mathspec` (a dependency) | the whole language                                                                                                                                                            |
-| `types.py`                | public: every type a call returns                                                                                                                                             |
-| `errors.py`               | public: the error tree                                                                                                                                                        |
-| `_api.py`                 | the functions that take a spec, `Model`, which holds a build and its solver and runs the lifecycle, and `Start`                                                               |
-| `_clock.py`               | the clock a model's life is timed on: its laps, its runs, and the solves each run took                                                                                        |
-| `_inputs.py`              | what every function takes (`SpecLike`, `Source`), the compile (`as_program`), and a caller's table read through the Arrow PyCapsule protocol                                  |
-| `_sources.py`             | a caller's data read into tidy tables, each shaped to its declared columns (`tidy_sources`)                                                                                   |
-| `_encoding.py`            | `encoded`: the tidy tables in their dimensions' own types, each checked against its labels and coordinates, and a start read against a build                                  |
-| `_archive_layout.py`      | what an archive holds, and the writing of one                                                                                                                                 |
-| `_archive.py`             | reads an archive back: `read_archive`, `scan_archive` and `read_inputs`                                                                                                       |
-| `_collect.py`             | how polars materialises a lazy table                                                                                                                                          |
-| `_parquet.py`             | every parquet file, through polars, or pyarrow where polars has none                                                                                                          |
-| `_names.py`               | the columns specsolve writes beside a spec's own, and every internal column                                                                                                   |
-| `_attached.py`            | the data a program is built against: `AttachedSources`, a `Dimension` per dimension, `Positions`, and the dense values read by position                                       |
-| `_messages.py`            | a wording two modules raise                                                                                                                                                   |
-| `_engine/scope.py`        | the program, its attached data, and the variables' index tables built so far                                                                                                  |
-| `_engine/queries.py`      | program → lazy queries, as terms                                                                                                                                              |
-| `_engine/terms.py`        | the terms an expression turns into: linear, quadratic or constant, where each is present, and the factors each keeps                                                          |
-| `_engine/tables.py`       | a dimension table as a join reads it, and `shift` and `sum_back`                                                                                                              |
-| `_engine/conditions.py`   | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets                                                                         |
-| `_engine/attaching.py`    | what a model makes of its data: missing rows filled, the program specialized, assumptions checked                                                                             |
-| `_engine/assembly.py`     | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and which entries an update keeps, revalues or builds           |
-| `_engine/relabelling.py`  | the standing build at other labels, each in the place of an old one                                                                                                           |
-| `_engine/factored.py`     | a share of an entry whose terms have factors: the place of each value its numbers read, and the numbers those give in a build and in an update                                |
-| `_engine/readback.py`     | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build                                                                                 |
-| `_sinks/tables.py`        | what every sink reads                                                                                                                                                         |
-| `_sinks/capabilities.py`  | what a sink can ingest                                                                                                                                                        |
-| `_sinks/`                 | how a built model leaves: a solver by name, a writer by suffix ([README](https://github.com/fluxopt/specsolve/blob/main/src/specsolve/_sinks/README.md))                      |
-| `_answer/`                | one solve's answer as plain data, `Answer`: its record, its metrics, its tables, why a table is not there, the outputs a solve is asked for, and the solve status on two axes |
-| `_answer/records.py`      | the rows an answer records: `Record`, `Metrics` and `Provenance`, and the `SolverSettings` read back from one                                                                 |
-| `_answer/layout.py`       | an answer on disk, written and read back, and the `ANSWER_LAYOUT` stamp                                                                                                       |
-| `_answer/result.py`       | what a caller reads an answer through: `Result`, and what a build says of itself                                                                                              |
-| `_sweep/axes.py`          | how a sweep cuts its sources, what each slice is built from, and the stitch back                                                                                              |
-| `_sweep/solve_over.py`    | a sweep's driver: one plan per slice, folded                                                                                                                                  |
-| `_sweep/sweep.py`         | `Sweep`, and its answer as an archive holds it, written slice by slice and read back                                                                                          |
+| Module | Role |
+|---|---|
+| `mathspec` (a dependency) | the whole language |
+| `types.py` | public: every type a call returns |
+| `errors.py` | public: the error tree |
+| `_api.py` | the functions that take a spec, `Model`, which holds a build and its solver and runs the lifecycle, and `Start` |
+| `_clock.py` | the clock a model's life is timed on: its laps, its runs, and the solves each run took |
+| `_inputs.py` | what every function takes (`SpecLike`, `Source`), the compile (`as_program`), and a caller's table read through the Arrow PyCapsule protocol |
+| `_sources.py` | a caller's data read into tidy tables, each shaped to its declared columns (`tidy_sources`) |
+| `_encoding.py` | `encoded`: the tidy tables in their dimensions' own types, each checked against its labels and coordinates, and a start read against a build |
+| `_archive_layout.py` | what an archive holds, and the writing of one |
+| `_archive.py` | reads an archive back: `read_archive`, `scan_archive` and `read_inputs` |
+| `_collect.py` | how polars materialises a lazy table |
+| `_parquet.py` | every parquet file, through polars, or pyarrow where polars has none |
+| `_names.py` | the columns specsolve writes beside a spec's own, and every internal column |
+| `_attached.py` | the data a program is built against: `AttachedSources`, a `Dimension` per dimension, `Positions`, and the dense values read by position |
+| `_messages.py` | a wording two modules raise |
+| `_engine/scope.py` | the program, its attached data, and the variables' index tables built so far |
+| `_engine/queries.py` | program → lazy queries, as terms |
+| `_engine/terms.py` | the terms an expression turns into: linear, quadratic or constant, where each is present, and the factors each keeps |
+| `_engine/tables.py` | a dimension table as a join reads it, and `shift` and `sum_back` |
+| `_engine/conditions.py` | a `where:` condition as a boolean query, the coordinates it admits, and the placement each entry gets |
+| `_engine/attaching.py` | what a model makes of its data: missing rows filled, the program specialized, assumptions checked |
+| `_engine/assembly.py` | one build: every entry into its share of the sink tables, the checks that the data is there where it is read, and which entries an update keeps, revalues or builds |
+| `_engine/relabelling.py` | the standing build at other labels, each in the place of an old one |
+| `_engine/factored.py` | a share of an entry whose terms have factors: the place of each value its numbers read, and the numbers those give in a build and in an update |
+| `_engine/readback.py` | a row, a solve and a named expression, read back by coordinate, and a start laid onto a build |
+| `_sinks/tables.py` | what every sink reads |
+| `_sinks/capabilities.py` | what a sink can ingest |
+| `_sinks/` | how a built model leaves: a solver by name, a writer by suffix ([README](https://github.com/fluxopt/specsolve/blob/main/src/specsolve/_sinks/README.md)) |
+| `_answer/` | one solve's answer as plain data, `Answer`: its record, its metrics, its tables, why a table is not there, the outputs a solve is asked for, and the solve status on two axes |
+| `_answer/records.py` | the rows an answer records: `Record`, `Metrics` and `Provenance`, and the `SolverSettings` read back from one |
+| `_answer/layout.py` | an answer on disk, written and read back, and the `ANSWER_LAYOUT` stamp |
+| `_answer/result.py` | what a caller reads an answer through: `Result`, and what a build says of itself |
+| `_sweep/axes.py` | how a sweep cuts its sources, what each slice is built from, and the stitch back |
+| `_sweep/solve_over.py` | a sweep's driver: one plan per slice, folded |
+| `_sweep/sweep.py` | `Sweep`, and its answer as an archive holds it, written slice by slice and read back |
 
 **The lane imports nothing else from the package but `errors.py` and
 `_messages.py`.** The lane is `_engine/`, `_sinks/`, `_answer/`, `_clock.py`,
@@ -558,211 +558,211 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Lane**
 : One way to build a spec: the relational lane, which is this package, or
-the linopy lane under `tests/linopy_lane/`, which builds a `linopy.Model`
-and is what every build is checked against.
+  the linopy lane under `tests/linopy_lane/`, which builds a `linopy.Model`
+  and is what every build is checked against.
 
 **Compile** and **specialize**
 : Compile turns a spec into its `Program`, through `_inputs.as_program`,
-the one function every verb compiles a spec through. Specialize rewrites
-that program with what the data
-[settled](../reference/glossary.md#how-it-runs): each atom of a condition,
-a comparison or a defined test, that holds everywhere or nowhere becomes its
-literal, and an entry it empties holds no row (`attaching.specialized`). The
-attached sources hold the specialized program, and a build reads it.
+  the one function every verb compiles a spec through. Specialize rewrites
+  that program with what the data
+  [settled](../reference/glossary.md#how-it-runs): each atom of a condition,
+  a comparison or a defined test, that holds everywhere or nowhere becomes its
+  literal, and an entry it empties holds no row (`attaching.specialized`). The
+  attached sources hold the specialized program, and a build reads it.
 
 **Read source**
 : A source as `as_sources` leaves it for every reader after a verb's entry
-(`ReadSource`, `_inputs.py`): a path, which stays one until `tidy_sources`
-reads every path at once, a polars table, one polars column for any
-sequence, a `{label: value}` dict, or one number. numpy, pandas and plain
-Python sequences become a column by one rule, `_inputs.read_column`.
+  (`ReadSource`, `_inputs.py`): a path, which stays one until `tidy_sources`
+  reads every path at once, a polars table, one polars column for any
+  sequence, a `{label: value}` dict, or one number. numpy, pandas and plain
+  Python sequences become a column by one rule, `_inputs.read_column`.
 
 **Attached sources**
 : The caller's data as every query reads it (`AttachedSources`,
-`_attached.py`). `tidy_sources` checks each source's shape: its columns,
-their types and no null. `encoded` checks its content: its labels are its
-dimensions', no coordinate has two rows, and none lacks one where the spec
-refuses that. Inside the build, a column of string labels is an `Enum` in
-the labels' order, and a column over a dimension with members each tuple's
-position. `readback` returns the `Enum` as a `String` and a position as its
-tuple's struct
-([the type of a label](../reference/data.md#the-type-of-a-label)). The
-engine reads a member from the dimension's table, never off a label.
+  `_attached.py`). `tidy_sources` checks each source's shape: its columns,
+  their types and no null. `encoded` checks its content: its labels are its
+  dimensions', no coordinate has two rows, and none lacks one where the spec
+  refuses that. Inside the build, a column of string labels is an `Enum` in
+  the labels' order, and a column over a dimension with members each tuple's
+  position. `readback` returns the `Enum` as a `String` and a position as its
+  tuple's struct
+  ([the type of a label](../reference/data.md#the-type-of-a-label)). The
+  engine reads a member from the dimension's table, never off a label.
 
 **Positions**
 : The product of some dimensions, each coordinate at its row-major position,
-the last dimension running fastest (`Positions`, `_attached.py`). It is the
-one home of that arithmetic. Data is read by join, keyed by its dimension
-columns, or by position, keyed by that position, where it is dense
-(`AttachedSources.dense_values`).
+  the last dimension running fastest (`Positions`, `_attached.py`). It is the
+  one home of that arithmetic. Data is read by join, keyed by its dimension
+  columns, or by position, keyed by that position, where it is dense
+  (`AttachedSources.dense_values`).
 
 **Query builder**, **expression query**, **condition query** and **table join**
 : `QueryBuilder` (`queries.py`) turns a program's expressions into polars
-lazy queries, as an expression's terms (`ExpressionTerms`). An expression
-query is one call of it: the builder, and where the expression stands —
-the context a message names, whether a product of two variables is
-admitted, whether a quotient is reported (`_ExpressionQuery`). A condition
-query turns one `where` into a boolean column of a table, joining each
-leaf's parameter or dimension table onto the table once (`_ConditionQuery`,
-`conditions.py`). A table join matches a table to a dimension table on the
-dimensions the call joins on, and trades them for the ones it adds
-(`tables.table_join`); join is mathspec's word.
+  lazy queries, as an expression's terms (`ExpressionTerms`). An expression
+  query is one call of it: the builder, and where the expression stands —
+  the context a message names, whether a product of two variables is
+  admitted, whether a quotient is reported (`_ExpressionQuery`). A condition
+  query turns one `where` into a boolean column of a table, joining each
+  leaf's parameter or dimension table onto the table once (`_ConditionQuery`,
+  `conditions.py`). A table join matches a table to a dimension table on the
+  dimensions the call joins on, and trades them for the ones it adds
+  (`tables.table_join`); join is mathspec's word.
 
 **Term**, **presence** and **region**
 : One additive term of an expression, over its own dimensions: linear,
-quadratic or constant; where the variable under it exists; the part of a
-`cases:` block it covers (`terms.py`). A presence is the coordinates of a
-few key dimensions that something exists at, and it stands for every
-coordinate of the other dimensions.
+  quadratic or constant; where the variable under it exists; the part of a
+  `cases:` block it covers (`terms.py`). A presence is the coordinates of a
+  few key dimensions that something exists at, and it stands for every
+  coordinate of the other dimensions.
 
 **Internal column**
 : A column specsolve names itself, a member of `_names.InternalColumn`: a dimension
-table's label and position, the sink tables' columns, and every column a build
-adds for a while and drops. One of several is told apart by
-`InternalColumn.of`. The suite refuses such a name spelled, or built from the
-prefix, anywhere else. No caller sees one. Every column a caller sees in a
-table shaped by a spec is a plain word, a member of `_names.PublicColumn`:
-`value`, which a caller writes in a source table and reads in every table an
-answer comes back as, and is the one name a dimension is refused, and a
-constraint row's `variable`, `coordinate` and `coefficient`, which a caller
-only reads.
+  table's label and position, the sink tables' columns, and every column a build
+  adds for a while and drops. One of several is told apart by
+  `InternalColumn.of`. The suite refuses such a name spelled, or built from the
+  prefix, anywhere else. No caller sees one. Every column a caller sees in a
+  table shaped by a spec is a plain word, a member of `_names.PublicColumn`:
+  `value`, which a caller writes in a source table and reads in every table an
+  answer comes back as, and is the one name a dimension is refused, and a
+  constraint row's `variable`, `coordinate` and `coefficient`, which a caller
+  only reads.
 
 **Admitted coordinates**
 : The coordinates of some dimensions that a condition admits, read off the
-data once per build (`conditions.admitted`). An entry's index table, its
-presence and a `cases:` region under one condition are all cut to that one
-table.
+  data once per build (`conditions.admitted`). An entry's index table, its
+  presence and a `cases:` region under one condition are all cut to that one
+  table.
 
 **Placement**
 : Where one entry sits in the solver's vectors (`Placement`,
-`conditions.py`): its index table, which gives the solver index of each
-coordinate the entry is built at, and the contiguous run of indices it
-takes, its share of a solver vector. A solver index is the position of a
-column or a row in the solver, never a label. An entry built at every
-coordinate of its dimensions is dense, and a term placed on it computes its
-index from its own coordinate; any other joins the index table.
+  `conditions.py`): its index table, which gives the solver index of each
+  coordinate the entry is built at, and the contiguous run of indices it
+  takes, its share of a solver vector. A solver index is the position of a
+  column or a row in the solver, never a label. An entry built at every
+  coordinate of its dimensions is dense, and a term placed on it computes its
+  index from its own coordinate; any other joins the index table.
 
 **Gap** and **constant**
 : A gap is a coordinate a table has no row for, or a row with no value. A gap
-in a divisor or a bound is refused, and a gap `missing:` covers reads as
-that value. The constant is what a constraint compares its variables to: its
-constant terms, moved to the right, one number per row
-(`assembly.constant_query`). The optimality gap of a solve is the other use
-of the word, and is written out in full.
+  in a divisor or a bound is refused, and a gap `missing:` covers reads as
+  that value. The constant is what a constraint compares its variables to: its
+  constant terms, moved to the right, one number per row
+  (`assembly.constant_query`). The optimality gap of a solve is the other use
+  of the word, and is written out in full.
 
 **Build** and **standing build**
 : A build turns the attached sources into the sink tables (`Assembly`,
-`assembly.py`), and a `BuiltModel` freezes it. The standing build is the
-`BuiltModel` an update starts from.
+  `assembly.py`), and a `BuiltModel` freezes it. The standing build is the
+  `BuiltModel` an update starts from.
 
 **Attach plan**
 : What attaching data to a program takes, worked out from the program once: its
-conditions and assumptions with the names in each, the parameters whose gaps
-are filled with a zero, the dimensions whose labels are compared, the order
-the variables build in, and the expressions read more than once
-(`AttachPlan`, `_attached.py`).
+  conditions and assumptions with the names in each, the parameters whose gaps
+  are filled with a zero, the dimensions whose labels are compared, the order
+  the variables build in, and the expressions read more than once
+  (`AttachPlan`, `_attached.py`).
 
 **Share**
 : What one entry adds to the sink tables: a constraint's rows, its part of
-the matrix and of the quadratic matrix; the objective's linear and
-quadratic parts and its constant (`_ConstraintShare`, `_ObjectiveShare`,
-`assembly.py`). A share is collapsed once its repeats are summed and its
-zeros dropped (`_CollapsedShare`).
+  the matrix and of the quadratic matrix; the objective's linear and
+  quadratic parts and its constant (`_ConstraintShare`, `_ObjectiveShare`,
+  `assembly.py`). A share is collapsed once its repeats are summed and its
+  zeros dropped (`_CollapsedShare`).
 
 **Kept**, **revalued** and **built** entry
 : What an update does with each entry. The structure of an entry is the
-coordinates it is built at and what its coefficients are made from. Where that
-stands, the entry is taken from the standing build and renumbered: kept where
-none of its numbers changed (the step `kept`), revalued where the values
-attached now give it new ones (the step `revalued`). Any other entry is built
-(`Assembly`).
+  coordinates it is built at and what its coefficients are made from. Where that
+  stands, the entry is taken from the standing build and renumbered: kept where
+  none of its numbers changed (the step `kept`), revalued where the values
+  attached now give it new ones (the step `revalued`). Any other entry is built
+  (`Assembly`).
 
 **Factor** and **values**
 : A factor is what the numbers of a term are multiplied or divided by, kept
-beside the term and not in its numbers (`Factor`, `Term.factors`,
-`terms.py`). It is a column of the term's table that names, for each row, the
-row of the factor's values. The values are a collected table with one row per
-coordinate (`Values`). They are a parameter's own tidy table, under that
-parameter's name, or what a query derived, such as a power or a sum added up
-before a product. Either names the parameters it reads, and stands through an
-update that changes none of them.
+  beside the term and not in its numbers (`Factor`, `Term.factors`,
+  `terms.py`). It is a column of the term's table that names, for each row, the
+  row of the factor's values. The values are a collected table with one row per
+  coordinate (`Values`). They are a parameter's own tidy table, under that
+  parameter's name, or what a query derived, such as a power or a sum added up
+  before a product. Either names the parameters it reads, and stands through an
+  update that changes none of them.
 
 **Read by row**
 : How a number reads a value of the data it is multiplied or divided by: its
-term names the row of the values. The rows stand while the structure of the
-model does. So other values at the same coordinates are other numbers, and no
-query of the term runs. A constant term read by row is the number one and
-one factor, its own values, collected.
+  term names the row of the values. The rows stand while the structure of the
+  model does. So other values at the same coordinates are other numbers, and no
+  query of the term runs. A constant term read by row is the number one and
+  one factor, its own values, collected.
 
 **Factored share** and **place**
 : One part of an entry's share whose terms have factors, as a build collects it
-once (`Factored`, `factored.py`). The parts are a constraint's coefficients,
-its products of two variables and its constants, and the same three of the
-objective. A build keeps each by entry and by what the part is keyed by
-(`BuiltModel.factored`). A factored share has the row and column of each
-number its terms gave, the number the model wrote, and the place of each
-value that number reads. A place is the index of a value in the share's
-values, which stand one after the other behind the number one. A number with
-a factor fewer than another reads the number one there. The share's numbers
-are the numbers the model wrote, multiplied and divided by the values at
-their places. Those with one row and column add up.
+  once (`Factored`, `factored.py`). The parts are a constraint's coefficients,
+  its products of two variables and its constants, and the same three of the
+  objective. A build keeps each by entry and by what the part is keyed by
+  (`BuiltModel.factored`). A factored share has the row and column of each
+  number its terms gave, the number the model wrote, and the place of each
+  value that number reads. A place is the index of a value in the share's
+  values, which stand one after the other behind the number one. A number with
+  a factor fewer than another reads the number one there. The share's numbers
+  are the numbers the model wrote, multiplied and divided by the values at
+  their places. Those with one row and column add up.
 
 **Push**
 : A loaded solver takes the numbers that changed pushed, in place of a reload,
-where the two models have one structure: everything a re-solve may not
-change (`SinkTables.same_structure`, `Solver.take`).
+  where the two models have one structure: everything a re-solve may not
+  change (`SinkTables.same_structure`, `Solver.take`).
 
 **Carried basis**
 : The basis a solver ended on (`Solver.basis`), laid onto the next model by
-coordinate, as `start=` lays an answer's, where that model has to be loaded
-again or a dimension of it has moved to other labels
-(`readback.carried_basis`). A column only the new model has starts at a bound,
-a row basic; where the two models have one size, each takes the status of the
-one it replaces.
+  coordinate, as `start=` lays an answer's, where that model has to be loaded
+  again or a dimension of it has moved to other labels
+  (`readback.carried_basis`). A column only the new model has starts at a bound,
+  a row basic; where the two models have one size, each takes the status of the
+  one it replaces.
 
 **Sink tables**
 : Everything a sink reads of a built model, and nothing more: the tables, the
-column and row vectors, the matrix a chunk at a time (`SinkTables`,
-`tables.py`).
+  column and row vectors, the matrix a chunk at a time (`SinkTables`,
+  `tables.py`).
 
 **Answer** and **kind**
 : What one solve answered, as plain data: its record, its metrics, its tables
-by kind and name, and the reason a table is not there (`Answer`,
-`_answer/`). A kind is one table family of an answer: `primal`, `dual`,
-`expression`, and each output `outputs=` asked for (`ENTRIES`, each output's an
-`OutputKind` in `OUTPUT_KINDS`). A `Result`
-reads an answer, a sweep keeps one per slice, and an archive's `answer/`
-holds one.
+  by kind and name, and the reason a table is not there (`Answer`,
+  `_answer/`). A kind is one table family of an answer: `primal`, `dual`,
+  `expression`, and each output `outputs=` asked for (`ENTRIES`, each output's an
+  `OutputKind` in `OUTPUT_KINDS`). A `Result`
+  reads an answer, a sweep keeps one per slice, and an archive's `answer/`
+  holds one.
 
 **Slice**, **horizon table** and **slice files**
 : A slice is one model of a sweep (`Slice`, `_sweep/axes.py`). A
-window's horizon table names the labels each slice keeps, so a windowed
-table is put back over the dimension it cut. Slice files are a sweep's
-answer on disk, one file per slice and name, written as the fold goes
-(`SliceFiles`, `_sweep/sweep.py`).
+  window's horizon table names the labels each slice keeps, so a windowed
+  table is put back over the dimension it cut. Slice files are a sweep's
+  answer on disk, one file per slice and name, written as the fold goes
+  (`SliceFiles`, `_sweep/sweep.py`).
 
 **Carry**, **stitch** and **the wire**
 : One slice's answer copied into the next slice's data, checked against the
-program before a slice is cut (`CarryRule`, `_sweep/axes.py`); the way from
-a windowed sweep's tables back to one answer over the dimension it cut
-(`Stitch`, `_sweep/axes.py`); how a slice's sources cross to a worker
-(`_sweep/solve_over.py`).
+  program before a slice is cut (`CarryRule`, `_sweep/axes.py`); the way from
+  a windowed sweep's tables back to one answer over the dimension it cut
+  (`Stitch`, `_sweep/axes.py`); how a slice's sources cross to a worker
+  (`_sweep/solve_over.py`).
 
 **Slicing**
 : A sweep's sources sliced along its axis, with the spec, its program, the
-carry, the keys and the stitch checked on the way: what a sweep, a
-slice built alone and an archive read back all start from (`Slicing`,
-`_sweep/solve_over.py`).
+  carry, the keys and the stitch checked on the way: what a sweep, a
+  slice built alone and an archive read back all start from (`Slicing`,
+  `_sweep/solve_over.py`).
 
 **Collect engine** and **parquet backend**
 : Which polars engine materialises a table: reading and attaching the
-sources always uses the in-memory engine. Building an entry and evaluating an
-expression use it where no table they read or write has more than
-`_collect.IN_MEMORY_REACH` rows. Reading an answer and matching a start use it
-where the model has no more columns and rows than that. Above the limit, polars
-chooses (`_collect.py`). Which library
-reads and writes a parquet file: polars, or pyarrow where polars has none, as
-in the browser (`_parquet.py`).
+  sources always uses the in-memory engine. Building an entry and evaluating an
+  expression use it where no table they read or write has more than
+  `_collect.IN_MEMORY_REACH` rows. Reading an answer and matching a start use it
+  where the model has no more columns and rows than that. Above the limit, polars
+  chooses (`_collect.py`). Which library
+  reads and writes a parquet file: polars, or pyarrow where polars has none, as
+  in the browser (`_parquet.py`).
 
 ### Words the code does not use
 
@@ -770,19 +770,19 @@ Each word on the left is a retired name for a part of the code.
 `tests/test_words.py` refuses it as it refuses the words in
 [the glossary's table](../reference/glossary.md#words-this-project-does-not-use).
 
-| Not                                                                      | Write                                                                             |
-| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `wave`                                                                   | batch, for variables built in one collect                                         |
-| `null constant`, `null constants`                                        | undefined constant, for a value that is null or not finite                        |
-| `positional term`, `positional terms`                                    | a term read by position                                                           |
-| `join path`                                                              | read by join                                                                      |
-| `parameter column`, `parameter columns`                                  | a parameter read by position                                                      |
-| `laid out`, `lays out`                                                   | by coordinate, for a vector's values beside their coordinates                     |
-| `constant side`, `constant sides`, `right-hand side`, `right-hand sides` | constant, for what a constraint compares its variables to                         |
-| `left-hand side`, `left-hand sides`                                      | the row's terms; activity, for their value at the solution                        |
-| `lhs`                                                                    | the row's terms; `lhs` only for a constraint's left side as written               |
-| `rhs`                                                                    | constant, for a row's number; `rhs` only for a constraint's right side as written |
-| `walk`, `walked`                                                         | join, for reading a table through a dimension table (`table_join`)                |
+| Not | Write |
+| --- | --- |
+| `wave` | batch, for variables built in one collect |
+| `null constant`, `null constants` | undefined constant, for a value that is null or not finite |
+| `positional term`, `positional terms` | a term read by position |
+| `join path` | read by join |
+| `parameter column`, `parameter columns` | a parameter read by position |
+| `laid out`, `lays out` | by coordinate, for a vector's values beside their coordinates |
+| `constant side`, `constant sides`, `right-hand side`, `right-hand sides` | constant, for what a constraint compares its variables to |
+| `left-hand side`, `left-hand sides` | the row's terms; activity, for their value at the solution |
+| `lhs` | the row's terms; `lhs` only for a constraint's left side as written |
+| `rhs` | constant, for a row's number; `rhs` only for a constraint's right side as written |
+| `walk`, `walked` | join, for reading a table through a dimension table (`table_join`) |
 
 ## Extension checklists
 
