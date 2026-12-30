@@ -37,7 +37,7 @@ from specsolve._engine.attaching import is_empty
 from specsolve._engine.factored import Factored, coefficient_columns, holds_factors, places_of, values_of
 from specsolve._engine.queries import QueryBuilder
 from specsolve._engine.scope import Scope, join_on, missing_value
-from specsolve._engine.terms import ExpressionTerms, Term, constant_scalar, presences_of, where_present
+from specsolve._engine.terms import NO_ROW, ExpressionTerms, Term, constant_scalar, presences_of, where_present
 from specsolve._messages import non_finite_message, sparse_divisor_message, uncovered_constant_message
 from specsolve._names import InternalColumn
 from specsolve._sinks.tables import SENSE, rows_of
@@ -257,8 +257,13 @@ class Assembly:
         self.constraints: dict[str, Placement] = {}
         self.scope = Scope(self.program, attached, self.variables)
         self.builder = QueryBuilder(self.scope, builds=True, shared=attached.plan.shared)
+        #: The sets of [`Change`][specsolve._attached.Change]. A variable built at other coordinates than it had joins both.
+        self.changed, self.changed_coordinates = set[str](), set[str]()
+        if attached.change is not None:
+            self.changed |= attached.change.names
+            self.changed_coordinates |= attached.change.at_other_coordinates
         #: Reads the terms of an entry whose structure stands, for their factors and constants: none of its queries of a variable runs.
-        self.reader = QueryBuilder(self.scope, builds=True)
+        self.reader = QueryBuilder(self.scope, builds=True, changed=self.changed)
         self.n_cols = 0
         self.n_rows = 0
         self.n_sets = 0
@@ -280,11 +285,6 @@ class Assembly:
         self.kinds_built = {'variable', 'constraint', 'objective'} if standing is None else set[str]()
         #: The columns with new numbers of each revalued entry, in the order the entries have in the tables.
         self.new_numbers: dict[EntryKey, NumberColumns] = {}
-        #: The sets of [`Change`][specsolve._attached.Change]. A variable built at other coordinates than it had joins both.
-        self.changed, self.changed_coordinates = set[str](), set[str]()
-        if attached.change is not None:
-            self.changed |= attached.change.names
-            self.changed_coordinates |= attached.change.at_other_coordinates
 
     def run(self) -> BuiltModel:
         """Build every entry, then freeze what they produced; one that raises returns no model.
@@ -602,7 +602,10 @@ class Assembly:
                 now = [self._parameter_now(had) for had in share.values]
             else:
                 read = values_of(of_share[keys])
-                now = [self._aligned(values, had) for values, had in zip(read, share.values, strict=True)]
+                now = [
+                    had if had.reads.isdisjoint(self.changed) else self._aligned(values, had)
+                    for values, had in zip(read, share.values, strict=True)
+                ]
             if (at := share.at(now)) is None or (keys != constants and not self._rows_stand(share, at, divisors)):
                 return None
             if at is not share:
@@ -693,7 +696,7 @@ class Assembly:
         subject = kind if is_objective else f"constraint '{name}'"
         if keys in (_ROW, _NO_KEY):
             height = None if is_objective else self.constraints[name].height
-            self._take_constants(key, _constants_by_row(share, height, divisors, subject), new)
+            self._take_constants(key, _constants_by_row(share, height, divisors, subject, changed), new)
             return
         if keys in (_CELL, _COLUMN) and (now := self._coefficients_now(key, share, changed, divisors, subject)):
             new |= now
@@ -730,7 +733,7 @@ class Assembly:
         if had.height != share.size or not np.array_equal(columns, share.columns()):
             return None
         runs, of_runs, firsts = share.runs_with(share.reading(changed))
-        given = share.numbers(of_runs)
+        given = share.numbers(of_runs, changed)
         _refuse_undefined_numbers(given, divisors, subject)
         numbers = given.to_numpy()
         if firsts is not None:
@@ -1029,11 +1032,16 @@ class Assembly:
 
         ``None`` where a term holds neither its factors nor a number the model
         wrote: its values are read by no row, so an update reads them as a
-        build does. The zero of an empty sum reads no value and has no row
-        here; any other zero the model wrote has, as the value beside it may
-        make it a number to refuse.
+        build does. So it is where a term over fewer dimensions than
+        *placement* has two rows at one coordinate, as a sum has: every row of
+        the entry there would read every one of them. The zero of an empty sum
+        reads no value and has no row here, which keeps the share to the
+        numbers the data is in; any other zero the model wrote has, as the
+        value beside it may make it a number to refuse.
         """
         if not all(p.factors or p.literal for p in constant):
+            return None
+        if placement is not None and any(set(p.dims) < set(placement.dims) and _has_ties(p) for p in constant):
             return None
         keys = {} if placement is None else {InternalColumn.ROW: _DTYPES[InternalColumn.ROW]}
         if not constant:
@@ -1413,24 +1421,30 @@ def _factored_share(factored: Factored, divisors: Collection[str], subject: str)
 
 
 def _constants_by_row(
-    factored: Factored, height: int | None, divisors: Collection[str] = (), subject: str = ''
+    factored: Factored,
+    height: int | None,
+    divisors: Collection[str] = (),
+    subject: str = '',
+    changed: Sequence[int] = (),
 ) -> Floats:
     """The constants *factored* gives at the values it holds, as ``rows`` has them: of each of an entry's *height* rows, or the one of an objective, negated.
 
     A value that is null adds nothing, as in the constants a build reads,
-    unless the model divides, which a build refuses as this does.
+    unless the model divides, which a build refuses as this does. *changed*
+    is as [`Factored.numbers`][specsolve._engine.factored.Factored.numbers] takes it.
 
     Raises:
         DataError: With *divisors*, a divisor without a value, or a constant that is not finite.
     """
-    given = factored.numbers()
+    given = factored.numbers(changed=changed)
     if divisors:
         _refuse_undefined_numbers(given, divisors, subject)
-    numbers = given.fill_null(0.0).to_numpy()
+    numbers = (given.fill_null(0.0) if given.null_count() else given).to_numpy()
     if height is None:
         return np.array([-numbers.sum()])
-    rows = factored.keys.get_column(InternalColumn.ROW).to_numpy().astype(np.intp) - factored.start
-    return -np.bincount(rows, weights=numbers, minlength=height)
+    rows = np.subtract(factored.keys.get_column(InternalColumn.ROW).to_numpy(), factored.start, dtype=np.intp)
+    constants = np.bincount(rows, weights=numbers, minlength=height)
+    return np.negative(constants, out=constants)
 
 
 def _are_close(given: Floats, had: Floats) -> bool:
@@ -1442,9 +1456,15 @@ def _are_close(given: Floats, had: Floats) -> bool:
 
 
 def _reads_a_value(p: Term) -> pl.Expr:
-    """Where a row of constant term *p* is not a zero with no value beside it, as an empty sum's is."""
-    unread = [pl.col(factor.column).is_null() for factor in p.factors] or [pl.lit(value=True)]
-    return (pl.col(p.scale_column).eq_missing(0.0) & pl.any_horizontal(unread)).not_()
+    """Where a row of constant term *p* is not a zero that reads no value, as an empty sum's is; a zero beside a divisor reads it."""
+    unread = [pl.col(factor.column) == NO_ROW for factor in p.factors] or [pl.lit(value=True)]
+    return (pl.col(p.scale_column).eq_missing(0.0) & pl.all_horizontal(unread)).not_()
+
+
+def _has_ties(p: Term) -> bool:
+    """Whether two rows of *p* are at one coordinate."""
+    tied = pl.struct(p.dims).is_duplicated().any() if p.dims else pl.len() > 1
+    return bool(collected(p.table.select(tied)).item())
 
 
 def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:

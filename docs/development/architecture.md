@@ -345,27 +345,33 @@ does. The values are a parameter's own
 tidy table, or what a query derives, collected. A power is derived, and so is a
 sum added up before it is multiplied or divided by. A constant term keeps its
 factors beside its values through a sum, an `at`, a `cases:` condition, a named
-expression and a shift without a fill.
+expression and a shift. The number a shift writes at its edge is a row that
+reads no value, and so is the zero of an empty sum.
 **A build collects each share whose terms have factors once, as a factored
 share** (`Factored`, `factored.py`), and keeps it (`BuiltModel.factored`). Beside
 the row and column of each number, the share has the number the model wrote and
 the place of each value that number reads. Its numbers are the numbers the model
-wrote, multiplied and divided by the values at those places. Those of one row
-and column add up. A first build makes the coefficients of such a share this
+wrote, multiplied and divided by the values at those places, a product and a
+quotient in turn. Those of one row and column add up. A first build makes the coefficients of such a share this
 way and collapses them as it does any share, so a build and an update make a
 number by one function. The query of a
 build then reads no value. An entry has up to three factored shares: its
 coefficients, its products of two variables and its constants. A build writes
 the constants its constant query gives. It keeps the factored constants for an
-update only where they are the same to 1e-9.
+update only where they are the same to 1e-9. It does not collect
+them where a constant term over fewer dimensions than the constraint has two
+rows at one coordinate, as a sum has: every row would read every one of them.
 **A revalued entry gets its numbers from its factored shares, put at the values
 attached now.** Values derived from no parameter that changed stand. Where every
 other is a parameter's own table and the constants are among the shares, that
 table is read and no query of the entry is formed. Otherwise a second query
-builder forms the entry's terms again. It collects the values a query derives,
-and reads the constants as a build reads them. A share of coefficients reads
-again only those a changed value is in, and remembers which they are for the
-next update of that value. A coefficient that becomes zero leaves the matrix.
+builder forms the entry's terms again. It collects the values a query derives
+from a parameter that changed, and no other, and reads the constants as a build
+reads them. A share of coefficients reads again only those a changed value is
+in, and remembers which they are for the next update of that value. A share
+some of whose values stood keeps what those bring each number to, so the next
+update of the same values reads those values alone. It reads every value where
+a product of them could pass 1e300 or fall below 1e-300. A coefficient that becomes zero leaves the matrix.
 All of the entry's are then read again, and a constraint's rows counted again.
 A share of coefficients has no row at a value that was zero, so an entry one of
 whose values stops being zero is built. So is one whose share gives a number a

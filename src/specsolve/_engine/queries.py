@@ -42,13 +42,14 @@ from specsolve._engine.terms import (
     refuse_a_term_without_the_dims,
     spread_term,
     where_present,
+    with_written,
 )
 from specsolve._messages import negative_window_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from specsolve._engine.conditions import Placement
 
@@ -89,14 +90,6 @@ def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
     )
 
 
-def _with_zeros(p: Term, zeros: pl.LazyFrame) -> pl.LazyFrame:
-    """Constant *p*'s table with the rows of *zeros* after it, each a number the model wrote as zero where *p* holds its factors."""
-    if p.factors:
-        zeros = zeros.with_columns(pl.lit(0.0).alias(InternalColumn.SCALE))
-    columns = [*p.dims, InternalColumn.CONSTANT_TERM, *p.by_row_columns[:1]]
-    return pl.concat([p.table.select(*p.dims, *p.kept), zeros.select(columns)], how='diagonal')
-
-
 def _refuse_a_negative_window(scope: Scope, width: str) -> None:
     """Refuse a ``sum_back`` whose named *width* holds a negative value: a window counts positions.
 
@@ -109,14 +102,18 @@ def _refuse_a_negative_window(scope: Scope, width: str) -> None:
         raise DataError(negative_window_message(width, negative[PublicColumn.VALUE].to_list()))
 
 
-def _read_by_row(constants: tuple[Term, ...], operand: program.Expression) -> tuple[Term, ...]:
+def _read_by_row(
+    constants: tuple[Term, ...], operand: program.Expression, changed: Collection[str] | None
+) -> tuple[Term, ...]:
     """*constants* of *operand* as a variable's coefficient takes them: each that a query derived collected and read by row.
 
     Its values are derived from the parameters *operand* reads and from none
-    other, so an update that changes none of those leaves them standing.
+    other, so they stand where none of those is among *changed*, the
+    builder's.
     """
     reads = program.parameters_of(operand)
-    return tuple(p if p.literal or p.factors else p.read_by_row(reads) for p in constants)
+    stands = changed is not None and reads.isdisjoint(changed)
+    return tuple(p if p.literal or p.factors else p.read_by_row(reads, stands=stands) for p in constants)
 
 
 def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
@@ -171,12 +168,17 @@ class QueryBuilder:
     by its own dimensions, so one that holds nothing can be left out, where a
     read takes its dimensions from its terms. ``shared`` names the expressions
     a build reads more than once, collected into memory once built.
+    ``changed`` is set on the builder that forms the terms of an entry a
+    standing build holds: the parameters with other values than that build
+    read. Values derived from none of them are the ones it holds, and are not
+    collected again.
     """
 
     scope: Scope
     solution: Solution | None = None
     builds: bool = False
     shared: frozenset[str] = frozenset()
+    changed: Collection[str] | None = field(default=None, compare=False)
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _collected_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
     _parameter_terms: dict[str, Term] = field(default_factory=dict, compare=False, repr=False)
@@ -260,7 +262,8 @@ class QueryBuilder:
     def parameter_term(self, name: str) -> Term:
         """[`_parameter_term`][] of *name* read by row, the same term at every read, so its values are collected once."""
         if name not in self._parameter_terms:
-            self._parameter_terms[name] = self._parameter_term(name).read_by_row(frozenset({name}), name)
+            stands = self.changed is not None and name not in self.changed
+            self._parameter_terms[name] = self._parameter_term(name).read_by_row(frozenset({name}), name, stands=stands)
         return self._parameter_terms[name]
 
     def parameter_values(self, name: str) -> Values:
@@ -404,14 +407,14 @@ class QueryBuilder:
             zero = pl.LazyFrame(
                 {InternalColumn.CONSTANT_TERM: [0.0]}, schema={InternalColumn.CONSTANT_TERM: pl.Float64}
             )
-            return replace(p, table=_with_zeros(p, zero)).with_factors(p.factors)
+            return replace(p, table=with_written(p, zero)).with_factors(p.factors)
         first = self.scope.attached.dimensions[p.dims[0]].table.select(pl.col(InternalColumn.LABEL).alias(p.dims[0]))
         universe = self.scope.widen(first, p.dims[:1], p.dims)
         empty = universe.join(p.table.select(*p.dims).unique(), on=list(p.dims), how='anti')
         zeros = where_present(empty, p.presences).with_columns(
             pl.lit(0.0, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
         )
-        return replace(p, table=_with_zeros(p, zeros), regions=()).with_factors(p.factors)
+        return replace(p, table=with_written(p, zeros), regions=()).with_factors(p.factors)
 
     def _pulled_back(self, p: Term, a: program.JoinColumns) -> tuple[tuple[Presence, ...], tuple[Presence, ...]]:
         """Where a lookup's variables exist, then its regions, over the fine dimensions they now span.
@@ -662,7 +665,7 @@ class _ExpressionQuery:
         products = tuple(combined(t, u) for t in a.linear for u in b.linear)
         for of, other, operand in ((a, b, e.right), (b, a, e.left)):
             if variables := of.linear + of.quadratic:
-                one = _read_by_row(_one_coefficient(other.constant), operand)
+                one = _read_by_row(_one_coefficient(other.constant), operand, self.builder.changed)
                 products += tuple(combined(t, c) for t in variables for c in one)
         return ExpressionTerms(products + _constant_products(a, b))
 
@@ -708,7 +711,7 @@ class _ExpressionQuery:
                 present = present.select(InternalColumn.PRESENT)
             divisor = replace(divisor, presences=(*divisor.presences, Presence(present, divisor.dims)))
         if a.linear or a.quadratic:
-            (divisor,) = _read_by_row((divisor,), e.divisor)
+            (divisor,) = _read_by_row((divisor,), e.divisor, self.builder.changed)
         return map_terms(a, lambda p: combined(spread_term(self.scope, p, divisor.dims), divisor, '/'))
 
     def _shaped(

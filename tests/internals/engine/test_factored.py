@@ -8,12 +8,13 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+import numpy as np
 import polars as pl
 import pytest
 
 import specsolve as sps
 from specsolve import _collect
-from specsolve._engine import assembly
+from specsolve._engine import assembly, factored, terms
 from specsolve._engine.factored import Factored
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn
@@ -21,10 +22,13 @@ from specsolve.errors import DataError
 from tests.helpers import named_spec
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from mathspec.spec import Spec
 
-#: What the coefficients of a constraint are keyed by.
+#: What the coefficients of a constraint are keyed by, and its constants.
 CELL = (InternalColumn.ROW, InternalColumn.COL)
+ROW = (InternalColumn.ROW,)
 
 T = pl.DataFrame({'t': [0, 1, 2]})
 
@@ -143,7 +147,11 @@ class TestContract:
                 pytest.param('x >= b', [2.0, 0.5, 8.0], id='a parameter'),
                 pytest.param('x >= a * b', [2.0, 1.0, 32.0], id='a product of two parameters'),
                 pytest.param('x >= b / a + 3', [5.0, 3.25, 5.0], id='a quotient beside a number the model wrote'),
-                pytest.param('x >= sum(a) - b', [5.0, 6.5, -1.0], id='a sum of a parameter, each value at its place'),
+                pytest.param(
+                    'x >= a + shift(b, along=t, offset=1, edge=3)',
+                    [4.0, 4.0, 4.5],
+                    id='a number a shift writes at its edge, after the values of another parameter',
+                ),
             ],
         )
         def test_the_constants_of_a_row_are_read_the_same_way(self, row: str, constants: list[float]) -> None:
@@ -205,12 +213,12 @@ class TestContract:
                 pytest.param('a * x >= b', ['a'], False, id='a coefficient'),
                 pytest.param('x / a >= b', ['a'], False, id='a divisor'),
                 pytest.param('a * b * x >= 1', ['a', 'b'], False, id='two parameters multiplied beside a variable'),
-                pytest.param('x >= sum(a) - b', ['a'], False, id='a sum of a parameter in a constant'),
+                pytest.param('x >= sum(a, over=t) - b', ['b'], True, id='a constant beside a sum every row reads'),
                 pytest.param('a ** 2 * x >= b', ['b'], False, id='a constant beside a power that stands'),
                 pytest.param('a ** 2 * x >= b', ['a'], True, id='a power'),
                 pytest.param('x * sum(a) >= b', ['a'], True, id='a sum totalled under a product'),
                 pytest.param(
-                    'x >= shift(b, along=t, offset=1, edge=3)', ['b'], True, id='a constant with a number at its edge'
+                    'x >= shift(b, along=t, offset=1, edge=3)', ['b'], False, id='a constant with a number at its edge'
                 ),
             ],
         )
@@ -274,7 +282,9 @@ class TestContract:
             with sps.build(WEIGHED, sources) as model, sps.build(WEIGHED, sources | {'s': now}) as fresh:
                 calls, real = [], Factored.numbers
                 monkeypatch.setattr(
-                    Factored, 'numbers', lambda self, at=None: calls.append((self, at)) or real(self, at)
+                    Factored,
+                    'numbers',
+                    lambda self, at=None, changed=(): calls.append((self, at)) or real(self, at, changed),
                 )
                 model.update({'s': now})
                 share = model._built.factored['constraint', 'row'][CELL]
@@ -338,6 +348,11 @@ class TestContract:
                 pytest.param(
                     'x / (b / a) >= 1', (2.0, 0.5, 8.0), id='a variable over a quotient whose divisor is now zero'
                 ),
+                pytest.param(
+                    'x >= shift(b, along=t, offset=1, edge=0) / a',
+                    (2.0, 0.5, 8.0),
+                    id='the zero a shift writes at its edge, divided so',
+                ),
             ],
         )
         def test_a_number_a_zero_divisor_leaves_undefined(self, row, b) -> None:
@@ -348,6 +363,52 @@ class TestContract:
             with sps.build(spec, _given(b=b)) as model, pytest.raises(DataError) as updated:
                 model.update({'a': zero['a']})
             assert str(updated.value) == str(built.value)
+
+        @pytest.mark.parametrize(
+            ('row', 'numbers'),
+            [
+                pytest.param('z >= sum(a, over=t, by=t[of]) / by', 4, id='beside a divisor, which is read'),
+                pytest.param('z >= sum(a, over=t, by=t[of]) + by', 5, id='beside no divisor, where it has no row'),
+            ],
+        )
+        def test_the_zero_of_an_empty_sum(self, row: str, numbers: int) -> None:
+            """No step is in the last group, so its sum is a zero that reads no value: a divisor beside it is refused at zero as a build refuses it (#2552)."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'dimensions': {'g': {'dtype': 'int'}},
+                    'mappings': {'t': {'of': {'dim': 'g'}}},
+                    'parameters': {'a': {'dims': ['t']}, 'by': {'dims': ['g']}},
+                    'variables': {'z': {'dims': ['g'], 'bounds': {'lower': 0, 'upper': 10}}},
+                    'constraints': {'row': {'dims': ['g'], 'expression': row}},
+                },
+            )
+            groups = pl.DataFrame({'g': [0, 1]})
+
+            def given(last: float) -> dict[str, pl.DataFrame]:
+                return {
+                    't': T,
+                    't.of': T.with_columns(of=pl.Series([0, 0, 0])),
+                    'g': groups,
+                    'a': T.with_columns(value=pl.lit(1.0)),
+                    'by': groups.with_columns(value=pl.Series([2.0, last])),
+                }
+
+            def outcome(build: Callable[[], object]) -> str:
+                try:
+                    build()
+                except DataError as refusal:
+                    return str(refusal)
+                return 'built'
+
+            with sps.build(spec, given(4.0)) as model:
+                share = model._built.factored['constraint', 'row'][ROW]
+                updated = outcome(lambda: model.update({'by': given(0.0)['by']}))
+            assert share.keys.height == numbers, (
+                'the three steps of the first group, then the zero beside a divisor, or the two values of `by` added'
+            )
+            assert updated == outcome(lambda: sps.build(spec, given(0.0)).close())
+            assert ('not finite where the model divides by' in updated) == ('/' in row), updated
 
         def test_a_refusal_counts_what_a_build_counts(self) -> None:
             """A quotient every row reads is one number to a build and one to each row of an update, so the entry is built for its refusal (#2552)."""
@@ -363,6 +424,115 @@ class TestContract:
             with sps.build(spec, {'t': T, 's': 2.0}) as model, pytest.raises(DataError) as updated:
                 model.update({'s': 0.0})
             assert str(updated.value) == str(built.value)
+
+    class TestAnUpdateIsAFreshBuild:
+        @pytest.mark.parametrize(
+            ('row', 'objective'),
+            [
+                pytest.param('a * b * x >= b', 'sum(a * b * x)', id='two values in each coefficient and each cost'),
+                pytest.param('a * x + b * x >= a * b', 'sum(x / a + b * x)', id='two terms of one variable'),
+                pytest.param('x >= shift(b, along=t, offset=1, edge=3) * a', None, id='a number a shift writes'),
+                pytest.param('x >= sum(a, over=t) - b', 'sum(x) + sum(a * b)', id='a sum every row reads'),
+                pytest.param('x * sum(a, over=t) >= b ** 2', None, id='a sum under a variable beside a power'),
+                pytest.param('x >= a / b + 2', 'sum(b * x) + sum(a / b)', id='a quotient among the constants'),
+            ],
+        )
+        def test_after_each_of_a_run_of_updates(self, tmp_path, row, objective) -> None:
+            """`a` alone twice, `b`, `a` again, then both: what stood of a number while `a` alone changed is read again once `b` has (#2552)."""
+            spec, given = _one_row(row, objective), _given()
+            changes = [
+                {'a': (2.0, 4.0, 8.0)},
+                {'a': (4.0, 8.0, 0.5)},
+                {'b': (4.0, 2.0, 1.0)},
+                {'a': (1.0, 0.5, 2.0)},
+                {'a': (8.0, 2.0, 4.0), 'b': (0.5, 4.0, 2.0)},
+            ]
+            with sps.build(spec, given) as model:
+                for step, change in enumerate(changes):
+                    given = given | {name: T.with_columns(value=pl.Series(values)) for name, values in change.items()}
+                    model.update({name: given[name] for name in change})
+                    with sps.build(spec, given) as fresh:
+                        got, want = (m.write(tmp_path / f'{i}.lp').read_text() for i, m in enumerate((model, fresh)))
+                    assert got == want, f'update {step}, of {sorted(change)}'
+
+    class TestAnUpdateOfTheSameValuesAgain:
+        def test_it_reads_no_other_value(self, monkeypatch) -> None:
+            """The second update of `a` alone multiplies what stood of each number by its value of `a`, so no value of `b` is read (#2552)."""
+            with sps.build(_one_row('a * b * x >= a * b'), _given()) as model:
+                model.update({'a': T.with_columns(value=pl.Series([2.0, 4.0, 8.0]))})
+                read, real = [], factored._as_one
+                monkeypatch.setattr(factored, '_as_one', lambda values: read.append(len(values)) or real(values))
+                model.update({'a': T.with_columns(value=pl.Series([4.0, 8.0, 0.5]))})
+            assert read == [1, 1], (
+                f'the coefficients and the constants each read the values of `a` alone, and read {read}'
+            )
+
+        def test_what_stood_of_some_numbers_is_not_what_stood_of_others(self) -> None:
+            """A share asked for other numbers than it kept reads what stood of those (#2552)."""
+            with sps.build(_one_row('a * b * x >= 1'), _given()) as model:
+                share = model._built.factored['constraint', 'row'][CELL]
+            first = share.numbers(np.array([0]), [0]).to_list()
+            others = share.numbers(np.array([1, 2]), [0]).to_list()
+            assert (first, others) == ([2.0], [1.0, 32.0]), '`a * b` at the first step, then at the two after it'
+
+        def test_a_share_keeps_what_stood_for_the_last_set_of_values_alone(self) -> None:
+            """An update of `b` after ones of `a` leaves the share one kept read, of `b` (#2552)."""
+            with sps.build(_one_row('a * b * x >= 1'), _given()) as model:
+                for name in 'aab':
+                    model.update({name: T.with_columns(value=pl.Series([3.0, 5.0, 7.0]))})
+                share = model._built.factored['constraint', 'row'][CELL]
+            kept = [[share.values[i].parameter for i in asked] for asked in share._stood]
+            assert kept == [['b']], 'what stood while `a` changed went when `b` did'
+
+    class TestAConstantOverFewerDimensionsThanItsRow:
+        def test_its_values_are_held_beside_no_row(self) -> None:
+            """`sum(a)` is one number every row reads: read by row, every value of `a` would stand beside every row (#2552)."""
+            with sps.build(_one_row('x <= sum(a, over=t)'), _given()) as model:
+                shares = model._built.factored.get(('constraint', 'row'), {})
+            assert ROW not in shares, 'the constants of the row are read off its terms'
+
+    class TestValuesNoChangedParameterIsIn:
+        def test_they_are_not_collected_where_the_terms_of_a_row_are_formed_again(self, monkeypatch) -> None:
+            """The row reads `b` under a power, so its terms are formed again; of what they read by row only `b` is collected, as `sum(a)` stands (#2552)."""
+            with sps.build(_one_row('x * sum(a, over=t) >= b ** 2'), _given()) as model:
+                collects, real = [], terms.collected
+                monkeypatch.setattr(terms, 'collected', lambda query: collects.append(1) or real(query))
+                model.update({'b': T.with_columns(value=pl.Series([3.0, 5.0, 7.0]))})
+            assert len(collects) == 1, f'{len(collects)} tables of values were collected'
+
+    class TestNumbersNearTheEdgeOfWhatAFloatHolds:
+        @pytest.mark.parametrize('value', [1e-200, 1e200])
+        def test_a_product_and_a_quotient_that_cancel(self, value: float) -> None:
+            """`b * a / s` is *value* where all three are, and is neither zero nor infinite on the way there (#2552)."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {name: {'dims': ['t']} for name in 'abs'},
+                    'constraints': {'row': {'dims': ['t'], 'expression': '(b * x) * (a / s) >= 1'}},
+                },
+            )
+            with sps.build(spec, {'t': T} | {name: T.with_columns(value=pl.lit(value)) for name in 'abs'}) as model:
+                coefficients = model._built.tables.matrix.get_column(InternalColumn.COEFFICIENT).to_list()
+            assert coefficients == [value] * 3, 'each of the three coefficients is the one value'
+
+        def test_a_divisor_changed_alone_beside_two_values_whose_product_no_float_holds_whole(self) -> None:
+            """`a * b` alone is short of the smallest whole float, so what stands of each coefficient is not kept and the update reads all three values (#2552)."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {name: {'dims': ['t']} for name in 'abs'},
+                    'constraints': {'row': {'dims': ['t'], 'expression': 'a * b * x / s >= 1'}},
+                },
+            )
+            given = {'t': T, 'a': 1.2345e-160, 'b': 1.1111e-160, 's': 1e-300}
+            given = {name: T.with_columns(value=pl.lit(v)) if name != 't' else v for name, v in given.items()}
+            with sps.build(spec, given) as model:
+                for divisor in (2e-300, 4e-300):
+                    model.update({'s': T.with_columns(value=pl.lit(divisor))})
+                coefficients = model._built.tables.matrix.get_column(InternalColumn.COEFFICIENT).to_list()
+            assert coefficients == pytest.approx([1.2345e-160 / 4e-300 * 1.1111e-160] * 3, rel=1e-12, abs=0), (
+                'each coefficient is the quotient times `b`, to the rounding of a float'
+            )
 
     class TestAProductOfTwoTermsThatReadOneParameter:
         @pytest.mark.parametrize(

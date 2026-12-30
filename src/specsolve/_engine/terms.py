@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import operator
 from dataclasses import dataclass, replace
+from functools import cached_property
 from itertools import count
 from typing import TYPE_CHECKING, Literal, assert_never
 
+import numpy as np
 import polars as pl
 from mathspec import program
 
@@ -131,6 +133,12 @@ class Values:
     reads: frozenset[str]
     parameter: str | None = None
 
+    @cached_property
+    def magnitude(self) -> float:
+        """The most a product with one of the values, or a quotient by one, scales a number up or down by; infinite where one is."""
+        sizes = self.table.get_column(InternalColumn.CONSTANT_TERM).abs()
+        return magnitude_of(sizes)
+
     def at_the_rows_of(self, had: Values) -> Values | None:
         """These values in the order *had* has them, or ``None`` where they are over other coordinates."""
         if self.dims != had.dims or self.table.height != had.table.height:
@@ -154,23 +162,33 @@ class Values:
         A value that is zero leaves its row out of the share, and so does a
         zero the model wrote. So the share stands for a build only where every
         zero of *had* is still one, and where no value turned into one a build
-        refuses at a row left out: one that is not finite, or with *divide*,
-        where the values are read under a divisor, one that is zero or missing.
+        refuses at a row left out: one that is missing or not finite, or with
+        *divide*, where the values are read under a divisor, one that is zero.
         """
         value = InternalColumn.CONSTANT_TERM
         new, was = self.table.get_column(value), had.table.get_column(value)
 
-        def refused(values: pl.Series) -> pl.Series:
-            no_number = values.is_finite().not_().fill_null(value=divide)
-            return no_number | (values == 0).fill_null(value=False) if divide else no_number
+        def refused(values: pl.Series) -> np.ndarray:
+            numbers = values.to_numpy()
+            return ~np.isfinite(numbers) | (numbers == 0) if divide else ~np.isfinite(numbers)
 
-        zeros_stand = (was != 0).fill_null(value=True) | (new == 0).fill_null(value=False)
-        return bool(zeros_stand.all()) and not (refused(new) & refused(was).not_()).any()
+        if ((was.to_numpy() == 0) & (new.to_numpy() != 0)).any():
+            return False
+        now = refused(new)
+        return not now.any() or not (now & ~refused(was)).any()
 
     def are_those_of(self, had: Values) -> bool:
         """Whether these values, in *had*'s order, are the same at every row."""
         value = InternalColumn.CONSTANT_TERM
         return self.table.get_column(value).equals(had.table.get_column(value))
+
+
+def magnitude_of(sizes: pl.Series) -> float:
+    """The largest of *sizes*, which are not negative, and of one over each that is not zero; one where none is a number above zero."""
+    above_zero = sizes.filter(sizes > 0)
+    if above_zero.is_empty():
+        return 1.0
+    return max(float(above_zero.max()), 1.0 / float(above_zero.min()))  # pyrefly: ignore[bad-argument-type] — a float column's extremes are floats
 
 
 @dataclass(frozen=True)
@@ -191,6 +209,9 @@ class Factor:
 
 #: Numbers each factor of a process, so no two columns of a term's table share a name.
 _FACTOR_NUMBERS = count()
+
+#: What a factor's column names in a row that reads no value of the factor: the number one. A null there is a divisor with no value.
+NO_ROW = 2**32 - 1
 
 
 @dataclass(frozen=True)
@@ -240,18 +261,22 @@ class Term:
         """This term holding *factors*, for as long as a constant one holds its table."""
         return replace(self, _factors=(self.table, factors))
 
-    def read_by_row(self, reads: frozenset[str], parameter: str | None = None) -> Term:
+    def read_by_row(self, reads: frozenset[str], parameter: str | None = None, *, stands: bool = False) -> Term:
         """This constant term as the number one and one factor: its own values, collected, read by row.
 
         Args:
             reads: The parameters the values are of or were derived from.
             parameter: The one whose table they are, row for row, if any.
+            stands: Whether a standing build holds these values as they are
+                now. They are then not collected: the factor's values have no
+                row, and are to be replaced by the ones that build holds.
         """
         column = InternalColumn.FACTOR_ROW.of(next(_FACTOR_NUMBERS))
-        table = self.table.select(*self.dims, InternalColumn.CONSTANT_TERM).pipe(collected)
-        values = Values(table, self.dims, reads, parameter)
-        table = values.table.lazy().with_row_index(column).with_columns(pl.lit(1.0).alias(InternalColumn.SCALE))
-        return replace(self, table=table).with_factors((Factor(column, values),))
+        table = self.table.select(*self.dims, InternalColumn.CONSTANT_TERM)
+        read = pl.DataFrame(schema=table.collect_schema()) if stands else collected(table)
+        table = (table if stands else read.lazy()).with_row_index(column)
+        by_row = table.with_columns(pl.lit(1.0).alias(InternalColumn.SCALE))
+        return replace(self, table=by_row).with_factors((Factor(column, Values(read, self.dims, reads, parameter)),))
 
     @property
     def scale_column(self) -> str:
@@ -308,6 +333,20 @@ class Term:
         if self.kind == 'constant':
             return [self.value_column]
         return [*indices, self.value_column, *(factor.column for factor in self.factors)]
+
+
+def with_written(p: Term, rows: pl.LazyFrame) -> pl.LazyFrame:
+    """Constant *p*'s table with *rows* after it, each a number the model wrote, in ``CONSTANT_TERM``.
+
+    Where *p* holds its factors, such a row holds that number and reads no
+    value ([`NO_ROW`][specsolve._engine.terms.NO_ROW]), so the term goes on
+    holding them.
+    """
+    if p.factors:
+        unread = (pl.lit(NO_ROW, dtype=pl.UInt32).alias(factor.column) for factor in p.factors)
+        rows = rows.with_columns(pl.col(InternalColumn.CONSTANT_TERM).alias(InternalColumn.SCALE), *unread)
+    columns = [*p.dims, *p.kept]
+    return pl.concat([p.table.select(columns), rows.select(columns)], how='vertical_relaxed')
 
 
 def refuse_a_term_without_the_dims(p: Term, dims: Sequence[str], context: str, operator: str) -> None:
