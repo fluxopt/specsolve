@@ -349,6 +349,21 @@ class TestContract:
                 model.update({'a': zero['a']})
             assert str(updated.value) == str(built.value)
 
+        def test_a_refusal_counts_what_a_build_counts(self) -> None:
+            """A quotient every row reads is one number to a build and one to each row of an update, so the entry is built for its refusal (#2552)."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'s': {'dims': []}},
+                    'constraints': {'row': {'dims': ['t'], 'expression': 'x >= s / s'}},
+                },
+            )
+            with pytest.raises(DataError) as built:
+                sps.build(spec, {'t': T, 's': 0.0})
+            with sps.build(spec, {'t': T, 's': 2.0}) as model, pytest.raises(DataError) as updated:
+                model.update({'s': 0.0})
+            assert str(updated.value) == str(built.value)
+
     class TestAProductOfTwoTermsThatReadOneParameter:
         @pytest.mark.parametrize(
             'objective',

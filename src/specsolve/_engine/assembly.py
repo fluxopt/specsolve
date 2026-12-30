@@ -559,7 +559,6 @@ class Assembly:
         if height and self.reads[key].arithmetic & self.changed:
             new = self._numbers_now(key, factored)
         if new is None:
-            self.new_products.pop(key, None)
             return None
         self.measured.keep(standing.measured, *key)
         if factored:

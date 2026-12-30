@@ -368,8 +368,12 @@ again only those a changed value is in, and remembers which they are for the
 next update of that value. A coefficient that becomes zero leaves the matrix.
 All of the entry's are then read again, and a constraint's rows counted again.
 A share of coefficients has no row at a value that was zero, so an entry one of
-whose values stops being zero is built. A variable's bounds are read as a build
-reads them. So every way
+whose values stops being zero is built. So is one whose share gives a number a
+build refuses, also at a row left out, as a divisor that becomes zero there: the
+build of the entry then makes the refusal. The costs are read in place only
+while the objective holds them in the share's order, which it does not once
+columns moved under an objective that was kept. A variable's bounds are read as
+a build reads them. So every way
 an entry does arithmetic with a parameter is revalued: a product of several
 parameters, a divisor, a power.
 **New numbers go into the sink tables in one step, once every entry is decided**
