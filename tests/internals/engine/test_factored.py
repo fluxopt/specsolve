@@ -327,9 +327,16 @@ class TestContract:
             assert got == want
 
     class TestAnUpdateRefusesWhatABuildRefuses:
-        def test_a_constant_divided_by_a_value_that_is_now_zero(self) -> None:
-            """The constant `b / a` is read by row, where a zero divisor leaves a number that is not finite as it does in a build."""
-            spec, zero = _one_row('x >= b / a'), _given(a=(1.0, 0.0, 4.0))
+        @pytest.mark.parametrize(
+            'row',
+            [
+                pytest.param('x >= b / a', id='a constant divided by a value that is now zero'),
+                pytest.param('x >= 0 * b / a', id='a zero the model wrote, divided by a value that is now zero'),
+            ],
+        )
+        def test_a_constant_that_is_no_number(self, row) -> None:
+            """The constant is read by row, where a zero divisor leaves a number that is not finite as it does in a build."""
+            spec, zero = _one_row(row), _given(a=(1.0, 0.0, 4.0))
             with pytest.raises(DataError, match="not finite where the model divides by 'a'") as built:
                 sps.build(spec, zero)
             with sps.build(spec, _given()) as model, pytest.raises(DataError) as updated:
