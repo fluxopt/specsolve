@@ -590,18 +590,13 @@ class Assembly:
             v.parameter or v.reads.isdisjoint(self.changed) for share in factored.values() for v in share.values
         )
         of_share = None if by_row else self._terms_now(key, entry)
-        if of_share is not None and any(
-            holds_factors(of) != (keys in factored) for keys, of in of_share.items() if keys != constants
-        ):
-            return None
         new: NumberColumns = {}
         for keys, share in list(factored.items()):
             if of_share is None:
                 now = [self._parameter_now(had) for had in share.values]
             else:
                 read = values_of(of_share[keys])
-                now = [self._aligned(values, had) for values, had in zip(read, share.values, strict=False)]
-                now += [None] * (len(read) != len(share.values))
+                now = [self._aligned(values, had) for values, had in zip(read, share.values, strict=True)]
             if (at := share.at(now)) is None or (keys != constants and not _zeros_stand(share, at)):
                 return None
             if at is not share:

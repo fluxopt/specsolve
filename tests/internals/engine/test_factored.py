@@ -17,6 +17,7 @@ from specsolve._engine import assembly
 from specsolve._engine.factored import Factored
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn
+from specsolve.errors import DataError
 from tests.helpers import named_spec
 
 if TYPE_CHECKING:
@@ -309,6 +310,31 @@ class TestContract:
             )
             assert 'revalued' in steps, f'the update ran {steps}, with no entry given new numbers'
             assert got == want
+
+    class TestAStandingShareOutOfStepWithItsValuesIsBuilt:
+        def test_the_row_is_built_as_a_fresh_build_builds_it(self, tmp_path) -> None:
+            """No update reaches this, so a value of the standing share is put over fewer rows by hand: the row is then built, not read at places that are not its own."""
+            spec = _one_row('sum(a) * x * b >= sum(a)')
+            changed = _given(a=(3.0, 5.0, 7.0), b=(1.0, 3.0, 9.0))
+            with sps.build(spec, _given()) as model, sps.build(spec, changed) as fresh:
+                shares = model._built.factored['constraint', 'row']
+                shares[CELL] = shares[CELL].with_each(lambda v: replace(v, table=v.table.head(2)) if v.parameter else v)
+                before = model.timings().height
+                model.update({'a': changed['a'], 'b': changed['b']})
+                steps = model.timings().slice(before).filter(pl.col('entry') == 'row')['step'].to_list()
+                got, want = (m.write(tmp_path / f'{i}.lp').read_text() for i, m in enumerate((model, fresh)))
+            assert steps == ['constraints'], f'the update ran {steps} for the row, which is to be built'
+            assert got == want
+
+    class TestAnUpdateRefusesWhatABuildRefuses:
+        def test_a_constant_divided_by_a_value_that_is_now_zero(self) -> None:
+            """The constant `b / a` is read by row, where a zero divisor leaves a number that is not finite as it does in a build."""
+            spec, zero = _one_row('x >= b / a'), _given(a=(1.0, 0.0, 4.0))
+            with pytest.raises(DataError, match="not finite where the model divides by 'a'") as built:
+                sps.build(spec, zero)
+            with sps.build(spec, _given()) as model, pytest.raises(DataError) as updated:
+                model.update({'a': zero['a']})
+            assert str(updated.value) == str(built.value)
 
 
 class TestEdgeCases:
