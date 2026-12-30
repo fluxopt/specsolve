@@ -255,31 +255,30 @@ class TestContract:
             assert now.matrix is before.matrix, 'no coefficient is written again'
 
         @pytest.mark.parametrize(
-            ('first', 'was', 'now', 'whole'),
+            ('first', 'was', 'now', 'read'),
             [
-                pytest.param(1.0, 2.0, 3.0, False, id='another number'),
-                pytest.param(0.0, 2.0, 3.0, False, id='another number beside a zero the matrix left out'),
-                pytest.param(1.0, 2.0, 0.0, True, id='a zero, which leaves the matrix'),
-                pytest.param(1.0, 0.0, 3.0, True, id='a number where a zero was, which enters the matrix'),
+                pytest.param(1.0, 2.0, 3.0, [1], id='another number'),
+                pytest.param(0.0, 2.0, 3.0, [1], id='another number beside a zero the matrix left out'),
+                pytest.param(1.0, 2.0, 0.0, [1, None], id='a zero, which leaves the matrix'),
+                pytest.param(1.0, 0.0, 3.0, [None], id='a number where a zero was, which builds the row'),
             ],
         )
         def test_one_coefficient_of_ten_is_read_alone_unless_it_enters_or_leaves_the_matrix(
-            self, monkeypatch, tmp_path, first: float, was: float, now: float, whole: bool
+            self, monkeypatch, tmp_path, first: float, was: float, now: float, read: list[int | None]
         ) -> None:
-            """`s` is in the coefficient of `y` alone, and the nine of `x` are read again only where the matrix gets other cells."""
+            """`s` is in the coefficient of `y` alone: the nine of `x` are read again only where a zero leaves, and a share built at a zero has no row for it."""
             steps = pl.DataFrame({'t': range(9)})
             sources = {'t': steps, 'a': steps.with_columns(value=pl.Series([first] + [1.0] * 8)), 's': was}
             with sps.build(WEIGHED, sources) as model, sps.build(WEIGHED, sources | {'s': now}) as fresh:
-                read, real = [], Factored.numbers
+                calls, real = [], Factored.numbers
                 monkeypatch.setattr(
-                    Factored, 'numbers', lambda self, at=None: read.append((self, at)) or real(self, at)
+                    Factored, 'numbers', lambda self, at=None: calls.append((self, at)) or real(self, at)
                 )
                 model.update({'s': now})
                 share = model._built.factored['constraint', 'row'][CELL]
                 got, want = (m.write(tmp_path / 'model.lp').read_text() for m in (model, fresh))
-            sizes = [None if at is None else len(at) for of, at in read if of is share]
-            assert sizes[0] == 1, f'the update read {sizes} of the ten numbers of the row, and first the one s is in'
-            assert (None in sizes) == whole, f'the update read {sizes}, every number being None'
+            sizes = [None if at is None else len(at) for of, at in calls if of is share]
+            assert sizes == read, f'the update read {sizes} of the numbers of the row, every one being None'
             assert got == want
 
 

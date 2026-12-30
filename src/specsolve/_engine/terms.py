@@ -148,6 +148,12 @@ class Values:
             return None
         return replace(self, table=ordered)
 
+    def are_zero_where(self, had: Values) -> bool:
+        """Whether these values, in *had*'s order, are zero at every row *had* is."""
+        value = InternalColumn.CONSTANT_TERM
+        was = had.table.get_column(value) == 0
+        return bool((self.table.get_column(value).filter(was.fill_null(value=False)) == 0).fill_null(value=False).all())
+
     def are_those_of(self, had: Values) -> bool:
         """Whether these values, in *had*'s order, are the same at every row."""
         value = InternalColumn.CONSTANT_TERM
@@ -523,6 +529,12 @@ def _by_row(a: Term, b: Term, op: Literal['*', '/']) -> Term:
     *b* is a constant term that holds its factors, or a number the model
     wrote. *a* joins *b*'s coordinates, and of its values only the number that
     is no data's, so what either reads of the data is a row that stands.
+
+    Under a variable that number also says what the value does to the row
+    ([`_defined`][]): zero where it is multiplied by a zero, so the row leaves
+    the share as it does where the model wrote the zero, and not finite where
+    the value leaves no number, so the row stays for its refusal. A share
+    therefore has no row at a value that was zero when it was built.
     """
     scale, operand, right_scale = InternalColumn.SCALE, InternalColumn.RIGHT_OPERAND, InternalColumn.RIGHT_SCALE
     constant = a.kind == 'constant'
@@ -553,7 +565,9 @@ def _by_row(a: Term, b: Term, op: Literal['*', '/']) -> Term:
         numbers = [result(InternalColumn.CONSTANT_TERM, operand), result(own, right_scale).alias(scale)]
         kept = [InternalColumn.CONSTANT_TERM, scale]
     else:
-        numbers = [result(InternalColumn.COEFFICIENT, right_scale)]
+        coefficient, defined = pl.col(InternalColumn.COEFFICIENT), _defined(pl.col(operand))
+        by = pl.col(right_scale) * defined
+        numbers = [(coefficient / by if op == '/' else coefficient * by).alias(InternalColumn.COEFFICIENT)]
         kept = [c for c in a.carried if c not in {f.column for f in a.factors}]
     table = joined.with_columns(numbers).select(*dims, *kept, *(f.column for f in factors))
     return Term(
@@ -564,6 +578,11 @@ def _by_row(a: Term, b: Term, op: Literal['*', '/']) -> Term:
         regions=a.regions + b.regions if constant else (),
         parameters=_parameters_to_cover(a, b, op),
     ).with_factors(tuple(factors))
+
+
+def _defined(value: pl.Expr) -> pl.Expr:
+    """One where *value* is a number other than zero, zero where it is zero, and what it is where it is no number: null, or not finite."""
+    return pl.when(value == 0).then(0.0).otherwise(value * 0.0 + 1.0)
 
 
 def _parameters_to_cover(a: Term, b: Term, op: Literal['*', '/', '**']) -> frozenset[str]:

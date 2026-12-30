@@ -579,7 +579,8 @@ class Assembly:
         parameter's own table and the constants are among the shares, no query
         of the entry is formed. Otherwise its terms are, for the values a
         query derives and for the constants. ``None`` where the values are not
-        at the rows the shares hold them at.
+        at the rows the shares hold them at, or a coefficient reads a value
+        that was zero and is not ([`_zeros_stand`][]).
         """
         name = key[1]
         entry = self.reads[key].entry
@@ -604,7 +605,7 @@ class Assembly:
                 read = values_of(of_share[keys])
                 now = [self._aligned(values, had) for values, had in zip(read, share.values, strict=False)]
                 now += [None] * (len(read) != len(share.values))
-            if (at := share.at(now)) is None:
+            if (at := share.at(now)) is None or (keys != constants and not _zeros_stand(share, at)):
                 return None
             if at is not share:
                 factored[keys] = at
@@ -1120,7 +1121,7 @@ class Assembly:
         its row-major position, as [`table`][specsolve._engine.conditions.table]
         numbers it; any other joins the index table.
         """
-        terms = _stacked_rows(p)
+        terms = _without_zeros(p.table)
         if placement.dense and set(p.dims) == set(placement.dims):
             position = self.attached.positions(placement.dims).of(self.scope.position_of)
             return terms.with_columns((pl.lit(placement.start, dtype=pl.Int64) + position).alias(InternalColumn.ROW))
@@ -1183,14 +1184,14 @@ class Assembly:
             _PAIR: (
                 terms.quadratic,
                 [
-                    _stacked_rows(p).select(*_ordered_pair(), *coefficient)
+                    _without_zeros(p.table).select(*_ordered_pair(), *coefficient)
                     for p, coefficient in zip(terms.quadratic, coefficient_columns(terms.quadratic), strict=True)
                 ],
             ),
             _COLUMN: (
                 terms.linear,
                 [
-                    _stacked_rows(p).select(column, *coefficient)
+                    _without_zeros(p.table).select(column, *coefficient)
                     for p, coefficient in zip(terms.linear, coefficient_columns(terms.linear), strict=True)
                 ],
             ),
@@ -1404,6 +1405,16 @@ def _as_one_key(table: pl.DataFrame, start: int, n_cols: int) -> Ints:
     return (_numbers(table, InternalColumn.ROW).astype(np.int64) - start) * n_cols + cols
 
 
+def _zeros_stand(had: Factored, now: Factored) -> bool:
+    """Whether every value *had* reads as zero is zero in *now*, the same share at other values.
+
+    A share of coefficients has no row at a value that was zero when it was
+    built, so one that stops being zero has no place to be read at.
+    """
+    pairs = zip(now.values, had.values, strict=True)
+    return all(new is was or new.are_zero_where(was) for new, was in pairs)
+
+
 def _refuse_undefined_numbers(given: pl.Series, divisors: Collection[str], subject: str) -> None:
     """Refuse *given*, the numbers a factored share gives, where one is null or not finite ([`refuse_undefined`][]).
 
@@ -1454,6 +1465,8 @@ def _constants_by_row(
 
 def _are_close(given: Floats, had: Floats) -> bool:
     """Whether two vectors have the same numbers to 1e-9 of each and of the largest."""
+    if np.array_equal(given, had):
+        return True
     largest = np.abs(had[np.isfinite(had)]).max(initial=0.0)
     return given.shape == had.shape and np.allclose(given, had, rtol=1e-9, atol=1e-9 * largest)
 
@@ -1467,16 +1480,6 @@ def _reads_a_value(p: Term) -> pl.Expr:
 def _without_zeros(terms: pl.LazyFrame) -> pl.LazyFrame:
     """*terms* without an exactly zero coefficient; a null or a NaN stays for the refusals to see."""
     return terms.filter(pl.col(InternalColumn.COEFFICIENT).ne_missing(0.0))
-
-
-def _stacked_rows(p: Term) -> pl.LazyFrame:
-    """The rows of *p* a share stacks: all of a term that holds a factor, else those [`_without_zeros`][].
-
-    Zero times a value that is not finite, or over one that is zero, is a
-    number to refuse, and a factored share leaves its zeros out once its
-    values are read.
-    """
-    return p.table if p.factors else _without_zeros(p.table)
 
 
 def _numbers(table: pl.DataFrame, column: str) -> Floats:

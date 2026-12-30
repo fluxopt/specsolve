@@ -675,21 +675,17 @@ class TestEdgeCases:
             assert not left, f'the build reads {left}, where the data settled every region of it'
 
     class TestWhatABuildStacks:
-        @pytest.mark.parametrize(('expression', 'terms', 'coefficients'), [
-            pytest.param('x >= 0 * v', 3, 3, id='held-by-x-a-zero-the-model-wrote-stacks-nothing'),
-            pytest.param('x >= a * v', 6, 5, id='held-by-x-the-zero-at-1-left-out'),
-            pytest.param('x >= z * v', 6, 3, id='held-by-x-a-zero-factor-leaves-nothing'),
-            pytest.param('a * v >= 1', 3, 2, id='no-bare-variable-the-zero-left-out-too'),
+        @pytest.mark.parametrize(('expression', 'terms'), [
+            pytest.param('x >= 0 * v', 3, id='held-by-x-a-zero-the-model-wrote-stacks-nothing'),
+            pytest.param('x >= a * v', 5, id='held-by-x-the-zero-at-1-left-out'),
+            pytest.param('x >= z * v', 3, id='held-by-x-a-zero-factor-stacks-nothing'),
+            pytest.param('a * v >= 1', 2, id='no-bare-variable-the-zero-left-out-too'),
         ])  # fmt: skip
-        def test_a_zero_term_is_not_in_the_matrix(self, monkeypatch, expression, terms, coefficients):
-            """A zero the model wrote is not stacked; one a value of the data makes is, as an update may give it a number, and is left out of the matrix."""
+        def test_a_zero_term_is_not_stacked(self, monkeypatch, expression, terms):
+            """The matrix share stacks the terms a row is built from; a zero left out is one fewer, whether the model wrote it or a value of the data is it."""
             spec = override(ZERO_TERMS_SPEC, [{'constraints': {'row': {'dims': ['i'], 'expression': expression}}}])
             stacked = _stacked(monkeypatch, spec, ZERO_TERMS_SOURCES, rows=True)
             assert stacked == [terms], f'{expression} stacked {stacked} terms, not {terms}'
-            with sps.build(spec, ZERO_TERMS_SOURCES) as model:
-                matrix = model._built.tables.matrix
-            assert matrix.height == coefficients, f'{expression} wrote {matrix.height} coefficients'
-            assert matrix.get_column(InternalColumn.COEFFICIENT).ne(0.0).all(), 'none of them a zero'
 
         def test_only_an_exact_zero_leaves_a_term(self):
             """A null and a NaN are coefficients the refusals read, so they stay; no spec here reaches a null, so this asks the filter."""

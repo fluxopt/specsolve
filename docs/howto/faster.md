@@ -40,7 +40,7 @@ objective at a time. The kinds, fastest first:
 |---|---|---|---|
 | **Numbers** | `cap` in `p <= cap * avail`, `eff` in `p / eff`, `dev` in `dev ** 2` | writes the new numbers in | stays loaded, and takes the numbers that changed |
 | **More, fewer or other rows or columns** | a new cut, or `on` in `where: on > 0`, now true at other units | builds the entries it changes | loads the model again |
-| **Which coefficients are zero** | `avail` in `p <= avail * size`, with `size` a variable, for a solar plant at night | writes the new numbers in | loads the model again |
+| **Which coefficients are zero** | `avail` in `p <= avail * size`, with `size` a variable, for a solar plant at night | writes the new numbers in where one becomes zero, and builds the entry where one stops being zero | loads the model again |
 
 To get a faster kind:
 
@@ -53,7 +53,8 @@ To get a faster kind:
 - **Keep a parameter that changes often out of `where:` and `assumptions:`.**
   Each change of one checks the ones that read it again.
 
-A bound, a cost or a constant at zero is a new number like any other. Only a
+A bound or a constant at zero is a new number like any other. A cost that
+becomes zero is too, and one that stops being zero builds the objective. Only a
 coefficient that becomes zero, or stops being zero, loads the model again. So
 does a new coefficient in a quadratic constraint.
 

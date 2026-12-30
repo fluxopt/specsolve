@@ -339,7 +339,9 @@ over its subject and does not read it is kept.
 **A term keeps each value of the data it reads as a factor** (`Term.factors`,
 `terms.py`). The coefficient of a term under a variable is the number the model
 wrote. Each factor names, row by row, the row of the values that number is
-multiplied or divided by (`Factor`, `Values`). The values are a parameter's own
+multiplied or divided by (`Factor`, `Values`). Where such a value is zero the
+coefficient is zero too, so the row leaves the share as a zero the model wrote
+does. The values are a parameter's own
 tidy table, or what a query derives, collected. A power is derived, and so is a
 sum added up before it is multiplied or divided by. A constant term keeps its
 factors beside its values through a sum, an `at`, a `cases:` condition, a named
@@ -362,9 +364,10 @@ table is read and no query of the entry is formed. Otherwise a second query
 builder forms the entry's terms again. It collects the values a query derives,
 and reads the constants as a build reads them. A share of coefficients reads
 again only those a changed value is in, where they are no more than a quarter of
-its numbers. A coefficient that becomes zero, or stops being zero, leaves or enters
-the matrix. All of the entry's are then read again, and a constraint's rows
-counted again. A variable's bounds are read as a build reads them. So every way
+its numbers. A coefficient that becomes zero leaves the matrix. All of the
+entry's are then read again, and a constraint's rows counted again. A share of
+coefficients has no row at a value that was zero, so an entry one of whose
+values stops being zero is built. A variable's bounds are read as a build reads them. So every way
 an entry does arithmetic with a parameter is revalued: a product of several
 parameters, a divisor, a power.
 **New numbers go into the sink tables in one step, once every entry is decided**
