@@ -139,6 +139,11 @@ class Factored:
         """How many numbers the share is of, a run of tied keys being one."""
         return self.keys.height if self.runs is None else self.runs.size
 
+    def columns(self) -> Ints:
+        """The column of each number of a share of coefficients, a run of tied keys being one."""
+        columns = self.keys.get_column(InternalColumn.COL).to_numpy()
+        return columns if self.runs is None else columns[self.runs]
+
     def numbers(self, at: Ints | None = None) -> pl.Series:
         """Each number the terms gave at the values it has now, or only those *at* the given indices, as ``COEFFICIENT``: null where a value it reads is."""
         values, number = pl.lit(_as_one(self.values)), pl.col(InternalColumn.SCALE)

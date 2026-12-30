@@ -328,20 +328,75 @@ class TestContract:
 
     class TestAnUpdateRefusesWhatABuildRefuses:
         @pytest.mark.parametrize(
-            'row',
+            ('row', 'b'),
             [
-                pytest.param('x >= b / a', id='a constant divided by a value that is now zero'),
-                pytest.param('x >= 0 * b / a', id='a zero the model wrote, divided by a value that is now zero'),
+                pytest.param('x >= b / a', (2.0, 0.5, 8.0), id='a constant divided by a value that is now zero'),
+                pytest.param('x >= 0 * b / a', (2.0, 0.5, 8.0), id='a zero the model wrote, divided so'),
+                pytest.param('(b / a) * x >= 1', (0.0, 0.5, 8.0), id='a coefficient left out as zero, divided so'),
+                pytest.param('(b * x) / a >= 1', (0.0, 0.5, 8.0), id='a term left out as zero, divided so'),
+                pytest.param('0 * x / a >= 1', (2.0, 0.5, 8.0), id='a term the model wrote a zero before, divided so'),
+                pytest.param(
+                    'x / (b / a) >= 1', (2.0, 0.5, 8.0), id='a variable over a quotient whose divisor is now zero'
+                ),
             ],
         )
-        def test_a_constant_that_is_no_number(self, row) -> None:
-            """The constant is read by row, where a zero divisor leaves a number that is not finite as it does in a build."""
-            spec, zero = _one_row(row), _given(a=(1.0, 0.0, 4.0))
-            with pytest.raises(DataError, match="not finite where the model divides by 'a'") as built:
+        def test_a_number_a_zero_divisor_leaves_undefined(self, row, b) -> None:
+            """A zero divisor leaves a number that is not finite as it does in a build, also where the build left the row out of its share as a zero (#2552)."""
+            spec, zero = _one_row(row), _given(a=(0.0, 2.0, 4.0), b=b)
+            with pytest.raises(DataError, match='not finite where the model divides by') as built:
                 sps.build(spec, zero)
-            with sps.build(spec, _given()) as model, pytest.raises(DataError) as updated:
+            with sps.build(spec, _given(b=b)) as model, pytest.raises(DataError) as updated:
                 model.update({'a': zero['a']})
             assert str(updated.value) == str(built.value)
+
+    class TestAProductOfTwoTermsThatReadOneParameter:
+        @pytest.mark.parametrize(
+            'objective',
+            [
+                pytest.param('sum((a * x) * (a * x))', id='a weighted square'),
+                pytest.param('sum((a * x - b) * (a * x - b))', id='a weighted distance squared'),
+                pytest.param('sum((a * x) * (b * x))', id='two weights'),
+            ],
+        )
+        def test_it_builds_and_an_update_is_a_fresh_build(self, tmp_path, objective) -> None:
+            """Both terms hold the place of the same value of `a`, each in a column of its own (#2552)."""
+            spec, changed = _one_row('x >= 1', objective), _given(a=(3.0, 5.0, 7.0))
+            with sps.build(spec, _given()) as model, sps.build(spec, changed) as fresh:
+                model.update({'a': changed['a']})
+                got, want = (m.write(tmp_path / f'{i}.lp').read_text() for i, m in enumerate((model, fresh)))
+            assert got == want
+
+    class TestACostAfterColumnsMoved:
+        def test_it_is_written_to_the_column_it_is_of(self, tmp_path) -> None:
+            """`w` gains two columns, which puts the kept objective in column order, where the share of its costs is in the order of its terms (#2552)."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {
+                        'cx': {'dims': ['t']},
+                        'cy': {'dims': ['t']},
+                        'on': {'dims': ['t'], 'dtype': 'bool'},
+                    },
+                    'variables': {
+                        'w': {'dims': ['t'], 'where': 'on', 'bounds': {'lower': 0, 'upper': 10}},
+                        'y': {'dims': ['t'], 'bounds': {'lower': 0, 'upper': 10}},
+                    },
+                    'constraints': {'some': {'dims': [], 'expression': 'sum(w) >= 1'}},
+                    'objective': {'expression': 'sum(cy * y) + sum(cx * x)'},
+                },
+            )
+            first = {
+                't': T,
+                'cx': T.with_columns(value=pl.Series([1.0, 2.0, 3.0])),
+                'cy': T.with_columns(value=pl.Series([10.0, 20.0, 30.0])),
+                'on': T.with_columns(value=pl.Series([True, False, False])),
+            }
+            on, cy = T.with_columns(value=pl.lit(value=True)), T.with_columns(value=pl.Series([100.0, 200.0, 300.0]))
+            with sps.build(spec, first) as model, sps.build(spec, first | {'on': on, 'cy': cy}) as fresh:
+                model.update({'on': on})
+                model.update({'cy': cy})
+                got, want = (m.write(tmp_path / f'{i}.lp').read_text() for i, m in enumerate((model, fresh)))
+            assert got == want
 
 
 class TestEdgeCases:

@@ -269,6 +269,8 @@ class Assembly:
         self.factored: dict[EntryKey, dict[tuple[str, ...], Factored]] = {}
         #: What each pair of a factor's values now and in the standing build came to, as entries share factors.
         self._compared_values: dict[tuple[int, int], Values | None] = {}
+        #: Whether each pair of a factor's values now and in the standing build leaves the rows of a share standing, read under a divisor or not.
+        self._rows_standing: dict[tuple[int, int, bool], bool] = {}
         #: The values of each parameter an update read off its table, as attached now.
         self._values_now: dict[str, Values] = {}
         #: The new share of products of two variables of each revalued entry that has one.
@@ -557,6 +559,7 @@ class Assembly:
         if height and self.reads[key].arithmetic & self.changed:
             new = self._numbers_now(key, factored)
         if new is None:
+            self.new_products.pop(key, None)
             return None
         self.measured.keep(standing.measured, *key)
         if factored:
@@ -577,7 +580,9 @@ class Assembly:
         of the entry is formed. Otherwise its terms are, for the values a
         query derives and for the constants. ``None`` where the values are not
         at the rows the shares hold them at, or a coefficient reads a value
-        that was zero and is not ([`_zeros_stand`][]).
+        that leaves the share without a row a build has ([`_rows_stand`][specsolve._engine.assembly.Assembly._rows_stand]),
+        or a share gives a number that is undefined, which the build of the
+        entry then refuses in its own words.
         """
         name = key[1]
         entry = self.reads[key].entry
@@ -585,7 +590,9 @@ class Assembly:
             cols, had = self._bounds(name, entry, self.variables[name]), self._standing_cols(name)
             bounds = {c: _numbers(cols, c) for c in _BOUNDS}
             return {c: new for c, new in bounds.items() if not np.array_equal(new, _numbers(had, c))}
-        constants = _NO_KEY if isinstance(entry, program.Objective) else _ROW
+        is_objective = isinstance(entry, program.Objective)
+        constants = _NO_KEY if is_objective else _ROW
+        divisors = divisor_parameters(entry.expression) if is_objective else divisor_parameters(entry.lhs, entry.rhs)
         by_row = constants in factored and all(
             v.parameter or v.reads.isdisjoint(self.changed) for share in factored.values() for v in share.values
         )
@@ -597,14 +604,17 @@ class Assembly:
             else:
                 read = values_of(of_share[keys])
                 now = [self._aligned(values, had) for values, had in zip(read, share.values, strict=True)]
-            if (at := share.at(now)) is None or (keys != constants and not _zeros_stand(share, at)):
+            if (at := share.at(now)) is None or (keys != constants and not self._rows_stand(share, at, divisors)):
                 return None
             if at is not share:
                 factored[keys] = at
                 changed = [
                     i for i, (had, has) in enumerate(zip(share.values, at.values, strict=True)) if had is not has
                 ]
-                self._take_numbers(key, keys, at, changed, new)
+                try:
+                    self._take_numbers(key, keys, at, changed, divisors, new)
+                except DataError:
+                    return None
         if constants not in factored:
             assert of_share is not None, 'an entry with no constants read by row has its terms formed'
             self._take_constants(key, self._constants_now(key, entry, of_share), new)
@@ -650,8 +660,25 @@ class Assembly:
             self._compared_values[pair] = had if ordered is not None and ordered.are_those_of(had) else ordered
         return self._compared_values[pair]
 
+    def _rows_stand(self, had: Factored, now: Factored, divisors: Collection[str]) -> bool:
+        """Whether *had*, a share of coefficients, has a row for every number its values in *now* give ([`Values.keep_the_rows_of`][specsolve._engine.terms.Values.keep_the_rows_of]); a pair of values is asked once, as entries read the same."""
+        for new, was in zip(now.values, had.values, strict=True):
+            if new is not was:
+                asked = id(new), id(was), not new.reads.isdisjoint(divisors)
+                if asked not in self._rows_standing:
+                    self._rows_standing[asked] = new.keep_the_rows_of(was, divide=asked[2])
+                if not self._rows_standing[asked]:
+                    return False
+        return True
+
     def _take_numbers(
-        self, key: EntryKey, keys: tuple[str, ...], share: Factored, changed: Sequence[int], new: NumberColumns
+        self,
+        key: EntryKey,
+        keys: tuple[str, ...],
+        share: Factored,
+        changed: Sequence[int],
+        divisors: Collection[str],
+        new: NumberColumns,
     ) -> None:
         """Put into *new* the numbers *share*, keyed by *keys*, gives entry *key* at the values it holds now; a share of products goes to ``new_products``.
 
@@ -663,10 +690,7 @@ class Assembly:
             DataError: A divisor without a value where the model divided, or a number that is not finite.
         """
         kind, name = key
-        entry = self.reads[key].entry
-        assert not isinstance(entry, program.Variable), 'a variable has no factored share'
-        is_objective = isinstance(entry, program.Objective)
-        divisors = divisor_parameters(entry.expression) if is_objective else divisor_parameters(entry.lhs, entry.rhs)
+        is_objective = kind == 'objective'
         subject = kind if is_objective else f"constraint '{name}'"
         if keys in (_ROW, _NO_KEY):
             height = None if is_objective else self.constraints[name].height
@@ -693,8 +717,9 @@ class Assembly:
         """The coefficients of entry *key* with only those read again that *share* gives off the values at the positions *changed*, the others as the standing build has them.
 
         ``None`` where one read again is zero, or the standing build does not
-        hold one coefficient for each of the share's: a coefficient then
-        leaves or enters the tables, so all of them are read again.
+        hold the share's coefficients column for column, in its order: a
+        coefficient then leaves or enters the tables, or they were put in
+        another order, so all of them are read again.
 
         Raises:
             DataError: A divisor without a value where the model divided, or a coefficient that is not finite.
@@ -702,7 +727,8 @@ class Assembly:
         tables, is_objective = self._standing_build.tables, key[0] == 'objective'
         was = None if is_objective else self._standing_build.constraints[key[1]]
         had = tables.obj if was is None else tables.row_chunk(was.start, was.start + was.height)[0]
-        if had.height != share.size:
+        columns = _numbers(self._at_new_columns(had), InternalColumn.COL)
+        if had.height != share.size or not np.array_equal(columns, share.columns()):
             return None
         runs, of_runs, firsts = share.runs_with(share.reading(changed))
         given = share.numbers(of_runs)
@@ -715,7 +741,6 @@ class Assembly:
         coefficients = _numbers(had, InternalColumn.COEFFICIENT).copy()
         coefficients[runs] = numbers
         if was is None:
-            columns = _numbers(self._at_new_columns(had), InternalColumn.COL)
             return {InternalColumn.COL: columns, InternalColumn.COEFFICIENT: coefficients}
         return {InternalColumn.COEFFICIENT: coefficients}
 
@@ -1366,16 +1391,6 @@ def _ordered_pair() -> tuple[pl.Expr, pl.Expr]:
         .cast(_DTYPES[InternalColumn.LARGER_COL])
         .alias(InternalColumn.LARGER_COL),
     )
-
-
-def _zeros_stand(had: Factored, now: Factored) -> bool:
-    """Whether every value *had* reads as zero is zero in *now*, the same share at other values.
-
-    A share of coefficients has no row at a value that was zero when it was
-    built, so one that stops being zero has no place to be read at.
-    """
-    pairs = zip(now.values, had.values, strict=True)
-    return all(new is was or new.are_zero_where(was) for new, was in pairs)
 
 
 def _refuse_undefined_numbers(given: pl.Series, divisors: Collection[str], subject: str) -> None:

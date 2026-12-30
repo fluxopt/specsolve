@@ -148,11 +148,24 @@ class Values:
             return None
         return replace(self, table=ordered)
 
-    def are_zero_where(self, had: Values) -> bool:
-        """Whether these values, in *had*'s order, are zero at every row *had* is."""
+    def keep_the_rows_of(self, had: Values, *, divide: bool) -> bool:
+        """Whether a share of coefficients built at *had* has a row wherever these values, in *had*'s order, give a number or one to refuse.
+
+        A value that is zero leaves its row out of the share, and so does a
+        zero the model wrote. So the share stands for a build only where every
+        zero of *had* is still one, and where no value turned into one a build
+        refuses at a row left out: one that is not finite, or with *divide*,
+        where the values are read under a divisor, one that is zero or missing.
+        """
         value = InternalColumn.CONSTANT_TERM
-        was = had.table.get_column(value) == 0
-        return bool((self.table.get_column(value).filter(was.fill_null(value=False)) == 0).fill_null(value=False).all())
+        new, was = self.table.get_column(value), had.table.get_column(value)
+
+        def refused(values: pl.Series) -> pl.Series:
+            no_number = values.is_finite().not_().fill_null(value=divide)
+            return no_number | (values == 0).fill_null(value=False) if divide else no_number
+
+        zeros_stand = (was != 0).fill_null(value=True) | (new == 0).fill_null(value=False)
+        return bool(zeros_stand.all()) and not (refused(new) & refused(was).not_()).any()
 
     def are_those_of(self, had: Values) -> bool:
         """Whether these values, in *had*'s order, are the same at every row."""
@@ -494,10 +507,16 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
         if a.kind == 'constant' and (a.factors or b.factors) and all(p.factors or p.literal for p in (a, b)):
             return _by_row(a, b, op)
     quadratic, operand = b.kind == 'linear', InternalColumn.RIGHT_OPERAND
-    right = b.table.rename(
-        {InternalColumn.COL: InternalColumn.SECOND_COL, InternalColumn.COEFFICIENT: operand}
+    factors, named = _factors_beside(a, b) if quadratic else (a.factors, list[pl.Expr]())
+    right = (
+        b.table.select(
+            *b.dims,
+            pl.col(InternalColumn.COL).alias(InternalColumn.SECOND_COL),
+            pl.col(InternalColumn.COEFFICIENT).alias(operand),
+            *named,
+        )
         if quadratic
-        else {InternalColumn.CONSTANT_TERM: operand}
+        else b.table.rename({InternalColumn.CONSTANT_TERM: operand})
     )
     joined = join_on(a.table, right, [d for d in a.dims if d in b.dims], 'left' if op == '/' else 'inner')
     if op == '/':
@@ -505,7 +524,6 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
     dims = a.dims + tuple(d for d in b.dims if d not in a.dims)
     value, other = pl.col(a.value_column), pl.col(operand)
     result = {'*': value * other, '/': value / other, '**': value.pow(other)}[op]
-    factors = a.factors + b.factors if quadratic else a.factors
     columns = (
         [InternalColumn.COL, InternalColumn.SECOND_COL, InternalColumn.COEFFICIENT, *(f.column for f in factors)]
         if quadratic
@@ -538,14 +556,7 @@ def _by_row(a: Term, b: Term, op: Literal['*', '/']) -> Term:
     """
     scale, operand, right_scale = InternalColumn.SCALE, InternalColumn.RIGHT_OPERAND, InternalColumn.RIGHT_SCALE
     constant = a.kind == 'constant'
-    taken, factors, named = {f.column for f in a.factors}, list(a.factors), list[pl.Expr]()
-    for factor in b.factors:
-        column = factor.column
-        if column in taken:
-            column = InternalColumn.FACTOR_ROW.of(next(_FACTOR_NUMBERS))
-        taken.add(column)
-        named.append(pl.col(factor.column).alias(column))
-        factors.append(Factor(column, factor.values, factor.divides != (op == '/')))
+    factors, named = _factors_beside(a, b, divides=op == '/')
     right = b.table.select(
         *b.dims,
         pl.col(InternalColumn.CONSTANT_TERM).alias(operand),
@@ -577,7 +588,26 @@ def _by_row(a: Term, b: Term, op: Literal['*', '/']) -> Term:
         presences=a.presences + b.presences,
         regions=a.regions + b.regions if constant else (),
         parameters=_parameters_to_cover(a, b, op),
-    ).with_factors(tuple(factors))
+    ).with_factors(factors)
+
+
+def _factors_beside(a: Term, b: Term, *, divides: bool = False) -> tuple[tuple[Factor, ...], list[pl.Expr]]:
+    """The factors of *a* then those of *b*, and how *b*'s table names its own beside *a*'s.
+
+    Both may read the same values in a column of the same name, as every read
+    of a parameter is one term, so a column of *b* that *a* has is given
+    another. With *divides*, *b* divides *a*, so each of its factors does what
+    it did not.
+    """
+    taken, factors, named = {f.column for f in a.factors}, list(a.factors), list[pl.Expr]()
+    for factor in b.factors:
+        column = factor.column
+        if column in taken:
+            column = InternalColumn.FACTOR_ROW.of(next(_FACTOR_NUMBERS))
+        taken.add(column)
+        named.append(pl.col(factor.column).alias(column))
+        factors.append(Factor(column, factor.values, factor.divides != divides))
+    return tuple(factors), named
 
 
 def _defined(value: pl.Expr) -> pl.Expr:
