@@ -534,14 +534,15 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
     report. Both sides' presences travel out: at a read *b* may be a variable
     at its primal.
 
-    Under a variable a value of the data is never multiplied in: it is a
-    factor of the term ([`_by_row`][]), so a constant *b* that is not a
-    literal holds its factors there. So is one under a constant term that
-    holds its factors.
+    A value of the data that is read by row is not multiplied in under a
+    variable: it is a factor of the term ([`_by_row`][]). So is one under a
+    constant term that holds its factors. Any other is multiplied in, and
+    under a variable a quotient by a value that is not finite is then no
+    number, as [`_defined`][] has it by row, where the division alone would
+    leave a zero that says nothing.
     """
     if op != '**' and b.kind == 'constant':
-        if a.kind != 'constant' and not b.literal:
-            assert b.factors, 'a value of the data meets a variable read by row'
+        if a.kind != 'constant' and b.factors:
             return _by_row(a, b, op)
         if a.kind == 'constant' and (a.factors or b.factors) and all(p.factors or p.literal for p in (a, b)):
             return _by_row(a, b, op)
@@ -562,7 +563,8 @@ def combined(a: Term, b: Term, op: Literal['*', '/', '**'] = '*') -> Term:
         joined = where_present(joined, b.presences)
     dims = a.dims + tuple(d for d in b.dims if d not in a.dims)
     value, other = pl.col(a.value_column), pl.col(operand)
-    result = {'*': value * other, '/': value / other, '**': value.pow(other)}[op]
+    over = other if a.kind == 'constant' else other + other * 0.0
+    result = {'*': value * other, '/': value / over, '**': value.pow(other)}[op]
     columns = (
         [InternalColumn.COL, InternalColumn.SECOND_COL, InternalColumn.COEFFICIENT, *(f.column for f in factors)]
         if quadratic

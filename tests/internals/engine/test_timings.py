@@ -89,7 +89,9 @@ class TestContract:
             )
             assert build.get_column('seconds').min() > 0, 'every step took some time'
 
-        def test_each_run_is_the_laps_between_two_results_and_the_whole_log_is_the_metrics(self) -> None:
+        def test_each_run_is_the_laps_between_two_results_and_the_whole_log_is_the_metrics(
+            self, every_build_by_row
+        ) -> None:
             """A push and a reload: each run sums to its result's row, and the whole log to the metrics, to the last bits."""
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 results = [model.solve()]
@@ -154,7 +156,7 @@ class TestContract:
             assert took['cap'] >= 10.0, 'the slowed constraint carries its delay'
             assert max(s for entry, s in took.items() if entry != 'cap') < 10.0, 'and no other entry does'
 
-        def test_a_slow_entry_read_again_shows_in_its_own_row(self, monkeypatch):
+        def test_a_slow_entry_read_again_shows_in_its_own_row(self, monkeypatch, every_build_by_row):
             """Ten seconds added to `balance`, whose constant alone changes, land in its row alone."""
             with sps.build(TIMINGS_SPEC, TIMINGS_DATA) as model:
                 added = [0.0]
@@ -172,7 +174,7 @@ class TestContract:
             assert rows.pop('balance') >= 10.0, 'the slowed constraint carries its delay'
             assert max(rows.values()) < 10.0, 'and no other lap does'
 
-        def test_a_coefficient_read_again_lands_in_its_constraint_row(self, monkeypatch):
+        def test_a_coefficient_read_again_lands_in_its_constraint_row(self, monkeypatch, every_build_by_row):
             """Ten seconds added to re-reading `balance`'s coefficients land in its row, not in a `matrix` row of their own."""
             spec = override(
                 TIMINGS_SPEC,

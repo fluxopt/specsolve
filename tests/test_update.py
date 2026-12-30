@@ -248,6 +248,12 @@ def _arrays(table: pl.DataFrame) -> dict[str, np.ndarray]:
     return {column.name: column.to_numpy(writable=True) for column in numbers}
 
 
+def _work(laps: list[tuple[str, str | None]]) -> dict[str, list[str]]:
+    """The entries the *laps* of a build name by step, but for those it kept and the steps of no entry."""
+    done = {step: [entry or '' for s, entry in laps if s == step] for step, _ in laps}
+    return {step: done[step] for step in done if step not in ('kept', 'matrix', 'sink_tables')}
+
+
 def _reader(table: pl.DataFrame) -> Any:
     """*table* as record batches that can be read once."""
     arrow = pytest.importorskip('pyarrow')
@@ -509,19 +515,82 @@ class TestContract:
             ],
         )
         def test_each_kind_of_update_does_the_work_the_page_says(self, base, target, change, does, loads) -> None:
-            """New numbers are written into the entries that hold them, and only what may have others of its rows, columns or terms is built."""
+            """After the first new numbers of every parameter, new numbers are written into the entries that have them, and only what may have others of its rows, columns or terms is built."""
             solver_name = 'gurobi' if base is SCALED_SQUARE else 'highs'
+            program, tables = to_spec(base.spec).program, _tidy(*base.inputs)
             with sps.build(*base.inputs) as model:
                 if solver_name == 'gurobi':
                     pytest.importorskip('gurobipy', reason='only the gurobi sink takes a quadratic constraint')
+                [*_, everything] = _targets(program, tables, 'other-numbers')
+                others = _changed(program, tables, 'other-numbers', everything)
+                model.update(others).update({name: tables[name] for name in others})
                 model.solve(solver_name=solver_name)
                 since = model.timings().height
-                model.update(_changed(to_spec(base.spec).program, _tidy(*base.inputs), change, tuple(target)))
+                model.update(_changed(program, tables, change, tuple(target)))
                 rows = model.timings().slice(since).filter(phase='build').select('step', 'entry').rows()
                 model.solve(solver_name=solver_name)
                 assert model.metrics().solver_instances == loads, 'the page says which updates load the solver again'
-            done = {step: [entry or '' for s, entry in rows if s == step] for step, _ in rows}
-            assert {step: done[step] for step in done if step not in ('kept', 'matrix', 'sink_tables')} == does
+            assert _work(rows) == does
+
+        def test_the_first_new_numbers_of_a_parameter_build_what_reads_it_and_the_next_are_written_in(self) -> None:
+            """A build reads no value by row, so the first new numbers build the entry by row, once, and the solver takes them as numbers (#2552)."""
+            program, tables = to_spec(KINDS_OF_UPDATE.spec).program, _tidy(*KINDS_OF_UPDATE.inputs)
+            first = _changed(program, tables, 'other-numbers', ('cap',))
+            with sps.build(*KINDS_OF_UPDATE.inputs) as model:
+                model.solve()
+                done = []
+                for numbers in (first, {'cap': tables['cap']}, first):
+                    since = model.timings().height
+                    model.update(numbers).solve()
+                    done.append(
+                        _work(model.timings().slice(since).filter(phase='build').select('step', 'entry').rows())
+                    )
+                assert model.metrics().solver_instances == 1, (
+                    'an entry built with the rows and columns it had loads nothing'
+                )
+            assert done == [{'constraints': ['product']}, {'revalued': ['product']}, {'revalued': ['product']}], (
+                'built by row once, then its numbers are read'
+            )
+
+    class TestAnUpdateRefusesWhatAFreshBuildRefuses:
+        @pytest.mark.parametrize('updates', [1, 2], ids=['the first update of the row', 'a later one'])
+        @pytest.mark.parametrize(
+            ('row', 'b'),
+            [
+                pytest.param('x >= b / a', (2.0, 0.5, 8.0), id='a constant divided by a value that is now zero'),
+                pytest.param('x >= 0 * b / a', (2.0, 0.5, 8.0), id='a zero the model wrote, divided so'),
+                pytest.param('(b / a) * x >= 1', (0.0, 0.5, 8.0), id='a coefficient left out as zero, divided so'),
+                pytest.param('(b * x) / a >= 1', (0.0, 0.5, 8.0), id='a term left out as zero, divided so'),
+                pytest.param('0 * x / a >= 1', (2.0, 0.5, 8.0), id='a term the model wrote a zero before, divided so'),
+                pytest.param(
+                    'x / (b / a) >= 1', (2.0, 0.5, 8.0), id='a variable over a quotient whose divisor is now zero'
+                ),
+                pytest.param(
+                    'x >= shift(b, along=t, offset=1, edge=0) / a',
+                    (2.0, 0.5, 8.0),
+                    id='the zero a shift writes at its edge, divided so',
+                ),
+            ],
+        )
+        def test_a_number_a_zero_divisor_leaves_undefined(self, row, b, updates) -> None:
+            """A zero divisor leaves a number that is not finite, in a build's words, also where the row was left out as a zero, and whether the update builds the row or reads its numbers (#2552)."""
+            spec = named_spec(
+                'over_t',
+                {
+                    'parameters': {'a': {'dims': ['t']}, 'b': {'dims': ['t']}},
+                    'constraints': {'row': {'dims': ['t'], 'expression': row}},
+                },
+            )
+            t = pl.DataFrame({'t': [0, 1, 2]})
+            given = {'t': t, 'b': t.with_columns(value=pl.Series(b))}
+            steps = [(1.0, 2.0, 4.0), (3.0, 2.0, 4.0), (0.0, 2.0, 4.0)][-1 - updates :]
+            first, *others = ({'a': t.with_columns(value=pl.Series(a))} for a in steps)
+            with pytest.raises(sps.errors.DataError, match='not finite where the model divides by') as built:
+                sps.build(spec, given | others[-1])
+            with sps.build(spec, given | first) as model, pytest.raises(sps.errors.DataError) as updated:
+                for numbers in others:
+                    model.update(numbers)
+            assert str(updated.value) == str(built.value)
 
     class TestTheShapeIsReadOffTheBuiltModel:
         def test_a_condition_that_removes_a_column_removes_it_from_the_shape(self) -> None:

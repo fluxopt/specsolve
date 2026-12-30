@@ -123,7 +123,8 @@ entry's seconds are its own: they hold when the entries build in another
 order.
 An update logs an entry that takes new numbers at the coordinates it had as
 `revalued`, and one it leaves alone as `kept`, the objective under the name
-`objective`. An entry with a row of its own step was built again. The new
+`objective`. An entry with a row of its own step was built again, as the first
+update that gives it new numbers does. The new
 numbers go into the tables in `sink_tables`.
 
 ## The steps of a handoff

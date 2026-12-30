@@ -221,7 +221,7 @@ class BuiltModel:
     measured: Measured
     #: What each entry reads.
     reads: Mapping[EntryKey, Reads]
-    #: The shares of each entry whose terms hold factors, by what a share is keyed by, for an update that gives the factors other values.
+    #: The shares of each entry a build read by row, by what a share is keyed by, for an update that gives the factors other values: none of an entry whose terms hold no factor, and no entry of a build no other stood before.
     factored: Mapping[EntryKey, Mapping[tuple[str, ...], Factored]]
 
 
@@ -233,6 +233,11 @@ class Assembly:
     from that each entry whose structure stands, *kept* as it is or *revalued*
     with the numbers it has now, and builds the others. The new numbers of the
     revalued ones go into the stacked tables in one step.
+
+    A build with no standing one reads no value by row, which takes a build
+    of 2.1 million columns 17% longer (#2552): it multiplies each value into
+    its number and keeps no share. The first update that gives an entry other
+    numbers builds it by row, and the updates after revalue it.
     """
 
     def __init__(
@@ -256,7 +261,7 @@ class Assembly:
         self.variables: dict[str, Placement] = {}
         self.constraints: dict[str, Placement] = {}
         self.scope = Scope(self.program, attached, self.variables)
-        self.builder = QueryBuilder(self.scope, builds=True, shared=attached.plan.shared)
+        self.builder = QueryBuilder(self.scope, builds=True, shared=attached.plan.shared, by_row=standing is not None)
         #: The sets of [`Change`][specsolve._attached.Change]. A variable built at other coordinates than it had joins both.
         self.changed, self.changed_coordinates = set[str](), set[str]()
         if attached.change is not None:
@@ -463,7 +468,7 @@ class Assembly:
                 if InternalColumn.COEFFICIENT in new:
                     self.measured.coefficients[name] = magnitude_range(new[InternalColumn.COEFFICIENT])
                 return None
-        self.kinds_built.add('constraint')
+        self._to_build(key)
         return self._timed(
             'constraints', name, self.scope.most_rows(c.dims, c.lhs, c.rhs), self._build_constraint, name, c
         )
@@ -479,8 +484,14 @@ class Assembly:
                 if InternalColumn.COEFFICIENT in new:
                     self.measured.objective_range = magnitude_range(new[InternalColumn.COEFFICIENT])
                 return None
-        self.kinds_built.add('objective')
+        self._to_build(key)
         return self._timed('objective', None, self.scope.most_rows((), o.expression), self._build_objective, o)
+
+    def _to_build(self, key: EntryKey) -> None:
+        """Note that entry *key* is built, and that it is read by row where this build reads so, whatever shares it then has."""
+        self.kinds_built.add(key[0])
+        if self.builder.by_row:
+            self.factored[key] = {}
 
     def _sos(self) -> pl.DataFrame | None:
         """Every set, built, or ``None`` where no column moved, so the standing build has them."""
@@ -547,21 +558,22 @@ class Assembly:
 
     @in_memory()
     def _take_over(self, key: EntryKey, height: int) -> NumberColumns | None:
-        """Take an entry of *height* rows or columns whose structure stands from the standing build, or return ``None`` where its factors are not the ones it had, so it is to be built.
+        """Take an entry of *height* rows or columns whose structure stands from the standing build, or return ``None`` where it is to be built: its factors are not the ones it had, or its numbers changed and the standing build read it by no row.
 
         Returns the columns with new numbers, none for an entry that is kept.
         What the standing build knew of the entry carries over to this one. It
         collects in memory at any size, since the values it reads are there.
         """
         standing = self._standing_build
+        by_row = key in standing.factored
         factored = {keys: self._at_new_places(share) for keys, share in standing.factored.get(key, {}).items()}
         new: NumberColumns | None = {}
         if height and self.reads[key].arithmetic & self.changed:
-            new = self._numbers_now(key, factored)
+            new = self._numbers_now(key, factored) if by_row or key[0] == 'variable' else None
         if new is None:
             return None
         self.measured.keep(standing.measured, *key)
-        if factored:
+        if by_row:
             self.factored[key] = factored
         if new:
             self.new_numbers[key] = new
@@ -1030,16 +1042,17 @@ class Assembly:
     def _constant_places(self, constant: Sequence[Term], placement: Placement | None = None) -> pl.LazyFrame | None:
         """The constant terms of an entry as a factored share, each value beside the row of *placement* it adds to, or beside none for an objective's.
 
-        ``None`` where a term holds neither its factors nor a number the model
-        wrote: its values are read by no row, so an update reads them as a
-        build does. So it is where a term over fewer dimensions than
-        *placement* has two rows at one coordinate, as a sum has: every row of
-        the entry there would read every one of them. The zero of an empty sum
+        ``None`` in a build that reads by no row, and where a term holds
+        neither its factors nor a number the model wrote: its values are read
+        by no row, so an update reads them as a build does. So it is where a
+        term over fewer dimensions than *placement* has two rows at one
+        coordinate, as a sum has: every row of the entry there would read
+        every one of them. The zero of an empty sum
         reads no value and has no row here, which keeps the share to the
         numbers the data is in; any other zero the model wrote has, as the
         value beside it may make it a number to refuse.
         """
-        if not all(p.factors or p.literal for p in constant):
+        if not self.builder.by_row or not all(p.factors or p.literal for p in constant):
             return None
         if placement is not None and any(set(p.dims) < set(placement.dims) and _has_ties(p) for p in constant):
             return None

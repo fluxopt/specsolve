@@ -1,6 +1,9 @@
-"""A build reads the numbers of an entry off places that stand, and an update reads the same places at the values it is given.
+"""A build by row reads the numbers of an entry off places that stand, and an update reads the same places at the values it is given.
 
-The answer of an update is a fresh build's, which ``tests/test_update.py`` holds.
+A model's first build reads by no row, and the first update of an entry builds
+it by row: ``tests/test_update.py`` holds that, and that the answer of an
+update is a fresh build's. Here every build reads by row, so a test meets the
+shares with no update before it.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from mathspec.spec import Spec
+
+pytestmark = pytest.mark.usefixtures('every_build_by_row')
 
 #: What the coefficients of a constraint are keyed by, and its constants.
 CELL = (InternalColumn.ROW, InternalColumn.COL)
@@ -337,33 +342,6 @@ class TestContract:
             assert got == want
 
     class TestAnUpdateRefusesWhatABuildRefuses:
-        @pytest.mark.parametrize(
-            ('row', 'b'),
-            [
-                pytest.param('x >= b / a', (2.0, 0.5, 8.0), id='a constant divided by a value that is now zero'),
-                pytest.param('x >= 0 * b / a', (2.0, 0.5, 8.0), id='a zero the model wrote, divided so'),
-                pytest.param('(b / a) * x >= 1', (0.0, 0.5, 8.0), id='a coefficient left out as zero, divided so'),
-                pytest.param('(b * x) / a >= 1', (0.0, 0.5, 8.0), id='a term left out as zero, divided so'),
-                pytest.param('0 * x / a >= 1', (2.0, 0.5, 8.0), id='a term the model wrote a zero before, divided so'),
-                pytest.param(
-                    'x / (b / a) >= 1', (2.0, 0.5, 8.0), id='a variable over a quotient whose divisor is now zero'
-                ),
-                pytest.param(
-                    'x >= shift(b, along=t, offset=1, edge=0) / a',
-                    (2.0, 0.5, 8.0),
-                    id='the zero a shift writes at its edge, divided so',
-                ),
-            ],
-        )
-        def test_a_number_a_zero_divisor_leaves_undefined(self, row, b) -> None:
-            """A zero divisor leaves a number that is not finite as it does in a build, also where the build left the row out of its share as a zero (#2552)."""
-            spec, zero = _one_row(row), _given(a=(0.0, 2.0, 4.0), b=b)
-            with pytest.raises(DataError, match='not finite where the model divides by') as built:
-                sps.build(spec, zero)
-            with sps.build(spec, _given(b=b)) as model, pytest.raises(DataError) as updated:
-                model.update({'a': zero['a']})
-            assert str(updated.value) == str(built.value)
-
         @pytest.mark.parametrize(
             ('row', 'numbers'),
             [

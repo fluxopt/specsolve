@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 import specsolve as sps
+from specsolve._engine import assembly
+from specsolve._engine.queries import QueryBuilder
 from specsolve._sinks import SOLVERS
 from tests.helpers import PORT_REFERENCES, port_spec
 from tests.models import (
@@ -86,6 +88,14 @@ def priced() -> Sweep:
         SPENDING,
         span_sources(12),
         sps.EachWindow('snapshot', horizon=3, lookahead=3, carry={'soc_initial': 'soc'}),
+    )
+
+
+@pytest.fixture
+def every_build_by_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model's first build reads by row, as the build of an entry in an update does, so a test meets its shares with no update before it."""
+    monkeypatch.setattr(
+        assembly, 'QueryBuilder', lambda *args, **given: QueryBuilder(*args, **given | {'by_row': True})
     )
 
 

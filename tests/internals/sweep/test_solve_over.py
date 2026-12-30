@@ -467,8 +467,8 @@ class TestContract:
                 'each window opens on the state the one before left'
             )
 
-        def test_a_window_reads_what_is_cut_for_it_and_builds_nothing(self, builds):
-            """Every window after the first read each source again, those no window cuts too, and checked each table."""
+        def test_a_window_reads_what_is_cut_for_it_and_none_after_the_second_builds(self, builds):
+            """Every window after the first read each source again, those no window cuts too, and checked each table; the second built by row what reads the cut."""
             built = builds(driver)
             sps.solve_over(WINDOW, span_sources(), replace(WINDOW_AXIS, carry={'soc_initial': 'soc'}))
             later = built[0].timings().filter(pl.col('run') > 0)
@@ -476,8 +476,9 @@ class TestContract:
             read = later.filter(step='shape').get_column('entry').drop_nulls()
             assert set(read) == {'snapshot', 'load', 'soc_initial'}, 'the labels, the load cut on them and the carry'
             assert later.filter(step='content').is_empty(), 'each lists the coordinates of the window before'
-            steps = set(later.filter(phase='build').get_column('step'))
-            assert steps == {'kept', 'revalued', 'matrix', 'sink_tables'}, 'no entry is built'
+            second, third = (set(later.filter(run=run, phase='build').get_column('step')) for run in (1, 2))
+            assert second == {'kept', 'constraints', 'matrix', 'sink_tables'}, 'the rows that read the cut are built'
+            assert third == {'kept', 'revalued', 'matrix', 'sink_tables'}, 'no entry is built'
 
         @pytest.mark.parametrize(
             'read',
