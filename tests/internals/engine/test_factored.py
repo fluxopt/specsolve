@@ -282,6 +282,34 @@ class TestContract:
             assert sizes == read, f'the update read {sizes} of the numbers of the row, every one being None'
             assert got == want
 
+    class TestTwoTermsOfOneVariable:
+        @pytest.mark.parametrize(
+            ('row', 'objective', 'key', 'keys'),
+            [
+                pytest.param('a * x + b * x >= 1', None, ('constraint', 'row'), CELL, id='in a constraint'),
+                pytest.param(
+                    'x >= 1',
+                    'sum(a * x) + sum(b * x)',
+                    ('objective', ''),
+                    (InternalColumn.COL,),
+                    id='in the objective, whose share a build leaves in no order',
+                ),
+            ],
+        )
+        def test_an_update_adds_them_up_as_a_build_does(self, tmp_path, row, objective, key, keys) -> None:
+            """The two coefficients of an `x` are one number of the model, so the share is in key order and an update of `a` reads `b` beside it."""
+            spec, changed = _one_row(row, objective), _given(a=(3.0, 5.0, 7.0))
+            with sps.build(spec, _given()) as model, sps.build(spec, changed) as fresh:
+                share = model._built.factored[key][keys]
+                model.update({'a': changed['a']})
+                steps = model.timings().filter(pl.col('run') == pl.col('run').max())['step'].to_list()
+                got, want = (m.write(tmp_path / f'{i}.lp').read_text() for i, m in enumerate((model, fresh)))
+            assert share.runs is not None and share.runs.tolist() == [0, 2, 4], (
+                f'the runs of the two terms of each x start at {share.runs}'
+            )
+            assert 'revalued' in steps, f'the update ran {steps}, with no entry given new numbers'
+            assert got == want
+
 
 class TestEdgeCases:
     class TestValuesAtTheRowsAShareHoldsThemAt:

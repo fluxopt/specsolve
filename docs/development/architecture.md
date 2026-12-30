@@ -352,7 +352,8 @@ the row and column of each number, the share has the number the model wrote and
 the place of each value that number reads. Its numbers are the numbers the model
 wrote, multiplied and divided by the values at those places. Those of one row
 and column add up. A first build makes the coefficients of such a share this
-way, so a build and an update make a number by one function. The query of a
+way and collapses them as it does any share, so a build and an update make a
+number by one function. The query of a
 build then reads no value. An entry has up to three factored shares: its
 coefficients, its products of two variables and its constants. A build writes
 the constants its constant query gives. It keeps the factored constants for an
@@ -363,11 +364,12 @@ other is a parameter's own table and the constants are among the shares, that
 table is read and no query of the entry is formed. Otherwise a second query
 builder forms the entry's terms again. It collects the values a query derives,
 and reads the constants as a build reads them. A share of coefficients reads
-again only those a changed value is in, where they are no more than a quarter of
-its numbers. A coefficient that becomes zero leaves the matrix. All of the
-entry's are then read again, and a constraint's rows counted again. A share of
-coefficients has no row at a value that was zero, so an entry one of whose
-values stops being zero is built. A variable's bounds are read as a build reads them. So every way
+again only those a changed value is in, and remembers which they are for the
+next update of that value. A coefficient that becomes zero leaves the matrix.
+All of the entry's are then read again, and a constraint's rows counted again.
+A share of coefficients has no row at a value that was zero, so an entry one of
+whose values stops being zero is built. A variable's bounds are read as a build
+reads them. So every way
 an entry does arithmetic with a parameter is revalued: a product of several
 parameters, a divisor, a power.
 **New numbers go into the sink tables in one step, once every entry is decided**

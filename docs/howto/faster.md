@@ -6,16 +6,16 @@ of the table below: the first ones keep the answer, the later ones change it.
 
 ## The ways
 
-| Way | Keeps the optimum | What it costs |
-|---|---|---|
-| [Keep the model loaded](#keep-the-model-loaded) | yes | [some updates](#which-updates-are-fast) build or load again |
-| [Start from an earlier answer](#start-from-an-earlier-answer) | yes | can make a solve slower |
-| [Build on one polars thread](#build-on-one-polars-thread) | yes | slows a large model |
-| [Accept a gap](#accept-a-gap) | within the gap | the answer is close, not optimal |
-| [Relax the integers](#relax-the-integers) | no, a bound | the schedule is fractional |
-| [Solve in windows](#solve-in-windows) | no | the windows cannot see past their end |
-| [Decompose](#decompose) | within the gap | you write and own the loop |
-| [Make the model smaller](#make-the-model-smaller) | no | it answers a different question |
+| Way                                                           | Keeps the optimum | What it costs                                               |
+| ------------------------------------------------------------- | ----------------- | ----------------------------------------------------------- |
+| [Keep the model loaded](#keep-the-model-loaded)               | yes               | [some updates](#which-updates-are-fast) build or load again |
+| [Start from an earlier answer](#start-from-an-earlier-answer) | yes               | can make a solve slower                                     |
+| [Build on one polars thread](#build-on-one-polars-thread)     | yes               | slows a large model                                         |
+| [Accept a gap](#accept-a-gap)                                 | within the gap    | the answer is close, not optimal                            |
+| [Relax the integers](#relax-the-integers)                     | no, a bound       | the schedule is fractional                                  |
+| [Solve in windows](#solve-in-windows)                         | no                | the windows cannot see past their end                       |
+| [Decompose](#decompose)                                       | within the gap    | you write and own the loop                                  |
+| [Make the model smaller](#make-the-model-smaller)             | no                | it answers a different question                             |
 
 ## Keep the model loaded
 
@@ -36,11 +36,11 @@ that the model stays loaded.
 An `update` does only the work its change asks for, one variable, constraint or
 objective at a time. The kinds, fastest first:
 
-| The update changes | For example | The build | The solver |
-|---|---|---|---|
-| **Numbers** | `cap` in `p <= cap * avail`, `eff` in `p / eff`, `dev` in `dev ** 2` | writes the new numbers in | stays loaded, and takes the numbers that changed |
-| **More, fewer or other rows or columns** | a new cut, or `on` in `where: on > 0`, now true at other units | builds the entries it changes | loads the model again |
-| **Which coefficients are zero** | `avail` in `p <= avail * size`, with `size` a variable, for a solar plant at night | writes the new numbers in where one becomes zero, and builds the entry where one stops being zero | loads the model again |
+| The update changes                       | For example                                                                        | The build                                                                                         | The solver                                       |
+| ---------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| **Numbers**                              | `cap` in `p <= cap * avail`, `eff` in `p / eff`, `dev` in `dev ** 2`               | writes the new numbers in                                                                         | stays loaded, and takes the numbers that changed |
+| **More, fewer or other rows or columns** | a new cut, or `on` in `where: on > 0`, now true at other units                     | builds the entries it changes                                                                     | loads the model again                            |
+| **Which coefficients are zero**          | `avail` in `p <= avail * size`, with `size` a variable, for a solar plant at night | writes the new numbers in where one becomes zero, and builds the entry where one stops being zero | loads the model again                            |
 
 To get a faster kind:
 
