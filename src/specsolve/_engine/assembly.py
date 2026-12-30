@@ -703,16 +703,12 @@ class Assembly:
         ``None`` where the standing build does not hold one coefficient for
         ``None`` where one read again is zero and the standing build has it,
         or is not and the standing build left it out: a coefficient then
-        enters or leaves the tables, so all of them are read again. So is a
-        share more than a quarter of whose numbers read a changed value,
-        which reads no faster in parts.
+        enters or leaves the tables, so all of them are read again.
 
         Raises:
             DataError: A divisor without a value where the model divided, or a coefficient that is not finite.
         """
         at = share.reading(changed)
-        if 4 * at.size > share.keys.height:
-            return None
         tables, is_objective = self._standing_build.tables, key[0] == 'objective'
         was = None if is_objective else self._standing_build.constraints[key[1]]
         had = tables.obj if was is None else tables.row_chunk(was.start, was.start + was.height)[0]

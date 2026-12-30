@@ -9,7 +9,7 @@ data other values at the same coordinates runs no query of the entry.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -105,6 +105,9 @@ class Factored:
             were collected, which the rows in *keys* count from.
         runs: Of a share in key order, where each run of tied keys starts,
             or ``None`` where no two tie; ``None`` of a share in no order.
+        _read_at: What [`reading`][specsolve._engine.factored.Factored.reading]
+            answered, which stands with the places, so every copy of the
+            share at other values or other columns shares it.
     """
 
     keys: pl.DataFrame
@@ -112,6 +115,7 @@ class Factored:
     values: tuple[Values, ...]
     start: int = 0
     runs: Ints | None = None
+    _read_at: dict[tuple[int, ...], Ints] = field(default_factory=dict, compare=False, repr=False)
 
     @classmethod
     def read(
@@ -147,23 +151,28 @@ class Factored:
 
     def reading(self, changed: Sequence[int]) -> Ints:
         """The index of each number that reads one of the values at the positions *changed* of ``values``, ascending."""
-        first, ranges = 1, list[tuple[int, int]]()
-        for i, v in enumerate(self.values):
-            if i in changed:
-                ranges.append((first, first + v.table.height))
-            first += v.table.height
-        read = [pl.col(c).is_between(lo, hi, closed='left') for c in self.places.columns[1:] for lo, hi in ranges]
-        return self.places.lazy().select(pl.any_horizontal(read).arg_true()).pipe(collected).to_series().to_numpy()
+        if (asked := tuple(changed)) not in self._read_at:
+            first, ranges = 1, list[tuple[int, int]]()
+            for i, v in enumerate(self.values):
+                if i in asked:
+                    ranges.append((first, first + v.table.height))
+                first += v.table.height
+            read = [pl.col(c).is_between(lo, hi, closed='left') for c in self.places.columns[1:] for lo, hi in ranges]
+            at = self.places.lazy().select(pl.any_horizontal(read).arg_true()).pipe(collected).to_series()
+            self._read_at[asked] = at.to_numpy()
+        return self._read_at[asked]
 
-    def runs_with(self, at: Ints) -> tuple[Ints, Ints, Ints | None]:
+    def runs_with(self, at: Ints) -> tuple[Ints, Ints | None, Ints | None]:
         """The runs of tied keys the numbers *at* the given indices, which ascend, are in.
 
         Returns:
             Which runs they are, ascending, counted as the share's numbers
-            are; the index of every number in them, run after run; and where
-            each run starts in those, ``None`` where no two keys of the share
-            tie.
+            are; the index of every number in them, run after run, ``None``
+            where they are every number of the share; and where each run
+            starts in those, ``None`` where no two keys of the share tie.
         """
+        if at.size == self.keys.height:
+            return np.arange(self.size), None, self.runs
         if self.runs is None:
             return at, at, None
         of_each = np.searchsorted(self.runs, at, side='right') - 1
