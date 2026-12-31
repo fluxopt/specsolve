@@ -42,9 +42,9 @@ objective at a time. The kinds, fastest first:
 | **More, fewer or other rows or columns** | a new cut, or `on` in `where: on > 0`, now true at other units | builds the entries it changes | loads the model again |
 | **Which coefficients are zero** | `avail` in `p <= avail * size`, with `size` a variable, for a solar plant at night | writes the new numbers in where one becomes zero, and builds the entry where one stops being zero | loads the model again |
 
-The first new numbers of a parameter build the entries that read it, once, and
-the solver still takes them as numbers. Every later update writes them in. The
-build of a model does not record which value went into which number, because a
+The first new numbers of a parameter take about as long as building the entries
+that read it: that update records which value went into which number. Every
+later update reads the record. The build of a model does not make it, because a
 model that is solved once would pay for a record it never reads.
 
 To get a faster kind:

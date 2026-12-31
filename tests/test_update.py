@@ -532,8 +532,8 @@ class TestContract:
                 assert model.metrics().solver_instances == loads, 'the page says which updates load the solver again'
             assert _work(rows) == does
 
-        def test_the_first_new_numbers_of_a_parameter_build_what_reads_it_and_the_next_are_written_in(self) -> None:
-            """A build reads no value by row, so the first new numbers build the entry by row, once, and the solver takes them as numbers (#2552)."""
+        def test_the_first_new_numbers_of_a_parameter_are_written_in_as_the_next_are(self) -> None:
+            """A build keeps no place of a value, and the first new numbers build no entry for it: the solver takes them as numbers (#2552)."""
             program, tables = to_spec(KINDS_OF_UPDATE.spec).program, _tidy(*KINDS_OF_UPDATE.inputs)
             first = _changed(program, tables, 'other-numbers', ('cap',))
             with sps.build(*KINDS_OF_UPDATE.inputs) as model:
@@ -545,12 +545,8 @@ class TestContract:
                     done.append(
                         _work(model.timings().slice(since).filter(phase='build').select('step', 'entry').rows())
                     )
-                assert model.metrics().solver_instances == 1, (
-                    'an entry built with the rows and columns it had loads nothing'
-                )
-            assert done == [{'constraints': ['product']}, {'revalued': ['product']}, {'revalued': ['product']}], (
-                'built by row once, then its numbers are read'
-            )
+                assert model.metrics().solver_instances == 1, 'new numbers load nothing'
+            assert done == [{'revalued': ['product']}] * 3, 'its numbers are read by row at the first as at the next'
 
     class TestAnUpdateRefusesWhatAFreshBuildRefuses:
         @pytest.mark.parametrize('updates', [1, 2], ids=['the first update of the row', 'a later one'])

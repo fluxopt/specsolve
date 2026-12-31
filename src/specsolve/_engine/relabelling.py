@@ -53,7 +53,7 @@ def relabelled(standing: BuiltModel, dimensions: Mapping[str, Dimension]) -> Bui
 
     def values(old: Values) -> Values:
         over = {d: changes[d] for d in old.dims if d in changes}
-        return replace(old, table=at_labels(old.table, over)) if over else old
+        return replace(old, source=at_labels(old.table, over)) if over else old
 
     return replace(
         standing,

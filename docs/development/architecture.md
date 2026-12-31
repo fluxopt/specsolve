@@ -173,11 +173,11 @@ flowchart TB
 
     subgraph BUILD["build · Assembly, _engine/assembly.py"]
         direction TB
-        ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/>in an update, by row: a share whose terms have factors read at their values<br/><i>queries.py, conditions.py, terms.py, factored.py</i>"]
+        ENTRIES["<b>variables</b> · <b>sos</b> · <b>constraints</b> · <b>objective</b> · one lap per entry<br/>an entry as lazy queries, collected, and given its solver indices<br/><i>queries.py, conditions.py, terms.py, factored.py</i>"]
         MATRIX["<b>matrix</b><br/>every constraint's coefficients, stacked in row order"]
         SINKTABLES["<b>sink_tables</b><br/>cols · obj · rows · A · sos<br/><i>_sinks/tables.py</i>"]
         KEPT["<b>kept</b> · in an update, one lap per entry it leaves alone<br/>its share of the standing build, its rows and columns renumbered"]
-        REVALUED["<b>revalued</b> · in an update, one lap per entry with new numbers<br/>its share of the standing build, its numbers read at the values attached now<br/><i>factored.py</i>"]
+        REVALUED["<b>revalued</b> · in an update, one lap per entry with new numbers<br/>its share of the standing build, its numbers read at the values attached now,<br/>its factored shares read by row the first time<br/><i>factored.py</i>"]
         ENTRIES --> MATRIX --> SINKTABLES
     end
     ATTACHED --> ENTRIES
@@ -274,7 +274,7 @@ flowchart TB
         direction TB
         STRUCTURE{{"for each entry:<br/>does its structure stand, its coordinates<br/>and what its coefficients are made from?"}}
         ARITHMETIC{{"did a parameter change<br/>that it does arithmetic with?"}}
-        ROWS{{"was it built by row, and are the values<br/>its factors read at the rows they were at?"}}
+        ROWS{{"are the values its factors read<br/>at the rows they were at?"}}
         TAKEN["taken from the standing build, renumbered:<br/>a <b>kept</b> lap"]
         READ["taken from the standing build, renumbered,<br/>its numbers read at the values attached now,<br/>of a factored share only those a changed value is in:<br/>a <b>revalued</b> lap, or a <b>kept</b> one where no number is new"]
         BUILT["built, its own lap"]
@@ -330,53 +330,55 @@ first has a row at other coordinates than before.
 **An `Assembly` given the standing build keeps, revalues or builds each entry**
 (`assembly.py`), in the order a first build takes them. One whose structure
 stands is kept, or revalued where a parameter it does arithmetic with changed.
-Any other is built, and so is one whose numbers change that no build has read
-by row yet, or whose factors read values that are not at the rows they were at. A variable built at the coordinates it had counts as
+Any other is built, and so is one whose factors read values that are not at the
+rows they were at. A variable built at the coordinates it had counts as
 unchanged for the entries that read it. So a changed mask builds its variable
 and the entries that read that variable, and the rest are kept, whatever their
 new indices. A changed mapping counts under its own name, so an entry that is
 over its subject and does not read it is kept.
-**A model's first build reads no value by row.** It multiplies each value into
-its number as it joins, and keeps no factored share. Reading by row takes a
-build of 2.1 million columns 17% longer (#2552), which a model that is solved
-once would pay for nothing. Every entry an update builds is built by row
-(`QueryBuilder.by_row`), so the first update that gives an entry other numbers
-builds it, and the updates after revalue it. Under a variable both ways refuse
-a quotient by a value that is not finite.
-**In a build by row, a term keeps each value of the data it reads as a factor**
-(`Term.factors`, `terms.py`). The coefficient of a term under a variable is the number the model
-wrote. Each factor names, row by row, the row of the values that number is
-multiplied or divided by (`Factor`, `Values`). Where such a value is zero the
-coefficient is zero too, so the row leaves the share as a zero the model wrote
-does. The values are a parameter's own
+**A term holds its number, and beside it each value of the data that number
+reads, as a factor** (`Term.factors`, `terms.py`). The number is the values
+multiplied and divided in the order the model writes, and under a variable a
+quotient by a value that is not finite is no number. Beside it stand the number
+the model wrote (`SCALE`) and, for each factor, the row of the values that
+number is multiplied or divided by (`Factor`, `Values`). Where such a value is
+zero the number the model wrote is zero too, so the row leaves a factored share
+as a zero the model wrote does.
+**A build collects the numbers and keeps no place.** Keeping the places of
+every entry takes a build of 2.1 million columns 17% longer (#2552), which a
+model that is solved once would pay for nothing. An expression collected in
+memory for several entries holds its numbers alone. The values are a parameter's own
 tidy table, or what a query derives, collected. A power is derived, and so is a
 sum added up before it is multiplied or divided by. A constant term keeps its
 factors beside its values through a sum, an `at`, a `cases:` condition, a named
 expression and a shift. The number a shift writes at its edge is a row that
 reads no value, and so is the zero of an empty sum.
-**A build by row collects each share whose terms have factors once, as a
-factored share** (`Factored`, `factored.py`), and keeps it (`BuiltModel.factored`). Beside
+**The first update that gives an entry other numbers reads its shares by row**
+(`Assembly._read_by_row`). A second query builder, with nothing collected in
+memory, forms the entry's terms at the data attached now, and each share whose
+terms have factors is collected as its places, a factored share (`Factored`,
+`factored.py`), which the update keeps (`BuiltModel.factored`). Beside
 the row and column of each number, the share has the number the model wrote and
 the place of each value that number reads. Its numbers are the numbers the model
 wrote, multiplied and divided by the values at those places, a product and a
-quotient in turn. Those of one row and column add up. A build by row makes the coefficients of such a share this
-way and collapses them as it does any share, so it and an update make a
-number by one function, where a first build multiplies in the order the model
-writes. The query of a
-build by row then reads no value. An entry has up to three factored shares: its
-coefficients, its products of two variables and its constants. A build writes
-the constants its constant query gives. It keeps the factored constants for an
-update only where they are the same to 1e-9. It does not collect
-them where a constant term over fewer dimensions than the constraint has two
+quotient in turn. Those of one row and column add up. So every build makes a number in its
+query, and every update after the first reads it from places. The share's
+coefficients go into the standing build's tables where it holds them row for
+row and column for column. Where it does not, as where a zero of the data is at
+another row than the build had it, the whole share is written. An entry has up
+to three factored shares: its coefficients, its products of two variables and
+its constants. The constants are not collected
+where a constant term over fewer dimensions than the constraint has two
 rows at one coordinate, as a sum has: every row would read every one of them.
+An entry an update builds keeps no share, so the next update that gives it other
+numbers reads them again.
 **A revalued entry gets its numbers from its factored shares, put at the values
 attached now.** Values derived from no parameter that changed stand. Where every
 other is a parameter's own table and the constants are among the shares, that
 table is read and no query of the entry is formed. Otherwise a second query
 builder forms the entry's terms again. It collects the values a query derives
 from a parameter that changed, and no other, and reads the constants as a build
-reads them. A share of coefficients reads again only those a changed value is
-in, and remembers which they are for the next update of that value. A share
+reads them. A share
 some of whose values stood keeps what those bring each number to, so the next
 update of the same values reads those values alone. It reads every value where
 a product of them could pass 1e300 or fall below 1e-300. A coefficient that becomes zero leaves the matrix.
@@ -384,9 +386,7 @@ All of the entry's are then read again, and a constraint's rows counted again.
 A share of coefficients has no row at a value that was zero, so an entry one of
 whose values stops being zero is built. So is one whose share gives a number a
 build refuses, also at a row left out, as a divisor that becomes zero there: the
-build of the entry then makes the refusal. The costs are read in place only
-while the objective holds them in the share's order, which it does not once
-columns moved under an objective that was kept. A variable's bounds are read as
+build of the entry then makes the refusal. A variable's bounds are read as
 a build reads them. So every way
 an entry does arithmetic with a parameter is revalued: a product of several
 parameters, a divisor, a power.
@@ -460,7 +460,7 @@ absence is pushed into the operand first
 | program node | the file writes | fan-in | the relational query |
 | --- | --- | --- | --- |
 | `Constant` | a number | one-to-one | a one-row constant term |
-| `ParameterReference` | a declared name | one-to-one | its table as `(dims…, cval)`; in a build by row, read by row: the number one and one factor, the table its values |
+| `ParameterReference` | a declared name | one-to-one | its table as `(dims…, cval)`, read by row: beside its number the number one and one factor, the table its values |
 | `VariableReference` | a declared name | one-to-one | `(dims…, col_index, coeff=1)`, plus where it exists; at a read, its primal as a constant term with the same presence, a zero at every absent coordinate under `missing: 0` |
 | `Dual` | `dual(c)` | one-to-one | at a read only: the constraint's rows beside its share of the dual vector, a constant term present exactly where a row stands |
 | `Negate` | `-x` | one-to-one | the value column negated |
@@ -710,14 +710,15 @@ The names the code uses for its own parts. The names a caller meets are in
   term names the row of the values. The rows stand while the structure of the
   model does. So other values at the same coordinates are other numbers, and no
   query of the term runs. A constant term read by row is the number one and
-  one factor, its own values, collected. A model's first build reads by no
-  row, and a build of an entry in an update does.
+  one factor, its own values, collected. A build collects the numbers of its
+  terms and no row; the first update that gives an entry other numbers
+  collects the rows.
 
 **Factored share** and **place**
-: One part of an entry's share whose terms have factors, as a build by row
-  collects it once (`Factored`, `factored.py`). The parts are a constraint's coefficients,
+: One part of an entry's share whose terms have factors, as the first update
+  that gives the entry other numbers collects it (`Factored`, `factored.py`). The parts are a constraint's coefficients,
   its products of two variables and its constants, and the same three of the
-  objective. A build keeps each by entry and by what the part is keyed by
+  objective. An update keeps each by entry and by what the part is keyed by
   (`BuiltModel.factored`). A factored share has the row and column of each
   number its terms gave, the number the model wrote, and the place of each
   value that number reads. A place is the index of a value in the share's

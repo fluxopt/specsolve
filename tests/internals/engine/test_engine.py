@@ -173,14 +173,15 @@ ZERO_TERMS_SOURCES = {
 
 def _stacked(monkeypatch: pytest.MonkeyPatch, spec: Spec, sources: dict, rows: bool) -> list[int]:
     """Per constraint share, the terms stacked: as rows of the placed query, or as tables handed in."""
-    stacked, query = [], assembly.Assembly._linear_query
+    stacked, query = [], assembly.Assembly._coefficient_queries
 
-    def spied(self, held, linear):
-        placed = query(self, held, linear)
-        stacked.append(placed.collect().height if rows else len(linear))
+    def spied(self, held, of_share):
+        placed = query(self, held, of_share)
+        if assembly._CELL in placed:
+            stacked.append(placed[assembly._CELL].collect().height if rows else len(of_share[assembly._CELL]))
         return placed
 
-    monkeypatch.setattr(assembly.Assembly, '_linear_query', spied)
+    monkeypatch.setattr(assembly.Assembly, '_coefficient_queries', spied)
     sps.build(spec, sources).close()
     return stacked
 
@@ -690,7 +691,11 @@ class TestEdgeCases:
         def test_only_an_exact_zero_leaves_a_term(self):
             """A null and a NaN are coefficients the refusals read, so they stay; no spec here reaches a null, so this asks the filter."""
             terms = pl.LazyFrame({InternalColumn.COEFFICIENT: [0.0, None, math.nan, 2.0, -0.0]})
-            kept = assembly._without_zeros(terms).collect()[InternalColumn.COEFFICIENT].to_list()
+            kept = (
+                assembly._without_zeros(terms, InternalColumn.COEFFICIENT)
+                .collect()[InternalColumn.COEFFICIENT]
+                .to_list()
+            )
             assert kept[0] is None, 'a null stays for the refusal of a divisor with no value'
             assert math.isnan(kept[1]), 'a NaN stays for the refusal of a coefficient that is not finite'
             assert kept[2:] == [2.0], 'every zero leaves, a negative zero too'
@@ -740,7 +745,7 @@ class TestEdgeCases:
                     return f'{type(error).__name__}: {error}'
 
             short = outcome('short')
-            monkeypatch.setattr(owner, shortcut, lambda terms: terms)
+            monkeypatch.setattr(owner, shortcut, lambda terms, *_: terms)
             assert short == outcome('long'), 'the shortcut changed what the build does'
 
     class TestEveryReferencedModelOnBothLanes:

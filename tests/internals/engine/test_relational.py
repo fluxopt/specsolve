@@ -1266,13 +1266,14 @@ class TestEdgeCases:
                     {d: range(sizes[d]), 'value': [not removes or v != 1 for v in range(sizes[d])]}
                 )
             stacked: list[int] = []
-            query = Assembly._linear_query
+            query = Assembly._coefficient_queries
 
-            def recording(self: Assembly, held: conditions.Placement, linear: list) -> pl.LazyFrame | None:
-                stacked.append(len(linear))
-                return query(self, held, linear)
+            def recording(self: Assembly, held: conditions.Placement | None, of_share: dict) -> dict:
+                asked = query(self, held, of_share)
+                stacked.extend(len(of_share[keys]) for keys in asked if held is not None)
+                return asked
 
-            monkeypatch.setattr(Assembly, '_linear_query', recording)
+            monkeypatch.setattr(Assembly, '_coefficient_queries', recording)
             with sps.build(spec, sources) as model:
                 assert model._built.tables.matrix.height == expected, 'one coefficient for each column of x'
 

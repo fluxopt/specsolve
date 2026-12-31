@@ -1,9 +1,8 @@
-"""A build by row reads the numbers of an entry off places that stand, and an update reads the same places at the values it is given.
+"""The first update that gives an entry other numbers reads its shares by row, off places that stand, and the updates after read the same places at the values they are given.
 
-A model's first build reads by no row, and the first update of an entry builds
-it by row: ``tests/test_update.py`` holds that, and that the answer of an
-update is a fresh build's. Here every build reads by row, so a test meets the
-shares with no update before it.
+A build keeps no place: ``tests/test_update.py`` holds that the answer of an
+update is a fresh build's. Here every model was updated once before a test
+meets it, so it holds the shares.
 """
 
 from __future__ import annotations
@@ -11,14 +10,12 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-import numpy as np
 import polars as pl
 import pytest
 
 import specsolve as sps
 from specsolve import _collect
-from specsolve._engine import assembly, factored, terms
-from specsolve._engine.factored import Factored
+from specsolve._engine import factored, terms
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn
 from specsolve.errors import DataError
@@ -29,7 +26,25 @@ if TYPE_CHECKING:
 
     from mathspec.spec import Spec
 
-pytestmark = pytest.mark.usefixtures('every_build_by_row')
+    from specsolve._engine.factored import Factored
+
+
+@pytest.fixture(autouse=True)
+def read_by_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every model built here was given each parameter at twice its values and then its own again, so a test meets the shares an update read by row."""
+    real = sps.build
+
+    def build(spec, sources, *args, **kwargs):
+        model = real(spec, sources, *args, **kwargs)
+        twice = {
+            name: table.with_columns(pl.col('value') * 2)
+            for name, table in sources.items()
+            if isinstance(table, pl.DataFrame) and table.schema.get('value') == pl.Float64
+        }
+        return model.update(twice).update({name: sources[name] for name in twice}) if twice else model
+
+    monkeypatch.setattr(sps, 'build', build)
+
 
 #: What the coefficients of a constraint are keyed by, and its constants.
 CELL = (InternalColumn.ROW, InternalColumn.COL)
@@ -192,8 +207,8 @@ class TestContract:
                 pytest.param(lambda step: [step, step + 1, step + 2], id='a-window-that-moves'),
             ],
         )
-        def test_the_first_one_runs_one_query_more_than_the_ones_after_it(self, monkeypatch, labels) -> None:
-            """The build settled where each number is read, so the first update finds only which coefficients read `a`, which the next ones are told."""
+        def test_each_one_runs_as_many_queries_as_the_one_before(self, monkeypatch, labels) -> None:
+            """The first new numbers settled where each number is read and which coefficients read `a`, so every update after them does the same work."""
             engine, queries = _collect._engine, []
             monkeypatch.setattr(_collect, '_engine', lambda: queries.append(1) or engine())
 
@@ -207,8 +222,7 @@ class TestContract:
                     queries.clear()
                     model.update(given(step))
                     ran.append(len(queries))
-            assert ran[0] - ran[1] == 1, f'the first update ran {ran[0]} queries and the second {ran[1]}'
-            assert ran[1] == ran[2], f'the second and third updates ran {ran[1:]} queries'
+            assert len(set(ran)) == 1, f'the three updates ran {ran} queries'
 
     class TestAnUpdateReadsAParameterOffItsOwnTable:
         @pytest.mark.parametrize(
@@ -270,32 +284,23 @@ class TestContract:
             assert now.matrix is before.matrix, 'no coefficient is written again'
 
         @pytest.mark.parametrize(
-            ('first', 'was', 'now', 'read'),
+            ('first', 'was', 'now'),
             [
-                pytest.param(1.0, 2.0, 3.0, [1], id='another number'),
-                pytest.param(0.0, 2.0, 3.0, [1], id='another number beside a zero the matrix left out'),
-                pytest.param(1.0, 2.0, 0.0, [1, None], id='a zero, which leaves the matrix'),
-                pytest.param(1.0, 0.0, 3.0, [None], id='a number where a zero was, which builds the row'),
+                pytest.param(1.0, 2.0, 3.0, id='another number'),
+                pytest.param(0.0, 2.0, 3.0, id='another number beside a zero the matrix left out'),
+                pytest.param(1.0, 2.0, 0.0, id='a zero, which leaves the matrix'),
+                pytest.param(1.0, 0.0, 3.0, id='a number where a zero was, which builds the row'),
             ],
         )
-        def test_one_coefficient_of_ten_is_read_alone_unless_it_enters_or_leaves_the_matrix(
-            self, monkeypatch, tmp_path, first: float, was: float, now: float, read: list[int | None]
+        def test_one_coefficient_of_ten_enters_or_leaves_the_matrix_as_in_a_fresh_build(
+            self, tmp_path, first: float, was: float, now: float
         ) -> None:
-            """`s` is in the coefficient of `y` alone: the nine of `x` are read again only where a zero leaves, and a share built at a zero has no row for it."""
+            """`s` is in the coefficient of `y` alone, beside the nine of `x`."""
             steps = pl.DataFrame({'t': range(9)})
             sources = {'t': steps, 'a': steps.with_columns(value=pl.Series([first] + [1.0] * 8)), 's': was}
             with sps.build(WEIGHED, sources) as model, sps.build(WEIGHED, sources | {'s': now}) as fresh:
-                calls, real = [], Factored.numbers
-                monkeypatch.setattr(
-                    Factored,
-                    'numbers',
-                    lambda self, at=None, changed=(): calls.append((self, at)) or real(self, at, changed),
-                )
                 model.update({'s': now})
-                share = model._built.factored['constraint', 'row'][CELL]
                 got, want = (m.write(tmp_path / 'model.lp').read_text() for m in (model, fresh))
-            sizes = [None if at is None else len(at) for of, at in calls if of is share]
-            assert sizes == read, f'the update read {sizes} of the numbers of the row, every one being None'
             assert got == want
 
     class TestTwoTermsOfOneVariable:
@@ -320,9 +325,7 @@ class TestContract:
                 model.update({'a': changed['a']})
                 steps = model.timings().filter(pl.col('run') == pl.col('run').max())['step'].to_list()
                 got, want = (m.write(tmp_path / f'{i}.lp').read_text() for i, m in enumerate((model, fresh)))
-            assert share.runs is not None and share.runs.tolist() == [0, 2, 4], (
-                f'the runs of the two terms of each x start at {share.runs}'
-            )
+            assert share.keys.height == 6, 'the share holds the two terms of each of the three x'
             assert 'revalued' in steps, f'the update ran {steps}, with no entry given new numbers'
             assert got == want
 
@@ -333,7 +336,9 @@ class TestContract:
             changed = _given(a=(3.0, 5.0, 7.0), b=(1.0, 3.0, 9.0))
             with sps.build(spec, _given()) as model, sps.build(spec, changed) as fresh:
                 shares = model._built.factored['constraint', 'row']
-                shares[CELL] = shares[CELL].with_each(lambda v: replace(v, table=v.table.head(2)) if v.parameter else v)
+                shares[CELL] = shares[CELL].with_each(
+                    lambda v: replace(v, source=v.table.head(2)) if v.parameter else v
+                )
                 before = model.timings().height
                 model.update({'a': changed['a'], 'b': changed['b']})
                 steps = model.timings().slice(before).filter(pl.col('entry') == 'row')['step'].to_list()
@@ -388,7 +393,10 @@ class TestContract:
             assert updated == outcome(lambda: sps.build(spec, given(0.0)).close())
             assert ('not finite where the model divides by' in updated) == ('/' in row), updated
 
-        def test_a_refusal_counts_what_a_build_counts(self) -> None:
+        @pytest.mark.parametrize(
+            'before', [pytest.param((), id='in its first update'), pytest.param((4.0,), id='in a later one')]
+        )
+        def test_a_refusal_counts_what_a_build_counts(self, before: tuple[float, ...]) -> None:
             """A quotient every row reads is one number to a build and one to each row of an update, so the entry is built for its refusal (#2552)."""
             spec = named_spec(
                 'over_t',
@@ -399,8 +407,11 @@ class TestContract:
             )
             with pytest.raises(DataError) as built:
                 sps.build(spec, {'t': T, 's': 0.0})
-            with sps.build(spec, {'t': T, 's': 2.0}) as model, pytest.raises(DataError) as updated:
-                model.update({'s': 0.0})
+            with sps.build(spec, {'t': T, 's': 2.0}) as model:
+                for value in before:
+                    model.update({'s': value})
+                with pytest.raises(DataError) as updated:
+                    model.update({'s': 0.0})
             assert str(updated.value) == str(built.value)
 
     class TestAnUpdateIsAFreshBuild:
@@ -445,22 +456,28 @@ class TestContract:
                 f'the coefficients and the constants each read the values of `a` alone, and read {read}'
             )
 
-        def test_what_stood_of_some_numbers_is_not_what_stood_of_others(self) -> None:
-            """A share asked for other numbers than it kept reads what stood of those (#2552)."""
-            with sps.build(_one_row('a * b * x >= 1'), _given()) as model:
-                share = model._built.factored['constraint', 'row'][CELL]
-            first = share.numbers(np.array([0]), [0]).to_list()
-            others = share.numbers(np.array([1, 2]), [0]).to_list()
-            assert (first, others) == ([2.0], [1.0, 32.0]), '`a * b` at the first step, then at the two after it'
-
         def test_a_share_keeps_what_stood_for_the_last_set_of_values_alone(self) -> None:
             """An update of `b` after ones of `a` leaves the share one kept read, of `b` (#2552)."""
             with sps.build(_one_row('a * b * x >= 1'), _given()) as model:
                 for name in 'aab':
                     model.update({name: T.with_columns(value=pl.Series([3.0, 5.0, 7.0]))})
-                share = model._built.factored['constraint', 'row'][CELL]
+                share = model._built.factored.get(('constraint', 'row'), {}).get(CELL)
             kept = [[share.values[i].parameter for i in asked] for asked in share._stood]
             assert kept == [['b']], 'what stood while `a` changed went when `b` did'
+
+        def test_what_stood_is_read_again_once_a_value_it_holds_changed(self, tmp_path) -> None:
+            """`a` alone, then `a` with `b`, then `a` alone: the last multiplies by the `b` of the second, which no kept read holds (#2552)."""
+            row, given = _one_row('a * b * x >= a * b'), _given()
+            updates = [{'a': [2.0, 4.0, 8.0]}, {'a': [3.0, 5.0, 7.0], 'b': [9.0, 0.5, 2.0]}, {'a': [4.0, 8.0, 0.5]}]
+            now = dict(given)
+            with sps.build(row, given) as model:
+                for update in updates:
+                    tables = {name: T.with_columns(value=pl.Series(values)) for name, values in update.items()}
+                    now |= tables
+                    model.update(tables)
+                with sps.build(row, now) as fresh:
+                    got, want = (m.write(tmp_path / f'{i}.lp').read_text() for i, m in enumerate((model, fresh)))
+            assert got == want
 
     class TestAConstantOverFewerDimensionsThanItsRow:
         def test_its_values_are_held_beside_no_row(self) -> None:
@@ -471,12 +488,44 @@ class TestContract:
 
     class TestValuesNoChangedParameterIsIn:
         def test_they_are_not_collected_where_the_terms_of_a_row_are_formed_again(self, monkeypatch) -> None:
-            """The row reads `b` under a power, so its terms are formed again; of what they read by row only `b` is collected, as `sum(a)` stands (#2552)."""
+            """The row reads `b` under a power, so its terms are formed again; of what they read by row nothing is collected, as `sum(a)` stands and `b ** 2` is a constant of the row (#2552)."""
             with sps.build(_one_row('x * sum(a, over=t) >= b ** 2'), _given()) as model:
                 collects, real = [], terms.collected
                 monkeypatch.setattr(terms, 'collected', lambda query: collects.append(1) or real(query))
                 model.update({'b': T.with_columns(value=pl.Series([3.0, 5.0, 7.0]))})
-            assert len(collects) == 1, f'{len(collects)} tables of values were collected'
+            assert not collects, f'{len(collects)} tables of values were collected'
+
+    class TestValuesAQueryDerivedInAnotherOrder:
+        def test_they_are_put_at_the_rows_the_share_has_them_at(self, monkeypatch) -> None:
+            """A query gives the squares of `a` in no promised order, so an update puts them at the coordinates the share read them at (#2552)."""
+            real = terms.Term.read_by_row
+
+            def in_reverse(term, reads, parameter=None, *, stands=False):
+                read = real(term, reads, parameter, stands=stands)
+                if parameter is not None or stands:
+                    return read
+                (factor,) = read.factors
+                values = replace(factor.values, source=factor.values.table.reverse())
+                return read.with_factors((replace(factor, values=values),))
+
+            with sps.build(_one_row('a ** 2 * x >= 1'), _given()) as model:
+                monkeypatch.setattr(terms.Term, 'read_by_row', in_reverse)
+                model.update({'a': T.with_columns(value=pl.Series([3.0, 5.0, 7.0]))})
+                coefficients = model._built.tables.matrix.get_column(InternalColumn.COEFFICIENT).to_list()
+            assert coefficients == [9.0, 25.0, 49.0], 'each row has the square of its own step'
+
+    class TestAConstantThatHoldsNoFactorBesideOneThatDoes:
+        def test_their_product_is_read_as_a_build_reads_it(self, tmp_path) -> None:
+            """The total of `a` in `sum(a) * b` is in no factor, so the constants of the row are read by no row and follow other values of `a` (#2552)."""
+            given = _given()
+            now = given | {'a': T.with_columns(value=pl.Series([3.0, 5.0, 7.0]))}
+            row = _one_row('x >= sum(a, over=t) * b')
+            with sps.build(row, given) as model, sps.build(row, now) as fresh:
+                shares = model._built.factored.get(('constraint', 'row'), {})
+                assert ROW not in shares, 'the constants of the row are read off its terms'
+                model.update({'a': now['a']})
+                got, want = (m.write(tmp_path / f'{i}.lp').read_text() for i, m in enumerate((model, fresh)))
+            assert got == want
 
     class TestNumbersNearTheEdgeOfWhatAFloatHolds:
         @pytest.mark.parametrize('value', [1e-200, 1e200])
@@ -588,23 +637,8 @@ class TestEdgeCases:
             with sps.build(_one_row('a * x >= 1'), _given()) as model:
                 [had] = model._built.factored['constraint', 'row'][CELL].values
             table = pl.DataFrame(rows).rename({'value': InternalColumn.CONSTANT_TERM})
-            new = replace(had, table=table, dims=tuple(table.columns[:-1]))
+            new = replace(had, source=table, dims=tuple(table.columns[:-1]))
             at = new.at_the_rows_of(had)
             assert (None if at is None else at.table.get_column(InternalColumn.CONSTANT_TERM).to_list()) == values, (
                 'the values at the rows of the ones the share has, or none where they are over other coordinates'
             )
-
-    class TestConstantsAShareGivesOtherThanTheBuildRead:
-        def test_they_are_not_kept_and_an_update_reads_them_as_a_build_does(self, monkeypatch, tmp_path) -> None:
-            """A share that gives twice the constants the build read is not kept, so the update forms the terms of the row."""
-            real = assembly._constants_by_row
-            monkeypatch.setattr(assembly, '_constants_by_row', lambda *args, **kwargs: 2 * real(*args, **kwargs))
-            spec, new = _one_row('a * x >= b'), _given(b=(3.0, 5.0, 7.0))
-            with sps.build(spec, _given()) as model, sps.build(spec, new) as fresh:
-                kept = model._built.factored['constraint', 'row']
-                formed = _formed(monkeypatch)
-                got, want = (m.write(tmp_path / 'model.lp').read_text() for m in (model.update({'b': new['b']}), fresh))
-            assert CELL in kept, 'the coefficients are kept, so the probe is of the constants alone'
-            assert (InternalColumn.ROW,) not in kept, 'constants read wrongly are not kept'
-            assert [context for context in formed if "'row'" in context], 'so the update forms the terms of the row'
-            assert got == want

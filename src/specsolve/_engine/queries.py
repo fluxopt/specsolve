@@ -66,10 +66,15 @@ def _totalled(p: Term) -> pl.LazyFrame:
 
 
 def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
-    """*terms* with every table they read, presences, regions and claims included, collected in one pass, a shared one once."""
+    """*terms* with every table they read, presences, regions and claims included, collected in one pass, a shared one once.
+
+    Of a term's table its numbers alone are collected, so the term holds no
+    factor after: a build reads no place, and what reads the places of an
+    entry forms its terms with nothing collected here.
+    """
     tables: dict[int, pl.LazyFrame] = {}
     for p in terms.every:
-        tables.setdefault(id(p.table), p.table)
+        tables.setdefault(id(p.table), p.table.select(*p.dims, *p.numbers))
         for x in (*p.presences, *p.regions):
             tables.setdefault(id(x.table), x.table)
             for u in x.unclaimed:
@@ -86,7 +91,7 @@ def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
             table=kept[id(p.table)],
             presences=tuple(gathered(x) for x in p.presences),
             regions=tuple(gathered(x) for x in p.regions),
-        ).with_factors(p.factors),
+        ).with_factors(()),
     )
 
 
@@ -102,17 +107,17 @@ def _refuse_a_negative_window(scope: Scope, width: str) -> None:
         raise DataError(negative_window_message(width, negative[PublicColumn.VALUE].to_list()))
 
 
-def _read_by_row(constants: tuple[Term, ...], operand: program.Expression, builder: QueryBuilder) -> tuple[Term, ...]:
-    """*constants* of *operand* as a variable's coefficient takes them from *builder*: each that a query derived collected and read by row, where it reads by row.
+def _read_by_row(
+    constants: tuple[Term, ...], operand: program.Expression, changed: Collection[str] | None
+) -> tuple[Term, ...]:
+    """*constants* of *operand* as a variable's coefficient takes them: each that a query derived collected and read by row.
 
     Its values are derived from the parameters *operand* reads and from none
-    other, so they stand where none of those is among the parameters the
-    builder knows as changed.
+    other, so they stand where none of those is among *changed*, the
+    builder's.
     """
-    if not builder.by_row:
-        return constants
     reads = program.parameters_of(operand)
-    stands = builder.changed is not None and reads.isdisjoint(builder.changed)
+    stands = changed is not None and reads.isdisjoint(changed)
     return tuple(p if p.literal or p.factors else p.read_by_row(reads, stands=stands) for p in constants)
 
 
@@ -171,9 +176,7 @@ class QueryBuilder:
     ``changed`` is set on the builder that forms the terms of an entry a
     standing build holds: the parameters with other values than that build
     read. Values derived from none of them are the ones it holds, and are not
-    collected again. ``by_row`` is unset on the builder of a build no other
-    stands before: no update has asked which row a value is read from, so
-    it multiplies every value into its number.
+    collected again.
     """
 
     scope: Scope
@@ -181,7 +184,6 @@ class QueryBuilder:
     builds: bool = False
     shared: frozenset[str] = frozenset()
     changed: Collection[str] | None = field(default=None, compare=False)
-    by_row: bool = True
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _collected_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
     _parameter_terms: dict[str, Term] = field(default_factory=dict, compare=False, repr=False)
@@ -263,13 +265,10 @@ class QueryBuilder:
         return _ExpressionQuery(self, context, admits_quadratic, reported).terms(expr)
 
     def parameter_term(self, name: str) -> Term:
-        """[`_parameter_term`][] of *name*, read by row where the builder reads so; the same term at every read, so its values are collected once."""
+        """[`_parameter_term`][] of *name* read by row, the same term at every read, so its values are collected once."""
         if name not in self._parameter_terms:
             stands = self.changed is not None and name not in self.changed
-            term = self._parameter_term(name)
-            self._parameter_terms[name] = (
-                term.read_by_row(frozenset({name}), name, stands=stands) if self.by_row else term
-            )
+            self._parameter_terms[name] = self._parameter_term(name).read_by_row(frozenset({name}), name, stands=stands)
         return self._parameter_terms[name]
 
     def parameter_values(self, name: str) -> Values:
@@ -671,7 +670,7 @@ class _ExpressionQuery:
         products = tuple(combined(t, u) for t in a.linear for u in b.linear)
         for of, other, operand in ((a, b, e.right), (b, a, e.left)):
             if variables := of.linear + of.quadratic:
-                one = _read_by_row(_one_coefficient(other.constant), operand, self.builder)
+                one = _read_by_row(_one_coefficient(other.constant), operand, self.builder.changed)
                 products += tuple(combined(t, c) for t in variables for c in one)
         return ExpressionTerms(products + _constant_products(a, b))
 
@@ -717,7 +716,7 @@ class _ExpressionQuery:
                 present = present.select(InternalColumn.PRESENT)
             divisor = replace(divisor, presences=(*divisor.presences, Presence(present, divisor.dims)))
         if a.linear or a.quadratic:
-            (divisor,) = _read_by_row((divisor,), e.divisor, self.builder)
+            (divisor,) = _read_by_row((divisor,), e.divisor, self.builder.changed)
         return map_terms(a, lambda p: combined(spread_term(self.scope, p, divisor.dims), divisor, '/'))
 
     def _shaped(

@@ -293,10 +293,12 @@ class TestEdgeCases:
                 'generator',
                 InternalColumn.COL,
                 InternalColumn.COEFFICIENT,
+                InternalColumn.SCALE,
                 factor.column,
             ], (
-                'labels, then the column index, the coefficient the model wrote and the row of the cost it is multiplied by'
+                'labels, then the column index, the coefficient, the number the model wrote and the row of the cost it is multiplied by'
             )
+
             assert (factor.values.parameter, factor.divides) == ('cost', False), (
                 "the cost stays in the parameter's own table, a factor of the term"
             )
@@ -420,8 +422,8 @@ class TestEdgeCases:
             assert factor.values.table[InternalColumn.CONSTANT_TERM].to_list() == [24.0], (
                 'the load is added up once, before the product'
             )
-            assert rows[InternalColumn.COEFFICIENT].unique().to_list() == [1.0], (
-                'the coefficient is the number the model wrote, and the total is not multiplied into it'
+            assert rows[InternalColumn.SCALE].unique().to_list() == [1.0], (
+                'beside the coefficient is the number the model wrote, and the total is not multiplied into it'
             )
             assert numbers(term).unique().to_list() == [24.0], 'every term carries the whole total'
 
@@ -541,8 +543,10 @@ class TestEdgeCases:
             """Every table a shared expression's terms read comes back from collection beside the term, presence and region it belongs to."""
             from specsolve._engine.queries import _collected_in_memory
 
-            def table(column: str, *labels: str) -> pl.LazyFrame:
-                return pl.LazyFrame({column: list(labels)})
+            def table(column: str, *labels: str, numbers: tuple[str, ...] = ()) -> pl.LazyFrame:
+                return pl.LazyFrame({column: list(labels)} | {name: [1.0] * len(labels) for name in numbers})
+
+            linear = (InternalColumn.COL, InternalColumn.COEFFICIENT)
 
             claimed = (
                 Presence(table('snapshot', 'u0'), ('snapshot',), of=('condition', AVAILABLE)),
@@ -552,24 +556,28 @@ class TestEdgeCases:
                 (
                     Term(
                         ('generator',),
-                        table('generator', 'p'),
+                        table('generator', 'p', numbers=linear),
                         'linear',
                         (Presence(table('generator', 'x0'), ('generator',)),),
                     ),
                     Term(
                         ('generator',),
-                        table('generator', 'q'),
+                        table('generator', 'q', numbers=linear),
                         'linear',
                         (Presence(table('generator', 'x1'), ('generator',), claimed),),
                     ),
                     Term(
                         ('generator',),
-                        table('generator', 'c'),
+                        table('generator', 'c', numbers=(InternalColumn.CONSTANT_TERM,)),
                         'constant',
                         (Presence(table('generator', 'x2'), ('generator',)),),
                         regions=(Presence(table('generator', 'r0'), ('generator',)),),
                     ),
-                    Term(('generator',), table('generator', 'pq'), 'quadratic'),
+                    Term(
+                        ('generator',),
+                        table('generator', 'pq', numbers=(*linear, InternalColumn.SECOND_COL)),
+                        'quadratic',
+                    ),
                 )
             )
 
