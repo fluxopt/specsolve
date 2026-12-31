@@ -1310,7 +1310,7 @@ class TestEdgeCases:
             )
 
         def test_a_copied_slice_lands_its_record_last(self, tmp_path):
-            """The record marks a slice done, so a copy that was interrupted leaves a slice to solve."""
+            """The record marks a slice done, so a copy that was interrupted leaves a slice to solve (#2559)."""
             given = (SCENARIO_DISPATCH, scenario_sources(), sps.EachLabel('scenario'))
             asked = {'outputs': {'reduced_cost', 'activity'}}
             sps.solve_over(*given, archive=tmp_path / 'before', **asked)
@@ -1318,7 +1318,7 @@ class TestEdgeCases:
             with pytest.MonkeyPatch.context() as patched:
                 patched.setattr(sweep_module, 'write_whole', lambda table, path: landed.append(path.parent.name))
                 copied = sweep_module.SliceFiles(tmp_path / 'after', pl.Series(), as_program(SCENARIO_DISPATCH))
-                copied.copy(tmp_path / 'before' / 'answer', 1, 0)
+                copied.copy(tmp_path / 'before' / 'answer', {0: 1})
             assert set(landed) == {'metrics', 'record', 'p', 'balance'}, 'every file of the slice, by its directory'
             assert landed.index('record') == len(landed) - 1, 'the record lands after every other file'
 

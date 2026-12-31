@@ -18,6 +18,9 @@ from tests.helpers import answer_of, named_spec, process_pool, with_dimension
 from tests.models import (
     CARRIED_AXIS,
     DISPATCH_SPEC,
+    PEER_SOURCES,
+    PEERS,
+    PEERS_WITHOUT_DATA,
     ROLLING_AXIS,
     SCENARIO_DISPATCH,
     SPENDING,
@@ -90,6 +93,16 @@ def _from_the_second_window() -> dict[str, object]:
     return {**sources, 'snapshot': range(3, 12), 'load': sources['load'].filter(pl.col('snapshot') >= 3)}
 
 
+def _peers(**need: float) -> dict[str, object]:
+    """Data for [`PEERS_WITHOUT_DATA`][tests.models.PEERS_WITHOUT_DATA], a need per bus, with every bus in one zone."""
+    return {
+        **{name: PEER_SOURCES[name] for name in ('zone', 'link')},
+        'bus': [*need],
+        'bus.zone': pl.DataFrame({'bus': [*need], 'zone': 'n'}),
+        'need': need,
+    }
+
+
 class TestContract:
     class TestWhatIsSolvedAgain:
         @pytest.mark.parametrize(
@@ -112,7 +125,7 @@ class TestContract:
             ],
         )  # fmt: skip
         def test_a_slice_is_solved_again_only_where_its_data_changed(self, changed, solved, tmp_path) -> None:
-            """The sweep has the answer of one solved from nothing, and solves only the slices whose data differ."""
+            """The sweep has the answer of one solved from nothing, and solves only the slices whose data differ (#2559)."""
             given = {'archive': tmp_path / 'after', 'reuse': tmp_path / 'before'}
             before = sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path / 'before')
             after = sps.solve_over(SCENARIO_DISPATCH, changed, SCENARIO, **given)
@@ -134,7 +147,7 @@ class TestContract:
             ],
         )
         def test_a_window_is_solved_again_where_it_or_its_chain_changed(self, axis, changed, solved, tmp_path) -> None:
-            """A window's data has its lookahead, and under a carry the windows before it."""
+            """A window's data has its lookahead, and under a carry the windows before it (#2559)."""
             before = sps.solve_over(PRICED, span_sources(12), axis, archive=tmp_path / 'before')
             after = sps.solve_over(PRICED, changed, axis, archive=tmp_path / 'after', reuse=tmp_path / 'before')
             whole = sps.solve_over(PRICED, changed, axis)
@@ -148,8 +161,35 @@ class TestContract:
                 'the state of charge is the one of a sweep that solved them all'
             )
 
+        @pytest.mark.parametrize(
+            ('spec', 'sources', 'changed'),
+            [
+                pytest.param(
+                    PEERS_WITHOUT_DATA, _peers(a=6.0, b=9.0, c=1.0), _peers(a=6.0, b=9.0, c=1.0, d=2.0),
+                    id='another-label',
+                ),
+                pytest.param(
+                    PEERS, PEER_SOURCES,
+                    PEER_SOURCES | {'bus.zone': pl.DataFrame({'bus': ['a', 'b', 'c'], 'zone': ['n', 's', 's']})},
+                    id='the-zone-of-another-label',
+                ),
+            ],
+        )  # fmt: skip
+        def test_every_slice_is_solved_again_where_what_an_alias_reads_changed(
+            self, spec, sources, changed, tmp_path
+        ) -> None:
+            """An alias of the swept dimension has every label in each slice, so a change at one label reaches them all (#2559)."""
+            axis = sps.EachLabel('bus')
+            before = sps.solve_over(spec, sources, axis, archive=tmp_path / 'before')
+            after = sps.solve_over(spec, changed, axis, archive=tmp_path / 'after', reuse=tmp_path / 'before')
+            whole = sps.solve_over(spec, changed, axis)
+            assert after.records['objective'].to_list() == pytest.approx(whole.records['objective'].to_list()), (
+                'each bus reaches the objective of a sweep that solved them all'
+            )
+            assert _solved(after, before) == whole.records['bus'].to_list()
+
         def test_a_slice_is_copied_as_it_ended_and_one_not_finished_is_solved(self, tmp_path) -> None:
-            """A resume reads back an infeasible slice, and solves one that has no record."""
+            """A resume reads back an infeasible slice, and solves one that has no record (#2559)."""
             sources = _loads(low=LOW, mid=[1000.0] * 4, high=HIGH)
             before = sps.solve_over(SCENARIO_DISPATCH, sources, SCENARIO, archive=tmp_path / 'before')
             (tmp_path / 'before' / 'answer' / 'record' / '000002.parquet').unlink()
@@ -171,7 +211,7 @@ class TestContract:
             ],
         )
         def test_it_is_whole_and_does_not_need_the_earlier_archive(self, pool, archive, earlier, tmp_path) -> None:
-            """Every reader answers once the earlier archive is gone, however the sweep ran and wherever it is stored."""
+            """Every reader answers once the earlier archive is gone, however the sweep ran and wherever it is stored (#2559)."""
             asked = {'outputs': {'activity', 'reduced_cost'}}
             before = sps.solve_over(
                 SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path / earlier, **asked
@@ -192,7 +232,7 @@ class TestContract:
                     assert sweep.scan(name, kind).collect().equals(whole.scan(name, kind).collect()), kind
 
         def test_its_archive_is_resumed_and_reused_as_any_other(self, tmp_path) -> None:
-            """The same call at an archive that has a slice resumes it, and copies nothing over what it has."""
+            """The same call at an archive that has a slice resumes it, and copies nothing over what it has (#2559)."""
             sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path / 'one')
             two = sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path / 'two')
             (tmp_path / 'two' / 'answer' / 'record' / '000001.parquet').unlink()
@@ -203,7 +243,7 @@ class TestContract:
             assert _solved(three, again) == [], 'every slice is copied off the archive that was resumed'
 
         def test_a_slice_of_another_solver_option_is_named_by_a_warning(self, tmp_path) -> None:
-            """It is read back, as a resume reads one."""
+            """It is read back, as a resume reads one (#2559)."""
             given = (SCENARIO_DISPATCH, scenario_sources(), SCENARIO)
             before = sps.solve_over(*given, archive=tmp_path / 'before', solver_options={'time_limit': 60.0})
             with pytest.warns(sps.errors.SpecsolveWarning, match=r'time_limit=60.0(.|\n)*pass no reuse='):
@@ -226,7 +266,7 @@ class TestRefusals:
             ],
         )  # fmt: skip
         def test_an_earlier_archive_of_another_sweep_is_refused(self, call, named, tmp_path) -> None:
-            """A slice of another spec, axis or outputs is another answer, whatever its data, and nothing is written."""
+            """A slice of another spec, axis or outputs is another answer, whatever its data, and nothing is written (#2559)."""
             given = {'spec': SPENDING, 'sources': span_sources(12), 'over': CARRIED_AXIS}
             sps.solve_over(**given, archive=tmp_path / 'before')
             with pytest.raises(sps.errors.SpecsolveError, match=re.escape(named)):
@@ -234,7 +274,7 @@ class TestRefusals:
             assert not (tmp_path / 'after').exists(), 'the refusal comes before the new archive is begun'
 
         def test_the_archive_of_one_solve_is_refused(self, tmp_path) -> None:
-            """One solve has no axis, so it has no slices."""
+            """One solve has no axis, so it has no slices (#2559)."""
             sps.solve(SCENARIO_DISPATCH, scenario_sources(), archive=tmp_path / 'one').close()
             given = {'archive': tmp_path / 'after', 'reuse': tmp_path / 'one'}
             with pytest.raises(sps.errors.SpecsolveError, match=re.escape('axis.json (holding None')):
@@ -242,7 +282,7 @@ class TestRefusals:
 
         @pytest.mark.parametrize('stamped', ['format.json', 'answer/format.json'])
         def test_an_earlier_archive_in_another_layout_is_refused(self, stamped, tmp_path) -> None:
-            """Neither the inputs nor the answer of another layout is compared or read."""
+            """Neither the inputs nor the answer of another layout is compared or read (#2559)."""
             sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path / 'before')
             (tmp_path / 'before' / stamped).write_text(json.dumps({'layout': 99}))
             given = {'archive': tmp_path / 'after', 'reuse': tmp_path / 'before'}
@@ -250,13 +290,13 @@ class TestRefusals:
                 sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, **given)
 
         def test_a_sweep_without_an_archive_is_refused(self, tmp_path) -> None:
-            """The slices are copied into the archive of the new sweep."""
+            """The slices are copied into the archive of the new sweep (#2559)."""
             with pytest.raises(sps.errors.SpecsolveError, match='pass archive='):
                 sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, reuse=tmp_path)
 
         @pytest.mark.parametrize('changed', [HIGH_CHANGED, _loads(low=LOW)], ids=['a-number', 'the-labels'])
         def test_changed_data_at_the_same_archive_is_refused_by_naming_reuse(self, changed, tmp_path) -> None:
-            """A directory holds one sweep, so the refusal gives the keyword that takes its slices to another."""
+            """A directory holds one sweep, so the refusal gives the keyword that takes its slices to another (#2559)."""
             sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path)
             with pytest.raises(sps.errors.SpecsolveError, match='pass this one as reuse='):
                 sps.solve_over(SCENARIO_DISPATCH, changed, SCENARIO, archive=tmp_path)
@@ -268,7 +308,7 @@ class TestEdgeCases:
             ('zone', 'count'), [pytest.param('Europe/Paris', 0, id='the-same'), pytest.param('UTC', 2, id='another')]
         )
         def test_a_label_in_a_time_zone_is_compared_as_it_is_written(self, zone, count, tmp_path) -> None:
-            """The files of a slice name its key as text, so the same instants in another zone are other labels."""
+            """The files of a slice name its key as text, so the same instants in another zone are other labels (#2559)."""
             spec = with_dimension(DISPATCH_SPEC, 'scenario', 'load', dtype='datetime')
             days = pl.Series([datetime(2025, 1, 1), datetime(2025, 1, 2)]).dt.replace_time_zone('Europe/Paris')
 
@@ -296,7 +336,7 @@ class TestEdgeCases:
             ],
         )
         def test_labels_of_another_integer_type_are_read_beside_those_solved_now(self, dtype, solved, tmp_path) -> None:
-            """A copied slice and a solved one are read as one table, so a slice of another type is solved again."""
+            """A copied slice and a solved one are read as one table, so a slice of another type is solved again (#2559)."""
             typed = {'snapshot': pl.Series('snapshot', range(4), dtype=dtype)}
             before = sps.solve_over(
                 SCENARIO_DISPATCH, scenario_sources() | typed, SCENARIO, archive=tmp_path / 'before'
@@ -308,7 +348,7 @@ class TestEdgeCases:
             assert after.primal('p').equals(whole.primal('p'))
 
         def test_the_reason_a_table_is_absent_comes_with_the_slice(self, tmp_path) -> None:
-            """A slice read back gives no reason of its own, so the earlier sweep's is copied."""
+            """A slice read back gives no reason of its own, so the earlier sweep's is copied (#2559)."""
             sps.solve_over(DRAWN, _drawn(d1=5.5, d2=7.5), sps.EachLabel('draw'), archive=tmp_path / 'before')
             after = sps.solve_over(
                 DRAWN, _drawn(d2=7.5), sps.EachLabel('draw'), archive=tmp_path / 'after', reuse=tmp_path / 'before'

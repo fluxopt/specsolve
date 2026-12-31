@@ -169,6 +169,7 @@ def solve_over(
         LayoutError: An *archive* directory that holds something other than
             a sweep archive, a *reuse* that is no archive, or either in a
             layout that has changed since it was written.
+        zipfile.BadZipFile: A *reuse* file that is not a zip archive.
         DataError: The axis's dimension has no labels, or the axis produced
             no slices.
 
@@ -218,10 +219,11 @@ def _copy_unchanged(earlier: Path, on_disk: SliceFiles, spec: Spec, axis: Axis) 
 
     Both are in an archive of *spec* swept along *axis*, and each is sliced
     from the sources beside it. A source that is equal whole is cut equal, so
-    only the others are compared slice by slice. Under a carry a slice is
-    also built from the answer before it, so the copying stops at the first
-    slice that differs. An answer that has a slice already is left alone, so
-    a chain never mixes two runs.
+    only the others are compared slice by slice, with what the slicing adds
+    for an alias of the cut dimension. Under a carry a slice is also built
+    from the answer before it, so the copying stops at the first slice that
+    differs. An answer that has a slice already is left alone, so a chain
+    never mixes two runs.
     """
     answer = on_disk.directory
     if stored(answer, RECORD_FILE, 0).parent.exists():
@@ -233,18 +235,20 @@ def _copy_unchanged(earlier: Path, on_disk: SliceFiles, spec: Spec, axis: Axis) 
     cuts_before, cuts_now = (slice_sources(spec, tables, axis).slices for tables in (before, now))
     keys_before, keys_now = (json.loads((at / MANIFEST_FILE).read_text())['keys'] for at in (earlier, answer))
     positions = {key: position for position, key in enumerate(keys_before)}
-    changed = [name for name in now if not _same(now[name], before[name])]
-    write_reasons(answer, read_reasons(earlier))
+    compared = [name for name in cuts_now[0].sources if name not in now or not _same(now[name], before[name])]
+    unchanged: dict[int, int] = {}
     for position, key in enumerate(keys_now):
         there = positions.get(key)
         if (
             there is not None
             and (there == position or not axis.carry)
-            and all(_same(cuts_now[position].sources[name], cuts_before[there].sources[name]) for name in changed)
+            and all(_same(cuts_now[position].sources[name], cuts_before[there].sources[name]) for name in compared)
         ):
-            on_disk.copy(earlier, there, position)
+            unchanged[position] = there
         elif axis.carry:
-            return
+            break
+    write_reasons(answer, read_reasons(earlier))
+    on_disk.copy(earlier, unchanged)
 
 
 def _same(one: ReadSource, other: ReadSource) -> bool:

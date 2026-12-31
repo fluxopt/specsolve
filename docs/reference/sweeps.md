@@ -182,7 +182,7 @@ the two. A copied slice is read back as a resume reads one: it keeps its rows of
 | **a slice's data is its cut of each source** | A window's lookahead is part of it. Rows in another order, or of another type, count as changed. |
 | **a chain is solved again from its first change on** | Under a [carry](#carrying-state-between-slices), each slice is built from the answer before it. |
 | **a new label is solved** | A label that is gone is left out. |
-| **a slice of another solver or other options is copied** | The sweep warns and names it, as a resume does. |
+| **a slice of another solver or other options is copied** | The sweep warns of it, as a resume does. An option that `records` has as `<not recorded>` is not compared. |
 | **another spec, axis or `outputs=` is refused** | Only the data may differ. |
 | **`archive=` is required** | Where it already has a slice, the sweep resumes it and copies nothing. |
 
