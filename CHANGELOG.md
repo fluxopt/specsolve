@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(sweep): a sweep along a dimension with an alias solves the rows between two labels, rather than leaving them out without a message ([#2558](https://github.com/fluxopt/specsolve/pull/2558))
 - feat(sweep)!: EachLabel solves the labels of a dimension the spec declares, and a column that only the data has is refused ([#2556](https://github.com/fluxopt/specsolve/pull/2556))
 - feat(sweep): a dimension the spec declares, such as scenario, can be solved one label at a time with EachLabel ([#2554](https://github.com/fluxopt/specsolve/pull/2554))
 - docs(sweep): the sweep page says that changed data or a changed spec needs a new directory, since a resume refuses them ([#2549](https://github.com/fluxopt/specsolve/pull/2549))

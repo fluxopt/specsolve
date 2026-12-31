@@ -17,10 +17,15 @@ returns. [A model too large for one solve](../sweep.md) and
 
 **An axis cuts a dimension that the spec declares.** A slice is the model over
 its own labels. So the spec and the sources are the ones a single solve takes,
-and one spec solves the labels together or a slice at a time. An
-[alias](https://mathspec.readthedocs.io/en/latest/reference/language/dimensions/#alias)
-is refused. So is a dimension with members, and the message names the members
-to cut instead.
+and one spec solves the labels together or a slice at a time. A dimension with
+members is refused, and the message names the members to cut instead.
+
+**An [alias](https://mathspec.readthedocs.io/en/latest/reference/language/dimensions/#alias)
+of the dimension is not cut.** Take `vintage: {alias: year}` and a capacity over
+`[year, vintage]`. `EachLabel('year')` gives each year its capacity of every
+vintage, and `carry={'standing': 'cap'}` hands the next year a `standing` over
+`vintage`. The alias itself is refused as an axis, and the message names the
+dimension to cut instead.
 
 **`EachLabel` solves each label on its own**, in the order of the labels in the
 data. Its answer has the label of the slice in every table, in a column named

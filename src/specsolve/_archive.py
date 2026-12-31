@@ -292,7 +292,9 @@ def _sweep_evaluator(
                 if slicing.carry:
                     break
                 continue
-            one = build(spec, current.sources)._evaluator(answered['primal'], answered['dual'] or None, no_duals)
+            one = build(slicing.slice_spec, current.sources)._evaluator(
+                answered['primal'], answered['dual'] or None, no_duals
+            )
             key = pl.lit(current.key, dtype=sweep.records.schema[key_name]).alias(key_name)
             pieces.append(one(expression).select(key, pl.exclude(key_name)))
         if not pieces:

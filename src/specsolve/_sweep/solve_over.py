@@ -41,6 +41,7 @@ from specsolve._sweep.axes import (
     Stitch,
     as_built,
     axis_from,
+    with_aliases_uncut,
     with_member_column,
 )
 from specsolve._sweep.sweep import SliceFiles, Sweep, slice_tables
@@ -190,11 +191,11 @@ def _swept(
     reads its tables and reasons off the archive, so a resume counts the
     slices it reads back.
     """
-    spec, slices, keys = slicing.spec, slicing.slices, slicing.keys
+    slices, keys = slicing.slices, slicing.keys
     if executor is None:
-        answered = _serially(spec, slices, options, slicing.carry, on_disk, starts)
+        answered = _serially(slicing.slice_spec, slices, options, slicing.carry, on_disk, starts)
     else:
-        answered = _pooled(executor, spec, slices, options, on_disk, starts)
+        answered = _pooled(executor, slicing.slice_spec, slices, options, on_disk, starts)
     rows: list[Record] = []
     taken: list[Metrics] = []
     tables: defaultdict[str, defaultdict[str, list[pl.LazyFrame]]] = defaultdict(lambda: defaultdict(list))
@@ -223,7 +224,7 @@ def _swept(
         key_name=keys.name,
         records=_by_slice(rows, RECORD_SCHEMA, ran),
         metrics=_by_slice(taken, METRICS_SCHEMA, ran),
-        spec=spec,
+        spec=slicing.spec,
         axis=axis,
         _slices=per_name,
         _reasons=reasons,
@@ -372,7 +373,9 @@ def build_slice(
             carry.
 
     Returns:
-        The slice's model, as [`build`][specsolve._api.build] returns it.
+        The slice's model, as [`build`][specsolve._api.build] returns it. In
+        its spec, an alias of the dimension that is cut is a dimension of its
+        own, with every label.
 
     Raises:
         SpecsolveError: A *key* that is no slice of the axis, a *sweep* in
@@ -382,7 +385,7 @@ def build_slice(
     """
     axis = axis_from(over)
     slicing = slice_sources(spec, sources, axis)
-    spec, slices = slicing.spec, slicing.slices
+    spec, slices = slicing.slice_spec, slicing.slices
     keys = [current.key for current in slices]
     if key not in keys:
         raise SpecsolveError(
@@ -440,6 +443,8 @@ class Slicing:
     """A sweep's sources sliced along its axis, with what sliced them."""
 
     spec: Spec
+    #: What each slice is built from: ``spec``, where an alias of the cut dimension is a dimension of its own.
+    slice_spec: Spec
     #: A one-shot iterator read into a list, since every slice reads a source the axis does not cut.
     sources: dict[str, ReadSource]
     program: Program
@@ -469,7 +474,8 @@ def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> 
     axis._refuse_an_uncuttable_program(program, sources)
     key_name = _key_name(program, axis)
     slices, stitch = axis._slice(program, sources, key_name)
-    return Slicing(spec, sources, program, carry, _slice_keys(key_name, slices), slices, stitch)
+    slice_spec = with_aliases_uncut(spec, axis.dim)
+    return Slicing(spec, slice_spec, sources, program, carry, _slice_keys(key_name, slices), slices, stitch)
 
 
 def _slice_keys(key_name: str, slices: Sequence[Slice]) -> pl.Series:

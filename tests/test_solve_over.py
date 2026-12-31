@@ -64,6 +64,36 @@ SIZED = override(
 #: [`SIZED`][] over the scenarios, in which one size serves every scenario of a single solve.
 SCENARIO_SIZED = override(with_dimension(SIZED, 'scenario', 'load'), [{'variables': {'size': {'dims': ['generator']}}}])
 
+#: Buses that each get their need from every bus, `peer` being the alias of `bus`.
+PEERS = named_spec('solve_over_alias')
+
+#: [`PEERS`][]'s data. The zones come with a column named after the alias, which nothing declares.
+PEER_SOURCES = {
+    'bus': ['a', 'b', 'c'],
+    'zone': ['n', 's'],
+    'bus.zone': pl.DataFrame({'bus': ['a', 'b', 'c'], 'zone': ['n', 'n', 's'], 'peer': ['c', 'c', 'c']}),
+    'need': {'a': 6.0, 'b': 9.0, 'c': 1.0},
+    'cost': {'a': 1.0, 'b': 3.0, 'c': 2.0},
+    'least': pl.DataFrame({'bus': ['b', 'c'], 'peer': ['c', 'b'], 'value': [0.5, 1.5]}),
+    'room': {'n': 4.0, 's': 3.0},
+    'link': pl.DataFrame({'peer': ['b', 'c', 'a', 'a'], 'bus': ['a', 'a', 'b', 'c']}),
+}
+
+#: [`PEERS`][] with no parameter over `peer`, so nothing in the data says which peers there are.
+PEERS_WITHOUT_DATA = named_spec(
+    'solve_over_alias',
+    {
+        'parameters': {'cost': None, 'least': None, 'room': None},
+        'variables': {'sent': {'bounds': {'lower': 'need'}}},
+        'constraints': {'within': None, 'floor': None, 'floor_added_up': None},
+        'expressions': {'paid': None},
+        'objective': {'expression': 'sum(sent)'},
+    },
+)
+
+#: Capacity by year and vintage, `vintage` being the alias of `year`.
+VINTAGES = named_spec('solve_over_vintages')
+
 #: Units that are pairs of a plant and a period, each with a capacity of its own.
 UNITS = named_spec('dimension_tables_units')
 
@@ -177,8 +207,74 @@ class TestContract:
                     }
                 ],
             )
-            with pytest.raises(sps.errors.SpecsolveError, match="cannot cut 'other', which is an alias of 'generator'"):
+            with pytest.raises(
+                sps.errors.SpecsolveError,
+                match=r"cannot cut 'other', which is an alias of 'generator' .* Cut 'generator' instead",
+            ):
                 sps.solve_over(aliased, DISPATCH.sources, {**over, 'dim': 'other'})
+
+        @pytest.mark.parametrize(
+            'over',
+            [
+                pytest.param({'each': 'label', 'dim': 'bus'}, id='a-label'),
+                pytest.param({'each': 'window', 'dim': 'bus', 'horizon': 2, 'lookahead': 0}, id='a-window'),
+            ],
+        )
+        @pytest.mark.parametrize('shape', sweep_shapes())
+        def test_an_alias_of_the_dimension_keeps_every_label(self, shape, over: dict, tmp_path) -> None:
+            """A slice cut its alias with the dimension, so each row between two labels was in no slice (#2557)."""
+            whole = sps.solve(PEERS, PEER_SOURCES)
+            sweep = shape(tmp_path, PEERS, PEER_SOURCES, over)
+            assert sweep.records['objective'].sum() == pytest.approx(whole.objective), 'nothing ties two buses together'
+            assert by_coordinate(sweep.primal('sent')) == pytest.approx(by_coordinate(whole.primal('sent'))), (
+                'every bus has a row for each of its three peers'
+            )
+            assert by_coordinate(sweep.evaluate('paid')) == pytest.approx(by_coordinate(whole.evaluate('paid'))), (
+                'and pays each of them'
+            )
+            assert sweep.spec == PEERS, 'the sweep has the spec it was given, in which peer is an alias'
+
+        def test_an_alias_no_parameter_is_over_keeps_every_label(self) -> None:
+            """Without data over the alias nothing refused the slices, and their answers were short of rows (#2557)."""
+            sources = {name: PEER_SOURCES[name] for name in ('bus', 'zone', 'bus.zone', 'link', 'need')}
+            sweep = sps.solve_over(PEERS_WITHOUT_DATA, sources, {'each': 'label', 'dim': 'bus'})
+            assert sweep.records['objective'].to_list() == [18.0, 27.0, 3.0], 'each bus sends its need to three peers'
+
+        @pytest.mark.parametrize(
+            ('zones', 'refusal'),
+            [
+                pytest.param({'bus': ['a', 'b'], 'zone': ['n', 'n']}, "'bus.zone' has no row at bus=c", id='a-label'),
+                pytest.param({'node': ['a'], 'zone': ['n']}, "'bus.zone' must carry the columns", id='its-key'),
+            ],
+        )
+        def test_a_mapping_the_alias_reads_is_refused_by_the_name_it_was_given_under(self, zones, refusal) -> None:
+            """Every slice reads the zones of every peer, and its own name for them is no source of the caller's (#2557)."""
+            with pytest.raises(sps.errors.DataError, match=refusal):
+                sps.solve_over(PEERS, PEER_SOURCES | {'bus.zone': pl.DataFrame(zones)}, {'each': 'label', 'dim': 'bus'})
+
+        def test_a_mapping_the_alias_reads_leaves_out_the_labels_the_spec_lets_it(self) -> None:
+            """A bus in no zone is one that no room limits, in a slice as in one solve (#2557)."""
+            spec = override(PEERS, [{'mappings': {'bus': {'zone': {'missing': 'absent'}}}}])
+            sources = PEER_SOURCES | {'bus.zone': pl.DataFrame({'bus': ['b', 'c'], 'zone': ['n', 's']})}
+            sweep = sps.solve_over(spec, sources, {'each': 'label', 'dim': 'bus'})
+            assert by_coordinate(sweep.primal('sent')) == pytest.approx(
+                by_coordinate(sps.solve(spec, sources).primal('sent'))
+            ), 'the rows of each bus are those of one solve'
+
+        def test_a_slice_built_alone_has_every_label_of_the_alias(self, tmp_path) -> None:
+            """The model of one bus is a model like any other, so it solves again from its own archive (#2557)."""
+            with sps.build_slice(PEERS, PEER_SOURCES, {'each': 'label', 'dim': 'bus'}, 'b') as model:
+                alone = model.solve(archive=tmp_path / 'b')
+            assert alone.primal('sent')['peer'].to_list() == ['a', 'b', 'c'], 'one row per peer of the one bus'
+            held = sps.read_archive(tmp_path / 'b')
+            again = sps.solve(held.spec, held.sources)
+            assert again.objective == pytest.approx(alone.objective), 'the archive holds the labels of the alias'
+
+        def test_an_expression_off_the_archive_reads_every_label_of_the_alias(self, tmp_path) -> None:
+            """Each slice is built again to value an expression, from the same labels it was solved with (#2557)."""
+            sps.solve_over(PEERS, PEER_SOURCES, {'each': 'label', 'dim': 'bus'}, archive=tmp_path / 'run')
+            costs = sps.read_archive(tmp_path / 'run').evaluate('sum(cost, over=peer)')
+            assert dict(costs.iter_rows()) == {'a': 6.0, 'b': 6.0, 'c': 6.0}, 'each bus adds up all three costs'
 
         @pytest.mark.parametrize(
             ('over', 'got'),
@@ -308,6 +404,25 @@ class TestContract:
                     assert model.solve().objective == pytest.approx(objectives[2]), (
                         'the slice is built from the period before it'
                     )
+
+        def test_a_carry_hands_on_a_parameter_over_the_alias(self) -> None:
+            """Each year keeps what the years before it built, a row per vintage, and builds the rest (#2557)."""
+            years = [2030, 2040, 2050]
+            sources = {
+                'year': years,
+                'load': dict(zip(years, [10.0, 15.0, 30.0], strict=True)),
+                'standing': pl.DataFrame({'vintage': years, 'value': [0.0, 0.0, 0.0]}),
+                'built': pl.DataFrame({'year': years, 'vintage': years, 'value': [1.0, 1.0, 1.0]}),
+            }
+            sweep = sps.solve_over(VINTAGES, sources, {'each': 'label', 'dim': 'year', 'carry': {'standing': 'cap'}})
+            assert sweep.primal('cap').filter(pl.col('value') > 0).rows() == [
+                (2030, 2030, 10.0),
+                (2040, 2030, 10.0),
+                (2040, 2040, 5.0),
+                (2050, 2030, 10.0),
+                (2050, 2040, 5.0),
+                (2050, 2050, 15.0),
+            ], 'a vintage stands from the year it was built on'
 
         @pytest.mark.parametrize('given', [None, 'its-own-sweep', 'one-solve'])
         def test_a_start_reaches_each_label(self, given: str | None) -> None:

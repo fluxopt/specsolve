@@ -618,7 +618,9 @@ The names the code uses for its own parts. The names a caller meets are in
 : A sweep's sources sliced along its axis, with the spec, its program, the
   carry, the keys and the stitch checked on the way: what a sweep, a
   slice built alone and an archive read back all start from (`Slicing`,
-  `_sweep/solve_over.py`).
+  `_sweep/solve_over.py`). A slice is built from `slice_spec`, in which an alias
+  of the cut dimension is a dimension of its own (`with_aliases_uncut`,
+  `_sweep/axes.py`), so the engine builds it as any model.
 
 **Collect engine** and **parquet backend**
 : Which polars engine materialises a table: a build within
