@@ -26,7 +26,13 @@ from specsolve._answer.layout import entry_columns, read_reasons
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
 from specsolve._answer.result import Result
 from specsolve._api import SolveOptions, attach_sources, build, check, refuse_unknown_start
-from specsolve._archive_layout import carried_sources, check_the_target, refuse_another_sweep, sweep_archive
+from specsolve._archive_layout import (
+    carried_sources,
+    check_the_target,
+    refuse_another_sweep,
+    sweep_archive,
+    warn_of_other_settings,
+)
 from specsolve._collect import collected
 from specsolve._encoding import refuse_unknown_statuses, start_parameter
 from specsolve._inputs import as_spec, as_table
@@ -104,7 +110,8 @@ def solve_over(
             the sweep holds one slice in memory however many there are and
             [`Sweep.scan`][] reads a name off it lazily. A directory holds one
             sweep: the same sweep run at it again does not solve the slices
-            already there, which is how an interrupted sweep resumes. A
+            already there, which is how an interrupted sweep resumes. To
+            solve them again, delete ``answer/`` in the directory first. A
             ``.zip`` is packed into one file once the sweep ends, and the
             sweep returned then holds its answer in memory; an interrupted one
             leaves no file, and is not resumed. The sweep returned carries
@@ -149,7 +156,8 @@ def solve_over(
 
     Warns:
         SpecsolveWarning: A *start* that leaves a slice no row, which starts
-            that slice from nothing.
+            that slice from nothing. An *archive* directory with slices that
+            another solver or other options solved, which are read back.
     """
     axis = axis_from(over)
     if axis.carry and executor is not None:
@@ -170,6 +178,7 @@ def solve_over(
     refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
     tables = attach_sources(program, sources)[0]
     with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer:
+        warn_of_other_settings(answer, options.settings)
         sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, program))
         sweep = replace(sweep, sources=carried_sources(out, tables))
         if out.suffix == '.zip':

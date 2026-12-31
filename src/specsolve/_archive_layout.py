@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+import warnings
 import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -28,15 +29,18 @@ from specsolve._answer.layout import (
     KEYS_FILE,
     MANIFEST_FILE,
     METRICS_FILE,
+    RECORD_FILE,
     other_layout,
+    table_at,
     write_format,
     write_whole,
 )
+from specsolve._answer.records import NOT_RECORDED, Provenance, settings_of
 from specsolve._collect import collected
 from specsolve._inputs import as_program
 from specsolve._names import PublicColumn
 from specsolve._sources import table_sources
-from specsolve.errors import LayoutError, SpecsolveError
+from specsolve.errors import LayoutError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator, Mapping
@@ -45,6 +49,7 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
     from specsolve._answer import Output
+    from specsolve._answer.records import SolverSettings
     from specsolve._sweep.axes import Stitch
 
 #: The layout of the spec and the data an archive holds: ``spec.yaml``,
@@ -224,6 +229,59 @@ def refuse_another_sweep(out: Path, keys: pl.Series, stitch: Stitch | None, outp
             f'solved with, so the two could not be read as one sweep: ask for the same outputs to '
             f'resume it, or point archive= at an empty directory.'
         )
+
+
+def warn_of_other_settings(answer: Path, asked: SolverSettings) -> None:
+    """Warn of the finished slices under *answer* that another solver or other options than *asked* solved.
+
+    A resume reads those slices back, so *asked* reaches only the rest (#2561).
+    An option either side holds as [`NOT_RECORDED`][specsolve._answer.records.NOT_RECORDED]
+    is passed over, since the two cannot be told apart.
+    """
+    files = sorted((answer / Path(RECORD_FILE).stem).glob('*.parquet'))
+    if not files:
+        return
+    solved = (
+        table_at(files, ('slice', 'solver', 'solver_options'), eager=True)
+        .group_by('solver', 'solver_options', maintain_order=True)
+        .agg(pl.col('slice').first(), pl.len().alias('slices'))
+        .pipe(collected)
+    )
+    kept = []
+    for row in solved.to_dicts():
+        found = settings_of(Provenance(row['solver'], solver_options=row['solver_options']), f'slice {row["slice"]!r}')
+        if (apart := _apart(found, asked)) is not None:
+            more = f' and {row["slices"] - 1} more' if row['slices'] > 1 else ''
+            kept.append(f'  slice {row["slice"]!r}{more}: solved with {apart[0]}, and this call asks for {apart[1]}')
+    if kept:
+        warnings.warn(
+            f'{str(answer)!r} holds slices solved with other settings than this call asks for, and a resume reads '
+            f'a finished slice back rather than solving it again:\n' + '\n'.join(kept) + f'\nTo solve every slice '
+            f'with the settings of this call, delete {str(answer)!r} and run it again, or point archive= at a new '
+            f'directory.',
+            SpecsolveWarning,
+            stacklevel=3,
+        )
+
+
+def _apart(found: SolverSettings, asked: SolverSettings) -> tuple[str, str] | None:
+    """What *found* and *asked* each say where they differ, or ``None``; two solvers' options do not compare."""
+    if found['solver_name'] != asked['solver_name']:
+        return f'solver_name={found["solver_name"]!r}', f'solver_name={asked["solver_name"]!r}'
+    ours, theirs = found['solver_options'], asked['solver_options']
+    differ = [
+        name
+        for name in sorted(ours.keys() | theirs.keys())
+        if NOT_RECORDED not in (ours.get(name), theirs.get(name))
+        and (name in ours, ours.get(name)) != (name in theirs, theirs.get(name))
+    ]
+    if not differ:
+        return None
+    ours_said, theirs_said = (
+        ', '.join(f'{name}={options[name]!r}' if name in options else f'no {name}' for name in differ)
+        for options in (ours, theirs)
+    )
+    return ours_said, theirs_said
 
 
 def _refuse_other_inputs(
