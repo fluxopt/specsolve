@@ -36,3 +36,4 @@ shape: (3, 3)
 └──────┴───────┴──────┘
 
 each period starts from the fleet the last one left, across 3 periods
+seeing only itself costs the pathway 5.0% more than planning the periods together

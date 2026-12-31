@@ -28,6 +28,7 @@ import polars as pl
 import pytest
 import yaml as pyyaml
 from mathspec import override, to_spec
+from mathspec.errors import DimensionError
 
 import specsolve as sps
 from specsolve._sources import attachable, table_sources
@@ -49,6 +50,28 @@ if TYPE_CHECKING:
 
 #: Every spec a test reads, one model to a file: ``<topic>_<name>.yaml``, or a bare name for a skeleton many topics vary.
 SPECS = Path(__file__).parent / 'specs'
+
+
+def with_dimension(spec: Spec, dim: str, *parameters: str, dtype: str = 'str') -> Spec:
+    """*spec* with *dim* declared, and *parameters* and every variable and constraint over it, as a label sweep cuts.
+
+    An objective whose sums name their dimensions leaves *dim* over, and one more sum takes it.
+    """
+    over = {
+        'parameters': {name: spec.parameters[name] for name in parameters},
+        'variables': spec.variables,
+        'constraints': spec.constraints,
+        'expressions': {name: entry for name, entry in spec.expressions.items() if entry.dims is not None},
+    }
+    widened = {
+        section: {name: {'dims': [dim, *entry.dims]} for name, entry in entries.items()}
+        for section, entries in over.items()
+    }
+    patch = {'dimensions': {dim: {'dtype': dtype}}, **widened}
+    try:
+        return override(spec, [patch])
+    except DimensionError:
+        return override(spec, [{**patch, 'objective': {'expression': f'sum({spec.objective.expression})'}}])
 
 
 def named_spec(name: str, *patches: Mapping[str, Any]) -> Spec:

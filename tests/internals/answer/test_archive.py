@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import zipfile
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import polars as pl
 import pytest
@@ -18,17 +18,19 @@ from specsolve._answer import ENTRIES
 from specsolve._answer.layout import ANSWER_LAYOUT
 from specsolve._archive_layout import ANSWER_DIR, INPUTS_LAYOUT, _staging_for
 from specsolve._sources import attachable
-from tests.helpers import PORT_REFERENCES, named_spec, port_sources, port_spec, rolling_archive
+from tests.helpers import PORT_REFERENCES, named_spec, port_sources, port_spec, rolling_archive, with_dimension
 from tests.models import (
     CARRIED_AXIS,
+    DISPATCH_BY_SCENARIO,
     DISPATCH_COST,
     DISPATCH_GENERATORS,
     DISPATCH_P_MAX,
     DISPATCH_SNAPSHOTS,
-    DISPATCH_SPEC,
     DISPATCH_YAML,
     INFEASIBLE,
+    SCENARIO_DISPATCH,
     WINDOW,
+    dispatch_by_scenario,
     dispatch_table_inputs,
     load_by_scenario,
     scenario_sources,
@@ -129,13 +131,23 @@ def _solved(how: str, spec: Path, sources: dict, tmp_path: Path) -> sps.types.Re
     return sps.read_archive(tmp_path / 'case')
 
 
+def _cataloged_by_scenario(spec: Spec, sources: dict[str, Any]) -> tuple[Spec, dict[str, Any]]:
+    """*spec*, which is ``ARCHIVE_CATALOGED`` or a variant of it, and *sources* over two scenarios of one load."""
+    names = ['low', 'high']
+    load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in names])
+    return with_dimension(spec, 'scenario', 'load'), {**sources, 'scenario': names, 'load': load}
+
+
 def archive_answered(how: str, out: Path) -> Path:
     """The dispatch model's archive at *out*: one solve, a sweep over scenarios, or one over windows."""
     if how == 'solve':
         return archive_written(DISPATCH_YAML, dispatch_table_inputs(), out)
-    axis = sps.EachLabel('scenario') if how == 'sweep' else sps.EachWindow('snapshot', horizon=2, lookahead=1)
-    load = load_by_scenario(['low', 'high']) if how == 'sweep' else dispatch_table_inputs()['load']
-    sps.solve_over(DISPATCH_YAML, {**dispatch_table_inputs(), 'load': load}, axis, archive=out)
+    if how == 'sweep':
+        sources = dispatch_by_scenario(['low', 'high'])
+        sps.solve_over(DISPATCH_BY_SCENARIO, sources, sps.EachLabel('scenario'), archive=out)
+    else:
+        window = sps.EachWindow('snapshot', horizon=2, lookahead=1)
+        sps.solve_over(DISPATCH_YAML, dispatch_table_inputs(), window, archive=out)
     return out
 
 
@@ -581,11 +593,11 @@ class TestContract:
 
         def test_a_sweep_resumes_at_an_archive_whose_sources_were_written_again(self, tmp_path: Path) -> None:
             """The resume compares the sources as tables, not as files (#2539)."""
-            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
+            sources = dispatch_by_scenario(['low', 'high'])
             axis = sps.EachLabel('scenario')
-            first = sps.solve_over(DISPATCH_YAML, sources, axis, archive=tmp_path / 'study')
+            first = sps.solve_over(DISPATCH_BY_SCENARIO, sources, axis, archive=tmp_path / 'study')
             archive_sources_written_again(tmp_path / 'study')
-            resumed = sps.solve_over(DISPATCH_YAML, sources, axis, archive=tmp_path / 'study')
+            resumed = sps.solve_over(DISPATCH_BY_SCENARIO, sources, axis, archive=tmp_path / 'study')
 
             assert resumed.records['solved_at'].equals(first.records['solved_at']), (
                 'the resume reads the finished slices back rather than solving them again'
@@ -595,8 +607,8 @@ class TestContract:
             """A sweep archives its sources whole, not one slice of them."""
             whole = tmp_path / 'load.parquet'
             load_by_scenario(['low', 'high']).write_parquet(whole)
-            sources = {**dispatch_table_inputs(), 'load': whole}
-            sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study')
+            sources = {**dispatch_by_scenario(['low', 'high']), 'load': whole}
+            sps.solve_over(DISPATCH_BY_SCENARIO, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study')
             study = sps.read_archive(tmp_path / 'study')
 
             assert isinstance(study, sps.types.Sweep), 'the archive carries an axis, or this is testing the other type'
@@ -618,9 +630,9 @@ class TestContract:
         ) -> None:
             """`solve_over` always knows its axis; its sources are the archive's, so a regular sweep holds none."""
             axis = sps.EachLabel('scenario')
-            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
+            sources = dispatch_by_scenario(['low', 'high'])
             sweep = sps.solve_over(
-                DISPATCH_YAML, sources, axis, archive=None if archive is None else tmp_path / archive
+                DISPATCH_BY_SCENARIO, sources, axis, archive=None if archive is None else tmp_path / archive
             )
             assert sweep.axis == axis, 'the axis the sweep was cut by'
             if archive is None:
@@ -657,10 +669,10 @@ class TestContract:
     class TestAnArchiveLandsWhole:
         def test_a_compiled_program_is_refused_before_a_sweep_opens_its_archive(self, tmp_path):
             """Compiling has no inverse, so `as_program` refuses a Program before a sweep's first slice."""
-            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
+            sources = dispatch_by_scenario(['low', 'high'])
             with pytest.raises(sps.errors.SpecsolveError, match=r'compiled Program is not a spec this takes'):
                 sps.solve_over(
-                    sps.check(DISPATCH_YAML), sources, sps.EachLabel('scenario'), archive=tmp_path / 'never.zip'
+                    sps.check(DISPATCH_BY_SCENARIO), sources, sps.EachLabel('scenario'), archive=tmp_path / 'never.zip'
                 )
             assert not (tmp_path / 'never.zip').exists(), 'refused before an archive is opened'
 
@@ -710,14 +722,8 @@ class TestContract:
             integer = override(ARCHIVE_CATALOGED, [INTEGER_DISPATCH])
             out, sources = tmp_path / 'case', archive_cataloged_sources(50.0)
             if sweep:
-                load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
-                sps.solve_over(
-                    integer,
-                    {**sources, 'load': load},
-                    sps.EachLabel('scenario'),
-                    archive=out,
-                    outputs={'activity'},
-                )
+                spec, sources = _cataloged_by_scenario(integer, sources)
+                sps.solve_over(spec, sources, sps.EachLabel('scenario'), archive=out, outputs={'activity'})
             else:
                 archive_written(integer, sources, out, frozenset({'activity'}))
             held = {path.relative_to(out).as_posix() for path in out.rglob('*.parquet')}
@@ -888,7 +894,7 @@ class TestContract:
             """A missing file, a column short or a stamp this package does not read is named, and so is the way out."""
             out = tmp_path / 'case'
             if swept:
-                sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), archive=out)
+                sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), archive=out)
             else:
                 sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=out).close()
             _damaged(out / member, damage)
@@ -1118,12 +1124,8 @@ class TestEdgeCases:
 
         def test_a_sweep_over_labels_given_as_an_iterator_reads_them_once(self, tmp_path: Path) -> None:
             """Every slice and the archive read each source again, so a one-shot iterator was empty after the first read."""
-            sources = {
-                **dispatch_table_inputs(),
-                'load': load_by_scenario(['low', 'high']),
-                'generator': iter(DISPATCH_GENERATORS),
-            }
-            sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study')
+            sources = {**dispatch_by_scenario(['low', 'high']), 'generator': iter(DISPATCH_GENERATORS)}
+            sps.solve_over(DISPATCH_BY_SCENARIO, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study')
 
             held = pl.read_parquet(tmp_path / 'study' / 'sources' / 'generator.parquet')
             assert held['generator'].to_list() == list(DISPATCH_GENERATORS), (
@@ -1161,8 +1163,8 @@ class TestEdgeCases:
                 pytest.param(lambda spec, sources, out: archive_written(spec, sources, out), id='solve'),
                 pytest.param(
                     lambda spec, sources, out: sps.solve_over(
-                        spec,
-                        {**sources, 'load': load_by_scenario(['low', 'high'])},
+                        DISPATCH_BY_SCENARIO,
+                        dispatch_by_scenario(['low', 'high']),
                         sps.EachLabel('scenario'),
                         archive=out.with_suffix('.zip'),
                     ),
@@ -1204,10 +1206,9 @@ class TestEdgeCases:
             """The catalog listed what the spec declares, so an infeasible solve's named tables it has no file for."""
             out, sources = tmp_path / 'case', archive_cataloged_sources(north)
             if sweep:
-                spec = override(ARCHIVE_CATALOGED, [INTEGER_DISPATCH])
-                load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
+                spec, sources = _cataloged_by_scenario(override(ARCHIVE_CATALOGED, [INTEGER_DISPATCH]), sources)
                 axis = sps.EachLabel('scenario')
-                sps.solve_over(spec, {**sources, 'load': load}, axis, archive=out, outputs=frozenset({'activity'}))
+                sps.solve_over(spec, sources, axis, archive=out, outputs=frozenset({'activity'}))
             else:
                 archive_written(ARCHIVE_CATALOGED, sources, out)
                 with pytest.raises(sps.errors.NoSolutionError, match='infeasible'):
@@ -1273,8 +1274,8 @@ class TestEdgeCases:
             """The catalog listed what the spec declares, so an infeasible solve's named tables it has no file for."""
             out, sources = tmp_path / 'case', archive_cataloged_sources(north)
             if sweep:
-                load = pl.concat([sources['load'].with_columns(scenario=pl.lit(name)) for name in ('low', 'high')])
-                sps.solve_over(ARCHIVE_CATALOGED, {**sources, 'load': load}, sps.EachLabel('scenario'), archive=out)
+                spec, sources = _cataloged_by_scenario(ARCHIVE_CATALOGED, sources)
+                sps.solve_over(spec, sources, sps.EachLabel('scenario'), archive=out)
             else:
                 archive_written(ARCHIVE_CATALOGED, sources, out)
             catalog = pl.read_parquet(out / 'catalog.parquet')
@@ -1314,8 +1315,8 @@ class TestEdgeCases:
                 out = _unpacked(tmp_path / 'roll.zip', tmp_path / 'roll')
             else:
                 out = tmp_path / 'study'
-                sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
-                sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=out)
+                sources = dispatch_by_scenario(['low', 'high'])
+                sps.solve_over(DISPATCH_BY_SCENARIO, sources, sps.EachLabel('scenario'), archive=out)
             catalog = pl.read_parquet(out / 'catalog.parquet')
 
             for (held,), rows in catalog.group_by('path'):
@@ -1331,10 +1332,8 @@ class TestEdgeCases:
     class TestSeveralArchivesReadAsOneTable:
         def test_a_sweep_carries_the_spec_it_answered_once(self, tmp_path: Path) -> None:
             """Every slice answers one spec, so the sweep holds it once rather than a copy per slice."""
-            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
-            runs = sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=tmp_path / 'case')
+            sources = dispatch_by_scenario(['low', 'high'])
+            runs = sps.solve_over(DISPATCH_BY_SCENARIO, sources, sps.EachLabel('scenario'), archive=tmp_path / 'case')
 
-            assert runs.spec == sps.solve(DISPATCH_YAML, dispatch_table_inputs()).spec, (
-                'the spec one solve of the same file carries'
-            )
+            assert runs.spec == sps.solve(DISPATCH_BY_SCENARIO, sources).spec, 'the spec one solve of it carries'
             assert sps.read_archive(tmp_path / 'case').spec == runs.spec, 'and an archived sweep reads it back'

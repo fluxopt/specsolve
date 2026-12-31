@@ -31,6 +31,18 @@ SPEC = {
 }
 
 
+#: The dispatch over scenarios that nothing ties together, so a sweep solves each on its own.
+SCENARIOS = {
+    **SPEC,
+    'dimensions': {**SPEC['dimensions'], 'scenario': {'dtype': 'str'}},
+    'parameters': {**SPEC['parameters'], 'load': {'dims': ['scenario', 't']}},
+    'variables': {'p': {'dims': ['g', 'scenario', 't'], 'bounds': {'lower': 0}}},
+    'constraints': {
+        'limit': {'dims': ['g', 'scenario', 't'], 'expression': 'p <= cap'},
+        'balance': {'dims': ['scenario', 't'], 'expression': 'sum(p, over=g) == load'},
+    },
+}
+
 #: Each scenario's flat load, and the cost the gas pays to cover what the wind does not.
 FLAT = {'low': 60.0, 'high': 120.0}
 EXPECTED = {name: GAS_COST * (load - WIND) * len(LOAD) for name, load in FLAT.items()}
@@ -54,7 +66,7 @@ def _by_scenario() -> dict[str, object]:
             'value': [load for load in FLAT.values() for _ in LOAD],
         }
     )
-    return {**_sources(), 'load': scenarios}
+    return {**_sources(), 'scenario': list(FLAT), 'load': scenarios}
 
 
 def _objectives(sweep: sps.types.Sweep) -> dict[str, float]:
@@ -73,7 +85,7 @@ def without_pyarrow() -> str:
     )
 
     axis = json.loads(json.dumps(sps.EachLabel('scenario').to_dict()))
-    objectives = _objectives(sps.solve_over(SPEC, _by_scenario(), axis))
+    objectives = _objectives(sps.solve_over(SCENARIOS, _by_scenario(), axis))
     assert objectives == EXPECTED, f'one solve per scenario, gas covering the flat load above the wind: {objectives}'
     try:
         sps.solve(SPEC, sources, archive='/tmp/refused')
@@ -166,7 +178,7 @@ def beyond_a_solve() -> str:
 
 
 def with_pyarrow() -> str:
-    archived = sps.solve_over(SPEC, _by_scenario(), sps.EachLabel('scenario'), archive='/tmp/study.zip')
+    archived = sps.solve_over(SCENARIOS, _by_scenario(), sps.EachLabel('scenario'), archive='/tmp/study.zip')
     assert _objectives(archived) == EXPECTED, 'the archived sweep answers as the one in memory did'
     study = sps.read_archive('/tmp/study.zip', '/tmp/study')
     assert _objectives(study) == EXPECTED, 'the archive reads back through pyarrow'

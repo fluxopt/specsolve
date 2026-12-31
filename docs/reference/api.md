@@ -201,8 +201,8 @@ variable `p` is accepted.
 refused** by every function. The prefix is reserved for the columns specsolve adds
 while it builds a model. The rule covers dimensions, mappings, members,
 parameters, variables, constraints, named expressions, `sos:` sets and
-assumptions. A `key_name=` with the prefix is refused too, and so is a
-dimension called `value`.
+assumptions. An `EachWindow` with such a `key_name=` is refused too, and so is
+a dimension called `value`.
 
 ```
 variable 'Specsolve_p' starts with 'specsolve_', which is reserved in any

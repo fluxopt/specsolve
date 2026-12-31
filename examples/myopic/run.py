@@ -5,14 +5,15 @@
 A handful of investment periods, each solved on a few typical days, each
 inheriting the fleet the last one left.
 
-One file, `pathway.yaml`, written for *a* period. The driver supplies which:
+One file, `pathway.yaml`, over every period. The driver says how they are solved:
 
-    sps.solve_over(model, sources, sps.EachLabel('year', carry={'existing': 'total'}))
+    sps.solve(model, sources)  # together, each period seeing the later ones
+    sps.solve_over(model, sources, sps.EachLabel('year', carry={'existing': 'total'}))  # one at a time
 
-The periods run in sorted order, which is the order the carry chains them in.
-`total` is over `(generator)` and so is `existing`, so the whole fleet vector
-moves forward. The rolling-horizon case (`examples/rolling/`) is the same
-keyword on its axis where a dimension is dropped.
+The periods run in the order of the `year` labels, which the spec declares
+`ordered: true`. `total` is over `(year, generator)` and `existing` over
+`(generator)`, so the carry drops the year and hands on the whole fleet, as
+the rolling horizon (`examples/rolling/`) drops the hour it cuts.
 
 **The accumulation is in the YAML.** `carry` copies; it never adds.
 `total == existing + build` is a constraint in `pathway.yaml`.
@@ -22,6 +23,7 @@ What the run asserts rather than prints:
 - period *i+1* starts from exactly the fleet period *i* ended with, which is
   the promise `carry` makes
 - capacity never falls, since nothing here retires
+- the periods solved one at a time cost at least what they cost planned together
 """
 
 from __future__ import annotations
@@ -63,12 +65,13 @@ FUEL = {2030: 55.0, 2035: 70.0, 2040: 90.0}
 
 
 def sources() -> dict[str, object]:
-    """Every table carrying `year`, which is the column the axis slices on.
+    """Every table of the pathway, whole: a single solve and the sweep take the same.
 
     ``existing`` is the fleet the pathway starts from: a little gas, and
     nothing else.
     """
     return {
+        'year': pl.DataFrame({'year': YEARS}),
         'day': pl.DataFrame({'day': DAYS}),
         'hour': pl.DataFrame({'hour': HOURS}),
         'generator': pl.DataFrame({'generator': GENERATORS}),
@@ -121,6 +124,11 @@ def main() -> None:
     _check_the_carry_moved_the_fleet(sweep)
     assert fleet['solar'].to_list() == sorted(fleet['solar'].to_list()), 'nothing retires'
     print(f'each period starts from the fleet the last one left, across {len(YEARS)} periods')
+
+    together = sps.solve(MODEL, sources()).objective
+    alone = sweep.records['objective'].sum()
+    assert alone >= together * (1 - 1e-9), 'a period that sees the later ones plans no worse'
+    print(f'seeing only itself costs the pathway {alone / together - 1:.1%} more than planning the periods together')
 
 
 def _check_the_carry_moved_the_fleet(sweep: sps.types.Sweep) -> None:

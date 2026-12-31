@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 
 import specsolve as sps
-from tests.helpers import named_spec
+from tests.helpers import named_spec, with_dimension
 
 PAGE = Path(__file__).resolve().parent.parent / 'docs' / 'howto' / 'warehouse.md'
 
@@ -50,13 +50,19 @@ def _sources(periods=4, scale=1.0, **columns):
 
 
 def _by_scenario():
-    """``_sources`` with a ``scenario`` column on ``load``, which the spec does not declare."""
+    """``_sources`` over two scenarios of the load."""
     scaled = [_sources(scale=scale, scenario=[name] * 8)['load'] for name, scale in (('low', 0.5), ('high', 1.5))]
-    return {**_sources(), 'load': pl.concat(scaled)}
+    return {**_sources(), 'scenario': ['low', 'high'], 'load': pl.concat(scaled)}
 
 
-#: What the page's first block takes from its reader: a spec, and data for each run.
-GIVEN = {'spec': SPEC, 'sources': _sources(), 'peak': _sources(scale=1.5), 'by_scenario': _by_scenario()}
+#: What the page's first block takes from its reader: a spec, that spec over scenarios, and data for each run.
+GIVEN = {
+    'spec': SPEC,
+    'sources': _sources(),
+    'peak': _sources(scale=1.5),
+    'scenario_spec': with_dimension(SPEC, 'scenario', 'load'),
+    'by_scenario': _by_scenario(),
+}
 
 #: The runs the page writes, each in a folder ``run=<name>``, in the order a sorted glob returns them.
 RUNS = ['base', 'peak', 'rolling', 'scenarios']

@@ -17,7 +17,6 @@ import specsolve as sps
 from specsolve._sinks import SOLVERS
 from tests.helpers import PORT_REFERENCES, port_spec
 from tests.models import (
-    DISPATCH_SPEC,
     DISPATCH_YAML,
     EXPRESSION_READER_SPEC,
     dispatch_table_inputs,
@@ -72,9 +71,9 @@ def dispatch_result():
 @pytest.fixture(scope='module')
 def sweep() -> Sweep:
     """The scenario sweep, solved once for every test that only reads it."""
-    from tests.models import scenario_sources
+    from tests.models import SCENARIO_DISPATCH, scenario_sources
 
-    return sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'))
+    return sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), sps.EachLabel('scenario'))
 
 
 @pytest.fixture(scope='module')

@@ -12,9 +12,12 @@ import specsolve as sps
 
 sps.solve(spec, sources, archive='runs/run=base')
 sps.solve(spec, peak, archive='runs/run=peak')
-sps.solve_over(spec, by_scenario, sps.EachLabel('scenario'), archive='runs/run=scenarios')
+sps.solve_over(scenario_spec, by_scenario, sps.EachLabel('scenario'), archive='runs/run=scenarios')
 sps.solve_over(spec, longer, sps.EachWindow('t', horizon=4, lookahead=0), archive='runs/run=rolling')
 ```
+
+`scenario_spec` is the same spec with `scenario` declared
+([solving many scenarios](scenarios.md#declare-the-scenarios)).
 
 **Name each folder `run=<name>`.** polars and DuckDB turn a folder of that form
 into a column, so every row says which run it is from. No file holds the name,
@@ -161,14 +164,13 @@ order by "column";
 
 ## Compare runs
 
-**Check that every run answered the same spec:**
+**Check that the runs you compare answered the same spec.** The scenarios run
+did not, since its spec declares one more dimension:
 
 ```python
-from pathlib import Path
-
 from mathspec import to_spec
 
-specs = {to_spec(path).to_yaml(canonical=True) for path in Path('runs').glob('*/spec.yaml')}
+specs = {to_spec(f'runs/run={run}/spec.yaml').to_yaml(canonical=True) for run in ('base', 'peak', 'rolling')}
 assert len(specs) == 1, 'one spec, or this compares nothing'
 ```
 

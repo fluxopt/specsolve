@@ -23,6 +23,7 @@ from tests.models import (
     DATA_PARITY_P_MAX,
     DENSE_SOURCES_GENERATORS,
     DENSE_SOURCES_SPEC,
+    DISPATCH_BY_SCENARIO,
     DISPATCH_YAML,
     NONCONVEX_YAML,
     VERTEX,
@@ -30,6 +31,7 @@ from tests.models import (
     data_parity_written,
     dense_sources_dense,
     dense_sources_sources,
+    dispatch_by_scenario,
     dispatch_table_inputs,
 )
 
@@ -96,14 +98,17 @@ def polars_without_parquet(monkeypatch):
     parquet._polars_has_parquet.cache_clear()
 
 
-def _by_scenario(inputs):
-    return {**inputs, 'load': pl.concat([inputs['load'].with_columns(scenario=pl.lit(n)) for n in ('low', 'high')])}
+def _swept(archive=None):
+    """Two scenarios of the dispatch, each solved on its own."""
+    return sps.solve_over(
+        DISPATCH_BY_SCENARIO, dispatch_by_scenario(['low', 'high']), sps.EachLabel('scenario'), archive=archive
+    )
 
 
 def _saved(dispatch_yaml, inputs, tmp_path):
     """One of each thing on disk a reader takes, written while parquet still works."""
     sps.solve(dispatch_yaml, inputs, archive=tmp_path / 'archive')
-    sps.solve_over(dispatch_yaml, _by_scenario(inputs), sps.EachLabel('scenario'), archive=tmp_path / 'sweep')
+    _swept(tmp_path / 'sweep')
     inputs['load'].write_parquet(tmp_path / 'load.parquet')
     return {'archive': tmp_path / 'archive', 'sweep': tmp_path / 'sweep', 'path': tmp_path / 'load.parquet'}
 
@@ -111,7 +116,7 @@ def _saved(dispatch_yaml, inputs, tmp_path):
 CALLS = [
     ('a-source-path', lambda yaml, inputs, saved, tmp: sps.solve(yaml, {**inputs, 'load': saved['path']}), 'a source given as the path'),
     ('solve-archive', lambda yaml, inputs, saved, tmp: sps.solve(yaml, inputs, archive=tmp / 'new'), 'archive='),
-    ('solve-over-zip', lambda yaml, inputs, saved, tmp: sps.solve_over(yaml, _by_scenario(inputs), sps.EachLabel('scenario'), archive=tmp / 'new.zip'), 'archive='),
+    ('solve-over-zip', lambda yaml, inputs, saved, tmp: _swept(tmp / 'new.zip'), 'archive='),
     ('read-sweep-archive', lambda yaml, inputs, saved, tmp: sps.read_archive(saved['sweep']), 'reading an archive'),
 ]  # fmt: skip
 
@@ -125,16 +130,12 @@ EVERY_PARQUET_CALL = [
     ('solve-archive', lambda yaml, inputs, saved, tmp: sps.solve(yaml, inputs, archive=tmp / 'new'), 'archive='),
     (
         'solve-over-archive',
-        lambda yaml, inputs, saved, tmp: sps.solve_over(
-            yaml, _by_scenario(inputs), sps.EachLabel('scenario'), archive=tmp / 'new'
-        ),
+        lambda yaml, inputs, saved, tmp: _swept(tmp / 'new'),
         'archive=',
     ),
     (
         'solve-over-zip',
-        lambda yaml, inputs, saved, tmp: sps.solve_over(
-            yaml, _by_scenario(inputs), sps.EachLabel('scenario'), archive=tmp / 'new.zip'
-        ),
+        lambda yaml, inputs, saved, tmp: _swept(tmp / 'new.zip'),
         'archive=',
     ),
     ('read-sweep-archive', lambda yaml, inputs, saved, tmp: sps.read_archive(saved['sweep']), 'reading an archive'),
@@ -287,7 +288,7 @@ class TestEdgeCases:
         def test_a_solve_from_tables_needs_no_parquet(self, polars_without_parquet):
             result = sps.solve(DISPATCH_YAML, dispatch_table_inputs())
             assert result.termination_condition == 'optimal'
-            sweep = sps.solve_over(DISPATCH_YAML, _by_scenario(dispatch_table_inputs()), sps.EachLabel('scenario'))
+            sweep = _swept()
             assert sweep.records['termination_condition'].unique().to_list() == ['optimal'], 'every scenario solved'
 
         @pytest.mark.parametrize('call', [pytest.param(call, id=label) for label, call, _ in EVERY_PARQUET_CALL])
@@ -310,8 +311,7 @@ class TestEdgeCases:
             pytest.importorskip('pyarrow')
             _take_parquet_away(monkeypatch, pyarrow=True)
             try:
-                sources = _by_scenario(dispatch_table_inputs())
-                runs = sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=tmp_path / 'study.zip')
+                runs = _swept(tmp_path / 'study.zip')
                 study = sps.read_archive(tmp_path / 'study.zip', tmp_path / 'study')
                 again = sps.solve_over(study.spec, study.sources, study.axis)
             finally:

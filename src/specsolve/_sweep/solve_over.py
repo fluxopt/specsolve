@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import io
 import warnings
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Mapping
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import closing
@@ -31,7 +31,7 @@ from specsolve._collect import collected
 from specsolve._encoding import refuse_unknown_statuses, start_parameter
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
-from specsolve._sources import as_parameter_source, as_sources, table_sources
+from specsolve._sources import as_parameter_source, as_sources
 from specsolve._sweep.axes import (
     Axis,
     CarryRule,
@@ -78,11 +78,11 @@ def solve_over(
         spec: As [`check`][specsolve._api.check] takes it. Parsed once, whichever
             executor runs the slices.
         sources: As [`build`][specsolve._api.build] takes them, every shape
-            included; the axis filters the parameters and mappings that carry
-            it and passes the rest through.
+            included; the axis filters the parameters and mappings over its
+            dimension and passes the rest through.
         over: The axis: [`EachLabel`][] or [`EachWindow`][], or the plain
             data its ``to_dict`` writes. An axis's ``carry=`` chains its
-            slices, and its ``key_name=`` names the slice column.
+            slices.
         executor: Any `concurrent.futures.Executor`; ``None`` runs the
             slices in order on one model. A process pool must be ``spawn``
             or ``forkserver`` — a forked worker hangs. A source given as a
@@ -138,20 +138,16 @@ def solve_over(
             with a column the tables carry; an axis the program does not
             allow; an *archive* directory holding another sweep, or this one
             solved from another spec, axis or sources; *outputs* that [`solve`][specsolve._api.Model.solve]
-            refuses; a *start* word other than ``'previous'`` — each answerable from the entries alone; keys of more than one
-            type, or two keys of one text; or a *start*
+            refuses; a *start* word other than ``'previous'`` — each answerable from the entries alone; or a *start*
             [`solve`][specsolve._api.Model.solve] refuses.
         LayoutError: An *archive* directory that holds something other than
             a sweep archive, or one in a layout that has changed since it was
             written.
-        DataError: The axis's dimension has no labels, no source carries an
-            EachLabel axis the spec does not declare, a labels table carries
-            one, or the axis produced no slices.
+        DataError: The axis's dimension has no labels, or the axis produced
+            no slices.
 
     Warns:
-        SpecsolveWarning: A source carrying an EachLabel axis the spec does
-            not declare, short of a label another has — that slice builds it
-            empty — or a *start* that leaves a slice no row, which starts
+        SpecsolveWarning: A *start* that leaves a slice no row, which starts
             that slice from nothing.
     """
     axis = axis_from(over)
@@ -171,7 +167,7 @@ def solve_over(
     if out is None:
         return _swept(slicing, axis, options, starts, executor, None)
     refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
-    tables = _archived_sources(program, axis, sources, slices[0].sources)
+    tables = attach_sources(program, sources)[0]
     with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer:
         sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, program))
         sweep = replace(sweep, sources=carried_sources(out, tables))
@@ -345,34 +341,6 @@ def _by_slice(
     return pl.DataFrame([row._asdict() for row in rows], schema=schema).insert_column(0, ran)
 
 
-def _archived_sources(
-    program: Program, axis: Axis, sources: Mapping[str, ReadSource], one_slice: Mapping[str, ReadSource]
-) -> dict[str, pl.DataFrame | pl.LazyFrame]:
-    """The tidy table each source of the sweep is archived as, keyed as *sources* are.
-
-    The sources of a sweep along a dimension the spec declares are the ones a
-    single solve attaches, so they are tidied whole. Any other sweep's are
-    tidied from *one_slice*, except the ones the axis cuts, which are archived
-    whole. Either is refused where a build would refuse it, before the archive
-    is written from it.
-    """
-    if axis.dim in program.dimensions:
-        return dict(attach_sources(program, sources)[0])
-    tables: dict[str, pl.DataFrame | pl.LazyFrame] = dict(attach_sources(program, one_slice)[0])
-    for name, obj in sources.items():
-        if (table := as_table(obj)) is not None and axis.dim in table.collect_schema().names():
-            tables[name] = _uncut(program, axis.dim, name, table)
-    return {name: tables[name] for name in sources}
-
-
-def _uncut(program: Program, dim: str, name: str, table: pl.LazyFrame) -> pl.LazyFrame:
-    """A source an [`EachLabel`][] sweep cuts, as its tidy columns with the axis column *dim* first."""
-    entry = program.parameters.get(name)
-    return table.select(
-        dim, *([*entry.dims, PublicColumn.VALUE] if entry else [column for column, _ in table_sources(program)[name]])
-    )
-
-
 def build_slice(
     spec: SpecLike,
     sources: Mapping[str, Source],
@@ -494,64 +462,48 @@ def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> 
     """
     spec = as_spec(spec)
     program = check(spec)
-    cut = axis.dim if isinstance(axis, EachWindow) or axis.dim in program.dimensions else None
     carry = {parameter: CarryRule.resolved(program, parameter, variable) for parameter, variable in axis.carry.items()}
     for parameter, rule in carry.items():
-        rule.refuse_unseeded_or_misshapen(program, sources, parameter, cut)
+        rule.refuse_unseeded_or_misshapen(program, sources, parameter, axis.dim)
     sources = as_sources(program, sources)
     axis._refuse_an_uncuttable_program(program, sources)
-    default = f'{axis.dim}_start' if isinstance(axis, EachWindow) else axis.dim
-    key_name = default if axis.key_name is None else axis.key_name
-    _refuse_a_taken_key_name(program, axis, key_name)
+    key_name = _key_name(program, axis)
     slices, stitch = axis._slice(program, sources, key_name)
     return Slicing(spec, sources, program, carry, _slice_keys(key_name, slices), slices, stitch)
 
 
 def _slice_keys(key_name: str, slices: Sequence[Slice]) -> pl.Series:
-    """Each slice's key, as the column *key_name* every table of the sweep carries.
-
-    Refused: no slice at all, keys that fit no one type, which are refused
-    rather than coerced, and two keys of one text, which the record names a
-    slice by.
-    """
+    """Each slice's key, as the column *key_name* every table of the sweep carries; no slice at all is refused."""
     if not slices:
         raise DataError('the axis produced no slices')
-    labels = [current.key for current in slices]
-    try:
-        keys = pl.Series(key_name, labels)
-    except TypeError as apart:
-        kinds = sorted({type(key).__name__ for key in labels})
-        raise SpecsolveError(
-            f'the keys of this sweep fit no one column type ({", ".join(kinds)}), so its files could not all '
-            f'write {key_name!r} as one. Every file carries the key, and a column that changes type between '
-            f'them cannot be concatenated or loaded into one table. Give the labels one type in every source.'
-        ) from apart
-    if repeated := [text for text, count in Counter(map(str, labels)).items() if count > 1]:
-        raise SpecsolveError(
-            f'the key {repeated[0]!r} names more than one slice of this sweep, and the record names a slice '
-            f'by its key as text, so those slices could not be told apart. Give each slice its own key.'
-        )
-    return keys
+    return pl.Series(key_name, [current.key for current in slices])
 
 
-def _refuse_a_taken_key_name(program: Program, axis: Axis, key_name: str) -> None:
-    """Refuse a *key_name* that is reserved, a dimension the spec declares, or a column a sweep table carries.
+def _key_name(program: Program, axis: Axis) -> str:
+    """The column a sweep along *axis* is keyed by: the dimension of an [`EachLabel`][], and a name beside it for windows.
 
-    An [`EachLabel`][] sweep along a declared dimension is keyed by that dimension's own column.
+    A window's name is its ``key_name=``, else ``<dim>_start``. It is refused
+    where it is reserved or a dimension the spec declares, and either axis's
+    where a sweep table has a column of that name.
     """
-    refuse_reserved(key_name, f'key_name={key_name!r}')
-    own = axis.dim if isinstance(axis, EachLabel) else None
-    if key_name in program.dimensions and key_name != own:
-        raise SpecsolveError(
-            f'key_name={key_name!r} is a dimension the spec declares, so the slice key would collide '
-            f'with a column the tables already carry. Name it something the spec does not use.'
-        )
+    if isinstance(axis, EachLabel):
+        name, given = axis.dim, f'EachLabel({axis.dim!r}) keys its slices by {axis.dim!r}, which'
+    else:
+        name = f'{axis.dim}_start' if axis.key_name is None else axis.key_name
+        given = f'key_name={name!r}'
+        refuse_reserved(name, given)
+        if name in program.dimensions:
+            raise SpecsolveError(
+                f'{given} is a dimension the spec declares, so the slice key would collide '
+                f'with a column the tables already carry. Name it something the spec does not use.'
+            )
     fixed = tuple(dict.fromkeys((PublicColumn.VALUE, *Record._fields, *Metrics._fields)))
-    if key_name in fixed:
+    if name in fixed:
         raise SpecsolveError(
-            f'key_name={key_name!r} is a column a sweep table carries ({", ".join(fixed)}), so the slice '
+            f'{given} is a column a sweep table carries ({", ".join(fixed)}), so the slice '
             f'key would replace it rather than sit beside it. Name it something else.'
         )
+    return name
 
 
 def _serially(

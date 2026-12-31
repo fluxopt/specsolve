@@ -15,29 +15,32 @@ returns. [A model too large for one solve](../sweep.md) and
 | [`EachLabel`](api.md#specsolve.EachLabel) | one per label of a dimension, such as one per scenario |
 | [`EachWindow`](api.md#specsolve.EachWindow) | one per window of consecutive labels of an ordered dimension |
 
-**`EachLabel` solves each label on its own.** Its answer has the label of the
-slice in every table, in a column named after the dimension.
+**An axis cuts a dimension that the spec declares.** A slice is the model over
+its own labels. So the spec and the sources are the ones a single solve takes,
+and one spec solves the labels together or a slice at a time. An
+[alias](https://mathspec.readthedocs.io/en/latest/reference/language/dimensions/#alias)
+is refused. So is a dimension with members, and the message names the members
+to cut instead.
 
-| The dimension is | A slice is |
-|---|---|
-| declared by the spec | The model over that one label. The spec and the sources are the ones a single solve takes, so one spec solves the scenarios together or each on its own. |
-| a column of the sources alone | The rows at that label, without the column. The model never mentions the dimension. |
+**`EachLabel` solves each label on its own**, in the order of the labels in the
+data. Its answer has the label of the slice in every table, in a column named
+after the dimension.
 
 **What a single solve shares between labels, each slice has for itself.** Take a
 capacity that is not over `scenario`. A single solve gives one capacity that
 serves every scenario. `EachLabel('scenario')` gives each scenario a capacity of
 its own.
 
-**`EachWindow` cuts a declared dimension into windows.** A window
-is the model over its own labels, so the spec and the sources are the ones a
-single solve takes. A window's first `horizon=` labels are its horizon, which
-the answer keeps. The `lookahead` labels after them are solved, then left out of
-the answer. A rule for a window's first row is written
-`where: "position(snapshot) == 0"`, since a position counts within the window.
+**`EachWindow` solves windows of consecutive labels.** A window's first
+`horizon=` labels are its horizon, which the answer keeps. The `lookahead`
+labels after them are solved, then left out of the answer.
+
+**A rule for the first row of a slice is written
+`where: "position(snapshot) == 0"`**, since a position counts within the slice.
 
 **A windowed dimension is declared `ordered: true`.** Any other is refused,
-since its windows would follow the row order of the data. `EachLabel` needs no
-order.
+since its windows would follow the row order of the data. `EachLabel` needs an
+order only where it [carries](#carrying-state-between-slices).
 
 **A datetime axis is stored in microseconds**, as
 [a label is](data.md#the-type-of-a-label). A key finer than a
@@ -70,14 +73,8 @@ sps.solve_over('window.yaml', sources, axis.to_dict())
 ```
 
 **Sources cross a slice in every shape `build` takes.** A parameter, mapping or
-dimension with members whose table carries the axis is filtered, and so is a parameter over a
-dimension with members of which the axis is one, on that member's field. Every other source passes through. The
-labels table of another dimension that carries the axis is refused. A table carrying
-the axis that is short of a label another table has warns, naming both.
-
-**Every source carries the axis as one type.** `int` in one table and `str` in
-another is refused, naming both tables, and so is a datetime with a time zone
-beside one without. A row with no label in that column is refused too.
+dimension with members over the axis is filtered, and so is a parameter over a
+dimension with members of which the axis is one, on that member's field. Every other source passes through.
 
 ## Reading a sweep
 
@@ -88,10 +85,10 @@ beside one without. A row with no label in that column is refused too.
 answer is over the real labels of the sliced dimension, each from the window
 whose horizon holds it. An `EachLabel` answer is keyed by slice.
 
-**You name the extra dimension.** `EachLabel('scenario')` keys on
-`scenario`, so `sweep.to_dataarray('p')` is `(scenario, snapshot, generator)`.
-`EachLabel('scenario', key_name='draw')` keys on `draw`. A dimension the spec
-declares keeps its name, so `key_name=` is refused there.
+**An `EachLabel` answer is keyed by the dimension it cuts**, once, so
+`sweep.to_dataarray('p')` over `EachLabel('scenario')` is
+`(scenario, generator, snapshot)`. An entry that is not over `scenario` has the
+column too, since each slice has its own.
 
 **A sweep holds only the outputs you ask for**, such as
 `outputs={'activity', 'reduced_cost'}`. A sweep that did not ask refuses the
@@ -130,9 +127,9 @@ with `per_window=True`.
 | **a window's horizon is its first `horizon=` labels** | The rows after them are lookahead. The answer keeps the rows of each window's horizon, and `per_window=True` reads them all. |
 | **a slice that did not solve contributes no rows** | `sweep.records` still holds one row per slice, with a null objective where a slice reached none. |
 | **a window keys as `<dim>_start`** | Per window, the key column `snapshot_start` holds the label each window began at, beside the window's own `snapshot`. |
-| **an axis's `key_name=` names the key** | On either axis. A name that collides with a table column, or starts with `specsolve_`, is refused. An archive holds it with the axis, so the sweep runs again under the same key. |
+| **a window's `key_name=` names the key** | In place of `<dim>_start`. A name that collides with a table column, or starts with `specsolve_`, is refused. An archive holds it with the axis, so the sweep runs again under the same key. |
 | **`sweep.metrics` says what each slice took** | One [`Metrics`](api.md#specsolve.types.Metrics) per slice, keyed like `sweep.records`. |
-| **on disk, the slice is two text columns** | `slice_axis` holds the key name and `slice` the key as text. Two keys of one text are refused. |
+| **on disk, the slice is two text columns** | `slice_axis` holds the key name and `slice` the key as text. |
 | **a slice that fails says which slice** | The engine's error carries a note: `in slice 'bad' (3 of 3)`. |
 | **memory grows with the answer, unless it is archived** | Each slice's model is released; the tables accumulate unless the sweep is [archived to a directory](#archiving-a-sweep). |
 
@@ -162,7 +159,8 @@ sweep.scan('balance', 'dual', per_window=True).collect()  # the same readers, th
 ## Carrying state between slices
 
 **An axis's `carry={parameter: variable}` copies one slice's answer into the
-next slice's data.** `EachLabel` and `EachWindow` take it.
+next slice's data.** `EachWindow` takes it, and `EachLabel` over a dimension
+declared `ordered: true`, since the slices then follow one another.
 
 ```python
 sweep = sps.solve_over(
@@ -180,8 +178,8 @@ the 48 it solved.
 |---|---|
 | **a carry is a copy, never arithmetic** | Accumulation (`existing += built`) is a derived variable in the YAML. |
 | **the carry collapses the one dimension the variable has and the parameter does not** | `soc` over `(t, storage)` into `soc_initial` over `(storage)` drops `t`. Same dimensions move the whole table. |
-| **a slice carries nothing over the declared dimension it cuts** | No two slices hold the same labels, so a parameter over that dimension is refused. |
-| **that dimension must be the one the axis cuts** | Any other is refused. `EachLabel` over a dimension the spec does not declare collapses nothing. |
+| **a slice carries nothing over the dimension it cuts** | No two slices hold the same labels, so a parameter over that dimension is refused. |
+| **that dimension must be the one the axis cuts** | Any other is refused. |
 | **a carried value is an initial condition, never a pin** | Write `soc == soc_initial + charge * 0.9 - discharge` where `position(t) == 0`, a window's first row. `soc == soc_initial` drops the first row's dynamics, so the window gets free energy at every horizon end. |
 | **the first slice needs a seed** | It takes the parameter from `sources`. A sweep whose sources lack it is refused. |
 | **a carry is checked before any source is read** | Two collapsed dimensions, a parameter over more dimensions than the variable, the wrong dimension and no seed all raise first. `check` cannot see a carry, because it is not part of the spec. |
@@ -267,4 +265,4 @@ encoded once. `df.lazy()` pickles larger than the table.
 | | |
 |---|---|
 | **one model, updated per slice** | A serial sweep builds once and [updates](api.md#specsolve.types.Model.update); under `executor=` each slice builds its own. A [remote Gurobi](api.md#specsolve.types.Model.solve) opens one session per serial sweep, and a new one at each slice that loads again. |
-| **the model is asked before it is sliced** | An axis over a declared dimension is refused where the model ties the slices together, such as by a sum over the dimension, or reads further ahead than a slice sees. A dimension the spec does not declare is not asked about. |
+| **the model is asked before it is sliced** | An axis is refused where the model ties the slices together, such as by a sum over the dimension, or reads further ahead than a slice sees. |

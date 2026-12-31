@@ -15,7 +15,7 @@ import pytest
 from mathspec import override
 
 import specsolve as sps
-from tests.helpers import named_spec, primal_by_coordinate, solve_written_file
+from tests.helpers import named_spec, primal_by_coordinate, solve_written_file, with_dimension
 from tests.models import TIMINGS_GROUPED
 
 if TYPE_CHECKING:
@@ -505,8 +505,9 @@ class TestContract:
                     MEMBERS_CAP.with_columns(pl.col('value') * 2, case=pl.lit('high')),
                 ]
             )
-            runs = sps.solve_over(UNITS_SPEC, {**UNITS, 'cap': cap}, sps.EachLabel('case'))
-            assert runs.records['objective'].to_list() == pytest.approx([14.0, 7.0], rel=RTOL), 'high, then low'
+            spec, sources = with_dimension(UNITS_SPEC, 'case', 'cap'), {**UNITS, 'case': ['low', 'high'], 'cap': cap}
+            runs = sps.solve_over(spec, sources, sps.EachLabel('case'))
+            assert runs.records['objective'].to_list() == pytest.approx([7.0, 14.0], rel=RTOL), 'low, then high'
 
         @pytest.mark.parametrize(
             'start_of',
