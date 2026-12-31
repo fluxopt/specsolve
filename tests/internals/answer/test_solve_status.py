@@ -580,6 +580,29 @@ class TestEdgeCases:
                     'HiGHS now limits each run by itself, so `_limit_the_next_run` lengthens the limit: drop it'
                 )
 
+        @pytest.mark.parametrize('start', [pytest.param('previous', id='carried-on'), pytest.param(None, id='cold')])
+        @pytest.mark.parametrize(
+            ('solver_name', 'options'),
+            [
+                pytest.param('highs', {'mip_max_nodes': 1}, id='highs'),
+                pytest.param('gurobi', {'NodeLimit': 0, 'Heuristics': 0}, id='gurobi'),
+                pytest.param('xpress', {'maxnode': 1, 'heuremphasis': 0}, id='xpress'),
+            ],
+        )
+        def test_a_model_whose_search_stopped_at_a_limit_is_solved_again(
+            self, solver_name: str, options: dict, start: str | None
+        ) -> None:
+            """Xpress holds a stopped search presolved and refused every change to it, so the next solve raised (#2487)."""
+            pytest.importorskip(LIBRARY[solver_name])
+            spec, sources = _market_split()
+            with sps.build(spec, sources) as model:
+                model.solve(solver_name=solver_name, solver_options=options).close()
+                for factor in (2.0, 3.0):
+                    model.update({'c': sources['c'].with_columns(pl.col('value') * factor)})
+                    with model.solve(solver_name=solver_name, solver_options=options, start=start) as result:
+                        assert not result.has_primal, 'the search is stopped again before its first solution'
+                assert model.metrics().solver_instances == 1, 'the solver was kept, so it is the stopped one'
+
         def test_a_highs_time_limit_does_not_grow_with_each_search(self):
             """A search for integers has a clock of its own, so the time earlier solves took is not added to its limit."""
             limit = 0.2

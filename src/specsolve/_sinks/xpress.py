@@ -123,10 +123,15 @@ class Xpress(Solver):
     def _push(
         self, tables: SinkTables, rows: Ints, cols: Ints, values: np.ndarray[tuple[int], np.dtype[np.float64]]
     ) -> None:
-        """``chgMCoef`` for every coefficient in one call, then whole vectors by index."""
+        """``postSolve``, then ``chgMCoef`` for every coefficient in one call, then whole vectors by index.
+
+        A search that stopped at a limit leaves the problem presolved, where
+        Xpress refuses any change to it (#2487).
+        """
         import xpress
 
         p = self.handle
+        p.postSolve()
         if len(rows):
             p.chgMCoef(rows, cols, values)
         vectors = tables.dense_columns(xpress.infinity)
