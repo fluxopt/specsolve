@@ -311,7 +311,8 @@ class EachWindow:
         dim = self.dim
         labels = dimension_labels(program, sources, dim).to_list()
         tables = _tables_over(program, sources, dim, labels)
-        uncut = _sources_of_the_aliases(program, sources, dim, labels)
+        uncut, onto_dim = _sources_of_the_aliases(program, sources, dim, labels)
+        tables |= onto_dim
         horizons = [self.horizon] * -(-len(labels) // self.horizon) if isinstance(self.horizon, int) else self.horizon
         if sum(horizons) < len(labels):
             raise DataError(
@@ -527,36 +528,50 @@ def with_aliases_uncut(spec: Spec, dim: str) -> Spec:
     An alias has the labels of its dimension, so narrowing *dim* would narrow
     it too, and a row between two labels would be in no slice. What a spec
     reads through an alias is a mapping here: the mappings of *dim*, and the
-    two columns between the alias and *dim*. [`_sources_of_the_aliases`][] and
-    [`_links_to_the_aliases`][] are their data.
+    two columns between the alias and *dim*. One that gives a label of *dim*
+    is absent where the slice lacks that label. [`_sources_of_the_aliases`][]
+    and [`_links_to_the_aliases`][] are their data.
     """
     if not (aliases := _aliases_of(spec.program, dim)):
         return spec
     written: dict[str, Any] = spec.to_dict()  # pyrefly: ignore[explicit-any] — a spec as plain data
     dimensions, mappings = written['dimensions'], written.setdefault('mappings', {})
     own = mappings.get(dim, {})
+    onto_dim = {name: {**entry, 'missing': 'absent'} for name, entry in own.items() if entry['dim'] == dim}
     for alias in aliases:
         dimensions[alias] = dimensions[dim]
-        mappings[alias] = {**own, dim: {'dim': dim, 'missing': 'absent'}}
+        mappings[alias] = {**own, **onto_dim, dim: {'dim': dim, 'missing': 'absent'}}
     mappings[dim] = {**own, **{alias: {'dim': alias} for alias in aliases}}
     return to_spec(written)
 
 
 def _sources_of_the_aliases(
     program: Program, sources: Mapping[str, ReadSource], dim: str, labels: Sequence[Label]
-) -> dict[str, ReadSource]:
-    """What every slice gives each alias of *dim*: all of *labels*, and each mapping of *dim* whole, as the alias's own."""
+) -> tuple[dict[str, ReadSource], dict[str, _WindowedTable]]:
+    """What the slices give each alias of *dim*, by source name: what each has whole, and what a window cuts.
+
+    All of *labels* and each mapping of *dim*, as the alias's own, are whole.
+    A mapping of *dim* onto itself is cut on the label it gives.
+    """
     found: dict[str, ReadSource] = {}
+    onto_dim: dict[str, _WindowedTable] = {}
     for alias in _aliases_of(program, dim):
         found[alias] = pl.Series(alias, labels)
         for mapping in program.mappings_of(dim):
-            source = mapping_source(dim, mapping)
-            if source in sources and (table := as_table(sources[source])) is not None:
-                if mapping not in program.dimension_tables[dim].partial:
-                    _refuse_a_label_without_a_row(source, table, dim, labels)
-                whole = table.drop(alias, strict=False).rename({dim: alias}, strict=False)
-                found[mapping_source(alias, mapping)] = whole
-    return found
+            source, own = mapping_source(dim, mapping), mapping_source(alias, mapping)
+            if source not in sources or (table := as_table(sources[source])) is None:
+                continue
+            declared = program.dimension_tables[dim]
+            if mapping not in declared.partial:
+                _refuse_a_label_without_a_row(source, table, dim, labels)
+            whole = table.drop(alias, strict=False).rename({dim: alias}, strict=False)
+            if dict(declared.columns)[mapping] == dim and (
+                cut := _WindowedTable.of(f"mapping '{source}'", whole, (mapping,), labels)
+            ):
+                onto_dim[own] = cut
+            else:
+                found[own] = whole
+    return found, onto_dim
 
 
 def _refuse_a_label_without_a_row(source: str, table: pl.LazyFrame, dim: str, labels: Sequence[Label]) -> None:
