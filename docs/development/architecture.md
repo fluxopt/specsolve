@@ -378,10 +378,7 @@ other is a parameter's own table and the constants are among the shares, that
 table is read and no query of the entry is formed. Otherwise a second query
 builder forms the entry's terms again. It collects the values a query derives
 from a parameter that changed, and no other, and reads the constants as a build
-reads them. A share
-some of whose values stood keeps what those bring each number to, so the next
-update of the same values reads those values alone. It reads every value where
-a product of them could pass 1e300 or fall below 1e-300. A coefficient that becomes zero leaves the matrix.
+reads them. A coefficient that becomes zero leaves the matrix.
 All of the entry's are then read again, and a constraint's rows counted again.
 A share of coefficients has no row at a value that was zero, so an entry one of
 whose values stops being zero is built. So is one whose share gives a number a

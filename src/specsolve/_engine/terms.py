@@ -144,12 +144,6 @@ class Values:
             return collected(self.source)
 
     @cached_property
-    def magnitude(self) -> float:
-        """The most a product with one of the values, or a quotient by one, scales a number up or down by; infinite where one is."""
-        sizes = self.table.get_column(InternalColumn.CONSTANT_TERM).abs()
-        return magnitude_of(sizes)
-
-    @cached_property
     def vector(self) -> pl.Series:
         """The number one, then the values in their order: what a factor's column names a place in."""
         values = self.table.get_column(InternalColumn.CONSTANT_TERM).cast(pl.Float64)
@@ -197,14 +191,6 @@ class Values:
         """Whether these values, in *had*'s order, are the same at every row."""
         value = InternalColumn.CONSTANT_TERM
         return self.table.get_column(value).equals(had.table.get_column(value))
-
-
-def magnitude_of(sizes: pl.Series) -> float:
-    """The largest of *sizes*, which are not negative, and of one over each that is not zero; one where none is a number above zero."""
-    above_zero = sizes.filter(sizes > 0)
-    if above_zero.is_empty():
-        return 1.0
-    return max(float(above_zero.max()), 1.0 / float(above_zero.min()))  # pyrefly: ignore[bad-argument-type] — a float column's extremes are floats
 
 
 @dataclass(frozen=True)

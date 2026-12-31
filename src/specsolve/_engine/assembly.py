@@ -595,7 +595,7 @@ class Assembly:
         try:
             for keys, share in factored.items():
                 if not all(v.reads.isdisjoint(self.changed) for v in share.values):
-                    self._take_numbers(key, keys, share, None, divisors, new)
+                    self._take_numbers(key, keys, share, divisors, new, read_now=True)
         except DataError:
             return None, None
         if constants not in factored:
@@ -638,11 +638,8 @@ class Assembly:
                 return None
             if at is not share:
                 factored[keys] = at
-                changed = [
-                    i for i, (had, has) in enumerate(zip(share.values, at.values, strict=True)) if had is not has
-                ]
                 try:
-                    self._take_numbers(key, keys, at, changed, divisors, new)
+                    self._take_numbers(key, keys, at, divisors, new)
                 except DataError:
                     return None
         if constants not in factored:
@@ -714,15 +711,15 @@ class Assembly:
         key: EntryKey,
         keys: tuple[str, ...],
         share: Factored,
-        changed: Sequence[int] | None,
         divisors: Collection[str],
         new: NumberColumns,
+        *,
+        read_now: bool = False,
     ) -> None:
         """Put into *new* the numbers *share*, keyed by *keys*, gives entry *key* at the values it holds now; a share of products goes to ``new_products``.
 
-        *changed* are the positions of the values that are not the ones the
-        standing build had. ``None`` is of a share read by row now, which the
-        standing build had at no values.
+        *read_now* is of a share read by row now, which the standing build had
+        at no values.
 
         Raises:
             DataError: A divisor without a value where the model divided, or a number that is not finite.
@@ -732,9 +729,11 @@ class Assembly:
         subject = kind if is_objective else f"constraint '{name}'"
         if keys in (_ROW, _NO_KEY):
             height = None if is_objective else self.constraints[name].height
-            self._take_constants(key, _constants_by_row(share, height, divisors, subject, changed or ()), new)
+            self._take_constants(key, _constants_by_row(share, height, divisors, subject), new)
             return
-        if keys in (_CELL, _COLUMN) and (now := self._coefficients_now(key, share, changed, divisors, subject)):
+        if keys in (_CELL, _COLUMN) and (
+            now := self._coefficients_now(key, share, divisors, subject, read_now=read_now)
+        ):
             new |= now
             return
         table = _factored_share(share, divisors, subject).table
@@ -750,9 +749,9 @@ class Assembly:
                 new[InternalColumn.ROW] = _numbers(table, InternalColumn.ROW) - share.start
 
     def _coefficients_now(
-        self, key: EntryKey, share: Factored, changed: Sequence[int] | None, divisors: Collection[str], subject: str
+        self, key: EntryKey, share: Factored, divisors: Collection[str], subject: str, *, read_now: bool
     ) -> NumberColumns | None:
-        """The coefficients *share* gives entry *key* at the values it holds now, in the places the standing build has them; *changed* is as [`_take_numbers`][specsolve._engine.assembly.Assembly._take_numbers] takes it.
+        """The coefficients *share* gives entry *key* at the values it holds now, in the places the standing build has them; *read_now* is as [`_take_numbers`][specsolve._engine.assembly.Assembly._take_numbers] takes it.
 
         ``None`` where one is zero, or the standing build does not hold the
         share's coefficients column for column, in its order, or row for row
@@ -769,11 +768,11 @@ class Assembly:
         columns = _numbers(self._at_new_columns(had), InternalColumn.COL)
         if had.height != share.keys.height or not np.array_equal(columns, _numbers(share.keys, InternalColumn.COL)):
             return None
-        if changed is None and starts is not None:
+        if read_now and starts is not None:
             rows = share.keys.get_column(InternalColumn.ROW).to_numpy() - share.start
             if not np.array_equal(np.bincount(rows, minlength=starts.size - 1), np.diff(starts)):
                 return None
-        given = share.numbers(changed or ())
+        given = share.numbers()
         _refuse_undefined_numbers(given, divisors, subject)
         coefficients = given.to_numpy()
         if not coefficients.all():
@@ -1403,18 +1402,16 @@ def _constants_by_row(
     height: int | None,
     divisors: Collection[str],
     subject: str,
-    changed: Sequence[int],
 ) -> Floats:
     """The constants *factored* gives at the values it holds, as ``rows`` has them: of each of an entry's *height* rows, or the one of an objective, negated.
 
     A value that is null adds nothing, as in the constants a build reads,
-    unless the model divides, which a build refuses as this does. *changed*
-    is as [`Factored.numbers`][specsolve._engine.factored.Factored.numbers] takes it.
+    unless the model divides, which a build refuses as this does.
 
     Raises:
         DataError: With *divisors*, a divisor without a value, or a constant that is not finite.
     """
-    given = factored.numbers(changed=changed)
+    given = factored.numbers()
     if divisors:
         _refuse_undefined_numbers(given, divisors, subject)
     numbers = (given.fill_null(0.0) if given.null_count() else given).to_numpy()

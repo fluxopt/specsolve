@@ -15,7 +15,7 @@ import pytest
 
 import specsolve as sps
 from specsolve import _collect
-from specsolve._engine import factored, terms
+from specsolve._engine import terms
 from specsolve._engine.queries import QueryBuilder
 from specsolve._names import InternalColumn
 from specsolve.errors import DataError
@@ -427,7 +427,7 @@ class TestContract:
             ],
         )
         def test_after_each_of_a_run_of_updates(self, tmp_path, row, objective) -> None:
-            """`a` alone twice, `b`, `a` again, then both: what stood of a number while `a` alone changed is read again once `b` has (#2552)."""
+            """`a` alone twice, `b`, `a` again, then both (#2552)."""
             spec, given = _one_row(row, objective), _given()
             changes = [
                 {'a': (2.0, 4.0, 8.0)},
@@ -443,41 +443,6 @@ class TestContract:
                     with sps.build(spec, given) as fresh:
                         got, want = (m.write(tmp_path / f'{i}.lp').read_text() for i, m in enumerate((model, fresh)))
                     assert got == want, f'update {step}, of {sorted(change)}'
-
-    class TestAnUpdateOfTheSameValuesAgain:
-        def test_it_reads_no_other_value(self, monkeypatch) -> None:
-            """The second update of `a` alone multiplies what stood of each number by its value of `a`, so no value of `b` is read (#2552)."""
-            with sps.build(_one_row('a * b * x >= a * b'), _given()) as model:
-                model.update({'a': T.with_columns(value=pl.Series([2.0, 4.0, 8.0]))})
-                read, real = [], factored._as_one
-                monkeypatch.setattr(factored, '_as_one', lambda values: read.append(len(values)) or real(values))
-                model.update({'a': T.with_columns(value=pl.Series([4.0, 8.0, 0.5]))})
-            assert read == [1, 1], (
-                f'the coefficients and the constants each read the values of `a` alone, and read {read}'
-            )
-
-        def test_a_share_keeps_what_stood_for_the_last_set_of_values_alone(self) -> None:
-            """An update of `b` after ones of `a` leaves the share one kept read, of `b` (#2552)."""
-            with sps.build(_one_row('a * b * x >= 1'), _given()) as model:
-                for name in 'aab':
-                    model.update({name: T.with_columns(value=pl.Series([3.0, 5.0, 7.0]))})
-                share = model._built.factored.get(('constraint', 'row'), {}).get(CELL)
-            kept = [[share.values[i].parameter for i in asked] for asked in share._stood]
-            assert kept == [['b']], 'what stood while `a` changed went when `b` did'
-
-        def test_what_stood_is_read_again_once_a_value_it_holds_changed(self, tmp_path) -> None:
-            """`a` alone, then `a` with `b`, then `a` alone: the last multiplies by the `b` of the second, which no kept read holds (#2552)."""
-            row, given = _one_row('a * b * x >= a * b'), _given()
-            updates = [{'a': [2.0, 4.0, 8.0]}, {'a': [3.0, 5.0, 7.0], 'b': [9.0, 0.5, 2.0]}, {'a': [4.0, 8.0, 0.5]}]
-            now = dict(given)
-            with sps.build(row, given) as model:
-                for update in updates:
-                    tables = {name: T.with_columns(value=pl.Series(values)) for name, values in update.items()}
-                    now |= tables
-                    model.update(tables)
-                with sps.build(row, now) as fresh:
-                    got, want = (m.write(tmp_path / f'{i}.lp').read_text() for i, m in enumerate((model, fresh)))
-            assert got == want
 
     class TestAConstantOverFewerDimensionsThanItsRow:
         def test_its_values_are_held_beside_no_row(self) -> None:
@@ -543,7 +508,7 @@ class TestContract:
             assert coefficients == [value] * 3, 'each of the three coefficients is the one value'
 
         def test_a_divisor_changed_alone_beside_two_values_whose_product_no_float_holds_whole(self) -> None:
-            """`a * b` alone is short of the smallest whole float, so what stands of each coefficient is not kept and the update reads all three values (#2552)."""
+            """`a * b` alone is short of the smallest whole float, and the quotient by `s` is taken before the product with `b` (#2552)."""
             spec = named_spec(
                 'over_t',
                 {
