@@ -38,24 +38,17 @@ objective at a time. The kinds, fastest first:
 
 | The update changes | For example | The build | The solver |
 |---|---|---|---|
-| **Numbers** | `cap` in `p <= cap * avail` | writes the new numbers in | stays loaded, and takes the numbers that changed |
-| **A divisor or a power** | `eff` in `p / eff` | builds the entry again | stays loaded, and takes the numbers that changed |
+| **Numbers** | `cap` in `p <= cap * avail`, `eff` in `p / eff`, `dev` in `dev ** 2` | writes the new numbers in | stays loaded, and takes the numbers that changed |
 | **More, fewer or other rows or columns** | a new cut, or `on` in `where: on > 0`, now true at other units | builds the entries it changes | loads the model again |
-| **Which coefficients are zero** | `avail` in `p <= avail * size`, with `size` a variable, for a solar plant at night | writes the new numbers in | loads the model again |
+| **Which coefficients are zero** | `avail` in `p <= avail * size`, with `size` a variable, for a solar plant at night | writes the new numbers in where one becomes zero, and builds the entry where one stops being zero | loads the model again |
 
-The first update of a parameter works out how the model's numbers follow from
-its values. Every later one only multiplies and adds.
-
-**Two parameters of one update can be multiplied together** where no variable
-stands beside them, as in `p <= cap * avail` or `rho * xbar * xbar`. In
-`cap * avail * p`, an update of either one is fast and an update of both
-builds.
+The first new numbers of a parameter take about as long as building the entries
+that read it: that update records which value went into which number. Every
+later update reads the record. The build of a model does not make it, because a
+model that is solved once would pay for a record it never reads.
 
 To get a faster kind:
 
-- **Pass the inverse of a divisor.** Write `p * per_eff` for `p / eff`, and
-  pass `1 / eff` as `per_eff`.
-- **Write a square as a product**, `xbar * xbar` for `xbar ** 2`.
 - **List the rows of a table in the order you passed them before**, with the
   same types. Rows in another order build the entries that read the table. They
   can also change the last digits of a coefficient summed over several of them,
@@ -65,11 +58,14 @@ To get a faster kind:
 - **Keep a parameter that changes often out of `where:` and `assumptions:`.**
   Each change of one checks the ones that read it again.
 
-A bound, a cost or a constant at zero is a new number like any other. Only a
+A bound or a constant at zero is a new number like any other. A cost that
+becomes zero is too, and one that stops being zero builds the objective. Only a
 coefficient that becomes zero, or stops being zero, loads the model again. So
 does a new coefficient in a quadratic constraint.
 
-A window that moves to as many other labels keeps the solver loaded where the
+A window that moves to as many other labels puts each new label in the place of
+an old one. The build then leaves alone every entry whose numbers are the same
+there, unless a condition compares the labels. The solver stays loaded where the
 model has the same rows and columns there, and the same coefficients at zero.
 Each label both windows have keeps its place in the basis.
 

@@ -1,4 +1,4 @@
-"""The query builder is lazy: a program node goes in and a query comes out, no row read, from the inside: these tests patch a function or read a private name."""
+"""The query builder is lazy: a program node goes in and a query comes out, and the one table read is a parameter's own, for its values, from the inside: these tests patch a function or read a private name."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from mathspec import program
 
 from specsolve._attached import AttachedSources, AttachPlan, Dimension
 from specsolve._engine.conditions import Placement, admitted, narrowed
+from specsolve._engine.factored import Factored, places_of
 from specsolve._engine.queries import QueryBuilder, Solution, _ExpressionQuery
 from specsolve._engine.scope import Scope
 from specsolve._engine.terms import ExpressionTerms, Presence, Term, presences_of
@@ -108,6 +109,11 @@ def builder(dtypes: Mapping[str, str] = MappingProxyType({})) -> QueryBuilder:
 
 def columns(table: pl.LazyFrame) -> list[str]:
     return table.collect_schema().names()
+
+
+def numbers(p: Term) -> pl.Series:
+    """The numbers *p* gives a build: each the model wrote, times and over the values at the rows its factors name."""
+    return Factored.read(p.table.select(*places_of([p])[0]).collect(), (), [p]).numbers()
 
 
 def query(table: pl.LazyFrame) -> str:
@@ -254,13 +260,23 @@ class TestEdgeCases:
             )
 
         def test_a_parameter_is_a_constant_term_not_a_linear_one(self):
+            """It holds its values twice: as the constant, and as the number one beside the row of its own table each is read at."""
             terms = builder().expression(COST, 'test')
             assert not terms.linear, 'a parameter alone carries no linear term'
-            assert terms.constant[0].dims == ('generator',), "the constant keeps the parameter's dimension"
-            assert terms.constant[0].kind == 'constant'
-            assert columns(terms.constant[0].table) == ['generator', InternalColumn.CONSTANT_TERM], (
-                'labels, then the constant'
+            term = terms.constant[0]
+            assert term.dims == ('generator',), "the constant keeps the parameter's dimension"
+            assert term.kind == 'constant'
+            [factor] = term.factors
+            assert set(columns(term.table)) == {
+                'generator',
+                InternalColumn.CONSTANT_TERM,
+                InternalColumn.SCALE,
+                factor.column,
+            }, 'labels, the constant, and the number the model wrote beside the row of the value'
+            assert (factor.values.parameter, factor.values.dims) == ('cost', ('generator',)), (
+                "the values a coefficient reads are the parameter's own table"
             )
+            assert not factor.divides, 'and they are multiplied in, not divided by'
 
         def test_addition_concatenates_terms_rather_than_joining(self):
             """An LP row is a sum of terms, so ``+`` needs no query at all."""
@@ -271,8 +287,20 @@ class TestEdgeCases:
             terms = builder().expression(program.Multiply(P, COST, dims=P.dims), 'test')
             term = terms.linear[0]
             assert term.dims == ('snapshot', 'generator'), "the product keeps the variable's dimensions"
-            assert columns(term.table) == ['snapshot', 'generator', InternalColumn.COL, InternalColumn.COEFFICIENT], (
-                'labels, then the column index and the coefficient'
+            [factor] = term.factors
+            assert columns(term.table) == [
+                'snapshot',
+                'generator',
+                InternalColumn.COL,
+                InternalColumn.COEFFICIENT,
+                InternalColumn.SCALE,
+                factor.column,
+            ], (
+                'labels, then the column index, the coefficient, the number the model wrote and the row of the cost it is multiplied by'
+            )
+
+            assert (factor.values.parameter, factor.divides) == ('cost', False), (
+                "the cost stays in the parameter's own table, a factor of the term"
             )
             assert 'JOIN' in query(term.table)
 
@@ -386,9 +414,18 @@ class TestEdgeCases:
             terms = QueryBuilder(
                 Scope(declared(), data, {'p': Placement(('snapshot', 'generator'), coordinates, 0, 72, None)})
             ).expression(program.Multiply(P, total, dims=P.dims), 'test')
-            rows = terms.linear[0].table.collect()
+            term = terms.linear[0]
+            [factor] = term.factors
+            rows = term.table.collect()
             assert rows.height == 72, 'one row per coordinate of p, not one per coordinate and snapshot'
-            assert rows[InternalColumn.COEFFICIENT].unique().to_list() == [24.0], 'every term carries the whole total'
+            assert factor.values.parameter is None, "the total is a value the query derived, and no parameter's table"
+            assert factor.values.table[InternalColumn.CONSTANT_TERM].to_list() == [24.0], (
+                'the load is added up once, before the product'
+            )
+            assert rows[InternalColumn.SCALE].unique().to_list() == [1.0], (
+                'beside the coefficient is the number the model wrote, and the total is not multiplied into it'
+            )
+            assert numbers(term).unique().to_list() == [24.0], 'every term carries the whole total'
 
         def test_a_reduction_carries_absence_between_terms_and_not_into_the_one_it_came_from(self):
             """`sum(p + q)` sums where each exists, and a lone term is not narrowed by itself, so it costs no join."""
@@ -477,16 +514,16 @@ class TestEdgeCases:
             assert kept.height > 0, 'the case admits some row, so the comparison is not of two empty tables'
 
         @pytest.mark.parametrize(
-            ('entries', 'built'),
+            ('entries', 'in_memory'),
             [
-                pytest.param(2, 1, id='read by two entries, built once'),
-                pytest.param(1, 2, id='read by one entry, built at each ask'),
+                pytest.param(2, True, id='read by two entries, collected into memory'),
+                pytest.param(1, False, id='read by one entry, left a query'),
             ],
         )
-        def test_a_named_expression_is_built_once_per_build_where_entries_share_it(
-            self, monkeypatch: pytest.MonkeyPatch, entries: int, built: int
+        def test_a_named_expression_is_built_once_per_build_and_collected_where_entries_share_it(
+            self, monkeypatch: pytest.MonkeyPatch, entries: int, in_memory: bool
         ) -> None:
-            """Each entry runs its own query, so an expression two of them read is collected into memory once; one entry's stays a query its joins push into."""
+            """Each entry runs its own query, so an expression two of them read is collected into memory; one entry's stays a query its joins push into, the same terms at each ask."""
             builder, calls, real = _reading_cost_p(entries), [], _ExpressionQuery.terms
 
             def counted(self: _ExpressionQuery, e: program.Expression) -> ExpressionTerms:
@@ -496,15 +533,20 @@ class TestEdgeCases:
 
             monkeypatch.setattr(_ExpressionQuery, 'terms', counted)
             first, second = builder.expression(COST_P, 'first'), builder.expression(COST_P, 'second')
-            assert len(calls) == built, 'the expression is built once where the program reads it twice'
-            assert (first is second) == (built == 1), 'and the second reader is handed what the first built'
+            assert len(calls) == 1, 'the expression is built once, however often the program reads it'
+            assert first is second, 'and the second reader is handed what the first built'
+            assert ('JOIN' not in query(first.linear[0].table)) == in_memory, (
+                'the product is a table in memory only where two entries read it'
+            )
 
         def test_a_named_expression_collected_in_memory_has_the_tables_it_was_built_with(self) -> None:
             """Every table a shared expression's terms read comes back from collection beside the term, presence and region it belongs to."""
             from specsolve._engine.queries import _collected_in_memory
 
-            def table(column: str, *labels: str) -> pl.LazyFrame:
-                return pl.LazyFrame({column: list(labels)})
+            def table(column: str, *labels: str, numbers: tuple[str, ...] = ()) -> pl.LazyFrame:
+                return pl.LazyFrame({column: list(labels)} | {name: [1.0] * len(labels) for name in numbers})
+
+            linear = (InternalColumn.COL, InternalColumn.COEFFICIENT)
 
             claimed = (
                 Presence(table('snapshot', 'u0'), ('snapshot',), of=('condition', AVAILABLE)),
@@ -514,24 +556,28 @@ class TestEdgeCases:
                 (
                     Term(
                         ('generator',),
-                        table('generator', 'p'),
+                        table('generator', 'p', numbers=linear),
                         'linear',
                         (Presence(table('generator', 'x0'), ('generator',)),),
                     ),
                     Term(
                         ('generator',),
-                        table('generator', 'q'),
+                        table('generator', 'q', numbers=linear),
                         'linear',
                         (Presence(table('generator', 'x1'), ('generator',), claimed),),
                     ),
                     Term(
                         ('generator',),
-                        table('generator', 'c'),
+                        table('generator', 'c', numbers=(InternalColumn.CONSTANT_TERM,)),
                         'constant',
                         (Presence(table('generator', 'x2'), ('generator',)),),
                         regions=(Presence(table('generator', 'r0'), ('generator',)),),
                     ),
-                    Term(('generator',), table('generator', 'pq'), 'quadratic'),
+                    Term(
+                        ('generator',),
+                        table('generator', 'pq', numbers=(*linear, InternalColumn.SECOND_COL)),
+                        'quadratic',
+                    ),
                 )
             )
 

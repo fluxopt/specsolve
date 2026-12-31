@@ -89,6 +89,7 @@ def encoded(
     parameters: dict[str, pl.LazyFrame] = {}
     rows_of: dict[str, int] = {}
     given: dict[str, pl.LazyFrame] = {}
+    swapped = set[str]()
     for name, p in program.parameters.items():
         if standing is not None and name in kept:
             parameters[name], rows_of[name] = standing.parameters[name], standing.parameter_rows[name]
@@ -102,6 +103,7 @@ def encoded(
             and all(dimensions[d] is standing.dimensions[d] for d in p.dims)
         ):
             table = _at_values(standing.parameters[name].pipe(collected), tidy[name])
+            swapped.add(name)
             lap('attach', 'encode', name)
         else:
             table = _encoded_parameter(name, p, tidy[name], dimensions, lap)
@@ -114,6 +116,7 @@ def encoded(
         program=program,
         plan=AttachPlan(program) if standing is None else standing.plan,
         given=given,
+        swapped=frozenset(swapped),
     )
 
 

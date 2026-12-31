@@ -385,6 +385,8 @@ class AttachedSources:
     settled: Mapping[program.Condition, bool] = field(default_factory=dict)
     #: What an update changes; `None` in a first build.
     change: Change | None = None
+    #: The parameters an update holds as the standing build's table at other values, so with its coordinates row for row.
+    swapped: frozenset[str] = frozenset()
 
     def positions(self, dims: tuple[str, ...]) -> Positions:
         """The product of *dims*, each coordinate at its row-major position."""

@@ -18,7 +18,7 @@ import polars as pl
 import polars.selectors as cs
 from mathspec.errors import did_you_mean
 
-from specsolve._attached import Relabelling, at_labels, lists_the_coordinates_of
+from specsolve._attached import Relabelling, at_labels
 from specsolve._clock import untimed
 from specsolve._collect import collected, collected_all
 from specsolve._inputs import (
@@ -398,32 +398,49 @@ def _revalued_parameters(
         was = labels_of(program, standing, d)
         if was.len() == now.len() and not was.equals(now, check_dtypes=True):
             changes[d] = Relabelling(was, now)
-    revalued: dict[str, pl.DataFrame] = {}
+    asked: dict[str, tuple[pl.DataFrame, pl.Series, pl.LazyFrame]] = {}
     for name, source in data.items():
         if name in program.parameters:
             table = at_labels(standing[name], changes)
             if isinstance(source, (pl.Series, Mapping)):
                 source = parameter_table(name, program.parameters[name], source, labels).pipe(collected)
-            if (values := _new_values(source, table)) is not None:
-                revalued[name] = table.replace_column(table.width - 1, values)
-    return revalued
+            if (new := _new_values(source, table)) is not None:
+                asked[name] = (table, *new)
+    listed = collected_all(lists for _, _, lists in asked.values())
+    return {
+        name: table.replace_column(table.width - 1, values)
+        for (name, (table, values, _)), lists in zip(asked.items(), listed, strict=True)
+        if lists.item()
+    }
 
 
-def _new_values(source: ReadSource, was: pl.DataFrame) -> pl.Series | None:
-    """The values of *source* where it may differ from *was* in finite numbers alone, else ``None``.
+def _new_values(source: ReadSource, was: pl.DataFrame) -> tuple[pl.Series, pl.LazyFrame] | None:
+    """The values of *source* where it may differ from *was* in finite numbers alone, and the query that says whether it does, else ``None``.
 
-    That is a table in memory that lists the coordinates of *was* in the same
-    order and types, or the number of a parameter over no dimension.
+    That is a table in memory with the columns of *was* in its types and as
+    many rows, or the number of a parameter over no dimension. The query
+    answers whether it lists the coordinates of *was* in the same order: an
+    update of many parameters collects every one's at once, as a comparison
+    of labels takes one core.
     """
     if isinstance(source, int | float) and was.width == 1:
         source = pl.DataFrame({PublicColumn.VALUE: [source]})
     if not isinstance(source, pl.DataFrame) or not was.schema.items() <= source.schema.items():
         return None
-    numbers = source.get_column(PublicColumn.VALUE).to_numpy().copy()
-    is_finite = numbers.dtype.kind in 'iuf' and np.isfinite(numbers).all()
-    if not is_finite or not lists_the_coordinates_of(source, was, was.columns[:-1]):
+    if source.height != was.height:
         return None
-    return pl.Series(PublicColumn.VALUE, numbers)
+    numbers = source.get_column(PublicColumn.VALUE).to_numpy().copy()
+    if numbers.dtype.kind not in 'iuf' or not np.isfinite(numbers).all():
+        return None
+    paired = pl.DataFrame(
+        [
+            t.get_column(k).alias(f'{side}_{i}')
+            for i, k in enumerate(was.columns[:-1])
+            for side, t in (('now', source), ('had', was))
+        ]
+    )
+    same = [pl.col(f'now_{i}').eq_missing(pl.col(f'had_{i}')).all() for i in range(was.width - 1)]
+    return pl.Series(PublicColumn.VALUE, numbers), paired.lazy().select(pl.all_horizontal(same or [pl.lit(value=True)]))
 
 
 def _read_at_once(program: Program, data: Mapping[str, ReadSource]) -> dict[str, ReadSource]:

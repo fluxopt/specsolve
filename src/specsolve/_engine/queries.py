@@ -31,6 +31,7 @@ from specsolve._engine.terms import (
     ExpressionTerms,
     Presence,
     Term,
+    Values,
     acted_along,
     combined,
     constant_scalar,
@@ -41,13 +42,14 @@ from specsolve._engine.terms import (
     refuse_a_term_without_the_dims,
     spread_term,
     where_present,
+    with_written,
 )
 from specsolve._messages import negative_window_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError, SpecsolveError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from specsolve._engine.conditions import Placement
 
@@ -64,10 +66,15 @@ def _totalled(p: Term) -> pl.LazyFrame:
 
 
 def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
-    """*terms* with every table they read, presences, regions and claims included, collected in one pass, a shared one once."""
+    """*terms* with every table they read, presences, regions and claims included, collected in one pass, a shared one once.
+
+    Of a term's table its numbers alone are collected, so the term holds no
+    factor after: a build reads no place, and what reads the places of an
+    entry forms its terms with nothing collected here.
+    """
     tables: dict[int, pl.LazyFrame] = {}
     for p in terms.every:
-        tables.setdefault(id(p.table), p.table)
+        tables.setdefault(id(p.table), p.table.select(*p.dims, *p.numbers))
         for x in (*p.presences, *p.regions):
             tables.setdefault(id(x.table), x.table)
             for u in x.unclaimed:
@@ -84,7 +91,7 @@ def _collected_in_memory(terms: ExpressionTerms) -> ExpressionTerms:
             table=kept[id(p.table)],
             presences=tuple(gathered(x) for x in p.presences),
             regions=tuple(gathered(x) for x in p.regions),
-        ),
+        ).with_factors(()),
     )
 
 
@@ -98,6 +105,20 @@ def _refuse_a_negative_window(scope: Scope, width: str) -> None:
     negative = widths.filter(pl.col(PublicColumn.VALUE) < 0).unique().sort(PublicColumn.VALUE).pipe(collected)
     if negative.height:
         raise DataError(negative_window_message(width, negative[PublicColumn.VALUE].to_list()))
+
+
+def _read_by_row(
+    constants: tuple[Term, ...], operand: program.Expression, changed: Collection[str] | None
+) -> tuple[Term, ...]:
+    """*constants* of *operand* as a product takes them: each that a query derived collected and read by row.
+
+    Its values are derived from the parameters *operand* reads and from none
+    other, so they stand where none of those is among *changed*, the
+    builder's.
+    """
+    reads = program.parameters_of(operand)
+    stands = changed is not None and reads.isdisjoint(changed)
+    return tuple(p if p.literal or p.factors else p.read_by_row(reads, stands=stands) for p in constants)
 
 
 def _one_coefficient(terms: tuple[Term, ...]) -> tuple[Term, ...]:
@@ -152,14 +173,21 @@ class QueryBuilder:
     by its own dimensions, so one that holds nothing can be left out, where a
     read takes its dimensions from its terms. ``shared`` names the expressions
     a build reads more than once, collected into memory once built.
+    ``changed`` is set on the builder that forms the terms of an entry a
+    standing build holds: the parameters with other values than that build
+    read. Values derived from none of them are the ones it holds, and are not
+    collected again.
     """
 
     scope: Scope
     solution: Solution | None = None
     builds: bool = False
     shared: frozenset[str] = frozenset()
+    changed: Collection[str] | None = field(default=None, compare=False)
     _sparse_dims: dict[str, tuple[str, ...]] = field(default_factory=dict, compare=False, repr=False)
     _collected_terms: dict[str, ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
+    _parameter_terms: dict[str, Term] = field(default_factory=dict, compare=False, repr=False)
+    _named_terms: dict[tuple[str, bool, bool], ExpressionTerms] = field(default_factory=dict, compare=False, repr=False)
 
     def bounds(self, table: pl.LazyFrame, variable: str, v: program.Variable) -> pl.LazyFrame:
         """*table* with ``lb``/``ub`` columns for *variable*, declared as *v*.
@@ -235,6 +263,20 @@ class QueryBuilder:
         No join maintains order; a table's reader verifies it.
         """
         return _ExpressionQuery(self, context, admits_quadratic, reported).terms(expr)
+
+    def parameter_term(self, name: str) -> Term:
+        """[`_parameter_term`][] of *name* read by row, the same term at every read, so its values are collected once."""
+        if name not in self._parameter_terms:
+            stands = self.changed is not None and name not in self.changed
+            self._parameter_terms[name] = self._parameter_term(name).read_by_row(frozenset({name}), name, stands=stands)
+        return self._parameter_terms[name]
+
+    def parameter_values(self, name: str) -> Values:
+        """The values of parameter *name* as attached, as a term that reads it by row holds them."""
+        dims = self.scope.program.parameters[name].dims
+        value = pl.col(PublicColumn.VALUE).cast(pl.Float64).alias(InternalColumn.CONSTANT_TERM)
+        table = self.scope.attached.parameters[name].select(*dims, value).pipe(collected)
+        return Values(table, dims, frozenset({name}), name)
 
     def _parameter_term(self, name: str) -> Term:
         """A parameter as a constant term, present only at its rows under ``missing: absent``.
@@ -370,15 +412,14 @@ class QueryBuilder:
             zero = pl.LazyFrame(
                 {InternalColumn.CONSTANT_TERM: [0.0]}, schema={InternalColumn.CONSTANT_TERM: pl.Float64}
             )
-            return replace(p, table=pl.concat([p.table.select(*p.carried), zero.select(*p.carried)]))
+            return replace(p, table=with_written(p, zero)).with_factors(p.factors)
         first = self.scope.attached.dimensions[p.dims[0]].table.select(pl.col(InternalColumn.LABEL).alias(p.dims[0]))
         universe = self.scope.widen(first, p.dims[:1], p.dims)
         empty = universe.join(p.table.select(*p.dims).unique(), on=list(p.dims), how='anti')
         zeros = where_present(empty, p.presences).with_columns(
             pl.lit(0.0, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
         )
-        filled = pl.concat([p.table.select(*p.dims, *p.carried), zeros.select(*p.dims, *p.carried)])
-        return replace(p, table=filled, regions=())
+        return replace(p, table=with_written(p, zeros), regions=()).with_factors(p.factors)
 
     def _pulled_back(self, p: Term, a: program.JoinColumns) -> tuple[tuple[Presence, ...], tuple[Presence, ...]]:
         """Where a lookup's variables exist, then its regions, over the fine dimensions they now span.
@@ -434,9 +475,9 @@ class _ExpressionQuery:
             table = pl.LazyFrame(
                 {InternalColumn.CONSTANT_TERM: [float(e.value)]}, schema={InternalColumn.CONSTANT_TERM: pl.Float64}
             )
-            return ExpressionTerms((Term((), table, 'constant'),))
+            return ExpressionTerms((Term((), table, 'constant', literal=True),))
         if isinstance(e, program.ParameterReference):
-            return ExpressionTerms((self.builder._parameter_term(e.name),))
+            return ExpressionTerms((self.builder.parameter_term(e.name),))
         if isinstance(e, program.VariableReference):
             return ExpressionTerms((self.builder._variable_term(e.name),))
         if isinstance(e, program.Dual):
@@ -604,7 +645,10 @@ class _ExpressionQuery:
         down into it.
         """
         if e.name not in self.builder.shared:
-            return self.terms(e.body)
+            key = (e.name, self.admits_quadratic, self.reported)
+            if key not in self.builder._named_terms:
+                self.builder._named_terms[key] = self.terms(e.body)
+            return self.builder._named_terms[key]
         if e.name not in self.builder._collected_terms:
             self.builder._collected_terms[e.name] = _collected_in_memory(self.terms(e.body))
         return self.builder._collected_terms[e.name]
@@ -623,10 +667,11 @@ class _ExpressionQuery:
         assert self.admits_quadratic or not (a.linear and b.linear), (
             f'in {self.context}: a quadratic product in an affine position'
         )
-        a_one, b_one = _one_coefficient(a.constant), _one_coefficient(b.constant)
         products = tuple(combined(t, u) for t in a.linear for u in b.linear)
-        products += tuple(combined(t, c) for t in a.linear + a.quadratic for c in b_one)
-        products += tuple(combined(t, c) for t in b.linear + b.quadratic for c in a_one)
+        for of, other, operand in ((a, b, e.right), (b, a, e.left)):
+            if variables := of.linear + of.quadratic:
+                one = _read_by_row(_one_coefficient(other.constant), operand, self.builder.changed)
+                products += tuple(combined(t, c) for t in variables for c in one)
         return ExpressionTerms(products + _constant_products(a, b))
 
     def _factor(self, operand: program.Expression) -> ExpressionTerms:
@@ -634,12 +679,18 @@ class _ExpressionQuery:
 
         A sum leaves one row per term of the sum for the aggregate at assembly;
         joined to the other factor as it is, each of its rows would repeat every
-        term there.
+        term there. A total is a value a query derived, read by row
+        ([`_read_by_row`][]), so the product goes on holding its factors.
         """
         terms = self.terms(operand)
         if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
             return terms
-        return map_terms(terms, lambda p: replace(p, table=_totalled(p)) if p.kind == 'constant' else p)
+
+        def total(p: Term) -> Term:
+            (read,) = _read_by_row((replace(p, table=_totalled(p)),), operand, self.builder.changed)
+            return read
+
+        return map_terms(terms, lambda p: total(p) if p.kind == 'constant' else p)
 
     def _quotient(self, e: program.Divide) -> ExpressionTerms:
         """``a / b``, where *b* carries no variable, added up first to one value per coordinate.
@@ -670,6 +721,8 @@ class _ExpressionQuery:
                 )
                 present = present.select(InternalColumn.PRESENT)
             divisor = replace(divisor, presences=(*divisor.presences, Presence(present, divisor.dims)))
+        if a.linear or a.quadratic:
+            (divisor,) = _read_by_row((divisor,), e.divisor, self.builder.changed)
         return map_terms(a, lambda p: combined(spread_term(self.scope, p, divisor.dims), divisor, '/'))
 
     def _shaped(
@@ -705,8 +758,8 @@ class _ExpressionQuery:
         """
         refuse_a_term_without_the_dims(p, over, self.context, f'sum(over={list(over)})')
         keep = tuple(d for d in p.dims if d not in over)
-        table = p.table.select(*keep, *p.carried)
-        summed = Term(keep, table, p.kind, parameters=p.parameters)
+        table = p.table.select(*keep, *p.kept)
+        summed = Term(keep, table, p.kind, parameters=p.parameters).with_factors(p.factors)
         return self.builder._empty_sums(
             summed if p.signed_variable is None else summed.as_signed_variable(*p.signed_variable)
         )
@@ -726,8 +779,8 @@ class _ExpressionQuery:
     def _remap_term(self, p: Term, columns: program.JoinColumns) -> Term:
         """Trade the dimensions *columns* drops for the ones it adds, through its table."""
         mapped = mapping(self.scope.attached.tables, columns)
-        table, dims = table_join(p.table, mapped, columns, p.dims, p.carried)
-        return Term(dims, table, p.kind, parameters=p.parameters)
+        table, dims = table_join(p.table, mapped, columns, p.dims, p.kept)
+        return Term(dims, table, p.kind, parameters=p.parameters).with_factors(p.factors)
 
     def _region(self, r: program.Region) -> ExpressionTerms:
         """One region's value, kept where the region applies; the regions are disjoint.
@@ -773,12 +826,13 @@ class _ExpressionQuery:
             regions = (*p.regions, claim) if p.kind == 'constant' else ()
             if claimed is None:
                 joined, condition = query_condition(self.scope, p.table, when, p.dims)
-                table = joined.filter(condition.fill_null(value=False)).select(*p.dims, *p.carried)
-                return replace(p, table=table, presences=presences, regions=regions)
+                table = joined.filter(condition.fill_null(value=False)).select(*p.dims, *p.kept)
+                return replace(p, table=table, presences=presences, regions=regions).with_factors(p.factors)
             shared = tuple(d for d in p.dims if d in on)
             out_dims = p.dims + tuple(d for d in on if d not in p.dims)
-            table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.carried)
-            return replace(p, dims=out_dims, table=table, presences=presences, regions=regions)
+            table = join_on(p.table, claimed, shared, 'inner').select(*out_dims, *p.kept)
+            kept = replace(p, dims=out_dims, table=table, presences=presences, regions=regions)
+            return kept.with_factors(p.factors)
 
         return map_terms(self.terms(r.value), kept)
 

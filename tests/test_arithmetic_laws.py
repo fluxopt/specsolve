@@ -303,6 +303,9 @@ class TestContract:
                 pytest.param({}, id='a-term'),
                 pytest.param({'constraints': {'c': {'expression': 'x * d / d <= 10'}}}, id='a-term-zero-over-zero'),
                 pytest.param(
+                    {'constraints': {'c': {'expression': '0 * x / d <= 10'}}}, id='a-term-the-model-wrote-zero-times'
+                ),
+                pytest.param(
                     {'constraints': {'c': {'expression': 'x / (2 - d) <= 10'}}}, id='a-divisor-that-adds-up-to-zero'
                 ),
                 pytest.param(

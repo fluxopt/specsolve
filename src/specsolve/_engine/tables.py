@@ -14,7 +14,7 @@ from mathspec import program
 
 from specsolve._collect import collected
 from specsolve._engine.scope import join_on
-from specsolve._engine.terms import Presence, Term, refuse_a_term_without_the_dims
+from specsolve._engine.terms import Presence, Term, refuse_a_term_without_the_dims, with_written
 from specsolve._names import InternalColumn, PublicColumn
 
 if TYPE_CHECKING:
@@ -246,19 +246,19 @@ def translate_term(scope: Scope, p: Term, s: program.Translate, context: str, *,
     """
     refuse_a_term_without_the_dims(p, [s.along], context, f'shift(along={s.along!r})')
     edge = _Edge.of(scope, s)
-    table = edge.remap(p.table, p.carried, p.dims)
-    if not s.wrap and s.fill is not None and p.kind == 'constant':
+    writes_a_fill = not s.wrap and s.fill is not None and p.kind == 'constant'
+    table = edge.remap(p.table, p.kept, p.dims)
+    if writes_a_fill:
         filled = edge.vacated((*(d for d in p.dims if d != s.along), s.along), None)
-        table = pl.concat(
-            [table, filled.with_columns(pl.lit(s.fill, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM))],
-            how='vertical_relaxed',
-        )
-    return replace(
+        fill = pl.lit(s.fill, dtype=pl.Float64).alias(InternalColumn.CONSTANT_TERM)
+        table = with_written(replace(p, table=table).with_factors(p.factors), filled.with_columns(fill))
+    translated = replace(
         p,
         table=table,
         presences=edge.presences(p, over_a_variable=over_a_variable),
         regions=tuple(edge.travelled(x, p.dims, over_a_variable=False) for x in p.regions),
     )
+    return translated.with_factors(p.factors)
 
 
 @dataclass(frozen=True)
