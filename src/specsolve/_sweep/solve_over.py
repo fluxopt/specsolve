@@ -22,7 +22,7 @@ import polars as pl
 
 from specsolve import _parquet as parquet
 from specsolve._answer import ENTRIES, Answer, merged_reasons
-from specsolve._answer.layout import read_reasons
+from specsolve._answer.layout import entry_columns, read_reasons
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
 from specsolve._answer.result import Result
 from specsolve._api import SolveOptions, attach_sources, build, check, refuse_unknown_start
@@ -32,7 +32,17 @@ from specsolve._encoding import refuse_unknown_statuses, start_parameter
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
 from specsolve._sources import as_parameter_source, as_sources, table_sources
-from specsolve._sweep.axes import Axis, CarryRule, EachWindow, Slice, Stitch, as_built, axis_from, with_member_column
+from specsolve._sweep.axes import (
+    Axis,
+    CarryRule,
+    EachLabel,
+    EachWindow,
+    Slice,
+    Stitch,
+    as_built,
+    axis_from,
+    with_member_column,
+)
 from specsolve._sweep.sweep import SliceFiles, Sweep, slice_tables
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
@@ -134,15 +144,15 @@ def solve_over(
         LayoutError: An *archive* directory that holds something other than
             a sweep archive, or one in a layout that has changed since it was
             written.
-        DataError: No source carries an EachLabel axis, a labels table
-            carries it, an EachWindow axis's dimension has no labels, or the
-            axis produced no slices.
+        DataError: The axis's dimension has no labels, no source carries an
+            EachLabel axis the spec does not declare, a labels table carries
+            one, or the axis produced no slices.
 
     Warns:
-        SpecsolveWarning: A source carrying an EachLabel axis that is
-            short of a label another has — that slice builds it empty —
-            or a *start* that leaves a slice no row, which starts that slice
-            from nothing.
+        SpecsolveWarning: A source carrying an EachLabel axis the spec does
+            not declare, short of a label another has — that slice builds it
+            empty — or a *start* that leaves a slice no row, which starts
+            that slice from nothing.
     """
     axis = axis_from(over)
     if axis.carry and executor is not None:
@@ -163,7 +173,7 @@ def solve_over(
     refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
     tables = _archived_sources(program, axis, sources, slices[0].sources)
     with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer:
-        sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys))
+        sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, program))
         sweep = replace(sweep, sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, program, keys.name, eager=True))
@@ -340,12 +350,13 @@ def _archived_sources(
 ) -> dict[str, pl.DataFrame | pl.LazyFrame]:
     """The tidy table each source of the sweep is archived as, keyed as *sources* are.
 
-    A windowed sweep's sources are the ones a single solve attaches, so they
-    are tidied whole. An [`EachLabel`][] sweep's are tidied from *one_slice*,
-    except the ones the axis cuts, which are archived whole. Either is refused
-    where a build would refuse it, before the archive is written from it.
+    The sources of a sweep along a dimension the spec declares are the ones a
+    single solve attaches, so they are tidied whole. Any other sweep's are
+    tidied from *one_slice*, except the ones the axis cuts, which are archived
+    whole. Either is refused where a build would refuse it, before the archive
+    is written from it.
     """
-    if isinstance(axis, EachWindow):
+    if axis.dim in program.dimensions:
         return dict(attach_sources(program, sources)[0])
     tables: dict[str, pl.DataFrame | pl.LazyFrame] = dict(attach_sources(program, one_slice)[0])
     for name, obj in sources.items():
@@ -413,16 +424,17 @@ def build_slice(
     position = keys.index(key)
     if sweep is None or position == 0:
         return build(spec, slices[position].sources)
-    carried = sorted({rule.variable for rule in slicing.carry.values()})
+    columns = entry_columns(slicing.program, 'primal')
+    carried = {name: columns[name] for name in sorted({rule.variable for rule in slicing.carry.values()})}
     left = partial(_left_in, sweep, carried, isinstance(axis, EachWindow), key)
     *_, current = as_built(slices[position - 1 : position + 1], slicing.carry, left)
     return build(spec, current.sources)
 
 
 def _left_in(
-    sweep: Sweep, carried: Sequence[str], per_window: bool, key: Label, before: Slice
+    sweep: Sweep, carried: Mapping[str, Sequence[str]], per_window: bool, key: Label, before: Slice
 ) -> dict[str, pl.DataFrame]:
-    """What the slice *before* left in *sweep* of each *carried* variable, for the slice *key* to be built from.
+    """What the slice *before* left in *sweep* of each variable *carried* gives the columns of, for the slice *key* to be built from.
 
     A carried sweep stopped at the first slice that left nothing, and built none after it.
     """
@@ -430,19 +442,22 @@ def _left_in(
     ran = sweep.records.filter(pl.col(column) == before.key)
     if ran.is_empty():
         raise SpecsolveError(
-            f'sweep= did not run slice {before.key!r}, the one before {key!r}, so it holds no {carried} '
+            f'sweep= did not run slice {before.key!r}, the one before {key!r}, so it holds no {[*carried]} '
             f'to build slice {key!r} from. It ran {len(sweep)} slice(s), keyed {_listed(sweep.keys)}. Without '
             f'sweep=, the slice is built from the sources as given.'
         )
     if not ran['has_primal'][0]:
         raise SpecsolveError(
             f'slice {before.key!r} terminated {ran["termination_condition"][0]} in sweep=, so it left no '
-            f'{carried} to build slice {key!r} from. A carried sweep stops at the first slice that '
+            f'{[*carried]} to build slice {key!r} from. A carried sweep stops at the first slice that '
             f'leaves nothing to carry, so slice {before.key!r} is the one to build.'
         )
     return {
-        name: sweep.scan(name, per_window=per_window).filter(pl.col(column) == before.key).drop(column).pipe(collected)
-        for name in carried
+        name: sweep.scan(name, per_window=per_window)
+        .filter(pl.col(column) == before.key)
+        .select(columns)
+        .pipe(collected)
+        for name, columns in carried.items()
     }
 
 
@@ -479,15 +494,15 @@ def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> 
     """
     spec = as_spec(spec)
     program = check(spec)
-    windowed = axis.dim if isinstance(axis, EachWindow) else None
+    cut = axis.dim if isinstance(axis, EachWindow) or axis.dim in program.dimensions else None
     carry = {parameter: CarryRule.resolved(program, parameter, variable) for parameter, variable in axis.carry.items()}
     for parameter, rule in carry.items():
-        rule.refuse_unseeded_or_misshapen(program, sources, parameter, windowed)
+        rule.refuse_unseeded_or_misshapen(program, sources, parameter, cut)
     sources = as_sources(program, sources)
     axis._refuse_an_uncuttable_program(program, sources)
     default = f'{axis.dim}_start' if isinstance(axis, EachWindow) else axis.dim
     key_name = default if axis.key_name is None else axis.key_name
-    _refuse_a_taken_key_name(program, key_name)
+    _refuse_a_taken_key_name(program, axis, key_name)
     slices, stitch = axis._slice(program, sources, key_name)
     return Slicing(spec, sources, program, carry, _slice_keys(key_name, slices), slices, stitch)
 
@@ -519,10 +534,14 @@ def _slice_keys(key_name: str, slices: Sequence[Slice]) -> pl.Series:
     return keys
 
 
-def _refuse_a_taken_key_name(program: Program, key_name: str) -> None:
-    """Refuse a *key_name* that is reserved, a dimension the spec declares, or a column a sweep table carries."""
+def _refuse_a_taken_key_name(program: Program, axis: Axis, key_name: str) -> None:
+    """Refuse a *key_name* that is reserved, a dimension the spec declares, or a column a sweep table carries.
+
+    An [`EachLabel`][] sweep along a declared dimension is keyed by that dimension's own column.
+    """
     refuse_reserved(key_name, f'key_name={key_name!r}')
-    if key_name in program.dimensions:
+    own = axis.dim if isinstance(axis, EachLabel) else None
+    if key_name in program.dimensions and key_name != own:
         raise SpecsolveError(
             f'key_name={key_name!r} is a dimension the spec declares, so the slice key would collide '
             f'with a column the tables already carry. Name it something the spec does not use.'

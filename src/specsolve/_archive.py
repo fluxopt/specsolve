@@ -27,6 +27,7 @@ from specsolve._answer.layout import (
     MANIFEST_FILE,
     METRICS_FILE,
     RECORD_FILE,
+    entry_columns,
     other_layout,
     read_outputs,
     read_reasons,
@@ -48,6 +49,7 @@ from specsolve.errors import LayoutError, SpecsolveError
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
+    from mathspec.program import Program
     from mathspec.spec import Spec
 
     from specsolve._answer.result import Result
@@ -281,7 +283,7 @@ def _sweep_evaluator(
     def evaluate(expression: str | Mapping[str, object]) -> pl.DataFrame:
         _refuse_carried(spec, axis, expression)
         slicing = slice_sources(spec, sources, axis)
-        solved = _solved_by_slice(sweep)
+        solved = _solved_by_slice(sweep, slicing.program)
         pieces = []
         no_duals = whole_kind_reason(sweep._reasons, 'dual')
         for current in as_built(slicing.slices, slicing.carry, lambda before: solved[before.key]['primal']):
@@ -292,7 +294,7 @@ def _sweep_evaluator(
                 continue
             one = build(spec, current.sources)._evaluator(answered['primal'], answered['dual'] or None, no_duals)
             key = pl.lit(current.key, dtype=sweep.records.schema[key_name]).alias(key_name)
-            pieces.append(one(expression).select(key, pl.all()))
+            pieces.append(one(expression).select(key, pl.exclude(key_name)))
         if not pieces:
             raise SpecsolveError('no slice of this sweep produced a solution, so an expression has nothing to read at.')
         return pl.concat(pieces)
@@ -311,14 +313,15 @@ def _refuse_carried(spec: Spec, axis: Axis, expression: str | Mapping[str, objec
         )
 
 
-def _solved_by_slice(sweep: Sweep) -> dict[Label, dict[str, dict[str, pl.DataFrame]]]:
-    """Each recorded slice's primal and dual tables by name, without the key, under its key."""
+def _solved_by_slice(sweep: Sweep, program: Program) -> dict[Label, dict[str, dict[str, pl.DataFrame]]]:
+    """Each recorded slice's primal and dual tables by name, over the dimensions *program* gives them, under its key."""
     key_name = sweep.key_name
     solved: dict[Label, dict[str, dict[str, pl.DataFrame]]] = {
         key: {'primal': {}, 'dual': {}} for key in sweep.records[key_name]
     }
     for kind in ('primal', 'dual'):
+        columns = entry_columns(program, kind)
         for name, table in sweep._slices.get(kind, {}).items():
             for part in table.pipe(collected).partition_by(key_name, maintain_order=True):
-                solved[part[key_name][0]][kind][name] = part.drop(key_name)
+                solved[part[key_name][0]][kind][name] = part.select(columns[name])
     return solved

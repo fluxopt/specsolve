@@ -528,7 +528,7 @@ class TestContract:
             ('over', 'without', 'key', 'refusal'),
             [
                 pytest.param('snapshot', None, 0, 'over= takes EachLabel or EachWindow', id='no-axis'),
-                pytest.param(sps.EachLabel('snapshot'), None, 0, "EachLabel('snapshot') squeezes 'snapshot' out of every source, and the spec declares it", id='an-axis-the-spec-does-not-allow'),
+                pytest.param(sps.EachWindow('generator', horizon=1, lookahead=0), None, 'wind', "EachWindow('generator') reads the order of 'generator', which is not declared ordered", id='an-axis-the-spec-does-not-allow'),
                 pytest.param(SOLVE_OVER_ARCHIVE_CARRIED, 'soc_initial', 0, "supply 'soc_initial' in sources as the seed", id='a-carry-with-no-seed'),
                 pytest.param(sps.EachWindow('snapshot', horizon=3, lookahead=0, key_name='snapshot'), None, 0, "key_name='snapshot' is a dimension the spec declares", id='a-key-name-that-is-a-dimension'),
                 pytest.param(sps.EachWindow('snapshot', horizon=3, lookahead=0), None, 99, 'key=99 is no slice of this axis, whose 4 slices are keyed 0, 3, 6, 9.', id='a-key-that-is-no-slice-of-few'),

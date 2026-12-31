@@ -10,7 +10,7 @@ import pytest
 from mathspec import override
 
 import specsolve as sps
-from tests.helpers import by_coordinate, named_spec
+from tests.helpers import by_coordinate, named_spec, sweep_shapes
 from tests.models import DISPATCH, DISPATCH_SPEC, MULTI_STORE, WINDOW, scenario_sources, span_sources
 
 #: A sweep over the scenarios of [`scenario_sources`][tests.models.scenario_sources], as plain data.
@@ -20,6 +20,51 @@ SCENARIOS = {'each': 'label', 'dim': 'scenario'}
 WINDOWS = {'each': 'window', 'dim': 'snapshot', 'horizon': 4, 'lookahead': 0}
 
 MYOPIC = named_spec('solve_over_myopic')
+
+#: [`MYOPIC`][] with its periods declared, so what one period builds is a row of the model's own.
+PATHWAY = override(
+    MYOPIC,
+    [
+        {
+            'dimensions': {'period': {'dtype': 'int'}},
+            'parameters': {'demand': {'dims': ['period']}},
+            'variables': {'build': {'dims': ['generator', 'period']}, 'total': {'dims': ['generator', 'period']}},
+            'constraints': {'accumulate': {'dims': ['generator', 'period']}, 'meet': {'dims': ['period']}},
+            'objective': {'expression': 'sum(build * cost)'},
+        }
+    ],
+)
+
+#: Each period on its own, handed what the one before it built.
+PERIODS = {'each': 'label', 'dim': 'period', 'carry': {'existing': 'total'}}
+
+#: Dispatch with a size per generator, which is over no snapshot.
+SIZED = override(
+    DISPATCH_SPEC,
+    [
+        {
+            'variables': {'size': {'dims': ['generator'], 'bounds': {'lower': 0}}},
+            'constraints': {'within': {'dims': ['snapshot', 'generator'], 'expression': 'p <= size'}},
+            'objective': {'expression': 'sum(p * cost) + sum(size)'},
+        }
+    ],
+)
+
+#: What declares the scenarios of [`scenario_sources`][tests.models.scenario_sources] in a dispatch.
+WITH_SCENARIOS = {
+    'dimensions': {'scenario': {'dtype': 'str'}},
+    'parameters': {'load': {'dims': ['snapshot', 'scenario']}},
+    'variables': {'p': {'dims': ['snapshot', 'scenario', 'generator']}},
+    'constraints': {'balance': {'dims': ['snapshot', 'scenario']}},
+}
+
+#: Dispatch over the scenarios it declares, which nothing ties together.
+SCENARIO_DISPATCH = override(DISPATCH_SPEC, [WITH_SCENARIOS])
+
+#: [`SIZED`][] over the scenarios it declares, in which one size serves every scenario of a single solve.
+SCENARIO_SIZED = override(
+    SIZED, [WITH_SCENARIOS, {'constraints': {'within': {'dims': ['snapshot', 'scenario', 'generator']}}}]
+)
 
 
 #: [`WINDOW`][tests.models.WINDOW] with a row that reads the load two snapshots ahead.
@@ -68,6 +113,11 @@ def _pathway() -> dict[str, pl.DataFrame]:
         'existing': pl.DataFrame({'generator': ['wind', 'gas'], 'value': [0.0, 0.0]}),
         'demand': pl.DataFrame({'period': [1, 2, 3], 'value': [10.0, 25.0, 40.0]}),
     }
+
+
+def _declared_scenarios() -> dict[str, object]:
+    """The scenario sources with the labels of the scenarios, in an order that is not the sorted one."""
+    return scenario_sources() | {'scenario': ['low', 'mid', 'high']}
 
 
 def _unseeded() -> dict[str, object]:
@@ -131,13 +181,6 @@ class TestContract:
             with pytest.raises(sps.errors.SpecsolveError, match=refusal):
                 sps.solve_over(WINDOW, span_sources(12), over)
 
-        def test_a_label_sweep_over_a_dimension_the_spec_declares_is_refused(self) -> None:
-            """A label sweep squeezes its dimension out of every source, so a declared dimension would be left with no data."""
-            with pytest.raises(
-                sps.errors.SpecsolveError, match=re.escape("EachLabel('generator') squeezes 'generator'")
-            ):
-                sps.solve_over(WINDOW, span_sources(8), {'each': 'label', 'dim': 'generator'})
-
         def test_a_window_over_a_dimension_the_spec_does_not_declare_is_refused_by_name(self) -> None:
             """A window cuts a declared dimension, and the refusal names the near miss and the axis for a column of the data."""
             with pytest.raises(
@@ -155,6 +198,129 @@ class TestContract:
             ) as refused:
                 sps.solve_over(spec, DISPATCH.sources, {**WINDOWS, 'horizon': 2})
             assert "'snapshot: {ordered: true}'" in str(refused.value), 'the refusal names the rewrite'
+            assert 'EachLabel solves each label on its own' in str(refused.value), 'and the axis that needs no order'
+
+    class TestEachLabelOfADimensionTheSpecDeclares:
+        @pytest.mark.parametrize('shape', sweep_shapes())
+        def test_the_answer_is_the_one_of_a_spec_without_the_dimension(self, shape, tmp_path) -> None:
+            """Each label is solved on its own, so an entry over the dimension and one that is not are both keyed by it, once."""
+            declared = shape(tmp_path, SCENARIO_SIZED, _declared_scenarios(), SCENARIOS)
+            without = sps.solve_over(SIZED, scenario_sources(), SCENARIOS)
+            assert declared.keys == ['low', 'mid', 'high'], 'the slices run in the order of the labels in the sources'
+            objectives = dict(without.records.select('scenario', 'objective').iter_rows())
+            assert dict(declared.records.select('scenario', 'objective').iter_rows()) == pytest.approx(objectives), (
+                'each scenario has the objective of its own model'
+            )
+            for name in ('p', 'size'):
+                answer = declared.primal(name)
+                assert answer.columns == without.primal(name).columns, 'the key comes first, and stands there once'
+                assert by_coordinate(answer) == pytest.approx(by_coordinate(without.primal(name))), (
+                    f'{name} is what the scenario alone gives, a size of its own included'
+                )
+
+        def test_one_spec_solves_the_labels_together_or_each_on_its_own(self) -> None:
+            """Nothing ties the scenarios together, so their objectives add up to the one of a single solve."""
+            alone = sps.solve_over(SCENARIO_DISPATCH, _declared_scenarios(), SCENARIOS)
+            together = sps.solve(SCENARIO_DISPATCH, _declared_scenarios())
+            assert alone.records['objective'].sum() == pytest.approx(together.objective), 'the same total either way'
+
+        @pytest.mark.parametrize('shape', sweep_shapes('read', 'scanned', 'archived'))
+        def test_an_expression_off_the_archive_is_valued_at_each_label(self, shape, tmp_path) -> None:
+            """A sum over every dimension is one number per slice, where a window has no answer to give for it."""
+            sweep = shape(tmp_path, SCENARIO_DISPATCH, _declared_scenarios(), SCENARIOS)
+            assert dict(sweep.evaluate('sum(p * cost)').iter_rows()) == pytest.approx(
+                dict(sweep.records.select('scenario', 'objective').iter_rows())
+            ), 'the cost of a slice is its objective'
+            assert sweep.evaluate('p * cost').columns == ['scenario', 'generator', 'snapshot', 'value'], 'the key once'
+
+        def test_a_label_that_has_no_solution_leaves_the_others_solved(self) -> None:
+            """One scenario asks for more than the generators give, and its record says so beside the answers of the rest."""
+            sources = _declared_scenarios()
+            load = sources['load'].with_columns(
+                value=pl.when(pl.col('scenario') == 'mid').then(1e6).otherwise(pl.col('value'))
+            )
+            sweep = sps.solve_over(SCENARIO_DISPATCH, sources | {'load': load}, SCENARIOS)
+            assert sweep.records['termination_condition'].to_list() == ['optimal', 'infeasible', 'optimal'], (
+                'one record per scenario, in slice order'
+            )
+            assert sweep.primal('p')['scenario'].unique().sort().to_list() == ['high', 'low'], 'mid has no rows'
+
+        def test_a_carry_drops_the_dimension_and_hands_on_the_row_of_the_label(self, tmp_path) -> None:
+            """The capacity one period ends with seeds the next, live, on a resume that reads it back, and for a slice built alone."""
+            sources = _pathway() | {'period': [1, 2, 3]}
+            without = sps.solve_over(MYOPIC, _pathway(), PERIODS)
+            sweep = sps.solve_over(PATHWAY, sources, PERIODS, archive=tmp_path / 'run')
+            assert by_coordinate(sweep.primal('build')) == pytest.approx(by_coordinate(without.primal('build'))), (
+                'each period builds on what the one before it ended with'
+            )
+            (tmp_path / 'run' / 'answer' / 'record' / '000002.parquet').unlink()
+            resumed = sps.solve_over(PATHWAY, sources, PERIODS, archive=tmp_path / 'run')
+            assert resumed.records['objective'].to_list() == pytest.approx(without.records['objective'].to_list()), (
+                'the last period starts from the one read back'
+            )
+            for held in (sweep, sps.read_archive(tmp_path / 'run')):
+                with sps.build_slice(PATHWAY, sources, PERIODS, 3, sweep=held) as model:
+                    assert model.solve().objective == pytest.approx(without.records['objective'][2]), (
+                        'the slice is built from the period before it'
+                    )
+
+        @pytest.mark.parametrize('given', [None, 'its-own-sweep', 'one-solve'])
+        def test_a_start_reaches_each_label(self, given: str | None) -> None:
+            """An earlier answer is cut to each label as a source is, whether it is keyed by the label or lacks it."""
+            sources = _declared_scenarios()
+            earlier = sps.solve_over(SCENARIO_SIZED, sources, SCENARIOS)
+            start = {None: None, 'its-own-sweep': earlier, 'one-solve': sps.solve(SCENARIO_SIZED, sources)}[given]
+            again = sps.solve_over(SCENARIO_SIZED, sources, SCENARIOS, start=start)
+            assert by_coordinate(again.primal('p')) == pytest.approx(by_coordinate(earlier.primal('p'))), (
+                'a start changes the time and never the optimum'
+            )
+
+        @pytest.mark.parametrize(
+            ('spec', 'over', 'refusal'),
+            [
+                pytest.param(
+                    override(PATHWAY, [{'constraints': {'cap': {'dims': [], 'expression': 'sum(build) <= 100'}}}]),
+                    {},
+                    r"(?s)EachLabel\('period'\) cuts 'period', which the model ties together.*'cap': sums over period",
+                    id='a-sum-over-the-labels',
+                ),
+                pytest.param(
+                    override(
+                        PATHWAY,
+                        [
+                            {
+                                'dimensions': {'period': {'ordered': True}},
+                                'constraints': {
+                                    'ramp': {
+                                        'dims': ['period', 'generator'],
+                                        'expression': 'total <= shift(total, along=period, offset=-1, edge=0) + 100',
+                                    }
+                                },
+                            }
+                        ],
+                    ),
+                    {},
+                    r"reads 1 label\(s\) ahead.*EachWindow\('period', horizon=1, lookahead=1\)",
+                    id='a-row-that-reads-the-next-label',
+                ),
+                pytest.param(
+                    PATHWAY,
+                    {'key_name': 'draw'},
+                    "key_name='draw' .* the answer already has a 'period' column",
+                    id='a-key-named-otherwise',
+                ),
+                pytest.param(
+                    override(PATHWAY, [{'parameters': {'existing': {'dims': ['generator', 'period']}}}]),
+                    {'carry': {'existing': 'total'}},
+                    "carry 'existing' <- 'total' keeps 'period', the dimension the sweep cuts",
+                    id='a-carry-that-keeps-the-dimension',
+                ),
+            ],
+        )
+        def test_what_no_label_can_be_solved_alone_for_is_refused(self, spec, over: dict, refusal: str) -> None:
+            """What the model ties together, reads ahead or already names is refused before a slice is taken."""
+            with pytest.raises(sps.errors.SpecsolveError, match=refusal):
+                sps.solve_over(spec, _pathway() | {'period': [1, 2, 3]}, {'each': 'label', 'dim': 'period', **over})
 
     class TestTheKeyASliceIsReadUnder:
         def test_a_slice_key_with_the_reserved_prefix_is_refused_in_any_letter_case(self) -> None:
@@ -336,7 +502,7 @@ class TestContract:
                     WINDOW,
                     span_sources(12),
                     {**WINDOWS, 'carry': {'load': 'soc'}},
-                    (re.escape("carry 'load' <- 'soc' keeps 'snapshot'"), 'no two windows hold the same labels'),
+                    (re.escape("carry 'load' <- 'soc' keeps 'snapshot'"), 'no two slices hold the same labels'),
                     id='a-window-carrying-a-whole-table-over-the-dimension-it-windows',
                 ),
                 pytest.param(

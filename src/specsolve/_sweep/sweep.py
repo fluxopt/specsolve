@@ -64,6 +64,7 @@ class SliceFiles:
     directory: Path
     #: Every slice's key, whose type is every file's, never decided per file.
     keys: pl.Series
+    program: Program
 
     def write(self, position: int, key: Label, answer: Answer) -> Answer:
         """*answer* keyed and on disk, returned with its tables released.
@@ -86,16 +87,17 @@ class SliceFiles:
         return replace(answer, tables={})
 
     def read_back(self, position: int, primals: Iterable[str] = ()) -> Answer | None:
-        """The slice at *position* if it is done: its rows, and its *primals*, unkeyed."""
+        """The slice at *position* if it is done: its rows, and its *primals* as the slice's own solve gave them."""
         if not (record := stored(self.directory, RECORD_FILE, position)).exists():
             return None
         files = {name: stored(self.directory, f'primal/{name}.parquet', position) for name in primals}
+        columns = entry_columns(self.program, 'primal')
         return Answer(
             row_of(Record, record),
             row_of(Metrics, stored(self.directory, METRICS_FILE, position)),
             {
                 'primal': {
-                    name: parquet.read(file).drop(self.keys.name).lazy()
+                    name: parquet.read(file).select(columns[name]).lazy()
                     for name, file in files.items()
                     if file.exists()
                 }
@@ -122,7 +124,7 @@ def slice_tables(
                 if stored(directory, RECORD_FILE, int(file.stem)).exists()
             ]
             if files and named.name in needed:
-                table = table_at(files, (key_name, *needed[named.name]), eager=eager)
+                table = table_at(files, tuple(dict.fromkeys((key_name, *needed[named.name]))), eager=eager)
                 out.setdefault(kind, {})[named.name] = table
     return out
 
@@ -167,7 +169,8 @@ class Sweep:
     spec: Spec | None
     #: The data the sweep was cut from, uncut and keyed as the file declares
     #: it, as its archive holds it; ``None`` where no archive holds this
-    #: sweep. A source an EachLabel axis cuts holds the axis column first.
+    #: sweep. A source an EachLabel axis cuts on a column the spec does not
+    #: declare holds that column first.
     #: Each is stored as [`Result.sources`][specsolve._answer.result.Result.sources]
     #: holds one: a path into a directory archive, a table for a ``.zip`` and
     #: for a read, a path for a scan.

@@ -177,14 +177,14 @@ class Answer:
         return SolveStatus(self.record.termination_condition, self.solver_wording, self.record.has_primal)
 
     def as_slice(self, key: Label, keys: pl.Series) -> Answer:
-        """This answer as the sweep slice *key*: its record and metrics rows name it, and each table leads with it, typed as *keys*."""
+        """This answer as the sweep slice *key*: its record and metrics rows name it, and each table leads with it, typed as *keys*, in place of a column of that name."""
         text, column = str(key), pl.lit(key, dtype=keys.dtype).alias(keys.name)
         return replace(
             self,
             record=self.record._replace(slice_axis=keys.name, slice=text),
             metrics=None if self.metrics is None else self.metrics._replace(slice_axis=keys.name, slice=text),
             tables={
-                kind: {name: table.select(column, pl.all()) for name, table in named.items()}
+                kind: {name: table.select(column, pl.exclude(keys.name)) for name, table in named.items()}
                 for kind, named in self.tables.items()
             },
         )
