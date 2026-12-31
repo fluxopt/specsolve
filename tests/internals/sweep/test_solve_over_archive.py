@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
+import warnings
 import zipfile
 import zoneinfo
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +14,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+import numpy as np
 import polars as pl
 import pytest
 from mathspec import override, to_spec
@@ -22,6 +25,7 @@ from specsolve._answer import Answer, whole_kind_reason
 from specsolve._answer import layout as answer_layout
 from specsolve._answer.layout import read_reasons, write_reasons
 from specsolve._inputs import as_program
+from specsolve._sinks import SOLVERS
 from specsolve._sources import as_sources
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep.axes import CarryRule, Slice, as_built
@@ -480,6 +484,106 @@ class TestContract:
                 sps.solve_over(
                     SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, archive=at, outputs={'activity'}
                 )
+
+        @pytest.mark.parametrize(
+            ('first', 'second', 'named'),
+            [
+                pytest.param(
+                    {'solver_options': {'mip_rel_gap': 0.5, 'presolve': 'off'}}, {'solver_options': {'mip_rel_gap': 0.0}},
+                    "solved with mip_rel_gap=0.5, presolve='off', and this call asks for mip_rel_gap=0.0, no presolve",
+                    id='another-value-and-one-left-out',
+                ),
+                pytest.param(
+                    {}, {'solver_options': {'time_limit': 60.0}},
+                    'solved with no time_limit, and this call asks for time_limit=60.0', id='one-given-later',
+                ),
+                pytest.param(
+                    {'solver_name': 'highs'}, {'solver_name': 'gurobi'},
+                    "solved with solver_name='highs', and this call asks for solver_name='gurobi'", id='another-solver',
+                    marks=pytest.mark.skipif(not SOLVERS['gurobi'].is_available(), reason='gurobi is not installed'),
+                ),
+                pytest.param(
+                    {'solver_options': {'mip_max_nodes': 5}, 'also_record': ['mip_max_nodes']},
+                    {'solver_options': {'mip_max_nodes': 9}, 'also_record': ['mip_max_nodes']},
+                    'solved with mip_max_nodes=5, and this call asks for mip_max_nodes=9', id='one-the-caller-records',
+                ),
+            ],
+        )  # fmt: skip
+        def test_a_resume_with_another_solver_or_other_options_warns_which_slices_it_reads_back(
+            self, first, second, named, tmp_path
+        ):
+            """A resume read the slices of the earlier solver options back without a message (#2561)."""
+            earlier = sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, **first)
+            (tmp_path / 'answer' / 'record' / '000000.parquet').unlink()
+            with pytest.warns(sps.errors.SpecsolveWarning, match=re.escape(f"slice 'mid' and 1 more: {named}")):
+                resumed = sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, **second)
+            settings, columns = resumed.records, ['solver', 'solver_options']
+            asked = sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, **second).records
+            assert settings[:1].select(columns).equals(asked[:1].select(columns)), 'the slice left is solved as asked'
+            assert settings[1:].select(columns).equals(earlier.records[1:].select(columns)), 'the finished ones stand'
+
+        @pytest.mark.parametrize(
+            ('first', 'second'),
+            [
+                pytest.param({'time_limit': math.inf}, {'time_limit': math.inf}, id='the-same-infinite-limit'),
+                pytest.param({'time_limit': 60.0}, {'time_limit': np.int64(60)}, id='the-same-number-from-numpy'),
+                pytest.param({'log_file': ''}, {}, id='one-not-recorded-left-out'),
+                pytest.param({'mip_max_nodes': 5}, {'mip_max_nodes': 9}, id='a-value-not-recorded'),
+            ],
+        )
+        def test_a_resume_with_the_options_the_slices_recorded_warns_of_nothing(
+            self, first, second, builds, recwarn, tmp_path
+        ):
+            """An option recorded by name alone is no reason to warn, since the archive cannot say it differs."""
+            sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, solver_options=first)
+            built = builds(driver)
+            sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, solver_options=second)
+            assert not built, 'every slice was read back'
+            assert not recwarn.list, 'the slices were solved as the call asks'
+
+        def test_a_resume_names_each_setting_its_slices_were_solved_with(self, tmp_path):
+            """The slices of two earlier runs differ from the call in two ways, and one warning names both."""
+            for options in ({'mip_rel_gap': 0.5}, {'time_limit': 60.0}):
+                for record in tmp_path.glob('answer/record/000002.parquet'):
+                    record.unlink()
+                with warnings.catch_warnings(record=True) as warned:
+                    warnings.simplefilter('always')
+                    sps.solve_over(
+                        SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, solver_options=options
+                    )
+            with warnings.catch_warnings(record=True) as warned:
+                warnings.simplefilter('always')
+                sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path)
+            (message,) = [str(w.message) for w in warned if issubclass(w.category, sps.errors.SpecsolveWarning)]
+            assert "slice 'low' and 1 more: solved with mip_rel_gap=0.5, and this call asks for no mip_rel" in message
+            assert "slice 'high': solved with time_limit=60.0, and this call asks for no time_limit" in message
+            assert warned[0].filename == __file__, 'the warning points at the call'
+
+        def test_an_archive_whose_answer_is_deleted_solves_every_slice_again(self, recwarn, tmp_path):
+            """Without ``answer/`` no slice is finished, so other options reach them all, and the inputs are not written again."""
+            sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path)
+            shutil.rmtree(tmp_path / 'answer')
+            inputs = {file: file.stat().st_mtime_ns for file in (tmp_path / 'sources').iterdir()}
+            again = sps.solve_over(
+                SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, solver_options={'time_limit': 60.0}
+            )
+            assert again.records['solver_options'].to_list() == ['{"time_limit": 60.0}'] * 3, (
+                'each slice is solved again'
+            )
+            assert {file: file.stat().st_mtime_ns for file in inputs} == inputs, 'the sources stay as they were'
+            assert not recwarn.list, 'no slice of the earlier options is left to warn of'
+
+        def test_an_archive_with_no_finished_slice_resumes_with_other_options(self, tmp_path):
+            """A run stopped in its first slice solved nothing to keep, so the next one names the solver options anew."""
+            sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path)
+            for record in (tmp_path / 'answer' / 'record').iterdir():
+                record.unlink()
+            resumed = sps.solve_over(
+                SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, solver_options={'time_limit': 60.0}
+            )
+            assert resumed.records['solver_options'].to_list() == ['{"time_limit": 60.0}'] * 3, (
+                'each of the three slices is solved with the options asked for now'
+            )
 
         def test_an_archived_sweep_resumes_after_the_slice_that_failed(self, builds, monkeypatch, tmp_path):
             """The third of three scenarios fails, and the second run builds one model and equals a sweep that never did."""
