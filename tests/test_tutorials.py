@@ -1,7 +1,8 @@
-"""The tutorial and how-to pages whose blocks the site runs keep running, and keep claiming true things.
+"""The pages whose blocks the site runs keep running, and keep claiming true things.
 
-Blocks are exec'd in order in one namespace, as markdown-exec's ``session=`` runs them, and in the directory a
-fence's ``workdir=`` names; each test pins the claims one page makes.
+Blocks are exec'd in order, in one namespace per ``session=`` as markdown-exec runs them, and in the directory a
+fence's ``workdir=`` names. Every page is run, as a docs build renders a traceback and passes; a page that makes
+claims has a test of its own that pins them.
 """
 
 from __future__ import annotations
@@ -25,18 +26,29 @@ DOCS = REPO / 'docs'
 #: A block markdown-exec runs, and only those: the fence carries `exec="true"`.
 EXECUTED = re.compile(r'^```python(?P<info>[^\n]*\bexec="true"[^\n]*)$\n(?P<code>.*?)^```$', re.DOTALL | re.MULTILINE)
 
+#: The opening line of any fence that asks to be run, whatever its language and indent.
+ASKS_TO_RUN = re.compile(r'^[ \t>]*```.*\bexec=.*$', re.MULTILINE)
+
+#: The pages under ``docs/`` with a block the site runs.
+EXECUTED_PAGES = sorted(
+    page.relative_to(DOCS).as_posix() for page in DOCS.rglob('*.md') if ASKS_TO_RUN.search(page.read_text())
+)
+
 
 def run(page: str) -> tuple[dict[str, Any], str]:
-    """One top-to-bottom run of ``docs/<page>`` from the repository root, as zensical builds it: namespace and print."""
+    """One top-to-bottom run of ``docs/<page>`` from the repository root, as zensical builds it: the last block's namespace, and print."""
     path = DOCS / page
     blocks = list(EXECUTED.finditer(path.read_text()))
     assert blocks, f'{page} has no executed block, so this test would assert nothing'
-    namespace: dict[str, Any] = {'__name__': '__tutorial__'}
+    namespace: dict[str, Any] = {}
+    sessions: dict[str, dict[str, Any]] = {}
     printed = io.StringIO()
     with contextlib.redirect_stdout(printed):
         for block in blocks:
-            workdir = re.search(r'\bworkdir="(?P<dir>[^"]*)"', block['info'])
-            with contextlib.chdir(REPO / workdir['dir'] if workdir else REPO):
+            options = dict(re.findall(r'\b(\w+)="([^"]*)"', block['info']))
+            fresh = {'__name__': '__tutorial__'}
+            namespace = sessions.setdefault(options['session'], fresh) if 'session' in options else fresh
+            with contextlib.chdir(REPO / options.get('workdir', '')):
                 exec(compile(block['code'], str(path), 'exec'), namespace)
     return namespace, printed.getvalue()
 
@@ -85,6 +97,15 @@ def schedule_cost(sweep: sps.types.Sweep) -> float:
 
 
 class TestContract:
+    class TestEveryPageTheSiteRuns:
+        @pytest.mark.parametrize('page', EXECUTED_PAGES)
+        def test_a_page_the_site_runs_raises_nothing(self, page: str) -> None:
+            """A block that raises fails here, as a docs build renders its traceback into the page and exits 0 (#2410)."""
+            text = (DOCS / page).read_text()
+            asked, found = ASKS_TO_RUN.findall(text), list(EXECUTED.finditer(text))
+            assert len(found) == len(asked), f'docs/{page} asks to run a block that this test does not read: {asked}'
+            run(page)
+
     class TestTheTutorials:
         def test_the_first_model_solves_and_quotes_the_refusal_it_asks_the_reader_to_cause(self) -> None:
             namespace, _ = run('run.md')
