@@ -97,7 +97,7 @@ print(both.records.select('scenario', 'objective'))
 ## Change one scenario
 
 Archive the sweep, and pass that archive as `reuse=` when the data changes. Only
-the scenarios whose data changed are solved, and the others are read back:
+the scenarios whose data changed are solved, and the others are copied:
 
 ```python
 axis = sps.EachLabel('scenario')

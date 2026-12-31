@@ -236,8 +236,7 @@ flowchart TB
 
 **A result's metrics row is its share of the model's clocks**: `Clock.metrics`
 builds the one `Metrics`, and `Model.solve` takes the laps since the previous
-result was handed back. A sweep slice's row is its result's, or a clock's that
-never ran where `reuse=` read the slice back.
+result was handed back. A sweep slice's row is its result's.
 **The row is the archive's last member**, written after the zip is packed, so
 `archive_seconds` covers every other member, and the result handed back
 carries that row. Writing the row and landing the archive are in
@@ -463,7 +462,6 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_answer/result.py` | what a caller reads an answer through: `Result`, and what a build says of itself |
 | `_sweep/axes.py` | how a sweep cuts its sources, what each slice is built from, and the stitch back |
 | `_sweep/solve_over.py` | a sweep's driver: one plan per slice, folded |
-| `_sweep/reuse.py` | the slices of an earlier archive, and which of them this sweep would solve the same again |
 | `_sweep/sweep.py` | `Sweep`, and its answer as an archive holds it, written slice by slice and read back |
 
 **The lane imports nothing else from the package but `errors.py` and
@@ -625,12 +623,6 @@ The names the code uses for its own parts. The names a caller meets are in
   `_sweep/solve_over.py`). A slice is built from `slice_spec`, in which an alias
   of the cut dimension is a dimension of its own (`with_aliases_uncut`,
   `_sweep/axes.py`), so the engine builds it as any model.
-
-**Earlier slices**
-: What `reuse=` reads: the sweep an earlier archive holds, beside this one's,
-  both sliced from tidy tables, and the solver and options of this one. A
-  slice is read back where the two agree on all of them (`EarlierSlices`,
-  `_sweep/reuse.py`).
 
 **Collect engine** and **parquet backend**
 : Which polars engine materialises a table: a build within

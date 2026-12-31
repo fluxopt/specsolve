@@ -164,49 +164,43 @@ def write_answer(under: Path, answer: Answer, position: int | None = None) -> No
     write_whole(pl.DataFrame([answer.record._asdict()], schema=RECORD_SCHEMA), stored(under, RECORD_FILE, position))
 
 
-def read_answer(under: Path, program: Program, position: int | None = None, *, eager: bool) -> Answer:
-    """The answer to *program* one solve, or the sweep slice at *position*, left under *under*, read now where *eager*, else scanned, so *under* has to outlive it.
+def read_answer(under: Path, program: Program, *, eager: bool) -> Answer:
+    """The answer to *program* one solve left under *under*, read now where *eager*, else scanned, so *under* has to outlive it.
 
-    A table is read by its [`entry_columns`][], so it equals the one the solve
-    returned. A sweep keeps its reasons in one file, so a slice's answer has
-    every slice's.
+    A table is read by its [`entry_columns`][], so it equals the one the solve returned.
     """
-    record = stored(under, RECORD_FILE, position)
-    if not record.is_file():
+    if not (under / RECORD_FILE).is_file():
         raise LayoutError(
             f'{str(under)!r} holds no {RECORD_FILE!r}, so it is not an answer this package wrote. Every one '
             f'carries that record whether or not the solve produced values.'
         )
     tables: dict[str, dict[str, pl.LazyFrame]] = {}
     for kind in ('primal', 'dual', 'expression', *kinds_of(read_outputs(under))):
+        needed = entry_columns(program, kind)
         tables[kind] = {
-            name: table_at([file], columns, eager=eager)
-            for name, columns in sorted(entry_columns(program, kind).items())
-            if (file := stored(under, f'{kind}/{name}.parquet', position)).is_file()
+            file.stem: table_at([file], needed[file.stem], eager=eager)
+            for file in sorted((under / kind).glob('*.parquet'))
+            if file.stem in needed
         }
     return Answer(
-        row_of(Record, record),
-        row_of(Metrics, stored(under, METRICS_FILE, position)),
+        row_of(Record, under / RECORD_FILE),
+        row_of(Metrics, under / METRICS_FILE),
         tables,
         read_reasons(under),
     )
 
 
 def write_whole(table: pl.DataFrame | pl.LazyFrame, path: Path) -> None:
-    """*table* at *path* as [`as_written`][] types it, written beside it and renamed into place so it arrives whole."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(path.name + '.part')
-    parquet.write(as_written(table), part)
-    part.replace(path)
-
-
-def as_written(table: pl.DataFrame | pl.LazyFrame) -> pl.LazyFrame:
-    """*table* in the types an archive holds it in, which parquet readers agree on.
+    """*table* at *path* in types parquet readers agree on, written beside it and renamed into place so it arrives whole.
 
     An unsigned integer up to ``UInt32`` becomes ``Int64``; ``UInt64`` stays,
     as ``Int64`` cannot hold it. A timestamp in a time zone becomes UTC.
     """
-    return table.lazy().with_columns(
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + '.part')
+    agreed = table.lazy().with_columns(
         cs.by_dtype(pl.UInt8, pl.UInt16, pl.UInt32).cast(pl.Int64),
         cs.datetime(time_zone='*').dt.convert_time_zone('UTC'),
     )
+    parquet.write(agreed, part)
+    part.replace(path)

@@ -31,6 +31,7 @@ from specsolve._answer.layout import (
     table_at,
     write_answer,
     write_reasons,
+    write_whole,
 )
 from specsolve._answer.records import Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
@@ -85,6 +86,13 @@ class SliceFiles:
                 write_reasons(self.directory, gathered)
         write_answer(self.directory, answer, position)
         return replace(answer, tables={})
+
+    def copy(self, earlier: Path, there: int, position: int) -> None:
+        """Every file of the slice at *there* of the answer *earlier*, at *position* here; the record last, as [`write`][] lands it."""
+        record = stored(earlier, RECORD_FILE, there)
+        for file in sorted(earlier.rglob(record.name), key=lambda file: file == record):
+            to = self.directory / file.relative_to(earlier).with_name(stored(earlier, RECORD_FILE, position).name)
+            write_whole(parquet.read(file), to)
 
     def read_back(self, position: int, primals: Iterable[str] = ()) -> Answer | None:
         """The slice at *position* if it is done: its rows, and its *primals* as the slice's own solve gave them."""
@@ -158,8 +166,7 @@ class Sweep:
     #: One [`Metrics`][specsolve._answer.records.Metrics] per slice, keyed as
     #: [`records`][] is and in slice order — [`Model.metrics`][specsolve._api.Model.metrics]
     #: one dimension wider, its counts and clocks only. Each row is the slice's
-    #: own share: ``solves`` is ``1``, or ``0`` where ``reuse=`` read the slice
-    #: back, and ``solver_instances`` is ``1`` where
+    #: own share: ``solves`` is ``1``, and ``solver_instances`` is ``1`` where
     #: the slice took a new solver. Under a serial fold the first slice does
     #: and the rest are pushed values, so a later ``1`` is a slice whose data
     #: changed what a condition leaves absent; under an executor every slice

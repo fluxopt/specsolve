@@ -38,7 +38,7 @@ from specsolve._answer.layout import (
 from specsolve._answer.records import Metrics, Record
 from specsolve._answer.result import read_result
 from specsolve._api import build
-from specsolve._archive_layout import ANSWER_DIR, AXIS_MEMBER, INPUTS_LAYOUT, SPEC_MEMBER, archived_sources, opened
+from specsolve._archive_layout import ANSWER_DIR, AXIS_MEMBER, INPUTS_LAYOUT, SOURCES_DIR, SPEC_MEMBER, opened
 from specsolve._collect import collected
 from specsolve._inputs import as_program, expression_node
 from specsolve._sweep.axes import Stitch, as_built, axis_from
@@ -170,7 +170,8 @@ def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
         )
     spec = to_spec(under / SPEC_MEMBER)
     sources: dict[str, Source] = {
-        name: parquet.read(member) if eager else member for name, member in archived_sources(under).items()
+        member.stem: parquet.read(member) if eager else member
+        for member in sorted((under / SOURCES_DIR).glob('*.parquet'))
     }
     axis_member = under / AXIS_MEMBER
     axis = axis_from(json.loads(axis_member.read_text())) if axis_member.is_file() else None
