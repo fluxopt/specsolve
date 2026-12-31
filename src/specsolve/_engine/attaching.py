@@ -91,7 +91,8 @@ def _change(standing: AttachedSources, now: AttachedSources) -> Change:
 
     A mapping counts under its own name, so an entry over the dimension it
     maps that does not read the mapping stands. A parameter read again counts
-    as changed whatever values it holds.
+    as changed whatever values it holds, and one *now* holds as the standing
+    table at other values is at its coordinates, which are not read again.
     """
     relabelled = {d for d, dimension in now.dimensions.items() if dimension is not standing.dimensions[d]}
     for d, table in now.tables.items():
@@ -102,7 +103,7 @@ def _change(standing: AttachedSources, now: AttachedSources) -> Change:
     reread = {name for name, table in now.parameters.items() if table is not standing.parameters[name]}
     elsewhere = {
         name
-        for name in reread
+        for name in reread - now.swapped
         if not lists_the_coordinates_of(
             now.parameters[name].pipe(collected),
             standing.parameters[name].pipe(collected),

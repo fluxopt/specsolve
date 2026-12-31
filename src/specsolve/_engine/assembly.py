@@ -683,10 +683,18 @@ class Assembly:
         return self._aligned(self._values_now[had.parameter], had)
 
     def _aligned(self, new: Values, had: Values) -> Values | None:
-        """*new* at the rows of *had*: *had* itself where every value stands, ``None`` where they are over other coordinates; a pair is compared once, as entries read the same values."""
+        """*new* at the rows of *had*: *had* itself where every value stands, ``None`` where they are over other coordinates; a pair is compared once, as entries read the same values.
+
+        A parameter's own table is at the rows it had wherever the structure
+        of an entry that reads it stands ([`Reads.structure_stands`][specsolve._engine.assembly.Reads.structure_stands]),
+        so one as tall as it was is in order, and only values a query derived
+        have their coordinates compared.
+        """
         pair = id(new), id(had)
         if pair not in self._compared_values:
-            ordered = new.at_the_rows_of(had)
+            own = new.parameter is not None and new.parameter == had.parameter
+            in_order = own and new.table.height == had.table.height
+            ordered = new if in_order else new.at_the_rows_of(had)
             self._compared_values[pair] = had if ordered is not None and ordered.are_those_of(had) else ordered
         return self._compared_values[pair]
 
