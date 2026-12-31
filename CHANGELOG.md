@@ -8,6 +8,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 ## Upcoming version
 
 - fix(sweep): a sweep along a dimension that has an alias and a mapping onto itself solves again, rather than being refused ([#2562](https://github.com/fluxopt/specsolve/pull/2562))
+- fix(data): a parameter with a `where:` has no value outside it, rather than reading the rows the data gives there ([#2563](https://github.com/fluxopt/specsolve/pull/2563))
 - fix(sweep): a sweep resumed with another solver or other solver options warns which slices keep the earlier ones, rather than returning them without a message ([#2564](https://github.com/fluxopt/specsolve/pull/2564))
 - fix(sweep): a sweep along a dimension with an alias solves the rows between two labels, rather than leaving them out without a message ([#2558](https://github.com/fluxopt/specsolve/pull/2558))
 - feat(sweep)!: EachLabel solves the labels of a dimension the spec declares, and a column that only the data has is refused ([#2556](https://github.com/fluxopt/specsolve/pull/2556))

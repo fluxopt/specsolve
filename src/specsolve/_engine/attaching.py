@@ -18,9 +18,9 @@ from specsolve._attached import label_product
 from specsolve._clock import untimed
 from specsolve._collect import collected
 from specsolve._engine.conditions import narrowed, settle
-from specsolve._engine.scope import Scope
+from specsolve._engine.scope import Scope, join_on
 from specsolve._engine.tables import read
-from specsolve._messages import coordinate_text, refused_by_message
+from specsolve._messages import coordinate_text, missing_row_message, refused_by_message
 from specsolve._names import InternalColumn, PublicColumn
 from specsolve.errors import DataError
 
@@ -40,24 +40,33 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
     ``where`` is read once ([`settle`][specsolve._engine.conditions.settle])
     for the assumptions and the build both, and the result holds the program
     [`specialized`][] to it. The assumptions are checked against *program*
-    as written. *lap* ends a lap after ``fill``, ``specialize`` and
-    ``assumptions``.
+    as written. A parameter with a ``where:`` is limited to it first
+    ([`_limited`][]), and *program* reads it as ``absent`` elsewhere from then
+    on. *lap* ends a lap after ``fill``, ``specialize`` and ``assumptions``.
 
     Raises:
         DataError: An ``assumptions:`` entry the data does not hold, or a
-            missing row that a ``missing: {by: ...}`` reads as ``refused``.
+            missing row that ``missing: {by: ...}`` reads as ``refused`` or
+            that a parameter with a ``where:`` refuses.
     """
     parameters, rows, given = dict(data.parameters), dict(data.parameter_rows), dict(data.given)
     filled = filled_parameters(program)
     for name, p in program.parameters.items():
-        if name in given or not _written_in(p, name in filled) or rows[name] >= data.product_size(p.dims):
+        if (
+            p.where is not None
+            or name in given
+            or not _written_in(p, name in filled)
+            or rows[name] >= data.product_size(p.dims)
+        ):
             continue
         table = parameters[name].pipe(collected)
         given[name] = table.select(*p.dims).lazy()
-        whole = _whole(name, table, p, data)
+        coordinates = label_product({d: data.dimensions[d] for d in p.dims}) if p.dims else pl.LazyFrame()
+        whole = _whole(name, table, p, data, coordinates)
         parameters[name], rows[name] = whole.lazy(), whole.height
-    lap('attach', 'fill', None)
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
+    program, attached = _limited(program, attached)
+    lap('attach', 'fill', None)
     attached = replace(attached, settled=settle(_conditions(program), Scope(program, attached, {})))
     attached = replace(attached, program=specialized(program, attached))
     lap('attach', 'specialize', None)
@@ -104,8 +113,9 @@ def check_assumptions(program: program.Program, attached: AttachedSources) -> No
 
 
 def specialized_on(compiled: program.Program) -> frozenset[str]:
-    """The parameters [`specialized`][] rewrites *compiled* by, so an update of one builds again."""
-    return frozenset(name for condition in _conditions(compiled) for name in condition.names_read)
+    """The parameters [`specialized`][] rewrites *compiled* by, or a parameter's ``where:`` reads, so an update of one builds again."""
+    limits = [p.where for p in compiled.parameters.values() if p.where is not None]
+    return frozenset(name for condition in (*_conditions(compiled), *limits) for name in condition.names_read)
 
 
 def specialized(compiled: program.Program, attached: AttachedSources) -> program.Program:
@@ -208,6 +218,53 @@ def _regions_specialized(e: program.Expression, settled: Mapping[program.Conditi
     return replace(e, **children) if children else e  # pyrefly: ignore[bad-argument-type] each field keeps its node type
 
 
+def _limited(program: program.Program, attached: AttachedSources) -> tuple[program.Program, AttachedSources]:
+    """*attached* with each parameter that has a ``where:`` over the coordinates it admits, and *program* with it ``absent`` elsewhere.
+
+    A row outside the condition is dropped, and a missing one inside it reads
+    as ``missing:`` says. Every value is written in, 0 included, since a row
+    left out would read as absent. A condition reads no parameter that has
+    one of its own, so all of them read the tables as *attached* holds them.
+    One that ``given`` holds was limited by the build it is kept from.
+
+    Raises:
+        DataError: A row missing inside the condition that ``missing:`` refuses.
+    """
+    limited = {name: p for name, p in program.parameters.items() if p.where is not None}
+    if not limited:
+        return program, attached
+    parameters, rows, given = dict(attached.parameters), dict(attached.parameter_rows), dict(attached.given)
+    scope = Scope(program, attached, {})
+    for name, p in limited.items():
+        if name in given:
+            continue
+        table, admitted = _admitted_rows(scope, name, p)
+        given[name] = table.select(*p.dims).lazy()
+        if table.height < admitted and p.missing != 'absent':
+            in_order = narrowed(scope, p.dims, p.where).sort([InternalColumn.POSITION.of(d) for d in p.dims])
+            table = _whole(name, table, p, attached, in_order)
+        parameters[name], rows[name] = table.lazy(), table.height
+    entries = {name: replace(p, missing='absent', where=None) for name, p in limited.items()}
+    return (
+        replace(program, parameters={**program.parameters, **entries}),
+        replace(attached, parameters=parameters, parameter_rows=rows, given=given),
+    )
+
+
+def _admitted_rows(scope: Scope, name: str, p: program.Parameter) -> tuple[pl.DataFrame, int]:
+    """The rows of *p* that its ``where:`` admits, and how many coordinates it admits.
+
+    The condition is read over its own dimensions alone, so a sparse table
+    over a large product is not joined to that product.
+    """
+    assert p.where is not None, f"parameter '{name}' has no where:"
+    on = tuple(d for d in p.dims if d in p.where.dims)
+    admitted = narrowed(scope, on, p.where).pipe(collected)
+    table = join_on(scope.attached.parameters[name], admitted.lazy(), on, 'semi', maintain_order='left')
+    others = scope.attached.product_size(d for d in p.dims if d not in on)
+    return table.select(*p.dims, PublicColumn.VALUE).pipe(collected), admitted.height * others
+
+
 def _written_in(p: program.Parameter, read_as_a_number: bool) -> bool:
     """Whether attaching writes in a missing row of *p*: under a value, or ``missing: {by: ...}``.
 
@@ -221,8 +278,13 @@ def _written_in(p: program.Parameter, read_as_a_number: bool) -> bool:
     return p.missing != 0 or read_as_a_number
 
 
-def _whole(name: str, table: pl.DataFrame, p: program.Parameter, data: AttachedSources) -> pl.DataFrame:
-    """*table* with a row at every coordinate a value stands in for, in label order.
+def _whole(
+    name: str, table: pl.DataFrame, p: program.Parameter, data: AttachedSources, coordinates: pl.LazyFrame
+) -> pl.DataFrame:
+    """*table* with a row at each of *coordinates* a value stands in for, in their order.
+
+    A parameter over no dimension has one value and no coordinate to join, so
+    *coordinates* is not read for it.
 
     Under ``missing: {by: ...}`` a coordinate reads the value its label is
     given ([`_by_label`][]), and one that reads ``absent`` keeps no row, so
@@ -230,14 +292,18 @@ def _whole(name: str, table: pl.DataFrame, p: program.Parameter, data: AttachedS
     ([`Scope.absent`][specsolve._engine.scope.Scope.absent]).
 
     Raises:
-        DataError: A coordinate that a ``missing: {by: ...}`` reads as
-            ``refused``, naming it and its label.
+        DataError: A coordinate that reads as ``refused``, naming it, and its
+            label under ``missing: {by: ...}``.
     """
     dtype = table.schema[PublicColumn.VALUE]
     if not p.dims:
+        if p.missing == 'refused':
+            raise DataError(missing_row_message('parameter', name, 'its one coordinate', 1))
         return pl.DataFrame({PublicColumn.VALUE: [p.missing]}, schema={PublicColumn.VALUE: dtype})
-    product = label_product({d: data.dimensions[d] for d in p.dims})
-    whole = product.join(table.lazy(), on=list(p.dims), how='left', maintain_order='left').pipe(collected)
+    whole = coordinates.join(table.lazy(), on=list(p.dims), how='left', maintain_order='left').pipe(collected)
+    if p.missing == 'refused':
+        gaps = whole.filter(pl.col(PublicColumn.VALUE).is_null()).select(*p.dims)
+        raise DataError(missing_row_message('parameter', name, coordinate_text(gaps.row(0, named=True)), gaps.height))
     if isinstance(p.missing, MissingBy):
         whole, fill = _by_label(name, whole, p, p.missing, data)
     else:

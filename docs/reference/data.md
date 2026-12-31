@@ -188,6 +188,7 @@ A reported quotient by zero is absent
 | a table with no rows whose column over a dimension is of another type | read in the declared type |
 | a datetime label in nanoseconds or milliseconds | stored in microseconds |
 | a pandas `datetime64[s]` column, which `pd.to_datetime` gives a date | stored in microseconds |
+| a row, or none, at a coordinate where the `where:` of its parameter is false | the row is dropped and none is asked for, and `missing:` applies only where the `where:` is true ([`where`](https://mathspec.readthedocs.io/en/latest/reference/language/parameters-variables-constraints/#where)) |
 | a coordinate with no row, of a parameter declared `missing: absent`, a value, or `missing: {by: ...}` | read as its `missing:` says ([absence](https://mathspec.readthedocs.io/en/latest/reference/language/absence/)); `diagnostics().sparse_parameters` names the short parameters ([`Diagnostics`](api.md#specsolve.types.Diagnostics)) |
 | a value that is readable and wrong | bound as given |
 
