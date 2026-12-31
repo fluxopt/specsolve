@@ -91,6 +91,25 @@ PEERS_WITHOUT_DATA = named_spec(
     },
 )
 
+#: [`PEERS`][] where each bus has a hub, which is a bus too, and sends for the costs of the buses that it is the hub of.
+HUBBED = override(
+    PEERS,
+    [
+        {
+            'mappings': {'bus': {'hub': {'dim': 'bus'}}},
+            'constraints': {
+                'hubbed': {
+                    'dims': ['bus'],
+                    'expression': 'sum(sent, over=peer) >= 2 * sum(cost, over=peer, by=peer[hub])',
+                }
+            },
+        }
+    ],
+)
+
+#: [`HUBBED`][]'s data, with `a` the hub of `b`, and `a` and `c` their own.
+HUB_SOURCES = PEER_SOURCES | {'bus.hub': pl.DataFrame({'bus': ['a', 'b', 'c'], 'hub': ['a', 'a', 'c']})}
+
 #: Capacity by year and vintage, `vintage` being the alias of `year`.
 VINTAGES = named_spec('solve_over_vintages')
 
@@ -241,16 +260,29 @@ class TestContract:
             assert sweep.records['objective'].to_list() == [18.0, 27.0, 3.0], 'each bus sends its need to three peers'
 
         @pytest.mark.parametrize(
-            ('zones', 'refusal'),
+            ('given', 'refusal'),
             [
-                pytest.param({'bus': ['a', 'b'], 'zone': ['n', 'n']}, "'bus.zone' has no row at bus=c", id='a-label'),
-                pytest.param({'node': ['a'], 'zone': ['n']}, "'bus.zone' must carry the columns", id='its-key'),
+                pytest.param(
+                    {'bus.zone': pl.DataFrame({'bus': ['a', 'b'], 'zone': ['n', 'n']})},
+                    "'bus.zone' has no row at bus=c",
+                    id='a-label',
+                ),
+                pytest.param(
+                    {'bus.zone': pl.DataFrame({'node': ['a'], 'zone': ['n']})},
+                    "'bus.zone' must carry the columns",
+                    id='its-key',
+                ),
+                pytest.param(
+                    {'bus.hub': pl.DataFrame({'bus': ['a', 'b', 'c'], 'node': ['a', 'a', 'c']})},
+                    "'bus.hub' must carry the columns",
+                    id='its-label-of-the-dimension',
+                ),
             ],
         )
-        def test_a_mapping_the_alias_reads_is_refused_by_the_name_it_was_given_under(self, zones, refusal) -> None:
-            """Every slice reads the zones of every peer, and its own name for them is no source of the caller's (#2557)."""
+        def test_a_mapping_the_alias_reads_is_refused_by_the_name_it_was_given_under(self, given, refusal) -> None:
+            """Every slice reads the mappings of every peer, and its own name for them is no source of the caller's (#2557)."""
             with pytest.raises(sps.errors.DataError, match=refusal):
-                sps.solve_over(PEERS, PEER_SOURCES | {'bus.zone': pl.DataFrame(zones)}, {'each': 'label', 'dim': 'bus'})
+                sps.solve_over(HUBBED, HUB_SOURCES | given, {'each': 'label', 'dim': 'bus'})
 
         def test_a_mapping_the_alias_reads_leaves_out_the_labels_the_spec_lets_it(self) -> None:
             """A bus in no zone is one that no room limits, in a slice as in one solve (#2557)."""
@@ -259,6 +291,17 @@ class TestContract:
             sweep = sps.solve_over(spec, sources, {'each': 'label', 'dim': 'bus'})
             assert by_coordinate(sweep.primal('sent')) == pytest.approx(
                 by_coordinate(sps.solve(spec, sources).primal('sent'))
+            ), 'the rows of each bus are those of one solve'
+
+        def test_a_mapping_onto_the_dimension_itself_is_cut_with_it(self) -> None:
+            """The hub of a bus is a bus, and a slice was refused for each peer with its hub in another slice (#2558)."""
+            sweep = sps.solve_over(HUBBED, HUB_SOURCES, {'each': 'window', 'dim': 'bus', 'horizon': 2, 'lookahead': 0})
+            sent = dict(sweep.primal('sent').group_by('bus').agg(pl.col('value').sum()).iter_rows())
+            assert sent == pytest.approx({'a': 8.0, 'b': 8.0, 'c': 4.0}), (
+                'twice the costs at a and b, and twice that at c'
+            )
+            assert by_coordinate(sweep.primal('sent')) == pytest.approx(
+                by_coordinate(sps.solve(HUBBED, HUB_SOURCES).primal('sent'))
             ), 'the rows of each bus are those of one solve'
 
         def test_a_slice_built_alone_has_every_label_of_the_alias(self, tmp_path) -> None:
