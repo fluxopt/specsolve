@@ -117,6 +117,7 @@ class Highs(Solver):
         )
 
         self._columns, self._rows = tables.dense_columns(inf), tables.dense_rows(inf)
+        _refuse_infinite_costs(h, self._columns.cost)
         lower, upper = _row_bounds(self._rows, inf)
         sense = highspy.ObjSense.kMaximize if tables.objective_sense == 'maximize' else highspy.ObjSense.kMinimize
         empty_i, empty_f = np.empty(0, dtype=np.int32), np.empty(0, dtype=np.float64)
@@ -169,6 +170,7 @@ class Highs(Solver):
         columns, was = tables.dense_columns(inf), self._columns
         row_vectors, had = tables.dense_rows(inf), self._rows
         at = np.flatnonzero(columns.cost != was.cost).astype(np.int32)
+        _refuse_infinite_costs(h, columns.cost[at])
         _accepted(h, h.changeColsCost(len(at), at, columns.cost[at]), 'new costs')
         at = np.flatnonzero((columns.lb != was.lb) | (columns.ub != was.ub)).astype(np.int32)
         _accepted(h, h.changeColsBounds(len(at), at, columns.lb[at], columns.ub[at]), 'new bounds')
@@ -381,6 +383,22 @@ def _warn_dropped(h: Any, compared: pl.Series, coefficients: pl.Series, what: st
         SpecsolveWarning,
         skip_file_prefixes=(str(Path(__file__).parents[1]),),
     )
+
+
+def _refuse_infinite_costs(h: Any, costs: np.ndarray[tuple[int, ...], np.dtype[np.float64]]) -> None:
+    """Refuse *costs* at or above *h*'s ``infinite_cost``, which HiGHS takes without an error and reads as infinite.
+
+    It then reports an objective of ``-inf`` as optimal, or stops with no reason given (#2509).
+    """
+    _, limit = h.getOptionValue('infinite_cost')
+    infinite = np.abs(costs[(costs >= limit) | (costs <= -limit)])
+    if infinite.size:
+        raise SpecsolveError(
+            f'HiGHS reads {infinite.size} cost(s) with an absolute value in [{infinite.min():.3g}, '
+            f'{infinite.max():.3g}] as infinite, at or above its infinite_cost of {limit:g}, so its answer would '
+            f'not be one to this model. Check the data behind them, rescale the objective so its costs sit below '
+            f'{limit:g}, raise infinite_cost in solver_options, or solve with another solver.'
+        )
 
 
 def _row_bounds(rows: RowVectors, inf: float) -> tuple[Any, Any]:

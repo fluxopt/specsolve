@@ -8,6 +8,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 ## Upcoming version
 
 - fix(sweep): a sweep along a dimension that has an alias and a mapping onto itself solves again, rather than being refused ([#2562](https://github.com/fluxopt/specsolve/pull/2562))
+- fix(solver): a cost that HiGHS reads as infinite, 1e20 or more, is refused with its value, rather than giving an objective of -inf as optimal ([#2509](https://github.com/fluxopt/specsolve/issues/2509))
 - fix(solver): Xpress solves a model again after an integer solve that stopped at a limit, rather than raising ([#2487](https://github.com/fluxopt/specsolve/issues/2487))
 - fix(sweep): a sweep along a dimension with an alias solves the rows between two labels, rather than leaving them out without a message ([#2558](https://github.com/fluxopt/specsolve/pull/2558))
 - feat(sweep)!: EachLabel solves the labels of a dimension the spec declares, and a column that only the data has is refused ([#2556](https://github.com/fluxopt/specsolve/pull/2556))
