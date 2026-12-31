@@ -129,20 +129,20 @@ def attach_sources(
     lap: Lap = untimed,
     last: tuple[Mapping[str, pl.DataFrame], AttachedSources] | None = None,
     changed: Collection[str] = (),
-) -> tuple[dict[str, pl.DataFrame], AttachedSources]:
-    """*sources* read as [`tidy`][] returns them, and attached to *program*: the one way a caller's data reaches a build.
+) -> tuple[dict[str, pl.DataFrame], AttachedSources, Collection[str]]:
+    """*sources* read as [`tidy`][] returns them and attached to *program*, and every name that changed: the one way a caller's data reaches a build.
 
     A parameter that the sources named *changed* leave alone, with its
     dimensions' labels, is taken from *last* unread and unchecked. Dimensions,
-    mappings and assumptions are read every time, and a dimension whose labels
-    differ from *last*'s, as a file rewritten in place, counts as changed.
+    mappings and assumptions are read every time, and a dimension or mapping
+    that differs from *last*'s, as a file rewritten in place, counts as changed.
     """
     read, previous = last if last is not None else (None, None)
     kept = frozenset() if read is None else _unchanged(program, changed)
     tables = tidy_sources(program, sources, lap, read, kept)
-    if read is not None and kept and (relabelled := _relabelled(program, tables, read, changed)):
-        return attach_sources(program, sources, lap, last, {*changed, *relabelled})
-    return tables, attach(program, encoded(program, tables, lap, previous, kept), lap)
+    if read is not None and (rewritten := _rewritten(program, tables, read, changed)):
+        return attach_sources(program, sources, lap, last, {*changed, *rewritten})
+    return tables, attach(program, encoded(program, tables, lap, previous, kept), lap), changed
 
 
 def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
@@ -178,15 +178,16 @@ def _read_by(program: Program, p: Parameter) -> set[str]:
     return {subject, mapping_source(subject, p.missing.column)}
 
 
-def _relabelled(
+def _rewritten(
     program: Program, tables: Mapping[str, pl.DataFrame], read: Mapping[str, pl.DataFrame], changed: Collection[str]
 ) -> set[str]:
-    """The dimensions outside *changed* whose labels *tables* holds otherwise than *read*.
+    """The dimensions and mappings outside *changed* that *tables* holds otherwise than *read*.
 
-    A dimension is read again on every update, so a file rewritten in place
-    at its path brings new labels though its name is not in *changed*.
+    Both are read again on every update, so a file rewritten in place at its
+    path brings new labels or links though its name is not in *changed*.
     """
-    return {d for d in tables.keys() & program.dimensions.keys() if d not in changed and not tables[d].equals(read[d])}
+    structure = tables.keys() - program.parameters.keys() - set(changed)
+    return {name for name in structure if not tables[name].equals(read[name])}
 
 
 def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Mapping[str, object]) -> pl.DataFrame:
@@ -232,7 +233,7 @@ def evaluate(spec: SpecLike, sources: Mapping[str, Source], expression: str | Ma
             f'variable has no value until a solver picks one. Solve it with sps.solve(spec, sources), or '
             f'drop the decision to evaluate the arithmetic that remains.'
         )
-    _, attached = attach_sources(program, as_sources(program, sources))
+    attached = attach_sources(program, as_sources(program, sources))[1]
     return readback.expressions_of(attached, partial(expression_node, spec)).value(expression)
 
 
@@ -288,7 +289,7 @@ class Model:
         standing, measured = self._built, self._measured
         last = None if standing is None else (self._tidied, standing.attached)
         try:
-            self._tidied, attached = attach_sources(self._program, self._sources, lap, last, changed)
+            self._tidied, attached, changed = attach_sources(self._program, self._sources, lap, last, changed)
             if self._solver is not None:
                 self._solver.structure()
                 lap('handoff', 'digest')
@@ -322,9 +323,10 @@ class Model:
         rolling horizon or a myopic pathway is
         [`solve_over`][specsolve._sweep.solve_over.solve_over], which runs this loop.
 
-        A parameter whose own source and whose dimensions' labels *sources*
-        leaves alone is not read or checked again: a file rewritten in place at
-        a path it was built from is read once its name is passed again.
+        A dimension or mapping given as a path is read again on every update, so
+        a file rewritten there counts as changed. A parameter whose own source
+        and whose dimensions' labels are left alone is not read or checked
+        again: its file, rewritten in place, is read once its name is passed.
 
         Args:
             sources: Only what changed; the rest keeps what [`build`][]

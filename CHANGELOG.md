@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(api): an update notices a mapping or dimension file that was overwritten since the build, rather than keeping what the file held before without a message ([#2566](https://github.com/fluxopt/specsolve/issues/2566))
 - fix(sweep): a sweep along a dimension that has an alias and a mapping onto itself solves again, rather than being refused ([#2562](https://github.com/fluxopt/specsolve/pull/2562))
 - fix(data): a parameter with a `where:` has no value outside it, rather than reading the rows the data gives there ([#2563](https://github.com/fluxopt/specsolve/pull/2563))
 - fix(sweep): a sweep resumed with another solver or other solver options warns which slices keep the earlier ones, rather than returning them without a message ([#2564](https://github.com/fluxopt/specsolve/pull/2564))
