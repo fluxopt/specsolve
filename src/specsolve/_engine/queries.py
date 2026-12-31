@@ -110,7 +110,7 @@ def _refuse_a_negative_window(scope: Scope, width: str) -> None:
 def _read_by_row(
     constants: tuple[Term, ...], operand: program.Expression, changed: Collection[str] | None
 ) -> tuple[Term, ...]:
-    """*constants* of *operand* as a variable's coefficient takes them: each that a query derived collected and read by row.
+    """*constants* of *operand* as a product takes them: each that a query derived collected and read by row.
 
     Its values are derived from the parameters *operand* reads and from none
     other, so they stand where none of those is among *changed*, the
@@ -679,12 +679,18 @@ class _ExpressionQuery:
 
         A sum leaves one row per term of the sum for the aggregate at assembly;
         joined to the other factor as it is, each of its rows would repeat every
-        term there.
+        term there. A total is a value a query derived, read by row
+        ([`_read_by_row`][]), so the product goes on holding its factors.
         """
         terms = self.terms(operand)
         if all(fan_in(node) == 'one-to-one' for node in program.walk(operand)):
             return terms
-        return map_terms(terms, lambda p: replace(p, table=_totalled(p)) if p.kind == 'constant' else p)
+
+        def total(p: Term) -> Term:
+            (read,) = _read_by_row((replace(p, table=_totalled(p)),), operand, self.builder.changed)
+            return read
+
+        return map_terms(terms, lambda p: total(p) if p.kind == 'constant' else p)
 
     def _quotient(self, e: program.Divide) -> ExpressionTerms:
         """``a / b``, where *b* carries no variable, added up first to one value per coordinate.

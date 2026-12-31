@@ -236,6 +236,8 @@ class TestContract:
                 pytest.param('a ** 2 * x >= b', ['b'], False, id='a constant beside a power that stands'),
                 pytest.param('a ** 2 * x >= b', ['a'], True, id='a power'),
                 pytest.param('x * sum(a) >= b', ['a'], True, id='a sum totalled under a product'),
+                pytest.param('x >= sum(a, over=t) * b', ['b'], False, id='a constant times a sum that stands'),
+                pytest.param('x >= sum(a, over=t) * b', ['a'], True, id='a sum totalled beside a constant'),
                 pytest.param(
                     'x >= shift(b, along=t, offset=1, edge=3)', ['b'], False, id='a constant with a number at its edge'
                 ),
@@ -422,6 +424,7 @@ class TestContract:
                 pytest.param('a * x + b * x >= a * b', 'sum(x / a + b * x)', id='two terms of one variable'),
                 pytest.param('x >= shift(b, along=t, offset=1, edge=3) * a', None, id='a number a shift writes'),
                 pytest.param('x >= sum(a, over=t) - b', 'sum(x) + sum(a * b)', id='a sum every row reads'),
+                pytest.param('x >= sum(a, over=t) * b', 'sum(x) + sum(a) * sum(b)', id='a sum times a parameter'),
                 pytest.param('x * sum(a, over=t) >= b ** 2', None, id='a sum under a variable beside a power'),
                 pytest.param('x >= a / b + 2', 'sum(b * x) + sum(a / b)', id='a quotient among the constants'),
             ],
@@ -481,10 +484,10 @@ class TestContract:
 
     class TestAConstantThatHoldsNoFactorBesideOneThatDoes:
         def test_their_product_is_read_as_a_build_reads_it(self, tmp_path) -> None:
-            """The total of `a` in `sum(a) * b` is in no factor, so the constants of the row are read by no row and follow other values of `a` (#2552)."""
+            """The square of `a` in `a ** 2 * b` is in no factor, so the constants of the row are read by no row and follow other values of `a` (#2552)."""
             given = _given()
             now = given | {'a': T.with_columns(value=pl.Series([3.0, 5.0, 7.0]))}
-            row = _one_row('x >= sum(a, over=t) * b')
+            row = _one_row('x >= a ** 2 * b')
             with sps.build(row, given) as model, sps.build(row, now) as fresh:
                 shares = model._built.factored.get(('constraint', 'row'), {})
                 assert ROW not in shares, 'the constants of the row are read off its terms'
