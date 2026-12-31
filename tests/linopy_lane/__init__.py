@@ -36,6 +36,7 @@ rather than its prior value.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -51,15 +52,17 @@ from tests.linopy_lane.coverage import check_read_divisors_cover
 from tests.linopy_lane.loader import (
     dimension_coords,
     given_rows,
+    load_limited_parameter,
     load_parameters,
     refuse_tables_the_lane_does_not_build,
 )
-from tests.linopy_lane.where import EvaluationContext
+from tests.linopy_lane.where import EvaluationContext, evaluate_where
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from typing import Any
 
+    import polars as pl
     from mathspec import program as _program
 
     from specsolve._inputs import Source, SpecLike
@@ -108,7 +111,30 @@ def _context(
     coords, tables = dimension_coords(program, tidy)
     dataset = load_parameters(program, tidy, coords, tables)
     given = given_rows(program, tidy, coords)
-    return EvaluationContext(dataset, coords, built, tables, program, solved=solved, given=given)
+    context = EvaluationContext(dataset, coords, built, tables, program, solved=solved, given=given)
+    return _limited(context, tidy)
+
+
+def _limited(context: EvaluationContext, tidy: Mapping[str, pl.DataFrame]) -> EvaluationContext:
+    """*context* with each parameter that has a ``where:`` loaded where it holds, and declared ``absent`` elsewhere."""
+    program, given = context.program, dict(context.given)
+    parameters = dict(program.parameters)
+    arrays: dict[str, xarray.DataArray] = {}
+    for name, p in program.parameters.items():
+        if p.where is not None:
+            admitted = evaluate_where(p.where, context)
+            arrays[name], held = load_limited_parameter(
+                program, name, tidy[name], admitted, context.master_coords, context.tables
+            )
+            if p.dtype != 'bool':
+                given[name] = held
+            parameters[name] = dataclasses.replace(p, missing='absent', where=None)
+    return dataclasses.replace(
+        context,
+        dataset=context.dataset.assign(arrays),
+        program=dataclasses.replace(program, parameters=parameters),
+        given=given,
+    )
 
 
 def _named(spec: SpecLike) -> str:

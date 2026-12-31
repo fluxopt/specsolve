@@ -72,7 +72,7 @@ def _partitioning(
         if isinstance(node, _program.Cases):
             for region in node.regions:
                 yield from _positions(region.when)
-    for declaration in (*program.variables.values(), *program.constraints.values()):
+    for declaration in (*program.parameters.values(), *program.variables.values(), *program.constraints.values()):
         yield from _positions(declaration.where)
 
 
@@ -186,9 +186,11 @@ def load_parameters(
     master_coords: Mapping[str, pd.Index],
     tables: Mapping[str, pd.DataFrame],
 ) -> xr.Dataset:
-    """Every parameter reindexed onto the master coordinates, a missing row read as its declared value, false or NaN."""
+    """Every parameter without a ``where:`` reindexed onto the master coordinates, a missing row read as its declared value, false or NaN."""
     arrays: dict[str, xr.DataArray] = {}
     for pname, pdef in program.parameters.items():
+        if pdef.where is not None:
+            continue
         table = tidy[pname]
         if not pdef.dims and table.is_empty():
             arrays[pname] = xr.DataArray(_fill(pdef, pdef.dtype == 'bool'))
@@ -199,11 +201,43 @@ def load_parameters(
                 _refuse_a_missing_row('parameter', pname, tidy[pname], pdef.dims, program, tidy)
             onto = {d: master_coords[d] for d in pdef.dims}
             if isinstance(pdef.missing, _program.MissingBy):
-                arr = _read_by(program, pname, arr.reindex(onto), pdef.missing, tables, master_coords)
+                arr = arr.reindex(onto)
+                arr = _read_by(program, pname, arr, arr.isnull(), pdef.missing, tables, master_coords)
             else:
                 arr = _onto(arr, onto, pdef)
         arrays[pname] = arr
     return xr.Dataset(arrays)
+
+
+def load_limited_parameter(
+    program: program.Program,
+    name: str,
+    table: pl.DataFrame,
+    admitted: xr.DataArray,
+    master_coords: Mapping[str, pd.Index],
+    tables: Mapping[str, pd.DataFrame],
+) -> tuple[xr.DataArray, xr.DataArray]:
+    """Parameter *name* absent where its ``where:`` is false, *admitted* saying where it is true, and where the data gave a row inside.
+
+    Raises:
+        DataError: A row missing inside the condition that ``missing:`` refuses.
+    """
+    pdef = program.parameters[name]
+    held = xr.DataArray(np.nan) if not pdef.dims and table.is_empty() else _from_tidy(table, pdef.dims)
+    arr = held.reindex({d: master_coords[d] for d in pdef.dims})
+    inside = admitted.broadcast_like(arr).transpose(*pdef.dims)
+    given, gap = arr.notnull() & inside, arr.isnull() & inside
+    if isinstance(pdef.missing, _program.MissingBy):
+        arr = _read_by(program, name, arr, gap, pdef.missing, tables, master_coords)
+    elif pdef.missing == 'refused' and bool(gap.any()):
+        at = np.argwhere(gap.to_numpy())[0]
+        first = coordinate_text({d: master_coords[d][i] for d, i in zip(pdef.dims, at, strict=True)})
+        raise DataError(missing_row_message('parameter', name, first or 'its one coordinate', int(gap.sum())))
+    elif not isinstance(pdef.missing, str):
+        arr = arr.where(~gap, pdef.missing)
+    if pdef.dtype == 'bool':
+        return arr.where(inside, other=False).fillna(False).astype(bool), given
+    return arr.where(inside), given
 
 
 def given_rows(
@@ -212,7 +246,7 @@ def given_rows(
     """Where the data gave a row, for each numeric parameter a value fills elsewhere: what a bare name in a ``where`` asks."""
     given: dict[str, xr.DataArray] = {}
     for pname, pdef in program.parameters.items():
-        if pdef.dtype == 'bool' or isinstance(pdef.missing, str) or pdef.missing is None:
+        if pdef.where is not None or pdef.dtype == 'bool' or isinstance(pdef.missing, str) or pdef.missing is None:
             continue
         product = math.prod(len(master_coords[d]) for d in pdef.dims)
         if tidy[pname].height < product:
@@ -236,11 +270,12 @@ def _read_by(
     program: program.Program,
     name: str,
     arr: xr.DataArray,
+    gap: xr.DataArray,
     missing: program.MissingBy,
     tables: Mapping[str, pd.DataFrame],
     master: Mapping[str, pd.Index],
 ) -> xr.DataArray:
-    """*arr* with each coordinate it has no value at read by the label its ``missing: {by: ...}`` column gives it.
+    """*arr* with each coordinate of *gap*, where it has no value, read by the label its ``missing: {by: ...}`` column gives it.
 
     The label is the column read as an array over the dimension table's key, so it lines up with *arr* by
     dimension name. A value fills the coordinate, ``absent`` leaves it NaN (false for a flag), and ``refused``
@@ -260,7 +295,6 @@ def _read_by(
         return not isinstance(read, str)
 
     readings = xr.apply_ufunc(np.vectorize(reading, otypes=[object]), labels).broadcast_like(arr)
-    gap = arr.isnull()
     refused = (gap & (readings == 'refused')).transpose(*dims)
     if bool(refused.any()):
         at = np.argwhere(refused.to_numpy())[0]

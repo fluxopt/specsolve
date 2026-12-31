@@ -797,8 +797,8 @@ def _members_typed(
 
 
 def _refuse_rows_over_no_dimension(name: str, p: Parameter, table: pl.DataFrame, kind: str) -> None:
-    """Refuse a parameter over no dimension that holds more than its one value, or none where it refuses that."""
-    if not p.dims and (table.height > 1 or (table.height == 0 and p.missing == 'refused')):
+    """Refuse a parameter over no dimension that holds more than its one value, or none where it refuses that whatever its ``where:``."""
+    if not p.dims and (table.height > 1 or (table.height == 0 and p.missing == 'refused' and p.where is None)):
         raise DataError(
             f"{kind} '{name}' is declared with no dimensions, which means one value "
             f'broadcast everywhere — but its source has {table.height} rows. '
