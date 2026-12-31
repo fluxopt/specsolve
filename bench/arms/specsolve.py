@@ -18,6 +18,8 @@ REQUIRES = ()
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from mathspec import Spec
+
     from bench.arms import Counts
     from bench.cases import Case
 
@@ -219,20 +221,23 @@ def _handed_off(model: Any, sink: str, *, cold: bool = False) -> bool:
 SWEEP_SLICES = 4
 
 
-def _under_each_scenario(spec: Path, sources: dict[str, str]) -> dict[str, Any]:
-    """*sources* with one parameter repeated under each of ``SWEEP_SLICES`` scenarios.
+def _under_each_scenario(spec: Path, sources: dict[str, str]) -> tuple[Spec, dict[str, Any]]:
+    """*spec* over ``SWEEP_SLICES`` scenarios it declares, and *sources* with one parameter repeated under each.
 
-    The parameter over the fewest dimensions carries the column, so cutting it
-    is the least of what a slice costs.
+    The parameter over the fewest dimensions is the one that varies, so cutting
+    it is the least of what a slice costs.
     """
     import polars as pl
+    from mathspec import to_spec
 
-    import specsolve as sps
+    from tests.helpers import with_dimension
 
-    parameters = sps.check(spec).parameters
-    carrier = min((name for name in parameters if name in sources), key=lambda name: len(parameters[name].dims))
+    whole = to_spec(spec)
+    carrier = min((name for name in whole.parameters if name in sources), key=lambda n: len(whole.parameters[n].dims))
     scenarios = pl.LazyFrame({'scenario': range(SWEEP_SLICES)})
-    return {**sources, carrier: pl.scan_parquet(sources[carrier]).join(scenarios, how='cross')}
+    repeated = pl.scan_parquet(sources[carrier]).join(scenarios, how='cross')
+    swept = with_dimension(whole, 'scenario', carrier, dtype='int')
+    return swept, {**sources, 'scenario': range(SWEEP_SLICES), carrier: repeated}
 
 
 def sweep(sink: str, prepared: tuple[Path, dict[str, str]]) -> Counts:
@@ -245,8 +250,8 @@ def sweep(sink: str, prepared: tuple[Path, dict[str, str]]) -> Counts:
     """
     import specsolve as sps
 
-    spec, sources = prepared
-    swept = sps.solve_over(spec, _under_each_scenario(spec, sources), sps.EachLabel('scenario'), solver_name=sink)
+    spec, sources = _under_each_scenario(*prepared)
+    swept = sps.solve_over(spec, sources, sps.EachLabel('scenario'), solver_name=sink)
     metrics = swept.metrics
     return {
         'columns': metrics['columns'][0],

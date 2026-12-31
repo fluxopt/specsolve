@@ -239,8 +239,8 @@ specsolve checks that the columns are there, not that their values are
 unchanged.
 
 **Do not add a column to a file under `sources/`.** There a column can have a
-meaning: a sweep [cuts every source](sweeps.md) that has a column named after
-its axis. An added `scenario` column can change the answer.
+meaning. A file of labels with a column named after a mapping is refused, for
+example.
 
 ## Growing or replacing the data
 

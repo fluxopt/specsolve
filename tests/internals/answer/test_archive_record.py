@@ -20,7 +20,12 @@ from specsolve._answer.records import Provenance, Record, settings_of
 from specsolve._answer.result import Result
 from specsolve._sinks import SOLVERS
 from specsolve.types import Metrics
-from tests.models import DISPATCH_YAML, dispatch_table_inputs, load_by_scenario
+from tests.models import (
+    DISPATCH_BY_SCENARIO,
+    DISPATCH_YAML,
+    dispatch_by_scenario,
+    dispatch_table_inputs,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -144,8 +149,8 @@ class TestContract:
             """A solve writes one record and a sweep one per slice, and a glob over either reads one schema."""
             out = tmp_path / 'run'
             if sweep:
-                sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high', 'mid'])}
-                sps.solve_over(DISPATCH_YAML, sources, sps.EachLabel('scenario'), archive=out)
+                sources = dispatch_by_scenario(['low', 'high', 'mid'])
+                sps.solve_over(DISPATCH_BY_SCENARIO, sources, sps.EachLabel('scenario'), archive=out)
             else:
                 with sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=out):
                     pass
@@ -281,18 +286,20 @@ class TestContract:
                 if verb == 'solve':
                     sps.solve(DISPATCH_YAML, dispatch_table_inputs(), solver_options=options, also_record=also_record)
                 elif verb == 'solve_over':
-                    swept = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
-                    sps.solve_over(DISPATCH_YAML, swept, sps.EachLabel('scenario'), solver_options=options)
+                    swept = dispatch_by_scenario(['low', 'high'])
+                    sps.solve_over(DISPATCH_BY_SCENARIO, swept, sps.EachLabel('scenario'), solver_options=options)
                 else:
                     with sps.build(DISPATCH_YAML, dispatch_table_inputs()) as model:
                         model.solve(solver_options=options)
 
         def test_a_sweep_solves_again_with_the_settings_every_slice_recorded_and_no_other(self):
             """The sweep forwards options and names to each slice, and slices solved apart can disagree."""
-            sources = {**dispatch_table_inputs(), 'load': load_by_scenario(['low', 'high'])}
+            sources = dispatch_by_scenario(['low', 'high'])
             options = {'time_limit': 60.0, 'mip_max_nodes': 1000}
             axis = sps.EachLabel('scenario')
-            sweep = sps.solve_over(DISPATCH_YAML, sources, axis, solver_options=options, also_record=['mip_max_nodes'])
+            sweep = sps.solve_over(
+                DISPATCH_BY_SCENARIO, sources, axis, solver_options=options, also_record=['mip_max_nodes']
+            )
 
             assert sweep.records['solver_options'].to_list() == ['{"mip_max_nodes": 1000, "time_limit": 60.0}'] * 2, (
                 'both slices keep the value the caller named'

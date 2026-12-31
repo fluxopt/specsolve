@@ -36,7 +36,8 @@ path**, so each worker reads the file itself. Where the workers mount the same
 storage, pass the paths:
 
 ```python
-sources = {'load': '/shared/load.parquet', 'cost': '/shared/cost.parquet', 'p_max': '/shared/p_max.parquet'}
+names = ('scenario', 'snapshot', 'generator', 'load', 'cost', 'p_max')
+sources = {name: f'/shared/{name}.parquet' for name in names}
 sweep = sps.solve_over('spec.yaml', sources, sps.EachLabel('scenario'), executor=client)
 ```
 
@@ -46,7 +47,7 @@ slice:
 ```python
 import polars as pl
 
-sources = {name: pl.read_parquet(f'{name}.parquet') for name in ('load', 'cost', 'p_max')}
+sources = {name: pl.read_parquet(f'{name}.parquet') for name in names}
 sweep = sps.solve_over('spec.yaml', sources, sps.EachLabel('scenario'), executor=client)
 ```
 

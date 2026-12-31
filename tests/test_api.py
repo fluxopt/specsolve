@@ -18,11 +18,12 @@ from mathspec.spec import Spec
 import specsolve as sps
 from specsolve._answer import OUTPUTS
 from specsolve._sinks import SOLVERS
-from tests.helpers import named_spec, patched_file
+from tests.helpers import named_spec, patched_file, with_dimension
 from tests.models import (
     DISPATCH_COST,
     DISPATCH_GENERATORS,
     DISPATCH_P_MAX,
+    DISPATCH_SNAPSHOTS,
     DISPATCH_SPEC,
     DISPATCH_YAML,
     LP,
@@ -185,7 +186,9 @@ def _swept(spec, sources, tmp_path):
     cost = pl.DataFrame(
         {'draw': [0] * len(sources['cost']), 'f': list(sources['cost']), 'value': sources['cost'].values()}
     )
-    return sps.solve_over(spec, {**sources, 'cost': cost}, sps.EachLabel('draw')).evaluate('twice').drop('draw')
+    drawn = with_dimension(to_spec(spec), 'draw', 'cost', dtype='int')
+    runs = sps.solve_over(drawn, {**sources, 'draw': [0], 'cost': cost}, sps.EachLabel('draw'))
+    return runs.evaluate('twice').drop('draw')
 
 
 def _evaluated(expression):
@@ -288,8 +291,8 @@ class TestContract:
             assert built == tmp_path / f'{form}-built.lp', "and so does the model's write"
             assert built.read_bytes() == written.read_bytes(), 'one model, one file'
 
-            one_draw = {**dispatch_table_inputs(), 'load': dispatch_table_inputs()['load'].with_columns(draw=pl.lit(0))}
-            runs = sps.solve_over(spec, one_draw, sps.EachLabel('draw'))
+            whole = sps.EachWindow('snapshot', horizon=DISPATCH_SNAPSHOTS, lookahead=0)
+            runs = sps.solve_over(spec, dispatch_table_inputs(), whole)
             assert runs.keys == [0], 'a sweep of one slice still runs, whatever the model arrived as'
             assert runs.records['objective'].to_list() == pytest.approx([expected], rel=1e-9), (
                 'and a sweep of one slice'

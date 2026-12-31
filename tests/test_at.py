@@ -9,7 +9,7 @@ import pytest
 from mathspec import override
 
 import specsolve as sps
-from tests.helpers import EXAMPLES_DIR, by_coordinate, in_coordinate_order, mapping_table, named_spec
+from tests.helpers import EXAMPLES_DIR, by_coordinate, in_coordinate_order, mapping_table, named_spec, with_dimension
 
 MULTI_PERIOD = EXAMPLES_DIR / 'multi_period.yaml'
 
@@ -332,18 +332,19 @@ class TestContract:
         def test_a_sweep_over_the_looked_up_parameter_moves_the_bound(self) -> None:
             """Each scenario's limit reaches the bound it is looked up into, so the two solves cap the units differently."""
             sources = _three_on_two(
+                scenario=['low', 'high'],
                 limit=pl.DataFrame(
                     {
                         'scenario': ['low', 'low', 'high', 'high'],
                         'kind': ['main', 'spare', 'main', 'spare'],
                         'value': [1.0, 1.0, 4.0, 2.0],
                     }
-                )
+                ),
             )
-            runs = sps.solve_over(KINDS, sources, sps.EachLabel('scenario'))
-            assert runs.keys == ['high', 'low'], 'the keys of the sweep, in the order it holds them'
-            assert runs.records['objective'].to_list() == pytest.approx([10.0, 3.0], rel=1e-9, abs=1e-9), (
-                'high caps the units at 4, 2 and 4, and low at 1 each'
+            runs = sps.solve_over(with_dimension(KINDS, 'scenario', 'limit'), sources, sps.EachLabel('scenario'))
+            assert runs.keys == ['low', 'high'], 'the keys of the sweep, in label order'
+            assert runs.records['objective'].to_list() == pytest.approx([3.0, 10.0], rel=1e-9, abs=1e-9), (
+                'low caps the units at 1 each, and high at 4, 2 and 4'
             )
 
     class TestALookupWithAMissingValue:

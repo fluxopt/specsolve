@@ -169,9 +169,7 @@ class Sweep:
     spec: Spec | None
     #: The data the sweep was cut from, uncut and keyed as the file declares
     #: it, as its archive holds it; ``None`` where no archive holds this
-    #: sweep. A source an EachLabel axis cuts on a column the spec does not
-    #: declare holds that column first.
-    #: Each is stored as [`Result.sources`][specsolve._answer.result.Result.sources]
+    #: sweep. Each is stored as [`Result.sources`][specsolve._answer.result.Result.sources]
     #: holds one: a path into a directory archive, a table for a ``.zip`` and
     #: for a read, a path for a scan.
     sources: Mapping[str, Source] | None = None

@@ -24,9 +24,11 @@ from tests.models import (
     DISPATCH,
     DISPATCH_SPEC,
     OUTPUTS_SCENARIO,
+    SCENARIO_DISPATCH,
     VERTEX,
     WINDOW,
     WINDOW_AXIS,
+    one_scenario,
     scenario_sources,
     span_sources,
 )
@@ -59,7 +61,7 @@ def _answered_archived(outputs: frozenset[Output], tmp_path: Path) -> Result:
 
 def _answered_by_a_sweep(shape: Callable[..., Sweep]) -> Callable[[frozenset[Output], Path], Sweep]:
     return lambda outputs, tmp_path: shape(
-        tmp_path, DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs
+        tmp_path, SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs
     )
 
 
@@ -103,22 +105,22 @@ VERBS = [
     pytest.param(lambda outputs: sps.solve(*DISPATCH.inputs, outputs=outputs), id='solve'),
     pytest.param(lambda outputs: sps.build(*DISPATCH.inputs).solve(outputs=outputs), id='model-solve'),
     pytest.param(
-        lambda outputs: sps.solve_over(DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs), id='sweep'
+        lambda outputs: sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs),
+        id='sweep',
     ),
 ]
 
 
-def _clear_of_ties() -> dict[str, object]:
-    """``scenario_sources`` with every load half a unit higher, so no scenario has two bases to end on."""
-    sources = scenario_sources()
+def _clear_of_ties(sources: dict[str, object]) -> dict[str, object]:
+    """*sources* with every load half a unit higher, so no scenario has two bases to end on."""
     return sources | {'load': sources['load'].with_columns(pl.col('value') + 0.5)}
 
 
 @pytest.fixture(scope='module')
 def alone() -> dict[str, Result]:
-    """Each scenario built and solved by itself, so nothing reaches it from another slice."""
+    """Each scenario solved by a spec with no scenario, so nothing reaches it from another slice."""
     return {
-        key: sps.build_slice(DISPATCH_SPEC, _clear_of_ties(), OUTPUTS_SCENARIO, key).solve(outputs=EVERY)
+        key: sps.solve(DISPATCH_SPEC, _clear_of_ties(one_scenario(key)), outputs=EVERY)
         for key in ('low', 'mid', 'high')
     }
 
@@ -169,7 +171,7 @@ class TestContract:
 
         def test_a_sweep_of_slices_that_ended_on_no_basis_says_why(self) -> None:
             sweep = sps.solve_over(
-                DISPATCH_SPEC,
+                SCENARIO_DISPATCH,
                 scenario_sources(),
                 sps.EachLabel('scenario'),
                 solver_options=NO_CROSSOVER['highs'],
@@ -200,7 +202,7 @@ class TestContract:
                 pytest.param(lambda outputs: sps.solve(*DISPATCH.inputs, outputs=outputs), id='solve'),
                 pytest.param(
                     lambda outputs: sps.solve_over(
-                        DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs
+                        SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs
                     ),
                     id='sweep',
                 ),
@@ -235,7 +237,9 @@ class TestContract:
             self, swept: Callable[..., Sweep], kind: str, alone: dict[str, Result], tmp_path: Path
         ) -> None:
             """Every output of every slice, whichever way the sweep ran and wherever its answer is read or scanned from."""
-            sweep = swept(tmp_path, DISPATCH_SPEC, _clear_of_ties(), OUTPUTS_SCENARIO, outputs=EVERY)
+            sweep = swept(
+                tmp_path, SCENARIO_DISPATCH, _clear_of_ties(scenario_sources()), OUTPUTS_SCENARIO, outputs=EVERY
+            )
             read = getattr(sweep, kind)(ENTRY[kind])
             slices = read.partition_by('scenario', as_dict=True, include_key=False)
             assert {key for (key,) in slices} == set(alone), 'the sweep reads every scenario and no other'
@@ -309,13 +313,17 @@ class TestContract:
         def test_an_archive_resumes_only_with_the_outputs_it_was_solved_with(self, tmp_path: Path) -> None:
             """A slice on disk carries what it was solved with, so a resume asking for other outputs would mix two answers."""
             at = tmp_path / 'run'
-            first = sps.solve_over(DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, archive=at, outputs=ACTIVITY)
-            again = sps.solve_over(DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, archive=at, outputs=ACTIVITY)
+            first = sps.solve_over(
+                SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, archive=at, outputs=ACTIVITY
+            )
+            again = sps.solve_over(
+                SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, archive=at, outputs=ACTIVITY
+            )
             assert again.activity('balance').equals(first.activity('balance'))
             with pytest.raises(
                 sps.errors.SpecsolveError, match=r"outputs=\['activity'\], and this run asks for outputs=\[\]"
             ):
-                sps.solve_over(DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, archive=at)
+                sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, archive=at)
 
     class TestAWindowSweepStitchesEachWindowsAnswer:
         def test_a_window_sweep_stitches_the_activity_as_it_stitches_the_duals(self, tmp_path: Path) -> None:
@@ -392,7 +400,7 @@ class TestEdgeCases:
                 pytest.param(lambda outputs, at: sps.solve(*DISPATCH.inputs, outputs=outputs, archive=at), id='result'),
                 pytest.param(
                     lambda outputs, at: sps.solve_over(
-                        DISPATCH_SPEC, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs, archive=at
+                        SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, outputs=outputs, archive=at
                     ),
                     id='sweep',
                 ),

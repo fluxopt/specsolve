@@ -13,7 +13,7 @@ from mathspec import override, rename, to_spec
 import specsolve as sps
 from specsolve._sinks import SOLVERS
 from specsolve.errors import LanguageError, NoSolutionError, SpecsolveError
-from tests.helpers import named_spec, sweep_shapes
+from tests.helpers import named_spec, sweep_shapes, with_dimension
 from tests.models import (
     BASIS_ONLY,
     DISPATCH_SPEC,
@@ -95,7 +95,11 @@ def set_solver(request: pytest.FixtureRequest) -> str:
 
 #: Two scenarios. At a total of 5 ``b`` is marginal at a price of 2; at 9 ``b``
 #: is capped and ``c`` is marginal at 3, so every generator's reduced cost moves.
-SCENARIOS = {**REDUCED_COST_SOURCES, 'total': pl.DataFrame({'scenario': ['low', 'high'], 'value': [5.0, 9.0]})}
+SCENARIOS = {
+    **REDUCED_COST_SOURCES,
+    'scenario': ['low', 'high'],
+    'total': pl.DataFrame({'scenario': ['low', 'high'], 'value': [5.0, 9.0]}),
+}
 BY_HAND = {'low': [-1.0, 0.0, 1.0], 'high': [-2.0, -1.0, 0.0]}
 AXIS = sps.EachLabel('scenario')
 SHAPES = sweep_shapes('in-memory', 'archiving', 'archived')
@@ -413,11 +417,8 @@ class TestContract:
 
         def test_an_integer_answer_gives_the_duals_reason_archived_and_swept(self, tmp_path: Path) -> None:
             """Integrality is decidable, so the reason is archived once and every read names the variable (#78)."""
-            scenarios = {
-                **REDUCED_COST_SOURCES,
-                'total': pl.DataFrame({'scenario': ['low', 'high'], 'value': [5.0, 9.0]}),
-            }
-            sweep = sps.solve_over(INTEGER_RC, scenarios, sps.EachLabel('scenario'), outputs=REDUCED_COST_ONLY)
+            by_scenario = with_dimension(INTEGER_RC, 'scenario', 'total')
+            sweep = sps.solve_over(by_scenario, SCENARIOS, AXIS, outputs=REDUCED_COST_ONLY)
             with pytest.raises(SpecsolveError, match='mixed-integer'):
                 sweep.reduced_cost('p')
             with sps.solve(
@@ -451,7 +452,7 @@ class TestContract:
         def test_a_sweep_reads_each_slices_reduced_costs(self, tmp_path: Path, swept) -> None:
             sweep = swept(
                 tmp_path,
-                reduced_cost_spec('minimize', 'sum(p, over=g) >= total'),
+                with_dimension(reduced_cost_spec('minimize', 'sum(p, over=g) >= total'), 'scenario', 'total'),
                 SCENARIOS,
                 AXIS,
                 outputs=REDUCED_COST_ONLY,
@@ -465,7 +466,7 @@ class TestContract:
         def test_an_integer_sweep_gives_the_duals_reason(self, tmp_path: Path, swept) -> None:
             sweep = swept(
                 tmp_path,
-                reduced_cost_spec('minimize', 'sum(p, over=g) >= total', domain='integer'),
+                with_dimension(INTEGER_RC, 'scenario', 'total'),
                 SCENARIOS,
                 AXIS,
                 outputs=REDUCED_COST_ONLY,

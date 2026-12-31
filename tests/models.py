@@ -27,7 +27,7 @@ import pytest
 from mathspec import override, to_spec
 
 import specsolve as sps
-from tests.helpers import EXAMPLES_DIR, SPECS, named_spec, patched_file
+from tests.helpers import EXAMPLES_DIR, SPECS, named_spec, patched_file, with_dimension
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -113,6 +113,9 @@ DISPATCH_YAML = EXAMPLES_DIR / 'dispatch.yaml'
 
 DISPATCH_SPEC = named_spec('dispatch')
 
+#: ``examples/dispatch.yaml`` over the scenarios of [`dispatch_by_scenario`][], which nothing ties together.
+DISPATCH_BY_SCENARIO = with_dimension(to_spec(DISPATCH_YAML), 'scenario', 'load')
+
 #: Generators of ``examples/dispatch.yaml``, and the snapshot count. Distinct
 #: costs, so the optimal vertex is unique and primals are comparable across
 #: lanes.
@@ -154,7 +157,7 @@ def dispatch_table_inputs():
 
 
 def load_by_scenario(names: list[str]) -> pl.DataFrame:
-    """The dispatch load once per name, keyed by a ``scenario`` column: what a sweep of ``dispatch.yaml`` cuts."""
+    """The dispatch load once per name, keyed by a ``scenario`` column."""
     return pl.concat(
         [
             pl.DataFrame({'snapshot': range(DISPATCH_SNAPSHOTS), 'value': dispatch_load()}).with_columns(
@@ -163,6 +166,11 @@ def load_by_scenario(names: list[str]) -> pl.DataFrame:
             for name in names
         ]
     )
+
+
+def dispatch_by_scenario(names: list[str]) -> dict[str, object]:
+    """``DISPATCH_BY_SCENARIO``'s data, the same load under each name."""
+    return {**dispatch_table_inputs(), 'scenario': names, 'load': load_by_scenario(names)}
 
 
 def dispatch_spec_inputs():
@@ -614,12 +622,24 @@ DISPATCH = Model(
 )
 
 
+#: The dispatch model over the scenarios of [`scenario_sources`][], which nothing ties together.
+SCENARIO_DISPATCH = with_dimension(DISPATCH_SPEC, 'scenario', 'load')
+
+
 def scenario_sources() -> dict[str, object]:
-    """Three scenarios differing only in load — `load` carries the slice key."""
+    """Three scenarios differing only in load, their labels in an order that is not the sorted one."""
     rows = []
     for scenario, scale in (('low', 1.0), ('mid', 2.0), ('high', 3.0)):
         rows += [{'scenario': scenario, 'snapshot': t, 'value': 5.0 * scale + t} for t in range(4)]
-    return {**STATIC, 'snapshot': pl.DataFrame({'snapshot': range(4)}), 'load': pl.DataFrame(rows)}
+    snapshots = pl.DataFrame({'snapshot': range(4)})
+    return {**STATIC, 'scenario': ['low', 'mid', 'high'], 'snapshot': snapshots, 'load': pl.DataFrame(rows)}
+
+
+def one_scenario(scenario: str) -> dict[str, object]:
+    """``scenario_sources`` at *scenario* alone, as ``DISPATCH_SPEC`` takes it."""
+    sources = scenario_sources()
+    del sources['scenario']
+    return sources | {'load': sources['load'].filter(pl.col('scenario') == scenario).drop('scenario')}
 
 
 def span_sources(periods: int = 12) -> dict[str, object]:
@@ -1015,10 +1035,14 @@ START_FULL = busy_sources(list(range(44)))
 # ---------------------------------------------------------------------------
 
 
-def start_knapsack_draws(**capacity: float) -> dict[str, pl.DataFrame]:
-    """The knapsack once per draw, its capacity carrying the `draw` column a sweep cuts on."""
+#: The knapsack over the draws of [`start_knapsack_draws`][], which nothing ties together.
+START_KNAPSACK_DRAWN = with_dimension(KNAPSACK.spec, 'draw', 'capacity')
+
+
+def start_knapsack_draws(**capacity: float) -> dict[str, object]:
+    """``START_KNAPSACK_DRAWN``'s data, one draw per *capacity*."""
     drawn = pl.DataFrame({'draw': list(capacity), 'value': list(capacity.values())})
-    return {**KNAPSACK.sources, 'capacity': drawn}
+    return {**KNAPSACK.sources, 'draw': list(capacity), 'capacity': drawn}
 
 
 # ---------------------------------------------------------------------------

@@ -855,7 +855,7 @@ def _refuse_infinite_values(name: str, p: Parameter, table: pl.DataFrame, kind: 
     )
 
 
-def declared_dtype_of(column: pl.DataType) -> str | None:
+def _declared_dtype_of(column: pl.DataType) -> str | None:
     """The declared parameter dtype a polars column is, or ``None`` for a column no parameter dtype names."""
     return next((name for name, types in _COLUMNS.items() if column in types), None)
 
@@ -865,7 +865,7 @@ def _refuse_another_value_dtype(name: str, p: Parameter, table: pl.DataFrame, ki
     column = table.schema[PublicColumn.VALUE]
     if column in ACCEPTED_VALUE_TYPES[p.dtype]:
         return
-    arrived = declared_dtype_of(column) or str(column)
+    arrived = _declared_dtype_of(column) or str(column)
     raise DataError(
         f"{kind} '{name}' is declared '{p.dtype}' and its values arrived as '{arrived}'. "
         f'A declared dtype is a claim about the values, and it is checked here — the file '

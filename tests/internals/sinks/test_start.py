@@ -29,11 +29,12 @@ from tests.models import (
     BUSY_DISPATCH_CAPPED,
     BUSY_GENERATORS,
     BUSY_SNAPSHOTS,
-    DISPATCH_SPEC,
     ITEMS,
     KNAPSACK,
     ROOT_ONLY,
+    SCENARIO_DISPATCH,
     START_FULL,
+    START_KNAPSACK_DRAWN,
     WINDOW,
     WINDOW_AXIS,
     busy_sources,
@@ -143,7 +144,7 @@ def _at_the_root(solver_name: str, **solve: Any) -> Result:
 
 def _swept_at_the_root(solver_name: str, start: Any, executor: Any = None) -> sps.types.Sweep:
     return sps.solve_over(
-        KNAPSACK.spec,
+        START_KNAPSACK_DRAWN,
         START_DRAWS,
         START_BY_DRAW,
         solver_name=solver_name,
@@ -617,15 +618,15 @@ class TestContract:
     class TestTheStartOfASweep:
         @pytest.mark.parametrize('given', ['a-sweep', 'an-answer'])
         def test_each_slice_stopped_at_its_root_returns_its_start(self, given: str) -> None:
-            """A sweep starts each slice from its own slice of an earlier sweep, and one answer starts every slice."""
+            """A sweep starts each slice from its own slice of an earlier sweep, or from its labels of one answer."""
             if given == 'a-sweep':
-                start: Any = sps.solve_over(KNAPSACK.spec, START_DRAWS, START_BY_DRAW)
+                start: Any = sps.solve_over(START_KNAPSACK_DRAWN, START_DRAWS, START_BY_DRAW)
                 expected = start.records['objective'].to_list()
             else:
-                start = sps.solve(*KNAPSACK.inputs)
-                expected = [start.objective] * 2
+                start = sps.solve(START_KNAPSACK_DRAWN, START_DRAWS)
+                expected = [start.objective / 2] * 2
             sweep = sps.solve_over(
-                KNAPSACK.spec, START_DRAWS, START_BY_DRAW, solver_options=ROOT_ONLY['highs'], start=start
+                START_KNAPSACK_DRAWN, START_DRAWS, START_BY_DRAW, solver_options=ROOT_ONLY['highs'], start=start
             )
             assert sweep.records['objective'].to_list() == pytest.approx(expected), 'each slice returns its start'
 
@@ -651,9 +652,9 @@ class TestContract:
             if start is None:
                 given: Any = {'primal': {'take': START_TWO_ITEMS.with_columns(draw=pl.lit('a'))}}
             else:
-                given = sps.solve_over(KNAPSACK.spec, start_knapsack_draws(**start), START_BY_DRAW)
+                given = sps.solve_over(START_KNAPSACK_DRAWN, start_knapsack_draws(**start), START_BY_DRAW)
             with pytest.warns(SpecsolveWarning, match=r"start= gives the slices \['b'\] no row"):
-                sweep = sps.solve_over(KNAPSACK.spec, START_DRAWS, START_BY_DRAW, start=given)
+                sweep = sps.solve_over(START_KNAPSACK_DRAWN, START_DRAWS, START_BY_DRAW, start=given)
             assert sweep.records['has_primal'].to_list() == [True, True], 'both draws solve, the second from nothing'
 
         def test_a_table_covering_one_window_starts_that_window_and_says_which_start_from_nothing(self) -> None:
@@ -695,7 +696,7 @@ class TestContract:
             import multiprocessing
             from concurrent.futures import ProcessPoolExecutor
 
-            earlier = sps.solve_over(KNAPSACK.spec, START_DRAWS, START_BY_DRAW)
+            earlier = sps.solve_over(START_KNAPSACK_DRAWN, START_DRAWS, START_BY_DRAW)
             if how is None:
                 sweep = _swept_at_the_root('highs', earlier)
             else:
@@ -723,7 +724,7 @@ class TestContract:
         """`start='previous'`: each slice carries on from the one before it."""
 
         def test_each_slice_carries_on_from_the_one_before_it_unless_start_is_none(self, monkeypatch, tmp_path) -> None:
-            given = (DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'))
+            given = (SCENARIO_DISPATCH, scenario_sources(), sps.EachLabel('scenario'))
             forgotten = _spied(monkeypatch, 'nothing')
             cold = sps.solve_over(*given, start=None)
             assert len(forgotten) == len(cold.keys) - 1, 'under start=None every slice after the first forgets the work'
@@ -741,7 +742,9 @@ class TestContract:
 
         def test_a_slice_after_one_that_left_no_values_still_solves(self, monkeypatch):
             warmed = _spied(monkeypatch, 'basis')
-            sweep = sps.solve_over(KNAPSACK.spec, start_knapsack_draws(a=20.0, b=EMPTY_HANDED, c=20.0), START_BY_DRAW)
+            sweep = sps.solve_over(
+                START_KNAPSACK_DRAWN, start_knapsack_draws(a=20.0, b=EMPTY_HANDED, c=20.0), START_BY_DRAW
+            )
             assert sweep.records['has_primal'].to_list() == [True, False, True], 'every slice that can be solved is'
             assert not warmed, 'no slice is warmed from another'
 
@@ -759,7 +762,7 @@ class TestContract:
 
             monkeypatch.setattr(driver, 'build', lambda *_: pytest.fail('a slice was built before the refusal'))
             with pytest.raises(SpecsolveError, match=match):
-                sps.solve_over(KNAPSACK.spec, START_DRAWS, START_BY_DRAW, start=start)
+                sps.solve_over(START_KNAPSACK_DRAWN, START_DRAWS, START_BY_DRAW, start=start)
 
         def test_each_window_starts_from_the_window_before_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
             forgotten = _spied(monkeypatch, 'nothing')
@@ -772,7 +775,7 @@ class TestContract:
             """Each slice builds its own model, so there is no solver to carry on in and nothing is matched."""
             warmed = _warmed(monkeypatch)
             with ThreadPoolExecutor(2) as pool:
-                sweep = sps.solve_over(DISPATCH_SPEC, scenario_sources(), sps.EachLabel('scenario'), executor=pool)
+                sweep = sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), executor=pool)
             assert sweep.records['has_primal'].all()
             assert not warmed, 'no slice is warmed from another'
 
