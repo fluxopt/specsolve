@@ -6,8 +6,8 @@ answers as one table. The reference is
 
 ## Put the scenarios in one table
 
-Give the table that differs a `scenario` column that the spec does not
-declare. [`EachLabel`](../reference/api.md#specsolve.EachLabel)
+Give the table that differs a `scenario` column. The spec does not have to
+declare it. [`EachLabel`](../reference/api.md#specsolve.EachLabel)
 solves once for each label:
 
 ```python exec="true" source="material-block" result="text" session="scenarios"
@@ -66,6 +66,33 @@ costs = pl.concat(
 both = sps.solve_over('examples/dispatch.yaml', sources | {'load': loads, 'cost': costs}, sps.EachLabel('scenario'))
 print(both.records.select('scenario', 'objective'))
 ```
+
+## Solve the same spec together or one by one
+
+A spec can declare `scenario` as a dimension. Then
+[`solve`](../reference/api.md#specsolve.solve) takes all scenarios as one
+model, and `EachLabel` solves each on its own, from the same sources:
+
+```yaml
+dimensions:
+  scenario: {dtype: str}
+parameters:
+  load: {dims: [scenario, snapshot]}
+variables:
+  p: {dims: [scenario, snapshot, generator]}
+```
+
+```python
+sps.solve('scenarios.yaml', sources)
+sps.solve_over('scenarios.yaml', sources, sps.EachLabel('scenario'))
+```
+
+Solved one by one, each scenario has its own objective, and one without a
+solution leaves the others solved. A model that ties the scenarios together,
+such as by one limit on the emissions of all of them, is refused.
+
+A variable that is not over `scenario`, such as a capacity, is shared by all
+scenarios in `solve`. Solved one by one, each scenario has its own.
 
 ## Solve them in parallel
 

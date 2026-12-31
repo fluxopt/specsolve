@@ -1,10 +1,10 @@
 """How a sweep cuts its sources into slices: one per label, or one per window.
 
-An [`EachLabel`][] axis squeezes a dimension the model does not declare: each
-slice is the sources at one label, without its column, and a whole answer. An
-[`EachWindow`][] axis keeps a dimension the model does declare and cuts it
-into windows of its labels. An axis's ``carry=`` is threaded here too:
-[`as_built`][] gives each slice as it is built.
+An [`EachLabel`][] axis solves each label on its own, and each slice is a
+whole answer. A dimension the model declares keeps its column, and one it does
+not declare is squeezed out of the sources. An [`EachWindow`][] axis cuts a
+dimension the model declares into windows of its labels. An axis's ``carry=``
+is threaded here too: [`as_built`][] gives each slice as it is built.
 """
 
 from __future__ import annotations
@@ -91,7 +91,7 @@ class CarryRule:
     """One carry checked against the program: the variable that moves into a parameter, and the dimension it collapses."""
 
     variable: str
-    #: The one dimension the carry collapses, the one an [`EachWindow`][] advances along; ``None`` where the whole table moves.
+    #: The one dimension the carry collapses, the one the axis advances along; ``None`` where the whole table moves.
     dropped: str | None
 
     @classmethod
@@ -120,23 +120,23 @@ class CarryRule:
         return cls(variable, dropped[0] if dropped else None)
 
     def refuse_unseeded_or_misshapen(
-        self, program: Program, sources: Mapping[str, object], parameter: str, windowed: str | None
+        self, program: Program, sources: Mapping[str, object], parameter: str, cut: str | None
     ) -> None:
-        """Refuse this carry into *parameter* without a seed in *sources*, or shaped against an axis that windows *windowed*; reads no data."""
+        """Refuse this carry into *parameter* without a seed in *sources*, or shaped against an axis that cuts the declared dimension *cut*; reads no data."""
         if parameter not in sources:
             raise SpecsolveError(
                 f'carry writes {parameter!r} from the second slice on, and the first slice has nothing to '
                 f'start from: supply {parameter!r} in sources as the seed.'
             )
-        if windowed in program.parameters[parameter].dims:
+        if cut in program.parameters[parameter].dims:
             raise SpecsolveError(
-                f'carry {parameter!r} <- {self.variable!r} keeps {windowed!r}, the dimension the sweep windows, '
-                f'and no two windows hold the same labels: the rows one window solved are at labels the next '
-                f'does not have. Carry into a parameter that is not over {windowed!r}, which takes the row at '
-                f"a window's horizon end."
+                f'carry {parameter!r} <- {self.variable!r} keeps {cut!r}, the dimension the sweep cuts, '
+                f'and no two slices hold the same labels: the rows one slice solved are at labels the next '
+                f'does not have. Carry into a parameter that is not over {cut!r}, which takes the row at '
+                f"a slice's horizon end."
             )
-        if self.dropped is not None and self.dropped != windowed:
-            advance = 'this axis advances along none' if windowed is None else f'this axis advances along {windowed!r}'
+        if self.dropped is not None and self.dropped != cut:
+            advance = 'this axis advances along none' if cut is None else f'this axis advances along {cut!r}'
             raise SpecsolveError(
                 f'carry {parameter!r} <- {self.variable!r} collapses {self.dropped!r}, and {advance}: a carry hands '
                 f"on the row at a slice's horizon end, so it can only collapse the dimension the sweep advances "
@@ -161,20 +161,30 @@ class CarryRule:
 
 @dataclass(frozen=True)
 class EachLabel:
-    """One slice per label of *dim*, a dimension the sources carry and the spec does not declare.
+    """One slice per label of *dim*, each label solved on its own.
 
-    Scenarios, draws and investment periods are such dimensions.
+    Scenarios, draws and investment periods are such dimensions. Every table
+    of the answer, and the record, has the label of its slice in the column
+    *dim*.
 
-    Each slice squeezes *dim*: the sources carrying it are
-    cut to one label and the column dropped, so the model never mentions it.
-    A *dim* the spec declares is refused, and so is a labels table that carries it.
-    Every other source passes through untouched. Slices run in sorted label
-    order, and the answer lifts each label back as the key column, named
-    *dim* unless ``key_name=`` names it.
+    **A *dim* the spec declares** keeps its column. Each slice is the model
+    over one label, so the spec and the sources are the ones a single solve
+    takes, and slices run in the order of the labels in the sources. A model
+    that ties labels together is refused, as [`EachWindow`][] refuses it, and
+    a row that reads an earlier label meets its edge policy. A variable or a
+    constraint that is not over *dim* is one per slice here, where a single
+    solve has one for all labels.
 
-    ``carry={parameter: variable}`` chains them in that order: each slice's
+    **A *dim* the spec does not declare** is a column of the sources alone.
+    The sources that carry it are cut to one label and the column is dropped,
+    so the model never mentions it. Every other source passes through
+    untouched, and a labels table that carries *dim* is refused. Slices run
+    in sorted label order, and ``key_name=`` names the column of the answer.
+
+    ``carry={parameter: variable}`` chains the slices in order: each slice's
     answer is copied into the next slice's data, and the first slice takes
-    the parameter from the sources as its seed.
+    the parameter from the sources as its seed. Where the two are over
+    different dimensions, the dropped one is a *dim* the spec declares.
     """
 
     dim: str
@@ -182,7 +192,8 @@ class EachLabel:
     #: slices that do not depend on one another.
     carry: Mapping[str, str] = field(default_factory=dict, kw_only=True, hash=False)
     #: What to call the key column in every table of the answer; ``None``
-    #: takes the default the class documents.
+    #: takes the default the class documents. Refused for a *dim* the spec
+    #: declares, whose tables already name it.
     key_name: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
@@ -198,17 +209,25 @@ class EachLabel:
         return {key: value for key, value in written.items() if value not in ({}, None)}
 
     def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, ReadSource]) -> None:
-        """Refuse a *dim* the spec declares, which no slice would supply, and a labels table that carries it.
+        """Refuse a declared *dim* whose labels the model ties together, and a labels table that carries an undeclared one.
 
         Asked before the key name and before any other source is read.
         """
         dim = self.dim
         if dim in program.dimensions:
-            raise SpecsolveError(
-                f'EachLabel({dim!r}) squeezes {dim!r} out of every source, and the spec declares '
-                f'it, so each slice would build a dimension nothing supplies. EachLabel cuts a dimension the '
-                f'model does not have; EachWindow cuts one it does, and keeps it.'
-            )
+            if self.key_name not in (None, dim):
+                raise SpecsolveError(
+                    f'key_name={self.key_name!r} names the key of a dimension the spec does not declare, and it '
+                    f'declares {dim!r}, so the answer already has a {dim!r} column. Leave key_name out.'
+                )
+            verdict = _resolved_separability(program, sources, dim)
+            _refuse_tied_labels(f"EachLabel('{dim}')", verdict)
+            if verdict.ahead:
+                raise SpecsolveError(
+                    f"EachLabel('{dim}') solves each label on its own, and the model reads {verdict.ahead} label(s) "
+                    f"ahead along '{dim}'. Solve it with EachWindow('{dim}', horizon=1, lookahead={verdict.ahead})."
+                )
+            return
         for labelled in program.dimensions:
             table = as_table(sources[labelled]) if labelled in sources else None
             if table is None or dim not in table.collect_schema().names():
@@ -222,9 +241,14 @@ class EachLabel:
             )
 
     def _slice(self, program: Program, sources: Mapping[str, ReadSource], key_name: str) -> tuple[list[Slice], None]:
-        """One slice per label the sources carry, sorted by value and keyed by it; no horizon, the slices being the answer."""
-        del program, key_name
+        """One slice per label and keyed by it; no stitch, the slices being the answer.
+
+        A declared *dim* is cut as windows of one label, and any other out of
+        the sources that carry it, sorted by value.
+        """
         dim = self.dim
+        if dim in program.dimensions:
+            return EachWindow(dim, horizon=1, lookahead=0)._slice(program, sources, key_name)[0], None
         carrying = {
             name: table
             for name, obj in sources.items()
@@ -363,31 +387,10 @@ class EachWindow:
             raise SpecsolveError(
                 f'EachWindow({dim!r}) reads the order of {dim!r}, which is not declared ordered, so '
                 f'the windows would come from the row order of the data. Declare '
-                f"'{dim}: {{ordered: true}}' under dimensions:."
+                f"'{dim}: {{ordered: true}}' under dimensions:. EachLabel solves each label on its own, in any order."
             )
-        self._refuse_rows_a_window_splits(_resolved_separability(program, sources, dim))
-
-    def _refuse_rows_a_window_splits(self, verdict: Separability) -> None:
-        """Refuse a *verdict* that ties rows along *dim*, reaches along it through a table, or ahead past the lookahead.
-
-        A window that splits such rows would build each of them short of what it reads.
-        """
-        dim = self.dim
-        if verdict.coupled:
-            coupled = '\n'.join(f'  {label}: {reason}' for label, reason in verdict.coupled.items())
-            raise SpecsolveError(
-                f"EachWindow('{dim}', …) windows '{dim}', which the model ties together, so no "
-                f'window holds every row whole:\n{coupled}\n'
-                f'Each names the change that would lift it.'
-            )
-        if verdict.undecided:
-            undecided = '\n'.join(f'  {r.label}: through {r.name}' for r in verdict.undecided)
-            raise SpecsolveError(
-                f"EachWindow('{dim}', …) windows '{dim}', which the model reaches along through a "
-                f'table whose groups a window may split, and this driver does not resolve a reach the '
-                f'table decides:\n{undecided}\n'
-                f'Cut a dimension the table does not group.'
-            )
+        verdict = _resolved_separability(program, sources, dim)
+        _refuse_tied_labels(f"EachWindow('{dim}', …)", verdict)
         if self.lookahead < verdict.ahead:
             raise SpecsolveError(
                 f'EachWindow(lookahead={self.lookahead}) looks ahead by {self.lookahead} label(s), and '
@@ -433,8 +436,29 @@ class _WindowedTable:
 Axis = EachLabel | EachWindow
 
 
+def _refuse_tied_labels(axis: str, verdict: Separability) -> None:
+    """Refuse a *verdict* that ties labels of the dimension *axis* cuts, or reaches along it through a table.
+
+    A slice that splits such rows would build each of them short of what it reads.
+    """
+    dim = verdict.dimension
+    if verdict.coupled:
+        coupled = '\n'.join(f'  {label}: {reason}' for label, reason in verdict.coupled.items())
+        raise SpecsolveError(
+            f"{axis} cuts '{dim}', which the model ties together, so no slice holds every row whole:\n{coupled}\n"
+            f'Each names the change that would lift it.'
+        )
+    if verdict.undecided:
+        undecided = '\n'.join(f'  {r.label}: through {r.name}' for r in verdict.undecided)
+        raise SpecsolveError(
+            f"{axis} cuts '{dim}', which the model reaches along through a table whose groups a slice may "
+            f'split, and this driver does not resolve a reach the table decides:\n{undecided}\n'
+            f'Cut a dimension the table does not group.'
+        )
+
+
 def _resolved_separability(program: Program, sources: Mapping[str, ReadSource], dim: str) -> Separability:
-    """What cutting *dim* into windows breaks, a reach the data decides resolved from the parameter's least value."""
+    """What cutting *dim* breaks, a reach the data decides resolved from the parameter's least value."""
     verdict = program.separability[dim]
     named = {reach.name for reach in verdict.undecided if reach.kind == 'offset'}
     return verdict.resolved({name: least_value(program, sources, name) for name in named})
@@ -523,8 +547,7 @@ def _labels_along(dim: str, carrying: Mapping[str, pl.LazyFrame]) -> list[Label]
     if not carrying:
         raise DataError(
             f"no source carries a '{dim}' column, so there is nothing to slice over. "
-            f'EachLabel names a dimension the data has and the spec does not; a span of consecutive labels '
-            f'of a dimension the spec declares is EachWindow.'
+            f'EachLabel names a dimension the spec declares, or one that a source carries as a column.'
         )
     _refuse_types_apart(carrying, dim)
     unique = {name: table.select(pl.col(dim).unique()).pipe(collected) for name, table in carrying.items()}
