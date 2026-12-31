@@ -28,7 +28,7 @@ from mathspec.program import MissingBy
 from specsolve import _parquet as parquet
 from specsolve import _sinks as sinks
 from specsolve._answer import ENTRIES, OUTPUTS
-from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version
+from specsolve._answer.records import METRICS_SCHEMA, NOT_RECORDED, Metrics, Provenance, installed_version, settings_of
 from specsolve._archive_layout import carried_sources, check_the_target, write_archive
 from specsolve._clock import Clock, untimed
 from specsolve._encoding import encoded, read_start
@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from mathspec.program import Parameter, Program
 
     from specsolve._answer import Output, SolveStatus
+    from specsolve._answer.records import SolverSettings
     from specsolve._answer.result import ConstraintRow, Diagnostics, InfeasibleSubsystem, Result
     from specsolve._attached import AttachedSources
     from specsolve._clock import Lap
@@ -536,26 +537,12 @@ class Model:
 
         Every step between the read-back and the caller lives here, so the read
         benchmark, which builds an answer without a solver, pays what a solve
-        pays. Only an option on the solver's ``recorded_options`` keeps its
-        value: an archive goes to storage other people read, and a list of what
-        to hide would leak whatever it missed. The options are one JSON object,
-        since several BI tools cannot read a column of structs, in strict JSON:
-        a numpy scalar as its Python number, and a non-finite float as the
-        string ``"inf"``, ``"-inf"`` or ``"nan"``, as ``time_limit=inf`` is
-        HiGHS's own default.
+        pays.
         """
-        served = sinks.solver(solver_name)
-        recorded = served.recorded_options | {name.casefold() for name in also_record}
-        options: dict[str, object] = {}
-        for name, value in (solver_options or {}).items():
-            kept = value.item() if isinstance(value, np.generic) else value
-            if isinstance(kept, float) and not math.isfinite(kept):
-                kept = str(kept)
-            options[name] = kept if name.casefold() in recorded else NOT_RECORDED
         provenance = Provenance(
             solver_name,
-            installed_version(served.requires[0]),
-            json.dumps(options, sort_keys=True, default=str, allow_nan=False),
+            installed_version(sinks.solver(solver_name).requires[0]),
+            _recorded_options(solver_name, solver_options, also_record),
             installed_version('specsolve'),
             installed_version('mathspec'),
         )
@@ -933,6 +920,33 @@ class SolveOptions:
         asked = _checked_outputs(outputs)
         sinks.solver(solver_name)
         return cls(solver_name, dict(solver_options or {}) or None, tuple(also_record or ()), asked)
+
+    @property
+    def settings(self) -> SolverSettings:
+        """The solver and options as every answer solved with these records them."""
+        options = _recorded_options(self.solver_name, self.solver_options, self.also_record)
+        return settings_of(Provenance(self.solver_name, solver_options=options), 'this call')
+
+
+def _recorded_options(solver_name: str, solver_options: Mapping[str, object] | None, also_record: Sequence[str]) -> str:
+    """*solver_options* as a record holds them.
+
+    Only an option on the solver's ``recorded_options``, or named in
+    *also_record*, keeps its value: an archive goes to storage other people
+    read, and a list of what to hide would leak whatever it missed. The options
+    are one JSON object, since several BI tools cannot read a column of
+    structs, in strict JSON: a numpy scalar as its Python number, and a
+    non-finite float as the string ``"inf"``, ``"-inf"`` or ``"nan"``, as
+    ``time_limit=inf`` is HiGHS's own default.
+    """
+    recorded = sinks.solver(solver_name).recorded_options | {name.casefold() for name in also_record}
+    options: dict[str, object] = {}
+    for name, value in (solver_options or {}).items():
+        kept = value.item() if isinstance(value, np.generic) else value
+        if isinstance(kept, float) and not math.isfinite(kept):
+            kept = str(kept)
+        options[name] = kept if name.casefold() in recorded else NOT_RECORDED
+    return json.dumps(options, sort_keys=True, default=str, allow_nan=False)
 
 
 def _refuse_a_value_not_recorded(solver_options: Mapping[str, object] | None) -> None:

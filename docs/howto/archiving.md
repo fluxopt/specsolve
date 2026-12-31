@@ -149,6 +149,8 @@ every archive.
   archive that sweep resumes. A `.zip` target is replaced.
 - **A resume from another spec, axis or sources** than the directory holds.
   Its slices were solved from those, so archive to a new directory.
+- **A resume with another solver or other options** than its slices were solved
+  with. An option the record holds as `<not recorded>` is not compared.
 
 A directory of archives reads as one set of tables:
 [reading a directory of runs](warehouse.md).

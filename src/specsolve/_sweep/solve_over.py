@@ -103,8 +103,9 @@ def solve_over(
             file per slice of each name under ``answer/<kind>/<name>/``, so
             the sweep holds one slice in memory however many there are and
             [`Sweep.scan`][] reads a name off it lazily. A directory holds one
-            sweep: the same sweep run at it again does not solve the slices
-            already there, which is how an interrupted sweep resumes. A
+            sweep: the same sweep run at it again, with the same solver and
+            options, does not solve the slices already there, which is how an
+            interrupted sweep resumes. A
             ``.zip`` is packed into one file once the sweep ends, and the
             sweep returned then holds its answer in memory; an interrupted one
             leaves no file, and is not resumed. The sweep returned carries
@@ -138,7 +139,8 @@ def solve_over(
             along, or is asked together with an executor; a key that collides
             with a column the tables carry; an axis the program does not
             allow; an *archive* directory holding another sweep, or this one
-            solved from another spec, axis or sources; *outputs* that [`solve`][specsolve._api.Model.solve]
+            solved from another spec, axis or sources, or with another solver
+            or other options; *outputs* that [`solve`][specsolve._api.Model.solve]
             refuses; a *start* word other than ``'previous'`` — each answerable from the entries alone; or a *start*
             [`solve`][specsolve._api.Model.solve] refuses.
         LayoutError: An *archive* directory that holds something other than
@@ -167,7 +169,7 @@ def solve_over(
     starts = _slice_starts(start, axis, slices, program)
     if out is None:
         return _swept(slicing, axis, options, starts, executor, None)
-    refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
+    refuse_another_sweep(out, keys, slicing.stitch, options.outputs, options.settings)
     tables = attach_sources(program, sources)[0]
     with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer:
         sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, program))

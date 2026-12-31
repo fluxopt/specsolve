@@ -28,10 +28,13 @@ from specsolve._answer.layout import (
     KEYS_FILE,
     MANIFEST_FILE,
     METRICS_FILE,
+    RECORD_FILE,
     other_layout,
+    table_at,
     write_format,
     write_whole,
 )
+from specsolve._answer.records import NOT_RECORDED, Provenance, settings_of
 from specsolve._collect import collected
 from specsolve._inputs import as_program
 from specsolve._names import PublicColumn
@@ -45,6 +48,7 @@ if TYPE_CHECKING:
     from mathspec.spec import Spec
 
     from specsolve._answer import Output
+    from specsolve._answer.records import SolverSettings
     from specsolve._sweep.axes import Stitch
 
 #: The layout of the spec and the data an archive holds: ``spec.yaml``,
@@ -194,8 +198,10 @@ def _sweep_manifest(keys: pl.Series, stitch: Stitch | None, outputs: frozenset[O
     }
 
 
-def refuse_another_sweep(out: Path, keys: pl.Series, stitch: Stitch | None, outputs: frozenset[Output]) -> None:
-    """Refuse a resume into the directory *out* whose answer holds another sweep, or this one in another layout or outputs.
+def refuse_another_sweep(
+    out: Path, keys: pl.Series, stitch: Stitch | None, outputs: frozenset[Output], settings: SolverSettings
+) -> None:
+    """Refuse a resume into the directory *out* whose answer holds another sweep, or this one in another layout, outputs or solver settings.
 
     Asked before the sources are tidied and anything is written, so a refused
     directory is left as it was found. A zip is staged afresh, and holds none.
@@ -224,6 +230,47 @@ def refuse_another_sweep(out: Path, keys: pl.Series, stitch: Stitch | None, outp
             f'solved with, so the two could not be read as one sweep: ask for the same outputs to '
             f'resume it, or point archive= at an empty directory.'
         )
+    _refuse_other_settings(answer, settings)
+
+
+def _refuse_other_settings(answer: Path, asked: SolverSettings) -> None:
+    """Refuse the first finished slice under *answer* that another solver or other options than *asked* solved.
+
+    An option either side holds as [`NOT_RECORDED`][specsolve._answer.records.NOT_RECORDED]
+    is passed over, since the two cannot be told apart.
+    """
+    files = sorted((answer / Path(RECORD_FILE).stem).glob('*.parquet'))
+    if not files:
+        return
+    rows = table_at(files, ('slice', 'solver', 'solver_options'), eager=True)
+    for row in rows.unique(('solver', 'solver_options'), keep='first', maintain_order=True).pipe(collected).to_dicts():
+        found = settings_of(Provenance(row['solver'], solver_options=row['solver_options']), f'slice {row["slice"]!r}')
+        if (apart := _apart(found, asked)) is not None:
+            raise SpecsolveError(
+                f'{str(answer)!r} holds slice {row["slice"]!r} solved with {apart[0]}, and this call asks for '
+                f'{apart[1]}. A slice on disk is the answer of what it was solved with, so the two could not be read '
+                f'as one sweep: pass the same solver and options to resume it, or point archive= at an empty directory.'
+            )
+
+
+def _apart(found: SolverSettings, asked: SolverSettings) -> tuple[str, str] | None:
+    """What *found* and *asked* each say where they differ, or ``None``; two solvers' options do not compare."""
+    if found['solver_name'] != asked['solver_name']:
+        return f'solver_name={found["solver_name"]!r}', f'solver_name={asked["solver_name"]!r}'
+    ours, theirs = found['solver_options'], asked['solver_options']
+    differ = [
+        name
+        for name in sorted(ours.keys() | theirs.keys())
+        if NOT_RECORDED not in (ours.get(name), theirs.get(name))
+        and (name in ours, ours.get(name)) != (name in theirs, theirs.get(name))
+    ]
+    if not differ:
+        return None
+    ours_said, theirs_said = (
+        ', '.join(f'{name}={options[name]!r}' if name in options else f'no {name}' for name in differ)
+        for options in (ours, theirs)
+    )
+    return ours_said, theirs_said
 
 
 def _refuse_other_inputs(

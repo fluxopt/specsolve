@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
 import zipfile
@@ -12,6 +13,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+import numpy as np
 import polars as pl
 import pytest
 from mathspec import override, to_spec
@@ -22,6 +24,7 @@ from specsolve._answer import Answer, whole_kind_reason
 from specsolve._answer import layout as answer_layout
 from specsolve._answer.layout import read_reasons, write_reasons
 from specsolve._inputs import as_program
+from specsolve._sinks import SOLVERS
 from specsolve._sources import as_sources
 from specsolve._sweep import solve_over as driver
 from specsolve._sweep.axes import CarryRule, Slice, as_built
@@ -480,6 +483,80 @@ class TestContract:
                 sps.solve_over(
                     SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, archive=at, outputs={'activity'}
                 )
+
+        @pytest.mark.parametrize(
+            ('first', 'second', 'named'),
+            [
+                pytest.param(
+                    {'solver_options': {'mip_rel_gap': 0.5, 'presolve': 'off'}}, {'solver_options': {'mip_rel_gap': 0.0}},
+                    "solved with mip_rel_gap=0.5, presolve='off', and this call asks for mip_rel_gap=0.0, no presolve",
+                    id='another-value-and-one-left-out',
+                ),
+                pytest.param(
+                    {}, {'solver_options': {'time_limit': 60.0}},
+                    'solved with no time_limit, and this call asks for time_limit=60.0', id='one-given-later',
+                ),
+                pytest.param(
+                    {'solver_name': 'highs'}, {'solver_name': 'gurobi'},
+                    "solved with solver_name='highs', and this call asks for solver_name='gurobi'", id='another-solver',
+                    marks=pytest.mark.skipif(not SOLVERS['gurobi'].is_available(), reason='gurobi is not installed'),
+                ),
+                pytest.param(
+                    {'solver_options': {'mip_max_nodes': 5}, 'also_record': ['mip_max_nodes']},
+                    {'solver_options': {'mip_max_nodes': 9}, 'also_record': ['mip_max_nodes']},
+                    'solved with mip_max_nodes=5, and this call asks for mip_max_nodes=9', id='one-the-caller-records',
+                ),
+            ],
+        )  # fmt: skip
+        def test_a_resume_with_another_solver_or_other_options_is_refused_and_touches_nothing(
+            self, first, second, named, tmp_path
+        ):
+            """A resume read the slices of the earlier solver options back as if solved with the ones asked for (#2561)."""
+            sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, **first)
+            (tmp_path / 'answer' / 'record' / '000000.parquet').unlink()
+            before = _the_files_under(tmp_path)
+            with pytest.raises(sps.errors.SpecsolveError, match=re.escape(f"holds slice 'mid' {named}")):
+                sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, **second)
+            assert _the_files_under(tmp_path) == before, 'the directory is left byte for byte as it was found'
+
+        @pytest.mark.parametrize(
+            ('first', 'second'),
+            [
+                pytest.param({'time_limit': math.inf}, {'time_limit': math.inf}, id='the-same-infinite-limit'),
+                pytest.param({'time_limit': 60.0}, {'time_limit': np.int64(60)}, id='the-same-number-from-numpy'),
+                pytest.param({'log_file': ''}, {}, id='one-not-recorded-left-out'),
+                pytest.param({'mip_max_nodes': 5}, {'mip_max_nodes': 9}, id='a-value-not-recorded'),
+            ],
+        )
+        def test_a_resume_with_the_options_the_slices_recorded_reads_them_back(self, first, second, builds, tmp_path):
+            """An option recorded by name alone is no reason to refuse, since the archive cannot say it differs."""
+            sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, solver_options=first)
+            built = builds(driver)
+            sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, solver_options=second)
+            assert not built, 'every slice was read back'
+
+        def test_a_resume_reads_the_options_of_every_slice_and_not_of_the_first_alone(self, tmp_path):
+            """An archive resumed with other options before that was refused holds slices of both, and is refused itself (#2561)."""
+            for name, options in (('mixed', {}), ('other', {'time_limit': 60.0})):
+                sps.solve_over(
+                    SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path / name, solver_options=options
+                )
+            last = 'answer/record/000002.parquet'
+            (tmp_path / 'mixed' / last).write_bytes((tmp_path / 'other' / last).read_bytes())
+            with pytest.raises(sps.errors.SpecsolveError, match=r"holds slice 'high' solved with time_limit=60\.0"):
+                sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path / 'mixed')
+
+        def test_an_archive_with_no_finished_slice_resumes_with_other_options(self, tmp_path):
+            """A run stopped in its first slice solved nothing to keep, so the next one names the solver options anew."""
+            sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path)
+            for record in (tmp_path / 'answer' / 'record').iterdir():
+                record.unlink()
+            resumed = sps.solve_over(
+                SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, solver_options={'time_limit': 60.0}
+            )
+            assert resumed.records['solver_options'].to_list() == ['{"time_limit": 60.0}'] * 3, (
+                'each of the three slices is solved with the options asked for now'
+            )
 
         def test_an_archived_sweep_resumes_after_the_slice_that_failed(self, builds, monkeypatch, tmp_path):
             """The third of three scenarios fails, and the second run builds one model and equals a sweep that never did."""
