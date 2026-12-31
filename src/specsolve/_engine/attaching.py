@@ -61,7 +61,8 @@ def attach(program: program.Program, data: AttachedSources, lap: Lap = untimed) 
             continue
         table = parameters[name].pipe(collected)
         given[name] = table.select(*p.dims).lazy()
-        whole = _whole(name, table, p, data, label_product({d: data.dimensions[d] for d in p.dims}))
+        coordinates = label_product({d: data.dimensions[d] for d in p.dims}) if p.dims else pl.LazyFrame()
+        whole = _whole(name, table, p, data, coordinates)
         parameters[name], rows[name] = whole.lazy(), whole.height
     attached = replace(data, parameters=parameters, parameter_rows=rows, given=given)
     program, attached = _limited(program, attached)
@@ -281,6 +282,9 @@ def _whole(
     name: str, table: pl.DataFrame, p: program.Parameter, data: AttachedSources, coordinates: pl.LazyFrame
 ) -> pl.DataFrame:
     """*table* with a row at each of *coordinates* a value stands in for, in their order.
+
+    A parameter over no dimension has one value and no coordinate to join, so
+    *coordinates* is not read for it.
 
     Under ``missing: {by: ...}`` a coordinate reads the value its label is
     given ([`_by_label`][]), and one that reads ``absent`` keeps no row, so

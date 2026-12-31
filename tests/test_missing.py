@@ -481,7 +481,7 @@ class TestContract:
         def test_an_expression_that_reads_it_has_no_row_outside(
             self, missing: str | float, cap: dict[str, float], expected: dict[str, float]
         ) -> None:
-            """A read of the parameter gives the coordinates its condition admits, on both lanes."""
+            """A read of the parameter gives the coordinates its condition admits, on both lanes (#2560)."""
             from tests.differential import at_a_point
 
             spec = override(LIMITED, [{'parameters': {'cap': {'missing': missing}}}])
@@ -491,7 +491,7 @@ class TestContract:
                 )
 
         def test_a_flag_is_false_outside(self) -> None:
-            """A flag whose missing row reads true is false where its condition is false, though the data gives a true there."""
+            """A flag whose missing row reads true is false where its condition is false, though the data gives a true there (#2560)."""
             from tests.differential import differential
 
             patch = {
@@ -583,13 +583,13 @@ class TestRefusals:
         def test_a_row_missing_inside_the_condition_is_refused_by_default(
             self, cap: dict[str, float], says: str
         ) -> None:
-            """A row is asked for wherever the condition is true, and one outside it does not count towards them."""
+            """A row is asked for wherever the condition is true, and one outside it does not count towards them (#2560)."""
             from tests.differential import both_lanes_refuse
 
             both_lanes_refuse(LIMITED, limited_sources(cap), re.escape(f"parameter 'cap' {says}"))
 
         def test_the_row_named_is_the_first_in_label_order(self) -> None:
-            """A large product is joined in no fixed order, and the refusal names the first coordinate at every build."""
+            """A large product is joined in no fixed order, and the refusal names the first coordinate at every build (#2560)."""
             steps, labels = range(200), [f'g{i:04d}' for i in range(1000)]
             spec = override(
                 LIMITED,
@@ -664,7 +664,7 @@ class TestRefusals:
 class TestEdgeCases:
     class TestAParameterLimitedByAWhere:
         def test_a_condition_on_the_members_limits_a_parameter_over_them(self) -> None:
-            """A cap over the members of connection has a row at each pair it lists, and the row of a pair it does not list is dropped."""
+            """A cap over the members of connection has a row at each pair it lists, and the row of a pair it does not list is dropped (#2560)."""
             from tests.differential import differential
 
             spec = override(
@@ -698,7 +698,7 @@ class TestEdgeCases:
         def test_a_parameter_over_no_dimension_follows_its_condition(
             self, on: bool, missing: str | float, cap: float | None, objective: float
         ) -> None:
-            """One value is limited as a table is: dropped where the condition is false, and asked for where it is true."""
+            """One value is limited as a table is: dropped where the condition is false, and asked for where it is true (#2560)."""
             from tests.differential import differential
 
             patch = {
@@ -711,8 +711,17 @@ class TestEdgeCases:
                     'x is at most 10 at a and at b, and the cap where it is on'
                 )
 
+        def test_a_parameter_over_no_dimension_and_with_no_condition_reads_its_missing_value(self) -> None:
+            """An empty table leaves the one value to ``missing:`` where the parameter has no ``where:`` either (#2563)."""
+            from tests.differential import differential
+
+            patch = {'parameters': {'cap': {'dims': [], 'missing': 3}}}
+            rows = pl.DataFrame({'value': []}, schema={'value': pl.Float64})
+            with differential(override(KINDED, [patch]), kinded_sources({'a': 'main', 'b': 'main'}, cap=rows)) as run:
+                assert run.result.objective == pytest.approx(6.0), 'x is at most 3 at a and at b'
+
         def test_a_parameter_over_no_dimension_with_no_row_where_its_condition_holds_is_refused(self) -> None:
-            """The refusal of the one value a true condition asks for names no coordinate."""
+            """The refusal of the one value a true condition asks for names no coordinate (#2560)."""
             from tests.differential import both_lanes_refuse
 
             patch = {'parameters': {'on': {'dims': []}, 'cap': {'dims': []}}}
@@ -732,7 +741,7 @@ class TestEdgeCases:
         def test_a_condition_over_some_of_its_dimensions_limits_it_over_all(
             self, missing: str | float, rows: list[tuple[str, int, float]]
         ) -> None:
-            """A condition on g admits each step of an entry that is on, and none of one that is off."""
+            """A condition on g admits each step of an entry that is on, and none of one that is off (#2560)."""
             from tests.differential import differential
 
             patch = {
