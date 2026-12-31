@@ -17,10 +17,12 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import polars as pl
 import polars.selectors as cs
+from mathspec import to_spec
 from mathspec.errors import did_you_mean
 
 from specsolve._collect import collected
-from specsolve._inputs import as_table
+from specsolve._inputs import as_table, mapping_source
+from specsolve._messages import coordinate_text, missing_row_message
 from specsolve._names import PublicColumn
 from specsolve._sources import (
     dimension_labels,
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from mathspec.program import Program, Separability
+    from mathspec.spec import Spec
 
     from specsolve._inputs import Label, ReadSource
 
@@ -170,7 +173,8 @@ class EachLabel:
     A variable or a constraint that is not over *dim* is one per slice here,
     where a single solve has one for all labels. A model that ties labels
     together is refused, as [`EachWindow`][] refuses it, and a row that reads
-    an earlier label meets its edge policy.
+    an earlier label meets its edge policy. An alias of *dim* is not cut: each
+    slice has all of its labels.
 
     ``carry={parameter: variable}`` chains the slices in order, so *dim* is
     then declared ordered: each slice's answer is copied into the next
@@ -227,7 +231,8 @@ class EachWindow:
     of *dim* are narrowed to them, and every parameter and mapping over *dim*
     is cut to the rows they hold. Nothing is renamed, so the spec and the
     sources are the ones a single solve takes, and every table comes back over
-    *dim*'s own labels.
+    *dim*'s own labels. An alias of *dim* is not cut: each window has all of its
+    labels.
 
     Each window keeps ``horizon`` labels and sees ``lookahead`` labels
     beyond them, so a ``lookahead`` above zero is overlap. An ``int``
@@ -306,6 +311,7 @@ class EachWindow:
         dim = self.dim
         labels = dimension_labels(program, sources, dim).to_list()
         tables = _tables_over(program, sources, dim, labels)
+        uncut = _sources_of_the_aliases(program, sources, dim, labels)
         horizons = [self.horizon] * -(-len(labels) // self.horizon) if isinstance(self.horizon, int) else self.horizon
         if sum(horizons) < len(labels):
             raise DataError(
@@ -323,6 +329,7 @@ class EachWindow:
             window = labels[start : start + length + self.lookahead]
             cut: dict[str, ReadSource] = {dim: pl.Series(dim, window)}
             cut.update({name: table.within(window) for name, table in tables.items()})
+            cut.update(uncut | _links_to_the_aliases(program, dim, window))
             out.append(Slice(window[0], {**sources, **cut}, partial(_cut, dim, window), window[length - 1]))
             kept.extend({key_name: window[0], dim: label} for label in window[:length])
             start += length
@@ -400,8 +407,8 @@ def _refuse_a_dimension_without_labels(axis: str, program: Program, dim: str) ->
     declared = program.dimensions[dim]
     if declared.alias is not None:
         raise SpecsolveError(
-            f'{axis} cannot cut {dim!r}, which is an alias of {declared.alias!r} and has its labels. No slice could '
-            f'hold one label of {dim!r} and every label of {declared.alias!r}.'
+            f'{axis} cannot cut {dim!r}, which is an alias of {declared.alias!r} and has no labels of its own. Cut '
+            f'{declared.alias!r} instead: each slice then has every label of {dim!r}.'
         )
     if declared.over:
         raise SpecsolveError(
@@ -507,6 +514,71 @@ def _as_the_labels_hold(table: pl.LazyFrame, columns: Sequence[str], labels: Seq
     if labels and isinstance(labels[0], datetime):
         shaped = shaped.with_columns((cs.by_name(columns) & cs.date()).cast(pl.Datetime('us')))
     return shaped
+
+
+def _aliases_of(program: Program, dim: str) -> list[str]:
+    """The dimensions that alias *dim*."""
+    return [name for name, declared in program.dimensions.items() if declared.alias == dim]
+
+
+def with_aliases_uncut(spec: Spec, dim: str) -> Spec:
+    """The spec a slice along *dim* is built from: *spec* with each alias of *dim* a dimension of its own.
+
+    An alias has the labels of its dimension, so narrowing *dim* would narrow
+    it too, and a row between two labels would be in no slice. What a spec
+    reads through an alias is a mapping here: the mappings of *dim*, and the
+    two columns between the alias and *dim*. [`_sources_of_the_aliases`][] and
+    [`_links_to_the_aliases`][] are their data.
+    """
+    if not (aliases := _aliases_of(spec.program, dim)):
+        return spec
+    written: dict[str, Any] = spec.to_dict()  # pyrefly: ignore[explicit-any] — a spec as plain data
+    dimensions, mappings = written['dimensions'], written.setdefault('mappings', {})
+    own = mappings.get(dim, {})
+    for alias in aliases:
+        dimensions[alias] = dimensions[dim]
+        mappings[alias] = {**own, dim: {'dim': dim, 'missing': 'absent'}}
+    mappings[dim] = {**own, **{alias: {'dim': alias} for alias in aliases}}
+    return to_spec(written)
+
+
+def _sources_of_the_aliases(
+    program: Program, sources: Mapping[str, ReadSource], dim: str, labels: Sequence[Label]
+) -> dict[str, ReadSource]:
+    """What every slice gives each alias of *dim*: all of *labels*, and each mapping of *dim* whole, as the alias's own."""
+    found: dict[str, ReadSource] = {}
+    for alias in _aliases_of(program, dim):
+        found[alias] = pl.Series(alias, labels)
+        for mapping in program.mappings_of(dim):
+            source = mapping_source(dim, mapping)
+            if source in sources and (table := as_table(sources[source])) is not None:
+                if mapping not in program.dimension_tables[dim].partial:
+                    _refuse_a_label_without_a_row(source, table, dim, labels)
+                whole = table.drop(alias, strict=False).rename({dim: alias}, strict=False)
+                found[mapping_source(alias, mapping)] = whole
+    return found
+
+
+def _refuse_a_label_without_a_row(source: str, table: pl.LazyFrame, dim: str, labels: Sequence[Label]) -> None:
+    """Refuse a mapping short of one of *labels* by *source*, the name the caller gave it.
+
+    A slice reads it whole under its alias's name, and would refuse it by
+    that. A table without *dim* is left for attach to refuse.
+    """
+    if dim not in table.collect_schema().names():
+        return
+    given = set(_as_the_labels_hold(table.select(dim), [dim], labels).unique().pipe(collected)[dim])
+    if missing := [label for label in labels if label not in given]:
+        raise DataError(missing_row_message('mapping', source, coordinate_text({dim: missing[0]}), len(missing)))
+
+
+def _links_to_the_aliases(program: Program, dim: str, window: Sequence[Label]) -> dict[str, ReadSource]:
+    """The two columns between *dim* and each of its aliases in one slice, each label of *window* sent to itself."""
+    found: dict[str, ReadSource] = {}
+    for alias in _aliases_of(program, dim):
+        link = pl.LazyFrame({dim: window, alias: window})
+        found |= {mapping_source(alias, dim): link, mapping_source(dim, alias): link}
+    return found
 
 
 def _tables_over(

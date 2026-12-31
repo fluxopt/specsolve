@@ -1,0 +1,11 @@
+# Capacity by the year it is there and the year it was built, where `vintage` aliases `year`: a year builds its own vintage and keeps what `standing` gives it of the others.
+dimensions: {year: {dtype: int, ordered: true}, vintage: {alias: year}}
+parameters:
+  load: {dims: [year]}
+  standing: {dims: [vintage]}
+  built: {dims: [year, vintage], missing: 0}
+variables: {cap: {dims: [year, vintage], bounds: {lower: 0}}}
+constraints:
+  meet: {dims: [year], expression: 'sum(cap, over=vintage) >= load'}
+  keep: {dims: [year, vintage], where: built == 0, expression: cap == standing}
+objective: {sense: minimize, expression: sum(cap)}

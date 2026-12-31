@@ -1,0 +1,22 @@
+# Each bus gets its need from every peer and over its links, where `peer` aliases `bus` and is read through each of its columns.
+dimensions:
+  bus: {dtype: str, ordered: true}
+  peer: {alias: bus}
+  zone: {dtype: str}
+  link: {over: [peer, bus], missing: absent}
+mappings: {bus: {zone: {dim: zone}}}
+parameters:
+  need: {dims: [bus]}
+  cost: {dims: [peer]}
+  least: {dims: [bus, peer], missing: 0}
+  room: {dims: [zone]}
+variables:
+  sent: {dims: [bus, peer], bounds: {lower: least}}
+  extra: {dims: [link], bounds: {lower: 0, upper: 1}}
+constraints:
+  met: {dims: [bus], expression: 'sum(sent, over=peer) + sum(extra, over=link, by=link[bus]) >= need'}
+  within: {dims: [bus, peer], expression: 'sent <= at(room, by=peer[zone])'}
+  floor: {dims: [bus], expression: 'sum(sent, over=peer) >= at(cost, by=bus[peer])'}
+  floor_added_up: {dims: [bus], expression: 'sum(sent, over=peer) >= sum(cost, over=peer, by=peer[bus])'}
+expressions: {paid: {dims: [bus], expression: 'sum(sent * cost, over=peer)'}}
+objective: {sense: minimize, expression: 'sum(sent * cost) + sum(extra * at(cost, by=link[peer])) / 2'}
