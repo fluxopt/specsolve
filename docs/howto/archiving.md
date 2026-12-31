@@ -133,6 +133,9 @@ slice in memory. Run the same call at the same directory again and the slices
 already there are read back rather than solved, which is how a sweep that
 stopped resumes. A `.zip` is packed once the sweep ends, and is not resumed.
 
+To solve every slice again, for example with a smaller gap, delete `answer/` in
+the directory first.
+
 ## Store the inputs your own way
 
 **You may rewrite or link the files under `sources/`**, as long as each one
