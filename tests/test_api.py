@@ -187,6 +187,7 @@ def _swept(spec, sources, tmp_path):
         {'draw': [0] * len(sources['cost']), 'f': list(sources['cost']), 'value': sources['cost'].values()}
     )
     drawn = with_dimension(to_spec(spec), 'draw', 'cost', dtype='int')
+    drawn = override(drawn, [{'variables': {'slack': {'dims': []}}, 'expressions': {'twice': {'dims': []}}}])
     runs = sps.solve_over(drawn, {**sources, 'draw': [0], 'cost': cost}, sps.EachLabel('draw'))
     return runs.evaluate('twice').drop('draw')
 
