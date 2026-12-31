@@ -12,7 +12,7 @@ import warnings
 from collections import defaultdict
 from collections.abc import Mapping
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -22,14 +22,18 @@ import polars as pl
 
 from specsolve import _parquet as parquet
 from specsolve._answer import ENTRIES, Answer, merged_reasons
-from specsolve._answer.layout import entry_columns, read_reasons
+from specsolve._answer.layout import as_written, entry_columns, read_reasons
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
 from specsolve._answer.result import Result
 from specsolve._api import SolveOptions, attach_sources, build, check, refuse_unknown_start
 from specsolve._archive_layout import (
+    ANSWER_DIR,
+    archived_sources,
     carried_sources,
     check_the_target,
+    opened,
     refuse_another_sweep,
+    refuse_to_reuse,
     sweep_archive,
     warn_of_other_settings,
 )
@@ -50,6 +54,7 @@ from specsolve._sweep.axes import (
     with_aliases_uncut,
     with_member_column,
 )
+from specsolve._sweep.reuse import EarlierSlices
 from specsolve._sweep.sweep import SliceFiles, Sweep, slice_tables
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
@@ -76,6 +81,7 @@ def solve_over(
     archive: str | Path | None = None,
     outputs: Iterable[Output] = (),
     start: Sweep | Result | Start | Literal['previous'] | None = 'previous',
+    reuse: str | Path | None = None,
 ) -> Sweep:
     """Solve *spec* once per slice of *over* and fold the answers together.
 
@@ -134,6 +140,16 @@ def solve_over(
             [`solve`][specsolve._api.Model.solve] does, and under an executor
             starts every slice from nothing. ``None`` starts every slice from
             nothing.
+        reuse: An earlier archive of this sweep, a directory or a ``.zip``. A
+            slice whose data is as it was there is read back rather than
+            solved, however its solve ended, and every other slice is solved.
+            Its data is its cut of the sources and what the slice before it
+            handed on. One solved by another solver or with other options is
+            solved again. The sweep and its *archive* are whole and do not
+            need the earlier one, which is left as it is. Its tables have the
+            types an archive holds, such as a datetime in UTC. A slice read back
+            has ``solves`` of zero in [`Sweep.metrics`][], and the time of its
+            own solve as ``solved_at`` in [`Sweep.records`][].
 
     Returns:
         The sweep, which reads its answer and carries the [`axis`][specsolve._sweep.sweep.Sweep.axis] that cut it.
@@ -146,11 +162,12 @@ def solve_over(
             with a column the tables carry; an axis the program does not
             allow; an *archive* directory holding another sweep, or this one
             solved from another spec, axis or sources; *outputs* that [`solve`][specsolve._api.Model.solve]
-            refuses; a *start* word other than ``'previous'`` — each answerable from the entries alone; or a *start*
-            [`solve`][specsolve._api.Model.solve] refuses.
+            refuses; a *start* word other than ``'previous'`` — each answerable from the entries alone; a *start*
+            [`solve`][specsolve._api.Model.solve] refuses; or a *reuse* of
+            another spec, axis or *outputs*.
         LayoutError: An *archive* directory that holds something other than
-            a sweep archive, or one in a layout that has changed since it was
-            written.
+            a sweep archive, a *reuse* that is no sweep archive, or either in
+            a layout that has changed since it was written.
         DataError: The axis's dimension has no labels, or the axis produced
             no slices.
 
@@ -173,17 +190,45 @@ def solve_over(
     slicing = slice_sources(spec, sources, axis)
     spec, sources, program, keys, slices = slicing.spec, slicing.sources, slicing.program, slicing.keys, slicing.slices
     starts = _slice_starts(start, axis, slices, program)
-    if out is None:
-        return _swept(slicing, axis, options, starts, executor, None)
-    refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
-    tables = attach_sources(program, sources)[0]
-    with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer:
-        warn_of_other_settings(answer, options.settings)
-        sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, program))
-        sweep = replace(sweep, sources=carried_sources(out, tables))
-        if out.suffix == '.zip':
-            sweep = replace(sweep, _slices=slice_tables(answer, program, keys.name, eager=True))
+    if out is None and reuse is None:
+        return _swept(slicing, axis, options, starts, executor, None, None)
+    if out is not None:
+        refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
+    with _opened_to_reuse(reuse, spec, axis, options) as tree:
+        tables = attach_sources(program, sources)[0]
+        earlier = None if tree is None else _earlier_slices(tree, slicing, tables, axis, options)
+        if out is None:
+            return _swept(slicing, axis, options, starts, executor, None, earlier)
+        with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer:
+            warn_of_other_settings(answer, options.settings)
+            sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, program), earlier)
+            sweep = replace(sweep, sources=carried_sources(out, tables))
+            if out.suffix == '.zip':
+                sweep = replace(sweep, _slices=slice_tables(answer, program, keys.name, eager=True))
     return sweep
+
+
+@contextmanager
+def _opened_to_reuse(
+    reuse: str | Path | None, spec: Spec, axis: Axis, options: SolveOptions
+) -> Generator[Path | None, None, None]:
+    """Where the members of the archive *reuse* are for the block, or ``None`` without one; an archive of another sweep is refused."""
+    if reuse is None:
+        yield None
+        return
+    archive = Path(reuse)
+    with opened(archive, None) as tree:
+        refuse_to_reuse(tree, archive, spec, axis.to_dict(), options.outputs)
+        yield tree
+
+
+def _earlier_slices(
+    tree: Path, slicing: Slicing, tables: Mapping[str, pl.DataFrame], axis: Axis, options: SolveOptions
+) -> EarlierSlices:
+    """The slices of the sweep archived at *tree*, to compare with those of *slicing*, whose sources are *tables* once tidy."""
+    before, now = (slice_sources(slicing.spec, given, axis) for given in (archived_sources(tree), tables))
+    files = SliceFiles(tree / ANSWER_DIR, before.keys, before.program)
+    return EarlierSlices(files, before, now, options.settings)
 
 
 def _swept(
@@ -193,18 +238,20 @@ def _swept(
     starts: Sequence[Start | Literal['previous'] | None],
     executor: Executor | None,
     on_disk: SliceFiles | None,
+    earlier: EarlierSlices | None,
 ) -> Sweep:
     """Every slice's answer absorbed in slice order, whatever a slice raises noting the slice.
 
     Closing the stream releases the serial fold's model. An archived sweep
     reads its tables and reasons off the archive, so a resume counts the
-    slices it reads back.
+    slices it reads back. In memory, a slice solved beside *earlier* ones takes
+    the types they are stored in, since one table holds them all.
     """
     slices, keys = slicing.slices, slicing.keys
     if executor is None:
-        answered = _serially(slicing.slice_spec, slices, options, slicing.carry, on_disk, starts)
+        answered = _serially(slicing.slice_spec, slices, options, slicing.carry, on_disk, earlier, starts)
     else:
-        answered = _pooled(executor, slicing.slice_spec, slices, options, on_disk, starts)
+        answered = _pooled(executor, slicing.slice_spec, slices, options, on_disk, earlier, starts)
     rows: list[Record] = []
     taken: list[Metrics] = []
     tables: defaultdict[str, defaultdict[str, list[pl.LazyFrame]]] = defaultdict(lambda: defaultdict(list))
@@ -219,7 +266,7 @@ def _swept(
                 taken.append(named.metrics)
                 for kind, produced in named.tables.items() if on_disk is None else ():
                     for name, keyed in produced.items():
-                        tables[kind][name].append(keyed)
+                        tables[kind][name].append(keyed if earlier is None else as_written(keyed))
         except Exception as exc:
             exc.add_note(f'in slice {slices[len(rows)].key!r} ({len(rows) + 1} of {len(slices)})')
             raise
@@ -521,12 +568,35 @@ def _key_name(program: Program, axis: Axis) -> str:
     return name
 
 
+def _without_solving(
+    position: int,
+    current: Slice,
+    on_disk: SliceFiles | None,
+    earlier: EarlierSlices | None,
+    primals: Iterable[str] = (),
+) -> Answer | None:
+    """The answer to the slice *current* where one is on disk, with its *primals*, or ``None`` where it has to be solved.
+
+    A slice this sweep's own archive holds comes first, and one that is
+    unchanged from an earlier archive is written into this one.
+    """
+    if on_disk is not None and (archived := on_disk.read_back(position, primals)) is not None:
+        return archived
+    if earlier is None or (reused := earlier.unchanged(position, current)) is None:
+        return None
+    if on_disk is None:
+        return reused
+    on_disk.write(position, current.key, reused)
+    return on_disk.read_back(position, primals)
+
+
 def _serially(
     spec: Spec,
     slices: Sequence[Slice],
     options: SolveOptions,
     carry: Mapping[str, CarryRule],
     on_disk: SliceFiles | None,
+    earlier: EarlierSlices | None,
     starts: Sequence[Start | Literal['previous'] | None],
 ) -> Generator[tuple[Label, Answer], None, None]:
     """Each slice's answer, off one model updated in place; the caller closes the generator to release the model.
@@ -552,17 +622,17 @@ def _serially(
 
     try:
         for position, current in enumerate(as_built(slices, carry, left)):
-            archived = None if on_disk is None else on_disk.read_back(position, carried)
-            if archived is None:
+            ready = _without_solving(position, current, on_disk, earlier, carried)
+            if ready is None:
                 if model is None:
                     model = build(spec, current.sources)
                 else:
                     model.update(current.sources)
                 answer = model._solve(options, starts[position])._whole().in_memory()
             else:
-                answer = archived
+                answer = ready
             primals = {name: table.pipe(collected) for name, table in answer.tables.get('primal', {}).items()}
-            if archived is None and on_disk is not None:
+            if ready is None and on_disk is not None:
                 answer = on_disk.write(position, current.key, answer)
             last = (position, answer, primals)
             yield current.key, answer
@@ -577,6 +647,7 @@ def _pooled(
     slices: Sequence[Slice],
     options: SolveOptions,
     on_disk: SliceFiles | None,
+    earlier: EarlierSlices | None,
     starts: Sequence[Start | Literal['previous'] | None],
 ) -> Generator[tuple[Label, Answer], None, None]:
     """Each slice's answer in slice order, each built on its own, possibly in another process.
@@ -589,8 +660,8 @@ def _pooled(
     memo: dict[str, tuple[Any, Any]] = {}  # pyrefly: ignore[explicit-any] — a source beside its encoding
     pending: list[Answer | Future[Answer]] = []
     for position, current in enumerate(slices):
-        if (archived := None if on_disk is None else on_disk.read_back(position)) is not None:
-            pending.append(archived)
+        if (ready := _without_solving(position, current, on_disk, earlier)) is not None:
+            pending.append(ready)
         else:
             sources = _encode(current.sources, memo) if crosses else dict(current.sources)
             pending.append(executor.submit(_run_slice, spec, sources, crosses, options, starts[position]))

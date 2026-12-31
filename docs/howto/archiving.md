@@ -151,7 +151,10 @@ every archive.
 - **A directory that already holds something**, unless it is the sweep
   archive that sweep resumes. A `.zip` target is replaced.
 - **A resume from another spec, axis or sources** than the directory holds.
-  Its slices were solved from those, so archive to a new directory.
+  Its slices were solved from those, so archive to a new directory. Where only
+  the data changed, pass the old one as
+  [`reuse=`](../reference/sweeps.md#solving-again-from-changed-data), and the
+  slices it left as they were are not solved again.
 
 A directory of archives reads as one set of tables:
 [reading a directory of runs](warehouse.md).

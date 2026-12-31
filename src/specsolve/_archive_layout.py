@@ -31,6 +31,7 @@ from specsolve._answer.layout import (
     METRICS_FILE,
     RECORD_FILE,
     other_layout,
+    read_outputs,
     table_at,
     write_format,
     write_whole,
@@ -220,7 +221,8 @@ def refuse_another_sweep(out: Path, keys: pl.Series, stitch: Stitch | None, outp
         raise SpecsolveError(
             f'{str(answer)!r} holds a sweep keyed by {found["key_name"]!r} over {found["keys"]}, and '
             f'this one is keyed by {manifest["key_name"]!r} over {manifest["keys"]}. An archive holds one '
-            f'sweep: point archive= at an empty directory, or delete this one to solve it again.'
+            f'sweep: point archive= at an empty directory, or delete this one to solve it again. Where only '
+            f'the labels differ, reuse= at this one reads back each slice they leave as it was.'
         )
     if found['outputs'] != manifest['outputs']:
         raise SpecsolveError(
@@ -295,11 +297,8 @@ def _refuse_other_inputs(
     """
     if not (tree / AXIS_MEMBER).is_file():
         return
-    differ = [SPEC_MEMBER] if (tree / SPEC_MEMBER).read_text() != spec.to_yaml() else []
-    stored_axis, asked_axis = json.loads((tree / AXIS_MEMBER).read_text()), json.loads(json.dumps(axis))
-    if stored_axis != asked_axis:
-        differ.append(f'{AXIS_MEMBER} (holding {stored_axis}, and this call asks for {asked_axis})')
-    stored = {member.stem: member for member in (tree / SOURCES_DIR).glob('*.parquet')}
+    differ = _other_spec_or_axis(tree, spec, axis)
+    stored = archived_sources(tree)
     differ += [
         f'{SOURCES_DIR}/{name}.parquet'
         for name in sorted(stored.keys() | tables.keys())
@@ -310,7 +309,48 @@ def _refuse_other_inputs(
         raise SpecsolveError(
             f'{str(tree)!r} holds this sweep solved from other inputs than this call passes: '
             f'{", ".join(differ)} differ, and the slices it holds were solved from what it holds. Archive '
-            f'to a new directory, or delete this one to solve it again.'
+            f'to a new directory, or delete this one to solve it again. Where only sources differ, reuse= at '
+            f'this one reads back each slice they leave as it was.'
+        )
+
+
+def _other_spec_or_axis(tree: Path, spec: Spec, axis: Mapping[str, object]) -> list[str]:
+    """What the sweep archived at *tree* holds of another spec or axis than these, as a refusal names it."""
+    differ = [SPEC_MEMBER] if (tree / SPEC_MEMBER).read_text() != spec.to_yaml() else []
+    stored, asked = json.loads((tree / AXIS_MEMBER).read_text()), json.loads(json.dumps(axis))
+    if stored != asked:
+        differ.append(f'{AXIS_MEMBER} (holding {stored}, and this call asks for {asked})')
+    return differ
+
+
+def archived_sources(tree: Path) -> dict[str, Path]:
+    """The file of each source the archive at *tree* holds, by name."""
+    return {member.stem: member for member in sorted((tree / SOURCES_DIR).glob('*.parquet'))}
+
+
+def refuse_to_reuse(
+    tree: Path, archive: Path, spec: Spec, axis: Mapping[str, object], outputs: frozenset[Output]
+) -> None:
+    """Refuse to read slices back off *archive*, whose members are at *tree*, for a sweep of another spec, axis or outputs than it holds."""
+    if not (tree / AXIS_MEMBER).is_file():
+        raise LayoutError(
+            f'reuse={str(archive)!r} holds no sweep, so it has no slices to read back. reuse= takes an earlier '
+            f'archive of the sweep this call asks for. Drop it to solve every slice.'
+        )
+    answer = tree / ANSWER_DIR
+    if other := other_layout(tree, INPUTS_LAYOUT) or other_layout(answer):
+        raise LayoutError(
+            f'reuse={str(archive)!r} holds a sweep {other} and this package reads its inputs in layout '
+            f'{INPUTS_LAYOUT} and its answer in layout {ANSWER_LAYOUT}, so it reads no slice of it back. Drop '
+            f'reuse= to solve every slice.'
+        )
+    differ = _other_spec_or_axis(tree, spec, axis)
+    if (solved := read_outputs(answer)) != outputs:
+        differ.append(f'outputs (holding {sorted(solved)}, and this call asks for {sorted(outputs)})')
+    if differ:
+        raise SpecsolveError(
+            f'reuse={str(archive)!r} holds another sweep than this call asks for: {", ".join(differ)} differ, '
+            f'and a slice is read back only for the same spec, axis and outputs. Drop reuse= to solve every slice.'
         )
 
 

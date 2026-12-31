@@ -214,7 +214,9 @@ class Metrics(NamedTuple):
     **Cumulative over the solves it counts**, which [`solves`][] says: every
     solve of the model on ``Model.metrics()``, and ``1`` on the row of a
     result, an archive and a sweep's slice, whose clocks are that solve's own
-    share, from where the answer before it was handed back. There
+    share, from where the answer before it was handed back. A slice that
+    ``reuse=`` read back took no solve in its sweep, so its row counts ``0``
+    and every clock is zero. On the others
     [`solver_instances`][] is ``1`` where the solve took a new solver and
     ``0`` where its values were pushed onto the one loaded, and
     [`load_seconds`][] is on the row of the answer that built the model. A

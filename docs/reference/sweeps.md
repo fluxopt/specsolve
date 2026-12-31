@@ -157,10 +157,39 @@ sweep.scan('balance', 'dual', per_window=True).collect()  # the same readers, th
 | **one file per slice and name** | `answer/<kind>/<name>/<position>.parquet`, plus `answer/record/` and `answer/metrics/`. |
 | **an interrupted sweep resumes** | Run the same call at the same directory. A finished slice is read back, and a slice interrupted part way is solved again. The spec, the axis and the sources the archive holds are not written again, and a resume from other ones is refused, since the slices there were solved from them. |
 | **a finished slice keeps its solver and options** | A resume with another `solver_name=` or other `solver_options=` solves only the remaining slices with them, and warns which finished ones it reads back. To solve every slice again, delete `answer/` in the directory first. |
-| **a directory holds one sweep** | A different sweep is refused, and so is a directory that holds anything else. To solve from changed data or a changed spec, archive to a new directory, or delete this one first. |
+| **a directory holds one sweep** | A different sweep is refused, and so is a directory that holds anything else. To solve from changed data or a changed spec, archive to a new directory, or delete this one first. Where only the data changed, [`reuse=`](#solving-again-from-changed-data) reads the other slices back. |
 | **a zip is packed at the end** | A `.zip` archive is written whole once the sweep ends, and the sweep it returns holds its answer in memory. An interrupted one leaves no file, so it is not resumed. |
 | **every reader answers off the archive** | `per_window=True` included, since every window is there. A directory a sweep left when it stopped reads back the slices it finished. |
 | **the parent writes** | Under `executor=`, workers send their answers back to the parent. |
+
+## Solving again from changed data
+
+**`reuse=` takes an earlier archive of the sweep, and solves only the slices
+whose data changed.** Every other slice is read back from it:
+
+```python
+axis = sps.EachLabel('scenario')
+sps.solve_over('dispatch.yaml', sources, axis, archive='runs/before')
+
+sweep = sps.solve_over('dispatch.yaml', changed, axis, archive='runs/after', reuse='runs/before')
+sweep.metrics.filter(pl.col('solves') == 1)['scenario']  # the slices it solved
+```
+
+**The new sweep is whole.** It has every slice, and does not need the earlier
+archive, which is left as it is. So the two can be compared. `archive=` is
+optional, and the earlier archive is a directory or a `.zip`.
+
+| Rule | |
+|---|---|
+| **a slice's data is what its model is built from** | Its cut of each source, a window's lookahead included, and what the slice before it [carried](#carrying-state-between-slices). Rows given in another order count as changed. |
+| **a chain is solved again as far as its state differs** | Under a carry over years, a change in 2040 solves 2040, and 2045 only where 2040 hands on something else. |
+| **a new label is solved** | A label that is gone is left out. |
+| **a slice is read back however it ended** | One without a solution too, and one that a limit stopped, as a resume reads them back. |
+| **a slice with several optima may reach another one** | A slice solved after one that was read back [starts](#starting-slices) from another point than in a sweep that solves them all, as in a resume. Its objective is as good. Under a carry the later slices follow the state it hands on, so their objectives can differ too. |
+| **another solver or other options solve every slice** | They are compared as `records` holds them. The value of an option that is `<not recorded>` is not compared, so name one that changes the answer in `also_record=`. |
+| **the versions are not compared** | `records` holds the solver, specsolve and mathspec versions that solved each slice. |
+| **another spec, axis or `outputs=` is refused** | A slice of one is no slice of the other. |
+| **a slice read back took no solve** | Its row of `metrics` has zero `solves` and zero seconds, and `solved_at` in `records` is when it was solved. |
 
 ## Carrying state between slices
 
