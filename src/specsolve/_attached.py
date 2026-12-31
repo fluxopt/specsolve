@@ -176,8 +176,8 @@ class AttachedSources:
     ``parameters`` are tidy ``(dims…, value)``, a ``float`` one in ``Float64``;
     ``tables`` hold each dimension's table, one row per label and one column
     per column, a null where a mapping gives the label none. ``given`` holds the
-    coordinates the data gave a filled parameter, which a bare name in a
-    ``where`` asks about, and ``settled`` the atoms the data settles
+    coordinates the data gave a filled parameter, or one with a ``where:``,
+    which a bare name in a ``where`` asks about, and ``settled`` the atoms the data settles
     ([`settle`][specsolve._engine.conditions.settle]). ``program`` is as
     compiled until [`attach`][specsolve._engine.attaching.attach] has run,
     and specialized to the data from then on.

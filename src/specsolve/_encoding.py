@@ -84,12 +84,16 @@ def encoded(
 def _encoded_parameter(
     name: str, p: Parameter, tidy: pl.DataFrame, dimensions: Mapping[str, Dimension], lap: Lap
 ) -> pl.DataFrame:
-    """One parameter's tidy table in its dimensions' types, a ``float``'s values as ``Float64``, refused where it does not fit."""
+    """One parameter's tidy table in its dimensions' types, a ``float``'s values as ``Float64``, refused where it does not fit.
+
+    A ``where:`` decides which rows may be missing, so [`attach`][specsolve._engine.attaching.attach]
+    refuses those, once the parameters it reads are filled.
+    """
     table = _in_dimension_types(tidy, [(d, d) for d in p.dims], dimensions)
     table = table.with_columns(pl.col(PublicColumn.VALUE).cast(pl.Float64)) if p.dtype == 'float' else table
     lap('attach', 'encode', name)
     _refuse_unknown_or_repeated_coordinates(name, 'parameter', p.dims, tidy, table, dimensions)
-    if p.missing == 'refused':
+    if p.missing == 'refused' and p.where is None:
         _refuse_a_missing_row('parameter', name, table, {d: dimensions[d] for d in p.dims})
     lap('attach', 'content', name)
     return table

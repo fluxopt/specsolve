@@ -94,11 +94,13 @@ flowchart TB
   its dimension's own type and holds each table to its content: every label
   one its dimension has, no coordinate twice, and a row wherever the spec
   refuses to lack one. `attaching.attach` fills the missing rows a divisor or
-  a power reads, specializes the program to what the data decides, and
+  a power reads, limits each parameter with a `where:` to the coordinates its
+  condition admits, specializes the program to what the data decides, and
   checks the spec's assumptions, all in `_engine/attaching.py`. The first
   two need only what the
   spec declares and sit outside the engine. The last needs the program's
-  expressions and conditions. The linopy lane calls `attach_sources` too.
+  expressions and conditions, so a row missing inside a parameter's `where:`
+  is refused there. The linopy lane calls `attach_sources` too.
 - **One function decides what either lane builds.** `_inputs.as_program`, which
   every verb compiles a spec through, returns a `Program` or raises
   `LanguageError`. `DataError` is what a source failed to supply. A spec the language accepts and this lane cannot build raises
@@ -161,7 +163,7 @@ flowchart TB
         end
         subgraph ATT["attach, _engine/attaching.py"]
             direction TB
-            FILL["<b>fill</b><br/>the missing rows a divisor or a power reads"]
+            FILL["<b>fill</b><br/>the missing rows a divisor or a power reads,<br/>and each parameter limited to its where:"]
             SPECIALIZE["<b>specialize</b><br/>each condition the data decides read once,<br/>and the program rewritten with them<br/><i>attaching.py</i>"]
             ASSUMPTIONS["<b>assumptions</b><br/>the spec's assumptions<br/><i>attaching.py</i>"]
             FILL --> SPECIALIZE --> ASSUMPTIONS

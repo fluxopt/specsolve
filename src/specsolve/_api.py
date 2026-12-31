@@ -38,7 +38,7 @@ from specsolve._engine.attaching import attach
 from specsolve._inputs import as_program, as_spec, expression_node, mapping_source
 from specsolve._messages import unknown_name_message
 from specsolve._sinks.writers import NUMBERED
-from specsolve._sources import as_sources, tidy_sources
+from specsolve._sources import as_sources, mapping_sources, tidy_sources
 from specsolve.errors import SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -148,12 +148,19 @@ def _unchanged(program: Program, changed: Collection[str]) -> frozenset[str]:
     """The parameters of *program* that a replacement of the sources named *changed* leaves as they were checked.
 
     A parameter's checks read its own source and the labels of each of its
-    dimensions, an alias's being those of the dimension it aliases, and a
-    ``missing: {by: ...}`` the table it reads a label from, so it is
-    unchanged only where none of them is in *changed*.
+    dimensions, an alias's being those of the dimension it aliases, a
+    ``missing: {by: ...}`` the table it reads a label from, and a ``where:``
+    the parameters it names and any dimension or mapping, so it is unchanged
+    only where none of them is in *changed*.
     """
+    structure = {*program.dimensions, *(source for _, source, _ in mapping_sources(program))}
     read = {
-        name: {name, *(program.dimensions[d].alias or d for d in p.dims), *_read_by(program, p)}
+        name: {
+            name,
+            *(program.dimensions[d].alias or d for d in p.dims),
+            *_read_by(program, p),
+            *(() if p.where is None else structure | p.where.names_read),
+        }
         for name, p in program.parameters.items()
     }
     return frozenset(name for name, names in read.items() if not names & set(changed))
