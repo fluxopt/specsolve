@@ -7,6 +7,7 @@ it releases that version ([RELEASING.md](https://github.com/fluxopt/specsolve/bl
 
 ## Upcoming version
 
+- fix(sweep): an archived sweep over data in a time zone other than UTC gives its answer in that zone and can be resumed, rather than failing when it is read or being refused ([#2569](https://github.com/fluxopt/specsolve/pull/2569))
 - fix(api): an update notices a mapping or dimension file that was overwritten since the build, rather than keeping what the file held before without a message ([#2567](https://github.com/fluxopt/specsolve/pull/2567))
 - feat(sweep): a sweep solved again from changed data solves only the slices whose data changed ([#2565](https://github.com/fluxopt/specsolve/pull/2565))
 - fix(sweep): a sweep along a dimension that has an alias and a mapping onto itself solves again, rather than being refused ([#2562](https://github.com/fluxopt/specsolve/pull/2562))
