@@ -157,10 +157,34 @@ sweep.scan('balance', 'dual', per_window=True).collect()  # the same readers, th
 | **one file per slice and name** | `answer/<kind>/<name>/<position>.parquet`, plus `answer/record/` and `answer/metrics/`. |
 | **an interrupted sweep resumes** | Run the same call at the same directory. A finished slice is read back, and a slice interrupted part way is solved again. The spec, the axis and the sources the archive holds are not written again, and a resume from other ones is refused, since the slices there were solved from them. |
 | **a finished slice keeps its solver and options** | A resume with another `solver_name=` or other `solver_options=` solves only the remaining slices with them, and warns which finished ones it reads back. To solve every slice again, delete `answer/` in the directory first. |
-| **a directory holds one sweep** | A different sweep is refused, and so is a directory that holds anything else. To solve from changed data or a changed spec, archive to a new directory, or delete this one first. |
+| **a directory holds one sweep** | A different sweep is refused, and so is a directory that holds anything else. To solve from changed data or a changed spec, archive to a new directory, or delete this one first. Where only the data changed, [`reuse=`](#solving-again-from-changed-data) copies the other slices there. |
 | **a zip is packed at the end** | A `.zip` archive is written whole once the sweep ends, and the sweep it returns holds its answer in memory. An interrupted one leaves no file, so it is not resumed. |
 | **every reader answers off the archive** | `per_window=True` included, since every window is there. A directory a sweep left when it stopped reads back the slices it finished. |
 | **the parent writes** | Under `executor=`, workers send their answers back to the parent. |
+
+## Solving again from changed data
+
+**`reuse=` takes an earlier archive of the sweep, and only the slices whose data
+changed are solved.** The others are copied into the new archive:
+
+```python
+axis = sps.EachLabel('scenario')
+sps.solve_over('dispatch.yaml', sources, axis, archive='runs/before')
+sps.solve_over('dispatch.yaml', changed, axis, archive='runs/after', reuse='runs/before')
+```
+
+The new archive is whole and does not need the earlier one, so you can compare
+the two. A copied slice is read back as a resume reads one: it keeps its rows of
+`records` and `metrics`, so its `solved_at` is when it was solved.
+
+| Rule | |
+|---|---|
+| **a slice's data is its cut of each source** | A window's lookahead is part of it. Rows in another order, or of another type, count as changed. |
+| **a chain is solved again from its first change on** | Under a [carry](#carrying-state-between-slices), each slice is built from the answer before it. |
+| **a new label is solved** | A label that is gone is left out. |
+| **a slice of another solver or other options is copied** | The sweep warns of it, as a resume does. An option that `records` has as `<not recorded>` is not compared. |
+| **another spec, axis or `outputs=` is refused** | Only the data may differ. |
+| **`archive=` is required** | Where it already has a slice, the sweep resumes it and copies nothing. |
 
 ## Carrying state between slices
 

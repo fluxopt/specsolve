@@ -94,6 +94,21 @@ both = sps.solve_over(with_costs, sources | {'cost': costs}, sps.EachLabel('scen
 print(both.records.select('scenario', 'objective'))
 ```
 
+## Change one scenario
+
+Archive the sweep, and pass that archive as `reuse=` when the data changes. Only
+the scenarios whose data changed are solved, and the others are copied:
+
+```python
+axis = sps.EachLabel('scenario')
+sps.solve_over(by_scenario, sources, axis, archive='runs/before')
+sps.solve_over(by_scenario, sources | {'load': new_load}, axis, archive='runs/after', reuse='runs/before')
+```
+
+A scenario you add is solved too.
+[Solving again from changed data](../reference/sweeps.md#solving-again-from-changed-data)
+has the rules.
+
 ## Solve the scenarios together
 
 [`solve`](../reference/api.md#specsolve.solve) takes the same spec and the same

@@ -31,6 +31,7 @@ from specsolve._answer.layout import (
     table_at,
     write_answer,
     write_reasons,
+    write_whole,
 )
 from specsolve._answer.records import Metrics, Provenance, Record, settings_of
 from specsolve._answer.result import tidy_to_dataarray, tidy_to_dataset, tidy_to_pandas
@@ -85,6 +86,20 @@ class SliceFiles:
                 write_reasons(self.directory, gathered)
         write_answer(self.directory, answer, position)
         return replace(answer, tables={})
+
+    def copy(self, earlier: Path, places: Mapping[int, int]) -> None:
+        """Every file of some slices of the answer *earlier*, whose position there *places* gives by the one here.
+
+        The record of a slice is copied last, as [`write`][] lands it. The
+        folders are listed once, since each has a file per slice.
+        """
+        records = stored(earlier, RECORD_FILE, 0).parent
+        folders = sorted({file.parent for file in earlier.rglob('*.parquet')}, key=lambda folder: folder == records)
+        for position, there in places.items():
+            for folder in folders:
+                if (file := folder / stored(earlier, RECORD_FILE, there).name).exists():
+                    to = self.directory / folder.relative_to(earlier) / stored(earlier, RECORD_FILE, position).name
+                    write_whole(parquet.read(file), to)
 
     def read_back(self, position: int, primals: Iterable[str] = ()) -> Answer | None:
         """The slice at *position* if it is done: its rows, and its *primals* as the slice's own solve gave them."""
