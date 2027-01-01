@@ -80,9 +80,9 @@ def archive_restamped(tree: Path, stamp: dict[str, object] | None, out: Path) ->
     if out.suffix != '.zip':
         return tree.rename(out)
     with zipfile.ZipFile(out, 'w') as zipped:
-        for member in sorted(tree.rglob('*')):
-            if member.is_file():
-                zipped.write(member, member.relative_to(tree).as_posix())
+        for file in sorted(tree.rglob('*')):
+            if file.is_file():
+                zipped.write(file, file.relative_to(tree).as_posix())
     return out
 
 
@@ -197,7 +197,7 @@ class TestContract:
         def test_an_archived_solution_holds_every_kind_and_a_scan_reads_at_the_call_what_a_read_holds_whole(
             self, tmp_path
         ):
-            """A solve into a directory points at its members, a scan reads each when asked, a read outlives the files."""
+            """A solve into a directory points at its files, a scan reads each when asked, a read outlives the files."""
             saved = tmp_path / 'solution'
             with sps.solve(DISPATCH_YAML, dispatch_table_inputs(), outputs={'activity'}, archive=saved) as result:
                 was = result.primal('p')
@@ -207,7 +207,7 @@ class TestContract:
                     f'one {kind} file per row'
                 )
             loaded, scanned = sps.read_archive(saved), sps.scan_archive(saved)
-            assert isinstance(loaded.sources['load'], pl.DataFrame), 'a source read whole is the table the member holds'
+            assert isinstance(loaded.sources['load'], pl.DataFrame), 'a source read whole is the table the file holds'
             assert scanned.sources['load'] == saved / 'sources' / 'load.parquet', 'a scanned one is the path to it'
             was.with_columns(pl.col('value') * 2).write_parquet(saved / 'answer' / 'primal' / 'p.parquet')
             assert scanned.primal('p')['value'].to_list() == (was['value'] * 2).to_list(), (
@@ -361,7 +361,7 @@ class TestContract:
             spec, unpacked = archive_question(sps.read_archive(archive, tmp_path / 'out'))
 
             assert set(unpacked) == set(attachable(program)), (
-                'the archive holds one member per attachable key — every declared parameter, dimension and mapping, '
+                'the archive holds one file per attachable key — every declared parameter, dimension and mapping, '
                 'and nothing a piecewise block derives'
             )
             before = sps.tidy(to_spec(port_spec(name)).expand(), sources)
@@ -371,32 +371,30 @@ class TestContract:
                 f'tables that came back changed: {differing} — the archive carries the labels, values and dtypes'
             )
             unlike = [key for key, table in before.items() if not unpacked[key].equals(table)]
-            assert not unlike, f'members that are not the table tidy() returns: {unlike}'
+            assert not unlike, f'files that are not the table tidy() returns: {unlike}'
 
         def test_the_archive_is_the_file_and_stored_parquet(self, tmp_path: Path) -> None:
             archive = archive_written(DISPATCH_YAML, dispatch_table_inputs(), tmp_path / 'dispatch.zip')
             with zipfile.ZipFile(archive) as zipped:
-                members = {info.filename: info.compress_type for info in zipped.infolist()}
-                beside_the_answer = {name for name in members if not name.startswith('answer/')}
+                files = {info.filename: info.compress_type for info in zipped.infolist()}
+                beside_the_answer = {name for name in files if not name.startswith('answer/')}
                 assert beside_the_answer == {
                     'format.json',
                     'spec.yaml',
                     'catalog.parquet',
                     *(f'sources/{k}.parquet' for k in dispatch_table_inputs()),
                 }, (
-                    'the layout is its stamp, spec.yaml, one parquet member per source key, the catalog saying what each '
+                    'the layout is its stamp, spec.yaml, one parquet file per source key, the catalog saying what each '
                     'file holds, and the answer under its own'
                 )
                 assert json.loads(zipped.read('format.json')) == {
                     'layout': INPUTS_LAYOUT,
                     'specsolve': sps.__version__,
                 }, 'the spec and the sources are stamped with a layout of their own, apart from the answer'
-                assert any(name.startswith('answer/') for name in members), (
+                assert any(name.startswith('answer/') for name in files), (
                     'every archive carries the answer that made it'
                 )
-                assert set(members.values()) == {zipfile.ZIP_STORED}, (
-                    'members are stored — parquet is already compressed'
-                )
+                assert set(files.values()) == {zipfile.ZIP_STORED}, 'files are stored — parquet is already compressed'
                 assert to_spec(zipped.read('spec.yaml').decode()) == to_spec(DISPATCH_YAML), (
                     'spec.yaml is the spec the source file declares'
                 )
@@ -408,33 +406,33 @@ class TestContract:
             load.write_parquet(path)
             sources = {**dispatch_table_inputs(), 'load': str(path)}
             archive = archive_written(DISPATCH_YAML, sources, tmp_path / 'dispatch')
-            member = archive / 'sources' / 'load.parquet'
+            file = archive / 'sources' / 'load.parquet'
 
-            assert pl.read_parquet(member).equals(sps.tidy(DISPATCH_YAML, sources)['load']), (
+            assert pl.read_parquet(file).equals(sps.tidy(DISPATCH_YAML, sources)['load']), (
                 'the stray column is gone, as it is at attach, and no column is added'
             )
 
     class TestAZipAndADirectory:
-        def test_a_zip_and_a_directory_hold_the_same_members_and_read_alike(self, tmp_path):
+        def test_a_zip_and_a_directory_hold_the_same_files_and_read_alike(self, tmp_path):
             """The suffix picks the container, and a zip read whole leaves nothing unpacked and holds its sources."""
             zipped = sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path / 'case.zip')
             sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path / 'case').close()
             assert all(isinstance(table, pl.DataFrame) for table in zipped.sources.values()), 'the tables it wrote'
             with zipfile.ZipFile(tmp_path / 'case.zip') as packed:
-                members = {info.filename: info.compress_type for info in packed.infolist()}
+                files = {info.filename: info.compress_type for info in packed.infolist()}
                 stamp = json.loads(packed.read('format.json'))
                 primal = packed.read('answer/primal/p.parquet')
-            assert {name for name in members if not name.startswith('answer/')} == {
+            assert {name for name in files if not name.startswith('answer/')} == {
                 'format.json', 'spec.yaml', 'catalog.parquet', *(f'sources/{k}.parquet' for k in dispatch_table_inputs()),
-            }, 'the stamp, spec.yaml, one member per source key and the catalog, and the answer under its own directory'  # fmt: skip
-            assert set(members.values()) == {zipfile.ZIP_STORED}, 'members are stored — parquet is already compressed'
+            }, 'the stamp, spec.yaml, one file per source key and the catalog, and the answer under its own directory'  # fmt: skip
+            assert set(files.values()) == {zipfile.ZIP_STORED}, 'files are stored — parquet is already compressed'
             assert stamp == {'layout': INPUTS_LAYOUT, 'specsolve': sps.__version__}, (
                 'inputs stamped apart from the answer'
             )
             spread = {
                 f.relative_to(tmp_path / 'case').as_posix() for f in (tmp_path / 'case').rglob('*') if f.is_file()
             }
-            assert spread == set(members), 'the directory holds the same members, as files instead of packed'
+            assert spread == set(files), 'the directory holds the same files, unpacked'
             assert (tmp_path / 'case' / 'answer' / 'primal' / 'p.parquet').read_bytes() == primal, 'and the same bytes'
             assert sps.read_archive(tmp_path / 'case.zip').objective == zipped.objective
             assert sorted(path.name for path in tmp_path.iterdir()) == ['case', 'case.zip'], (
@@ -542,7 +540,7 @@ class TestContract:
             if held == 'paths':
                 assert all(
                     path == tmp_path / 'case' / 'sources' / f'{name}.parquet' for name, path in result.sources.items()
-                ), "each source is the path to the archive's member"
+                ), "each source is the path to the archive's file"
                 assert all(path.is_file() for path in result.sources.values()), 'and each path is there'
             else:
                 assert all(isinstance(table, (pl.DataFrame, pl.LazyFrame)) for table in result.sources.values()), (
@@ -614,7 +612,7 @@ class TestContract:
             assert isinstance(study, sps.types.Sweep), 'the archive carries an axis, or this is testing the other type'
             held = pl.read_parquet(tmp_path / 'study' / 'sources' / 'load.parquet')
             assert held['scenario'].unique().sort().to_list() == ['high', 'low'], (
-                'the member is the whole source the sweep was cut from, not one slice of it'
+                'the file is the whole source the sweep was cut from, not one slice of it'
             )
 
         @pytest.mark.parametrize(
@@ -642,7 +640,7 @@ class TestContract:
             if archive == 'runs':
                 assert all(
                     path == tmp_path / 'runs' / 'sources' / f'{name}.parquet' for name, path in sweep.sources.items()
-                ), "each source is the path to the archive's member"
+                ), "each source is the path to the archive's file"
                 assert all(path.is_file() for path in sweep.sources.values()), 'and each path is there'
             else:
                 assert all(isinstance(table, (pl.DataFrame, pl.LazyFrame)) for table in sweep.sources.values()), (
@@ -771,7 +769,7 @@ class TestContract:
 
         @pytest.mark.parametrize('read', [sps.read_archive, sps.scan_archive], ids=['read', 'scanned'])
         @pytest.mark.parametrize(
-            ('how', 'member', 'column'),
+            ('how', 'file', 'column'),
             [
                 pytest.param('solve', 'primal/p.parquet', 'value', id='the values of a variable'),
                 pytest.param('solve', 'dual/power_balance.parquet', 'snapshot', id='a dimension of a dual'),
@@ -785,14 +783,14 @@ class TestContract:
             ],
         )
         def test_an_answer_short_of_a_column_is_refused_by_the_file_and_the_column(
-            self, read: Callable[[Path], object], how: str, member: str, column: str, tmp_path: Path
+            self, read: Callable[[Path], object], how: str, file: str, column: str, tmp_path: Path
         ) -> None:
             """A table short of its values read back without them, and a sweep's file raised polars' own error."""
             out = archive_answered(how, tmp_path / 'case')
-            _damaged(out / 'answer' / member, column)
+            _damaged(out / 'answer' / file, column)
             with pytest.raises(sps.errors.LayoutError) as refused:
                 read(out)
-            assert str(out / 'answer' / member) in str(refused.value), 'the refusal names the file'
+            assert str(out / 'answer' / file) in str(refused.value), 'the refusal names the file'
             assert f"short of ['{column}']" in str(refused.value), 'and the column it lost'
 
         def test_a_later_slice_short_of_a_column_is_refused_as_its_table_is_read(self, tmp_path: Path) -> None:
@@ -862,7 +860,7 @@ class TestContract:
 
     class TestAnArchiveInAnotherLayout:
         @pytest.mark.parametrize(
-            ('swept', 'member', 'damage', 'says'),
+            ('swept', 'file', 'damage', 'says'),
             [
                 pytest.param(False, 'answer/record.parquet', None, ['record.parquet'], id='a-solve-without-its-record'),
                 pytest.param(
@@ -888,16 +886,14 @@ class TestContract:
                 pytest.param(True, 'answer/metrics', None, ["holds no slice under 'metrics'"], id='a-sweep-without-its-metrics'),
             ],
         )  # fmt: skip
-        def test_an_answer_short_of_what_its_layout_holds_is_refused_by_name(
-            self, swept, member, damage, says, tmp_path
-        ):
+        def test_an_answer_short_of_what_its_layout_holds_is_refused_by_name(self, swept, file, damage, says, tmp_path):
             """A missing file, a column short or a stamp this package does not read is named, and so is the way out."""
             out = tmp_path / 'case'
             if swept:
                 sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), archive=out)
             else:
                 sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=out).close()
-            _damaged(out / member, damage)
+            _damaged(out / file, damage)
             with pytest.raises(sps.errors.LayoutError) as refused:
                 sps.read_archive(out)
             missing = [part for part in says if part not in str(refused.value)]
@@ -968,7 +964,7 @@ class TestContract:
                 f'the refusal names the archive and how to read its spec and data, and is short of {missing}'
             )
 
-            sources = {member.stem: member for member in (out / 'sources').glob('*.parquet')}
+            sources = {file.stem: file for file in (out / 'sources').glob('*.parquet')}
             with (
                 sps.solve(to_spec(out / 'spec.yaml'), sources) as again,
                 sps.solve(DISPATCH_YAML, dispatch_table_inputs()) as direct,
@@ -1175,7 +1171,7 @@ class TestEdgeCases:
         def test_a_directory_of_archives_never_globs_one_still_being_written(
             self, archive, tmp_path: Path, monkeypatch
         ) -> None:
-            """A directory of archives is read as ``read_parquet('<dir>/*/<member>')``, so nothing staged may sit there."""
+            """A directory of archives is read as ``read_parquet('<dir>/*/<file>')``, so nothing staged may sit there."""
             staged: list[Path] = []
             catalogs = archive_layout._write_catalog
 
@@ -1188,14 +1184,14 @@ class TestEdgeCases:
             (out,) = tmp_path.iterdir()
             assert out.stem == 'study', 'and nothing staged is left beside the archive'
             if out.is_dir():
-                members = {p.relative_to(out).as_posix() for p in out.rglob('*') if p.is_file()}
+                files = {p.relative_to(out).as_posix() for p in out.rglob('*') if p.is_file()}
             else:
                 with zipfile.ZipFile(out) as packed:
-                    members = set(packed.namelist())
+                    files = set(packed.namelist())
             globbed = sorted(
-                str(p) for p in staged if len(p.parts) > 1 and p.relative_to(p.parts[0]).as_posix() in members
+                str(p) for p in staged if len(p.parts) > 1 and p.relative_to(p.parts[0]).as_posix() in files
             )
-            assert globbed == [], f'staged where <dir>/*/<member> reads them, before the archive landed: {globbed}'
+            assert globbed == [], f'staged where <dir>/*/<file> reads them, before the archive landed: {globbed}'
 
     class TestTheCatalog:
         @pytest.mark.parametrize(
@@ -1234,7 +1230,7 @@ class TestEdgeCases:
             for path in ('answer/primal/soc', 'answer/horizon.parquet'):
                 assert catalog.filter(path=path).select('column', 'dim').rows() == [
                     ('snapshot', 'snapshot'), ('snapshot_start', 'snapshot'),
-                ], f'{path} holds the window key as a label of the windowed dimension'  # fmt: skip
+                ], f'{path} holds the window key as a label of the cut dimension'  # fmt: skip
 
         def test_a_parameter_passed_in_another_column_order_is_catalogued_as_its_tidy_table(
             self, tmp_path: Path

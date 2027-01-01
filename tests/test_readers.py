@@ -660,7 +660,11 @@ class TestContract:
                     'commit', {'t': 0, 'g': 1}, SpecsolveError, 'Enum.* not one of its labels', id='an-integer'
                 ),
                 pytest.param(
-                    'commit', {'t': 0, 'g': 'nope'}, SpecsolveError, 'Enum.* not one of its labels', id='a-stranger'
+                    'commit',
+                    {'t': 0, 'g': 'nope'},
+                    SpecsolveError,
+                    'Enum.* not one of its labels',
+                    id='an-unknown-label',
                 ),
             ],
         )

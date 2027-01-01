@@ -270,7 +270,7 @@ class Metrics(NamedTuple):
     #: The format checked to take the model, and the model written to an LP
     #: or MPS file by [`write`][specsolve._api.Model.write].
     write_seconds: float
-    #: The spec, the sources and the answer written to disk. Every member is
+    #: The spec, the sources and the answer written to disk. Every file is
     #: timed but this row itself, which is written last: writing it and
     #: landing the archive are in its run in
     #: [`Model.timings`][specsolve._api.Model.timings] and in

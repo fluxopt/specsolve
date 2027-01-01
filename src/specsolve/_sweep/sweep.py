@@ -59,7 +59,7 @@ class SliceFiles:
     """A sweep's answer being written to disk, one file per slice and name.
 
     The rows name their slice as text, and ``keys.parquet`` holds the keys as
-    their own type. A slice's record file is written last and marks it done.
+    their own type. A slice's record file is written last and marks it finished.
     """
 
     directory: Path
@@ -72,14 +72,12 @@ class SliceFiles:
 
         Every table an earlier attempt at the slice wrote is removed first, or
         a table the retry does not produce would be read as part of the
-        answer. The reasons join the sweep's before the record lands, since a
-        slice read back on resume gives none again.
+        answer. The reasons join the sweep's before the record is written,
+        since a slice read back on resume gives none again.
         """
         answer = answer.as_slice(key, self.keys)
-        for kind in ENTRIES:
-            under = self.directory / kind
-            for named in under.iterdir() if under.is_dir() else []:
-                stored(self.directory, f'{kind}/{named.name}.parquet', position).unlink(missing_ok=True)
+        for kind, name, _ in _tables_under(self.directory, self.program):
+            stored(self.directory, f'{kind}/{name}.parquet', position).unlink(missing_ok=True)
         if answer.reasons:
             known = read_reasons(self.directory)
             if (gathered := merged_reasons(known, answer.reasons)) != known:
@@ -88,21 +86,19 @@ class SliceFiles:
         return replace(answer, tables={})
 
     def copy(self, earlier: Path, places: Mapping[int, int]) -> None:
-        """Every file of some slices of the answer *earlier*, whose position there *places* gives by the one here.
+        """Some slices of the answer *earlier*, whose position there *places* gives by the one here, and every reason it holds.
 
-        The record of a slice is copied last, as [`write`][] lands it. The
-        folders are listed once, since each has a file per slice.
+        The record of a slice is copied last, as [`write`][] writes it.
         """
-        records = stored(earlier, RECORD_FILE, 0).parent
-        folders = sorted({file.parent for file in earlier.rglob('*.parquet')}, key=lambda folder: folder == records)
+        write_reasons(self.directory, read_reasons(earlier))
+        tables = [f'{kind}/{name}.parquet' for kind, name, _ in _tables_under(earlier, self.program)]
         for position, there in places.items():
-            for folder in folders:
-                if (file := folder / stored(earlier, RECORD_FILE, there).name).exists():
-                    to = self.directory / folder.relative_to(earlier) / stored(earlier, RECORD_FILE, position).name
-                    write_whole(parquet.read(file), to)
+            for file in (*tables, METRICS_FILE, RECORD_FILE):
+                if (source := stored(earlier, file, there)).exists():
+                    write_whole(parquet.read(source), stored(self.directory, file, position))
 
     def read_back(self, position: int, primals: Iterable[str] = ()) -> Answer | None:
-        """The slice at *position* if it is done: its rows, and its *primals* as the slice's own solve gave them."""
+        """The slice at *position* if it is finished: its rows, and its *primals* as the slice's own solve gave them."""
         if not (record := stored(self.directory, RECORD_FILE, position)).exists():
             return None
         files = {name: stored(self.directory, f'primal/{name}.parquet', position) for name in primals}
@@ -125,32 +121,35 @@ def slice_tables(
 ) -> dict[str, dict[str, pl.LazyFrame]]:
     """``{kind: {name: table}}`` under *directory*, every slice's table of a name as one under *key_name*, read now where *eager*.
 
-    Only the files of a slice whose record landed are read, so the tables hold
-    the slices the records do.
+    Only the files of a finished slice are read, so the tables hold the slices
+    the records do.
     """
+    finished = {file.name for file in stored(directory, RECORD_FILE, 0).parent.glob('*.parquet')}
     out: dict[str, dict[str, pl.LazyFrame]] = {}
-    for kind in ENTRIES:
-        under = directory / kind
-        needed = entry_columns(program, kind)
-        for named in sorted(under.iterdir()) if under.is_dir() else []:
-            files = [
-                file
-                for file in sorted(named.glob('*.parquet'))
-                if stored(directory, RECORD_FILE, int(file.stem)).exists()
-            ]
-            if files and named.name in needed:
-                table = table_at(files, tuple(dict.fromkeys((key_name, *needed[named.name]))), eager=eager)
-                out.setdefault(kind, {})[named.name] = table
+    for kind, name, columns in _tables_under(directory, program):
+        if files := [file for file in sorted((directory / kind / name).iterdir()) if file.name in finished]:
+            needed = tuple(dict.fromkeys((key_name, *columns)))
+            out.setdefault(kind, {})[name] = table_at(files, needed, eager=eager)
     return out
+
+
+def _tables_under(directory: Path, program: Program) -> list[tuple[str, str, tuple[str, ...]]]:
+    """The kind, name and columns of each table of *program* that a slice of the answer in *directory* wrote."""
+    return [
+        (kind, name, columns)
+        for kind in ENTRIES
+        for name, columns in entry_columns(program, kind).items()
+        if (directory / kind / name).is_dir()
+    ]
 
 
 @dataclass(frozen=True)
 class Sweep:
-    """What a fold returned: the answer over the model's own coordinates, and a record per slice.
+    """What [`solve_over`][specsolve._sweep.solve_over.solve_over] returns: the answer over the model's own coordinates, and a record per slice.
 
     [`Result`][specsolve._answer.result.Result]'s readers, same names and
     shapes, and each returns **the answer** by default. An [`EachWindow`][]
-    sweep is read over the dimension it sliced: each coordinate comes from
+    sweep is read over the cut dimension: each coordinate comes from
     the window whose horizon holds it, and the lookahead rows are dropped. An
     [`EachLabel`][] sweep is keyed by slice, the key
     prepended, each slice being a whole answer. Nothing is combined across
@@ -174,7 +173,7 @@ class Sweep:
     #: [`records`][] is and in slice order — [`Model.metrics`][specsolve._api.Model.metrics]
     #: one dimension wider, its counts and clocks only. Each row is the slice's
     #: own share: ``solves`` is ``1``, and ``solver_instances`` is ``1`` where
-    #: the slice took a new solver. Under a serial fold the first slice does
+    #: the slice took a new solver. Without an executor the first slice does
     #: and the rest are pushed values, so a later ``1`` is a slice whose data
     #: changed what a condition leaves absent; under an executor every slice
     #: builds alone and takes its own. So a slow sweep says which slice, and which phase of it.
@@ -257,7 +256,7 @@ class Sweep:
         """*table* as the caller reads it: an EachWindow answer drops its key and lookahead rows, sorted on the cut dimension."""
         if per_window or self._stitch is None:
             return table
-        return self._stitch.restore(table, self.key_name)
+        return self._stitch.stitched(table, self.key_name)
 
     def scan(self, name: str, kind: str = 'primal', *, per_window: bool = False) -> pl.LazyFrame:
         """One name's answer as a `polars.LazyFrame`: [`primal`][], [`dual`][], [`evaluate`][] or an output, not collected.
@@ -303,7 +302,7 @@ class Sweep:
 
         Raises:
             SpecsolveError: No slice of the sweep produced *name*; a variable
-                that is not over an EachWindow sweep's windowed dimension,
+                that is not over an EachWindow sweep's cut dimension,
                 which has an answer only per window; or ``per_window`` on a
                 sweep that was not cut into windows.
         """
@@ -424,7 +423,7 @@ class Sweep:
                 evaluation that failed on every slice carries its own reason);
                 an undeclared expression on a Sweep with no model behind it, or
                 one that reads a parameter the sweep carried; a quantity
-                reduced over an EachWindow sweep's windowed dimension, which
+                reduced over an EachWindow sweep's cut dimension, which
                 has an answer only per window; or ``per_window`` as
                 [`primal`][] raises it.
             LanguageError: A construct outside the language, or a name the spec
@@ -461,7 +460,7 @@ class Sweep:
     def to_dataarray(self, name: str, kind: str = 'primal', *, per_window: bool = False) -> xr.DataArray:
         """One name's answer as a `xarray.DataArray`; [`to_pandas`][]'s arguments.
 
-        An EachWindow sweep's answer is indexed by the dimension it sliced.
+        An EachWindow sweep's answer is indexed by the cut dimension.
         Any other sweep adds the slice key as a dimension named by the axis,
         ``(scenario, …)``, and a read per window adds ``<dim>_start``; there a
         slice that reached no solution comes back NaN, as an absent coordinate
@@ -543,6 +542,6 @@ def _nothing_to_read(
         )
     return (
         f'this sweep holds no {entry} tables at all — every one of its {records.height} slices '
-        f'terminated {conditions}. The fold ran; the models did not solve. '
+        f'terminated {conditions}. The sweep ran; the models did not solve. '
         f'sweep.records carries the status of each slice.'
     )

@@ -1,14 +1,15 @@
 # Sweeps and rolling horizons
 
-`solve_over` runs one [model](glossary.md#the-chain) once per slice and folds
-the answers together. A slice is one set of [sources](glossary.md#how-it-runs)
-under one key. This page is the reference for its axes, keywords and the `Sweep` it
-returns. [A model too large for one solve](../sweep.md) and
+`solve_over` solves one [spec](glossary.md#the-chain) once per slice and returns
+the answers together, as a sweep. A slice is one set of
+[sources](glossary.md#how-it-runs) under one key. This page is the reference for
+its axes, its keywords and the `Sweep` it returns.
+[A model too large for one solve](../sweep.md) and
 [Solving many scenarios](../howto/scenarios.md) show them in use.
 
 ## The axes
 
-`over=` takes an axis, which says how the sources split into slices:
+`over=` takes an axis, which cuts the sources into slices:
 
 | Axis | Slices |
 |---|---|
@@ -23,7 +24,7 @@ members is refused, and the message names the members to cut instead.
 **An [alias](https://mathspec.readthedocs.io/en/latest/reference/language/dimensions/#alias)
 of the dimension is not cut.** Take `vintage: {alias: year}` and a capacity over
 `[year, vintage]`. `EachLabel('year')` gives each year its capacity of every
-vintage, and `carry={'standing': 'cap'}` hands the next year a `standing` over
+vintage, and `carry={'standing': 'cap'}` gives the next year a `standing` over
 `vintage`. The alias itself is refused as an axis, and the message names the
 dimension to cut instead.
 
@@ -43,9 +44,9 @@ labels after them are solved, then left out of the answer.
 **A rule for the first row of a slice is written
 `where: "position(snapshot) == 0"`**, since a position counts within the slice.
 
-**A windowed dimension is declared `ordered: true`.** Any other is refused,
-since its windows would follow the row order of the data. `EachLabel` needs an
-order only where it [carries](#carrying-state-between-slices).
+**The dimension `EachWindow` cuts is declared `ordered: true`.** Any other is
+refused, since its windows would follow the row order of the data. `EachLabel`
+needs an order only where it [carries](#carrying-state-between-slices).
 
 **A datetime axis is stored in microseconds**, as
 [a label is](data.md#the-type-of-a-label). A key finer than a
@@ -87,7 +88,7 @@ dimension with members of which the axis is one, on that member's field. Every o
 [`Result`](api.md#specsolve.types.Result): `primal`, `dual`, `evaluate`,
 `activity`, `reduced_cost`, `slack`, `variable_basis`, `constraint_basis`,
 `scan`, `to_pandas`, `to_dataarray` and `to_dataset`. An `EachWindow`
-answer is over the real labels of the sliced dimension, each from the window
+answer is over the real labels of the cut dimension, each from the window
 whose horizon holds it. An `EachLabel` answer is keyed by slice.
 
 **An `EachLabel` answer is keyed by the dimension it cuts**, once, so
@@ -112,11 +113,11 @@ sweep.to_dataarray('balance', 'dual', per_window=True)  # (snapshot_start, snaps
 
 ```text
 SpecsolveError: per_window=True reads an EachWindow sweep one window at a time,
-and this sweep was not cut into windows: its answer already is one frame per
+and this sweep was not cut into windows: its answer already is one table per
 slice, keyed by 'scenario'. Read it without per_window.
 ```
 
-**A quantity that is not over the windowed dimension has no answer.**
+**A quantity that is not over the cut dimension has no answer.**
 The reader refuses `sum(p * cost)`, and `to_dataset()` leaves it out. Read it
 with `per_window=True`.
 
@@ -142,7 +143,7 @@ with `per_window=True`.
 
 **`archive=` writes the model, the sources, the axis and the answer**, so the
 sweep runs again from the file alone ([archiving](../howto/archiving.md)). A
-directory archive takes each slice's tables as the fold goes, so memory stays
+directory archive takes each slice's tables as the sweep goes, so memory stays
 at one slice:
 
 ```python
@@ -200,7 +201,7 @@ sweep = sps.solve_over(
 )
 ```
 
-**You name no label.** The row handed on is the window's horizon end, the
+**You name no label.** The row carried is the window's horizon end, the
 last label of its horizon: label 23 of a window keeping 24, not label 47 of
 the 48 it solved.
 
@@ -208,8 +209,8 @@ the 48 it solved.
 |---|---|
 | **a carry is a copy, never arithmetic** | Accumulation (`existing += built`) is a derived variable in the YAML. |
 | **the carry collapses the one dimension the variable has and the parameter does not** | `soc` over `(t, storage)` into `soc_initial` over `(storage)` drops `t`. Same dimensions move the whole table. |
-| **a slice carries nothing over the dimension it cuts** | No two slices hold the same labels, so a parameter over that dimension is refused. |
-| **that dimension must be the one the axis cuts** | Any other is refused. |
+| **that dimension is the cut dimension** | Any other is refused. |
+| **a slice carries nothing over the cut dimension** | No two slices hold the same labels, so a parameter over that dimension is refused. |
 | **a carried value is an initial condition, never a pin** | Write `soc == soc_initial + charge * 0.9 - discharge` where `position(t) == 0`, a window's first row. `soc == soc_initial` drops the first row's dynamics, so the window gets free energy at every horizon end. |
 | **the first slice needs a seed** | It takes the parameter from `sources`. A sweep whose sources lack it is refused. |
 | **a carry is checked before any source is read** | Two collapsed dimensions, a parameter over more dimensions than the variable, the wrong dimension and no seed all raise first. `check` cannot see a carry, because it is not part of the spec. |
@@ -236,7 +237,7 @@ it to start the window from another level:
 model = sps.build_slice('window.yaml', sources | {'soc_initial': 40.0}, axis, 888)
 ```
 
-**`sweep=` starts the slice from what that sweep handed it.** Each carried
+**`sweep=` starts the slice from what that sweep carried into it.** Each carried
 parameter is then what the slice before left in the sweep, so the model is the
 one the sweep solved. A sweep that stopped is read back off its archive:
 
@@ -295,4 +296,4 @@ encoded once. `df.lazy()` pickles larger than the table.
 | | |
 |---|---|
 | **one model, updated per slice** | A serial sweep builds once and [updates](api.md#specsolve.types.Model.update); under `executor=` each slice builds its own. A [remote Gurobi](api.md#specsolve.types.Model.solve) opens one session per serial sweep, and a new one at each slice that loads again. |
-| **the model is asked before it is sliced** | An axis is refused where the model ties the slices together, such as by a sum over the dimension, or reads further ahead than a slice sees. |
+| **the model is asked before it is cut** | An axis is refused where the model ties the slices together, such as by a sum over the dimension, or reads further ahead than a slice sees. |

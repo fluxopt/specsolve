@@ -103,7 +103,7 @@ p = pl.concat([pl.read_parquet(file, hive_partitioning=True) for file in paths],
 
 **A rolling horizon's files hold every row each window solved.** Where the
 windows look ahead, `answer/horizon.parquet` lists the rows of each window's
-horizon: join on `run`, the key and the windowed dimension to keep those.
+horizon: join on `run`, the key and the cut dimension to keep those.
 
 Every column has a type that parquet readers agree on
 ([the rule](../reference/data.md#column-types-in-an-archive)).

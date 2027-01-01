@@ -237,8 +237,8 @@ flowchart TB
 **A result's metrics row is its share of the model's clocks**: `Clock.metrics`
 builds the one `Metrics`, and `Model.solve` takes the laps since the previous
 result was handed back. A sweep slice's row is its result's.
-**The row is the archive's last member**, written after the zip is packed, so
-`archive_seconds` covers every other member, and the result handed back
+**The row is the archive's last file**, written after the zip is packed, so
+`archive_seconds` covers every other file, and the result handed back
 carries that row. Writing the row and landing the archive are in
 `metrics()` alone (3.3–3.5 ms median, #2180). Closing the model comes
 after the archive, and no phase holds it.
@@ -460,8 +460,8 @@ name from `SOLVERS`, and a writer by suffix from `WRITERS`.
 | `_answer/records.py` | the rows an answer records: `Record`, `Metrics` and `Provenance`, and the `SolverSettings` read back from one |
 | `_answer/layout.py` | an answer on disk, written and read back, and the `ANSWER_LAYOUT` stamp |
 | `_answer/result.py` | what a caller reads an answer through: `Result`, and what a build says of itself |
-| `_sweep/axes.py` | how a sweep cuts its sources, what each slice is built from, and the stitch back |
-| `_sweep/solve_over.py` | a sweep's driver: one plan per slice, folded |
+| `_sweep/axes.py` | how a sweep cuts its sources, what each slice is built from, and the stitch of its windows |
+| `_sweep/solve_over.py` | the loop of a sweep: the sources cut, each slice solved, and the answers together |
 | `_sweep/sweep.py` | `Sweep`, and its answer as an archive holds it, written slice by slice and read back |
 
 **The lane imports nothing else from the package but `errors.py` and
@@ -604,22 +604,22 @@ The names the code uses for its own parts. The names a caller meets are in
 
 **Slice**, **horizon table** and **slice files**
 : A slice is one model of a sweep (`Slice`, `_sweep/axes.py`). A
-  window's horizon table names the labels each slice keeps, so a windowed
-  table is put back over the dimension it cut. Slice files are a sweep's
-  answer on disk, one file per slice and name, written as the fold goes
+  window's horizon table names the labels each window keeps, so the tables of
+  the windows stitch into one over the cut dimension. Slice files are a sweep's
+  answer on disk, one file per slice and name, written as the sweep goes
   (`SliceFiles`, `_sweep/sweep.py`).
 
 **Carry**, **stitch** and **the wire**
 : One slice's answer copied into the next slice's data, checked against the
-  program before a slice is cut (`CarryRule`, `_sweep/axes.py`); the way from
-  a windowed sweep's tables back to one answer over the dimension it cut
+  program before a slice is cut (`CarryRule`, `_sweep/axes.py`); what makes
+  the tables of a sweep's windows one answer over the cut dimension
   (`Stitch`, `_sweep/axes.py`); how a slice's sources cross to a worker
   (`_sweep/solve_over.py`).
 
-**Slicing**
-: A sweep's sources sliced along its axis, with the spec, its program, the
-  carry, the keys and the stitch checked on the way: what a sweep, a
-  slice built alone and an archive read back all start from (`Slicing`,
+**Cut sources**
+: A sweep's sources cut along its axis, with the axis, the spec, its program,
+  the carry, the keys and the stitch checked on the way: what a sweep, a
+  slice built alone and an archive read back all start from (`CutSources`,
   `_sweep/solve_over.py`). A slice is built from `slice_spec`, in which an alias
   of the cut dimension is a dimension of its own (`with_aliases_uncut`,
   `_sweep/axes.py`), so the engine builds it as any model.

@@ -1,7 +1,7 @@
-"""``solve_over``: one spec solved once per slice of an axis, and the answers folded into a sweep.
+"""``solve_over``: one spec solved once per slice of an axis, and the answers together as a sweep.
 
 A program cannot contain a loop; a process may loop over programs. This is the
-driver above [`specsolve._api`][], built from the public verbs. The
+loop above [`specsolve._api`][], built from the public verbs. The
 caller-facing rules are [sweeps](https://specsolve.readthedocs.io/en/latest/reference/sweeps/).
 """
 
@@ -22,14 +22,13 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import polars as pl
 
 from specsolve import _parquet as parquet
-from specsolve._answer import ENTRIES, Answer, merged_reasons
+from specsolve._answer import Answer, merged_reasons
 from specsolve._answer.layout import (
     MANIFEST_FILE,
     RECORD_FILE,
     entry_columns,
     read_reasons,
     stored,
-    write_reasons,
 )
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
 from specsolve._answer.result import Result
@@ -57,6 +56,7 @@ from specsolve._sweep.axes import (
     Stitch,
     as_built,
     axis_from,
+    refuse_an_uncuttable_program,
     with_aliases_uncut,
     with_member_column,
 )
@@ -88,7 +88,7 @@ def solve_over(
     start: Sweep | Result | Start | Literal['previous'] | None = 'previous',
     reuse: str | Path | None = None,
 ) -> Sweep:
-    """Solve *spec* once per slice of *over* and fold the answers together.
+    """Solve *spec* once per slice of *over* and return the answers together.
 
     The rules are [sweeps](https://specsolve.readthedocs.io/en/latest/reference/sweeps/).
 
@@ -114,14 +114,14 @@ def solve_over(
         archive: Where to write the model, the sources the sweep was cut from,
             the axis that cut them and every slice's answer, so that
             [`read_archive`][specsolve._archive.read_archive] gives all four
-            back and the sweep runs again from the file alone. A sliced source
-            is archived whole. Anything but a ``.zip`` is a directory, and
-            each slice's tables are written into it as the fold goes, one
+            back and the sweep runs again from the file alone. A source is
+            archived uncut. Anything but a ``.zip`` is a directory, and
+            each slice's tables are written into it as the sweep goes, one
             file per slice of each name under ``answer/<kind>/<name>/``, so
             the sweep holds one slice in memory however many there are and
             [`Sweep.scan`][] reads a name off it lazily. A directory holds one
             sweep: the same sweep run at it again does not solve the slices
-            already there, which is how an interrupted sweep resumes. To
+            finished there, which is how an interrupted sweep resumes. To
             solve them again, delete ``answer/`` in the directory first. A
             ``.zip`` is packed into one file once the sweep ends, and the
             sweep returned then holds its answer in memory; an interrupted one
@@ -135,12 +135,12 @@ def solve_over(
         start: What each slice starts from, as
             [`solve`][specsolve._api.Model.solve] takes it: an earlier answer,
             an earlier sweep, or a [`Start`][specsolve.types.Start] of tables.
-            Each table is cut by the axis as a source is: one that carries the
-            sliced dimension gives each slice its own rows, and one without
+            Each table is cut by the axis as a source is: one over the
+            cut dimension gives each slice its own rows, and one without
             reaches every slice whole. An
             earlier sweep is its answer, so each slice starts from the earlier
             slice of its key, and each window from the hours it covers.
-            ``'previous'``, the default, carries each slice on from the one
+            ``'previous'``, the default, starts each slice from the one
             before it on the model updated in place, as
             [`solve`][specsolve._api.Model.solve] does, and under an executor
             starts every slice from nothing. ``None`` starts every slice from
@@ -158,8 +158,8 @@ def solve_over(
     Raises:
         SpecsolveError: Before a slice is taken: an *over* that is no axis,
             or a mapping whose keys name none; a carry that cannot line up,
-            has no seed, collapses a dimension the axis does not advance
-            along, or is asked together with an executor; a key that collides
+            has no seed, collapses a dimension the axis does not cut, or
+            is asked together with an executor; a key that collides
             with a column the tables carry; an axis the program does not
             allow; an *archive* directory holding another sweep, or this one
             solved from another spec, axis or sources; *outputs* that [`solve`][specsolve._api.Model.solve]
@@ -192,38 +192,37 @@ def solve_over(
         parquet.require('archive=')
         check_the_target(out, resumable=True)
     options = SolveOptions.of(solver_name, solver_options, also_record, outputs)
-    slicing = slice_sources(spec, sources, axis)
-    spec, sources, program, keys, slices = slicing.spec, slicing.sources, slicing.program, slicing.keys, slicing.slices
-    starts = _slice_starts(start, axis, slices, program)
+    cut = cut_sources(spec, sources, axis)
+    starts = _slice_starts(start, cut)
     if out is None:
-        return _swept(slicing, axis, options, starts, executor, None)
-    refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
-    tables = attach_sources(program, sources)[0]
+        return _swept(cut, options, starts, executor, None)
+    refuse_another_sweep(out, cut, options.outputs)
+    program, keys = cut.program, cut.keys
+    tables = attach_sources(program, cut.sources)[0]
     with (
-        earlier_sweep(reuse, spec, axis.to_dict(), options.outputs) as earlier,
-        sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer,
+        earlier_sweep(reuse, cut, options.outputs) as earlier,
+        sweep_archive(out, cut, tables, options.outputs) as answer,
     ):
         on_disk = SliceFiles(answer, keys, program)
         if earlier is not None:
-            _copy_unchanged(earlier, on_disk, spec, axis)
+            _copy_unchanged(earlier, on_disk, cut)
         warn_of_other_settings(answer, options.settings)
-        sweep = _swept(slicing, axis, options, starts, executor, on_disk)
+        sweep = _swept(cut, options, starts, executor, on_disk)
         sweep = replace(sweep, sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, program, keys.name, eager=True))
     return sweep
 
 
-def _copy_unchanged(earlier: Path, on_disk: SliceFiles, spec: Spec, axis: Axis) -> None:
+def _copy_unchanged(earlier: Path, on_disk: SliceFiles, cut: CutSources) -> None:
     """Copy each slice of the answer *earlier* that was built from the same data into *on_disk*, for the sweep to read back.
 
-    Both are in an archive of *spec* swept along *axis*, and each is sliced
-    from the sources beside it. A source that is equal whole is cut equal, so
-    only the others are compared slice by slice, with what the slicing adds
-    for an alias of the cut dimension. Under a carry a slice is also built
-    from the answer before it, so the copying stops at the first slice that
-    differs. An answer that has a slice already is left alone, so a chain
-    never mixes two runs.
+    Both are in an archive of the sweep over *cut*, and each is cut here from
+    the sources beside it. A source that is equal whole is cut equal, so only
+    the others are compared slice by slice, with what the cut adds for an
+    alias. Under a carry a slice is also built from the answer before it, so
+    the copying stops at the first slice that differs. An answer that has a
+    finished slice is left alone, so a chain never mixes two runs.
     """
     answer = on_disk.directory
     if stored(answer, RECORD_FILE, 0).parent.exists():
@@ -232,22 +231,21 @@ def _copy_unchanged(earlier: Path, on_disk: SliceFiles, spec: Spec, axis: Axis) 
         {file.stem: parquet.read(file) for file in (at.parent / SOURCES_DIR).glob('*.parquet')}
         for at in (earlier, answer)
     )
-    cuts_before, cuts_now = (slice_sources(spec, tables, axis).slices for tables in (before, now))
+    slices_before, slices_now = (cut_sources(cut.spec, tables, cut.axis).slices for tables in (before, now))
     keys_before, keys_now = (json.loads((at / MANIFEST_FILE).read_text())['keys'] for at in (earlier, answer))
     positions = {key: position for position, key in enumerate(keys_before)}
-    compared = [name for name in cuts_now[0].sources if name not in now or not _same(now[name], before[name])]
+    compared = [name for name in slices_now[0].sources if name not in now or not _same(now[name], before[name])]
     unchanged: dict[int, int] = {}
     for position, key in enumerate(keys_now):
         there = positions.get(key)
         if (
             there is not None
-            and (there == position or not axis.carry)
-            and all(_same(cuts_now[position].sources[name], cuts_before[there].sources[name]) for name in compared)
+            and (there == position or not cut.carry)
+            and all(_same(slices_now[position].sources[name], slices_before[there].sources[name]) for name in compared)
         ):
             unchanged[position] = there
-        elif axis.carry:
+        elif cut.carry:
             break
-    write_reasons(answer, read_reasons(earlier))
     on_disk.copy(earlier, unchanged)
 
 
@@ -261,8 +259,7 @@ def _same(one: ReadSource, other: ReadSource) -> bool:
 
 
 def _swept(
-    slicing: Slicing,
-    axis: Axis,
+    cut: CutSources,
     options: SolveOptions,
     starts: Sequence[Start | Literal['previous'] | None],
     executor: Executor | None,
@@ -270,15 +267,15 @@ def _swept(
 ) -> Sweep:
     """Every slice's answer absorbed in slice order, whatever a slice raises noting the slice.
 
-    Closing the stream releases the serial fold's model. An archived sweep
+    Closing the stream releases the model of a sweep without an executor. An archived sweep
     reads its tables and reasons off the archive, so a resume counts the
     slices it reads back.
     """
-    slices, keys = slicing.slices, slicing.keys
+    slices, keys = cut.slices, cut.keys
     if executor is None:
-        answered = _serially(slicing.slice_spec, slices, options, slicing.carry, on_disk, starts)
+        answered = _serially(cut, options, on_disk, starts)
     else:
-        answered = _pooled(executor, slicing.slice_spec, slices, options, on_disk, starts)
+        answered = _pooled(executor, cut, options, on_disk, starts)
     rows: list[Record] = []
     taken: list[Metrics] = []
     tables: defaultdict[str, defaultdict[str, list[pl.LazyFrame]]] = defaultdict(lambda: defaultdict(list))
@@ -301,50 +298,46 @@ def _swept(
     if on_disk is None:
         per_name = _collected_per_name(tables)
     else:
-        per_name = slice_tables(on_disk.directory, slicing.program, keys.name, eager=False)
+        per_name = slice_tables(on_disk.directory, cut.program, keys.name, eager=False)
         reasons = read_reasons(on_disk.directory)
     return Sweep(
         key_name=keys.name,
         records=_by_slice(rows, RECORD_SCHEMA, ran),
         metrics=_by_slice(taken, METRICS_SCHEMA, ran),
-        spec=slicing.spec,
-        axis=axis,
+        spec=cut.spec,
+        axis=cut.axis,
         _slices=per_name,
         _reasons=reasons,
-        _stitch=slicing.stitch,
+        _stitch=cut.stitch,
         _outputs=options.outputs,
     )
 
 
 def _slice_starts(
-    start: Sweep | Result | Start | Literal['previous'] | None,
-    axis: Axis,
-    slices: Sequence[Slice],
-    program: Program,
+    start: Sweep | Result | Start | Literal['previous'] | None, cut: CutSources
 ) -> Sequence[Start | Literal['previous'] | None]:
-    """What each slice starts from: its cut of *start*, as it cut its sources, or the slice before it.
+    """What each slice starts from: its rows of *start*, cut as its sources were, or the slice before it.
 
     Every cut is taken and checked before a slice is built, so a bad start
     stops the sweep before anything is solved, and a slice in another process
-    takes its start as data in memory. A table without the sliced column, or a
+    takes its start as data in memory. A table without the cut dimension, or a
     shape that is no table, reaches every slice whole.
     """
+    program, slices, dim = cut.program, cut.slices, cut.axis.dim
     if start is None or isinstance(start, str):
         refuse_unknown_start(start, program)
         return [start] * len(slices)
-    column = axis.dim
-    given = _start_tables(start, column)
+    given = _start_tables(start, dim)
     refuse_unknown_start(given, program)
     tables = {
-        reader: {name: _start_table(program, reader, name, obj, column) for name, obj in named.items()}
-        for reader, named in given.items()
+        kind: {name: _start_table(program, kind, name, obj, dim) for name, obj in named.items()}
+        for kind, named in given.items()
     }
-    _refuse_unknown_statuses_of(tables)
-    starts = [_slice_start(tables, column, current) for current in slices]
-    if empty := [current.key for current, cut in zip(slices, starts, strict=True) if cut is None]:
+    starts = [_slice_start(tables, dim, current) for current in slices]
+    if empty := [current.key for current, found in zip(slices, starts, strict=True) if found is None]:
         warnings.warn(
             f'start= gives the slices {empty} no row, so they start from nothing: no table carries their '
-            f'{column!r}, and none reaches every slice. The answer is the same; only the time it takes changes.',
+            f'{dim!r}, and none reaches every slice. The answer is the same; only the time it takes changes.',
             SpecsolveWarning,
             stacklevel=3,
         )
@@ -352,62 +345,54 @@ def _slice_starts(
 
 
 def _start_table(
-    program: Program, reader: str, name: str, obj: Source, column: str
+    program: Program, kind: str, name: str, obj: Source, dim: str
 ) -> tuple[ReadSource, pl.LazyFrame | None]:
-    """One table of a start, read as a single solve reads it, and as a table to cut on *column*, or ``None`` for another shape."""
-    values, kind = start_parameter(program, reader, name)
-    source = as_parameter_source(program, name, values.dims, obj, kind)
-    table = as_table(source)
-    return source, None if table is None else with_member_column(program, table, values.dims, column)
+    """One table of a start, read as a single solve reads it, and as a table to cut on *dim*, or ``None`` for another shape.
+
+    A basis table is refused here where it holds an unknown status, since a
+    slice checks its own rows only after the slices before it have solved and
+    been archived.
+    """
+    values, entry = start_parameter(program, kind, name)
+    source = as_parameter_source(program, name, values.dims, obj, entry)
+    if (table := as_table(source)) is None:
+        return source, None
+    if kind != 'primal' and PublicColumn.VALUE in table.collect_schema().names():
+        refuse_unknown_statuses(entry, name, table)
+    return source, with_member_column(program, table, values.dims, dim)
 
 
 type _StartTables = Mapping[str, Mapping[str, tuple[ReadSource, pl.LazyFrame | None]]]
 
 
-def _start_tables(start: Sweep | Result | Start, column: str) -> Mapping[str, Mapping[str, Source]]:
-    """*start* as tables keyed as [`Start`][] is, an earlier sweep's keyed by *column*."""
+def _start_tables(start: Sweep | Result | Start, dim: str) -> Mapping[str, Mapping[str, Source]]:
+    """*start* as tables by kind and name, as [`Start`][] has them, an earlier sweep's keyed by *dim*."""
     if isinstance(start, Result):
         return {
-            reader: {name: table.pipe(collected) for name, table in tables.items()}
-            for reader, tables in start._start().items()
+            kind: {name: table.pipe(collected) for name, table in tables.items()}
+            for kind, tables in start._start().items()
         }
     if isinstance(start, Sweep):
-        return start._start(column)
+        return start._start(dim)
     return cast('Mapping[str, Mapping[str, Source]]', start)
 
 
-def _refuse_unknown_statuses_of(tables: _StartTables) -> None:
-    """Refuse a basis table of a start that holds a status outside the basis statuses, before a slice is cut.
-
-    Each slice checks its own cut when it is solved, which is after the
-    slices before it have solved and been archived.
-    """
-    for reader, named in tables.items():
-        for name, (_, table) in named.items():
-            if reader != 'primal' and table is not None and PublicColumn.VALUE in table.collect_schema().names():
-                refuse_unknown_statuses(f'start= under {reader!r} for {ENTRIES[reader]}', name, table)
-
-
-def _slice_start(tables: _StartTables, column: str, current: Slice) -> Start | None:
-    """What *current* starts from, or ``None`` where its cut leaves no table a row."""
-    cut: dict[str, dict[str, ReadSource]] = {}
-    for reader, named in tables.items():
-        for name, (obj, table) in named.items():
-            if (piece := _cut_one(obj, table, column, current)) is not None:
-                cut.setdefault(reader, {})[name] = piece
-    return cast('Start', cut) if cut else None
-
-
-def _cut_one(obj: ReadSource, table: pl.LazyFrame | None, column: str, current: Slice) -> ReadSource | None:
-    """*obj* as one slice takes it: a table cut, read into memory to cross a process, or ``None`` where the cut leaves no row.
+def _slice_start(tables: _StartTables, dim: str, current: Slice) -> Start | None:
+    """What *current* starts from: its rows of each table, read into memory to cross a process, or ``None`` where no table has one.
 
     A shape that is not a table, such as one number, carries no column to cut
     on and reaches the slice whole.
     """
-    if table is None:
-        return obj
-    piece = (current.cut(table) if column in table.collect_schema().names() else table).pipe(collected)
-    return piece if piece.height else None
+    found: dict[str, dict[str, ReadSource]] = {}
+    for kind, named in tables.items():
+        for name, (source, table) in named.items():
+            if table is not None:
+                over = dim in table.collect_schema().names()
+                source = (current.cut(table) if over else table).pipe(collected)
+                if source.is_empty():
+                    continue
+            found.setdefault(kind, {})[name] = source
+    return cast('Start', found) if found else None
 
 
 def _collected_per_name(tables: Mapping[str, Mapping[str, list[pl.LazyFrame]]]) -> dict[str, dict[str, pl.LazyFrame]]:
@@ -457,8 +442,8 @@ def build_slice(
 
     Returns:
         The slice's model, as [`build`][specsolve._api.build] returns it. In
-        its spec, an alias of the dimension that is cut is a dimension of its
-        own, with every label.
+        its spec, an alias of the cut dimension is a dimension of its own,
+        with every label.
 
     Raises:
         SpecsolveError: A *key* that is no slice of the axis, a *sweep* in
@@ -466,9 +451,8 @@ def build_slice(
             axis or a carry [`solve_over`][] refuses.
         DataError: As [`solve_over`][] raises it.
     """
-    axis = axis_from(over)
-    slicing = slice_sources(spec, sources, axis)
-    spec, slices = slicing.slice_spec, slicing.slices
+    cut = cut_sources(spec, sources, axis_from(over))
+    spec, slices = cut.slice_spec, cut.slices
     keys = [current.key for current in slices]
     if key not in keys:
         raise SpecsolveError(
@@ -478,10 +462,10 @@ def build_slice(
     position = keys.index(key)
     if sweep is None or position == 0:
         return build(spec, slices[position].sources)
-    columns = entry_columns(slicing.program, 'primal')
-    carried = {name: columns[name] for name in sorted({rule.variable for rule in slicing.carry.values()})}
-    left = partial(_left_in, sweep, carried, isinstance(axis, EachWindow), key)
-    *_, current = as_built(slices[position - 1 : position + 1], slicing.carry, left)
+    columns = entry_columns(cut.program, 'primal')
+    carried = {name: columns[name] for name in sorted({rule.variable for rule in cut.carry.values()})}
+    left = partial(_left_in, sweep, carried, isinstance(cut.axis, EachWindow), key)
+    *_, current = as_built(slices[position - 1 : position + 1], cut.carry, left)
     return build(spec, current.sources)
 
 
@@ -522,13 +506,14 @@ def _listed(keys: Sequence[Label]) -> str:
 
 
 @dataclass(frozen=True)
-class Slicing:
-    """A sweep's sources sliced along its axis, with what sliced them."""
+class CutSources:
+    """A sweep's sources cut along its axis, with what the cut was checked against."""
 
+    axis: Axis
     spec: Spec
     #: What each slice is built from: ``spec``, where an alias of the cut dimension is a dimension of its own.
     slice_spec: Spec
-    #: A one-shot iterator read into a list, since every slice reads a source the axis does not cut.
+    #: The sources uncut; a one-shot iterator is read into a list, since every slice reads a source the axis does not cut.
     sources: dict[str, ReadSource]
     program: Program
     #: Each carry by the parameter it writes.
@@ -539,14 +524,14 @@ class Slicing:
     stitch: Stitch | None
 
 
-def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> Slicing:
-    """*sources* sliced along *axis*, with every refusal of the spec, the axis and its carry.
+def cut_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> CutSources:
+    """*sources* cut along *axis*, with every refusal of the spec, the axis and its carry.
 
-    The one slicing a sweep, a slice built alone and an archive read back
-    share, so each is refused and sliced as the sweep's, reading no data
-    before the slices. Every carry is checked against the spec before any is
-    checked against the sources and the axis, then the axis against the
-    program, then the key name, then the slicing itself.
+    The one cut a sweep, a slice built alone and an archive read back share,
+    so each is refused and cut as the sweep's, reading no data before the
+    slices. Every carry is checked against the spec before any is checked
+    against the sources and the axis, then the axis against the program, then
+    the key name, then the cut itself.
     """
     spec = as_spec(spec)
     program = check(spec)
@@ -554,11 +539,11 @@ def slice_sources(spec: SpecLike, sources: Mapping[str, Source], axis: Axis) -> 
     for parameter, rule in carry.items():
         rule.refuse_unseeded_or_misshapen(program, sources, parameter, axis.dim)
     sources = as_sources(program, sources)
-    axis._refuse_an_uncuttable_program(program, sources)
+    refuse_an_uncuttable_program(axis, program, sources)
     key_name = _key_name(program, axis)
-    slices, stitch = axis._slice(program, sources, key_name)
+    slices, stitch = axis._cut(program, sources, key_name)
     slice_spec = with_aliases_uncut(spec, axis.dim)
-    return Slicing(spec, slice_spec, sources, program, carry, _slice_keys(key_name, slices), slices, stitch)
+    return CutSources(axis, spec, slice_spec, sources, program, carry, _slice_keys(key_name, slices), slices, stitch)
 
 
 def _slice_keys(key_name: str, slices: Sequence[Slice]) -> pl.Series:
@@ -596,10 +581,8 @@ def _key_name(program: Program, axis: Axis) -> str:
 
 
 def _serially(
-    spec: Spec,
-    slices: Sequence[Slice],
+    cut: CutSources,
     options: SolveOptions,
-    carry: Mapping[str, CarryRule],
     on_disk: SliceFiles | None,
     starts: Sequence[Start | Literal['previous'] | None],
 ) -> Generator[tuple[Label, Answer], None, None]:
@@ -607,6 +590,7 @@ def _serially(
 
     A slice's metrics are its own solve's, although the model keeps summing across slices.
     """
+    slices, carry = cut.slices, cut.carry
     model: Model | None = None
     carried = {rule.variable for rule in carry.values()}
     last: tuple[int, Answer, Mapping[str, pl.DataFrame]] | None = None
@@ -629,7 +613,7 @@ def _serially(
             archived = None if on_disk is None else on_disk.read_back(position, carried)
             if archived is None:
                 if model is None:
-                    model = build(spec, current.sources)
+                    model = build(cut.slice_spec, current.sources)
                 else:
                     model.update(current.sources)
                 answer = model._solve(options, starts[position])._whole().in_memory()
@@ -647,8 +631,7 @@ def _serially(
 
 def _pooled(
     executor: Executor,
-    spec: Spec,
-    slices: Sequence[Slice],
+    cut: CutSources,
     options: SolveOptions,
     on_disk: SliceFiles | None,
     starts: Sequence[Start | Literal['previous'] | None],
@@ -662,13 +645,13 @@ def _pooled(
     crosses = not isinstance(executor, ThreadPoolExecutor)
     memo: dict[str, tuple[Any, Any]] = {}  # pyrefly: ignore[explicit-any] — a source beside its encoding
     pending: list[Answer | Future[Answer]] = []
-    for position, current in enumerate(slices):
+    for position, current in enumerate(cut.slices):
         if (archived := None if on_disk is None else on_disk.read_back(position)) is not None:
             pending.append(archived)
         else:
             sources = _encode(current.sources, memo) if crosses else dict(current.sources)
-            pending.append(executor.submit(_run_slice, spec, sources, crosses, options, starts[position]))
-    for position, (current, done) in enumerate(zip(slices, pending, strict=True)):
+            pending.append(executor.submit(_run_slice, cut.slice_spec, sources, crosses, options, starts[position]))
+    for position, (current, done) in enumerate(zip(cut.slices, pending, strict=True)):
         if isinstance(done, Answer):
             yield current.key, done
             continue
@@ -710,7 +693,7 @@ def _encode(
     sources: Mapping[str, ReadSource],
     memo: dict[str, tuple[Any, Any]],  # pyrefly: ignore[explicit-any] — a source beside its encoding
 ) -> dict[str, Any]:  # pyrefly: ignore[explicit-any] — a table crosses as parquet bytes
-    """Sources as a worker is handed them: a table as parquet ``bytes``, anything else as itself, *memo* encoding each table once."""
+    """Sources as a worker takes them: a table as parquet ``bytes``, anything else as itself, *memo* encoding each table once."""
     for name, obj in sources.items():
         if name in memo and memo[name][0] is obj:
             continue

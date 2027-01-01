@@ -53,7 +53,7 @@ leaves solver state behind.
 
 ## A sweep
 
-[`solve_over`](../reference/sweeps.md) carries each slice on from the one
+[`solve_over`](../reference/sweeps.md) starts each slice from the one
 before it, except under an executor. `start=None` turns it off. Pass an earlier
 sweep as `start=` to start each slice from the earlier slice of its key:
 

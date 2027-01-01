@@ -88,7 +88,7 @@ def _drawn(**loads: float) -> Mapping[str, object]:
 
 
 def _from_the_second_window() -> dict[str, object]:
-    """`span_sources` without the first window of [`CHAINED`][], and the state it hands on as the seed."""
+    """`span_sources` without the first window of [`CHAINED`][], and the state it carries as the seed."""
     sources = span_sources(12)
     return {**sources, 'snapshot': range(3, 12), 'load': sources['load'].filter(pl.col('snapshot') >= 3)}
 
@@ -178,7 +178,7 @@ class TestContract:
         def test_every_slice_is_solved_again_where_what_an_alias_reads_changed(
             self, spec, sources, changed, tmp_path
         ) -> None:
-            """An alias of the swept dimension has every label in each slice, so a change at one label reaches them all (#2559)."""
+            """An alias of the cut dimension has every label in each slice, so a change at one label reaches them all (#2559)."""
             axis = sps.EachLabel('bus')
             before = sps.solve_over(spec, sources, axis, archive=tmp_path / 'before')
             after = sps.solve_over(spec, changed, axis, archive=tmp_path / 'after', reuse=tmp_path / 'before')
@@ -246,7 +246,7 @@ class TestContract:
             """It is read back, as a resume reads one (#2559)."""
             given = (SCENARIO_DISPATCH, scenario_sources(), SCENARIO)
             before = sps.solve_over(*given, archive=tmp_path / 'before', solver_options={'time_limit': 60.0})
-            with pytest.warns(sps.errors.SpecsolveWarning, match=r'time_limit=60.0(.|\n)*pass no reuse='):
+            with pytest.warns(sps.errors.SpecsolveWarning, match=r"'time_limit': 60.0(.|\n)*pass no reuse="):
                 after = sps.solve_over(*given, archive=tmp_path / 'after', reuse=tmp_path / 'before')
             assert _solved(after, before) == [], 'no slice changed'
 

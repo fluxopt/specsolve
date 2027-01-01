@@ -73,7 +73,7 @@ result = sps.read_archive('case/')  # the tables
 sps.solve(result.spec, result.sources)
 ```
 
-A directory archive's answer points at its members and holds no table in
+A directory archive's answer points at its files and holds no table in
 memory. A zip has no file to point at, so its answer holds the tables. A sweep
 carries its `axis` whether or not it was archived.
 
@@ -108,7 +108,7 @@ sweep.scan('p')  # read at the collect, one name at a time
 
 | | `read_archive` | `scan_archive` |
 |---|---|---|
-| a source | the table the member holds | the path to it |
+| a source | the table its file holds | the path to it |
 | the answer | tables in memory | read at the call that asks |
 | a sweep's answer | in memory: `sweep.primal('p')` | on disk: `sweep.scan('p')` |
 | a zip's `into=` | optional, and scratch without one | required, and kept |

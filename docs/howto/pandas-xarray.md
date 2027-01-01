@@ -96,7 +96,7 @@ One call reads one kind. On a large model, name the few you need.
 
 A [sweep](../reference/sweeps.md) has the same three bridges. The slice key
 of a scenario sweep becomes a dimension. A rolling horizon comes back over the
-dimension it sliced, or window by window with `per_window=True`:
+dimension it cut, or window by window with `per_window=True`:
 
 ```python
 sweep.to_dataarray('p')  # (scenario, snapshot, generator)
