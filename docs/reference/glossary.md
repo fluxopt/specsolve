@@ -222,6 +222,12 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 : The last label of a window's horizon. A carry reads the window's solution
   there.
 
+**resume** · **reuse**
+: Both read a slice back rather than solve it. A resume finishes an
+  interrupted sweep in its own directory. `reuse=` copies the slices whose
+  [data did not change](sweeps.md#solving-again-from-changed-data) from an
+  earlier archive into a new one.
+
 **carry**
 : An axis's `carry={parameter: variable}` hands one slice's solution to the
   next as data: the value at a window's horizon end becomes the next window's

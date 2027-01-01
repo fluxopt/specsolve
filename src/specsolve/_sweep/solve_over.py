@@ -8,6 +8,7 @@ caller-facing rules are [sweeps](https://specsolve.readthedocs.io/en/latest/refe
 from __future__ import annotations
 
 import io
+import json
 import warnings
 from collections import defaultdict
 from collections.abc import Mapping
@@ -22,13 +23,22 @@ import polars as pl
 
 from specsolve import _parquet as parquet
 from specsolve._answer import ENTRIES, Answer, merged_reasons
-from specsolve._answer.layout import entry_columns, read_reasons
+from specsolve._answer.layout import (
+    MANIFEST_FILE,
+    RECORD_FILE,
+    entry_columns,
+    read_reasons,
+    stored,
+    write_reasons,
+)
 from specsolve._answer.records import METRICS_SCHEMA, RECORD_SCHEMA, Metrics, Record
 from specsolve._answer.result import Result
 from specsolve._api import SolveOptions, attach_sources, build, check, refuse_unknown_start
 from specsolve._archive_layout import (
+    SOURCES_DIR,
     carried_sources,
     check_the_target,
+    earlier_sweep,
     refuse_another_sweep,
     sweep_archive,
     warn_of_other_settings,
@@ -76,6 +86,7 @@ def solve_over(
     archive: str | Path | None = None,
     outputs: Iterable[Output] = (),
     start: Sweep | Result | Start | Literal['previous'] | None = 'previous',
+    reuse: str | Path | None = None,
 ) -> Sweep:
     """Solve *spec* once per slice of *over* and fold the answers together.
 
@@ -134,6 +145,12 @@ def solve_over(
             [`solve`][specsolve._api.Model.solve] does, and under an executor
             starts every slice from nothing. ``None`` starts every slice from
             nothing.
+        reuse: An earlier archive of this sweep, a directory or a ``.zip``,
+            solved from other data. Each slice whose data did not change is
+            copied from it into *archive*, which is then resumed, so only the
+            other slices are solved. Under a ``carry=``, every slice after the
+            first that changed is one of those. An *archive* that already has
+            a slice is resumed as it is.
 
     Returns:
         The sweep, which reads its answer and carries the [`axis`][specsolve._sweep.sweep.Sweep.axis] that cut it.
@@ -146,18 +163,21 @@ def solve_over(
             with a column the tables carry; an axis the program does not
             allow; an *archive* directory holding another sweep, or this one
             solved from another spec, axis or sources; *outputs* that [`solve`][specsolve._api.Model.solve]
-            refuses; a *start* word other than ``'previous'`` — each answerable from the entries alone; or a *start*
-            [`solve`][specsolve._api.Model.solve] refuses.
+            refuses; a *start* word other than ``'previous'`` — each answerable from the entries alone; a *start*
+            [`solve`][specsolve._api.Model.solve] refuses; or a *reuse* without
+            an *archive*, or of another spec, axis or *outputs*.
         LayoutError: An *archive* directory that holds something other than
-            a sweep archive, or one in a layout that has changed since it was
-            written.
+            a sweep archive, a *reuse* that is no archive, or either in a
+            layout that has changed since it was written.
+        zipfile.BadZipFile: A *reuse* file that is not a zip archive.
         DataError: The axis's dimension has no labels, or the axis produced
             no slices.
 
     Warns:
         SpecsolveWarning: A *start* that leaves a slice no row, which starts
-            that slice from nothing. An *archive* directory with slices that
-            another solver or other options solved, which are read back.
+            that slice from nothing. An *archive* directory or a *reuse* with
+            slices that another solver or other options solved, which are read
+            back.
     """
     axis = axis_from(over)
     if axis.carry and executor is not None:
@@ -166,6 +186,8 @@ def solve_over(
             "slice i's answer, so the slices cannot run concurrently. Drop the executor, or drop the carry."
         )
     out = None if archive is None else Path(archive)
+    if out is None and reuse is not None:
+        raise SpecsolveError('reuse= copies slices into the archive of this sweep, so it needs one: pass archive=.')
     if out is not None:
         parquet.require('archive=')
         check_the_target(out, resumable=True)
@@ -177,13 +199,65 @@ def solve_over(
         return _swept(slicing, axis, options, starts, executor, None)
     refuse_another_sweep(out, keys, slicing.stitch, options.outputs)
     tables = attach_sources(program, sources)[0]
-    with sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer:
+    with (
+        earlier_sweep(reuse, spec, axis.to_dict(), options.outputs) as earlier,
+        sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer,
+    ):
+        on_disk = SliceFiles(answer, keys, program)
+        if earlier is not None:
+            _copy_unchanged(earlier, on_disk, spec, axis)
         warn_of_other_settings(answer, options.settings)
-        sweep = _swept(slicing, axis, options, starts, executor, SliceFiles(answer, keys, program))
+        sweep = _swept(slicing, axis, options, starts, executor, on_disk)
         sweep = replace(sweep, sources=carried_sources(out, tables))
         if out.suffix == '.zip':
             sweep = replace(sweep, _slices=slice_tables(answer, program, keys.name, eager=True))
     return sweep
+
+
+def _copy_unchanged(earlier: Path, on_disk: SliceFiles, spec: Spec, axis: Axis) -> None:
+    """Copy each slice of the answer *earlier* that was built from the same data into *on_disk*, for the sweep to read back.
+
+    Both are in an archive of *spec* swept along *axis*, and each is sliced
+    from the sources beside it. A source that is equal whole is cut equal, so
+    only the others are compared slice by slice, with what the slicing adds
+    for an alias of the cut dimension. Under a carry a slice is also built
+    from the answer before it, so the copying stops at the first slice that
+    differs. An answer that has a slice already is left alone, so a chain
+    never mixes two runs.
+    """
+    answer = on_disk.directory
+    if stored(answer, RECORD_FILE, 0).parent.exists():
+        return
+    before, now = (
+        {file.stem: parquet.read(file) for file in (at.parent / SOURCES_DIR).glob('*.parquet')}
+        for at in (earlier, answer)
+    )
+    cuts_before, cuts_now = (slice_sources(spec, tables, axis).slices for tables in (before, now))
+    keys_before, keys_now = (json.loads((at / MANIFEST_FILE).read_text())['keys'] for at in (earlier, answer))
+    positions = {key: position for position, key in enumerate(keys_before)}
+    compared = [name for name in cuts_now[0].sources if name not in now or not _same(now[name], before[name])]
+    unchanged: dict[int, int] = {}
+    for position, key in enumerate(keys_now):
+        there = positions.get(key)
+        if (
+            there is not None
+            and (there == position or not axis.carry)
+            and all(_same(cuts_now[position].sources[name], cuts_before[there].sources[name]) for name in compared)
+        ):
+            unchanged[position] = there
+        elif axis.carry:
+            break
+    write_reasons(answer, read_reasons(earlier))
+    on_disk.copy(earlier, unchanged)
+
+
+def _same(one: ReadSource, other: ReadSource) -> bool:
+    """Whether two sources are one table, types and row order included, since the files of a sweep are read as one."""
+    ours, theirs = (
+        pl.DataFrame({'label': source}) if (table := as_table(source)) is None else table.pipe(collected)
+        for source in (one, other)
+    )
+    return ours.schema == theirs.schema and ours.equals(theirs)
 
 
 def _swept(

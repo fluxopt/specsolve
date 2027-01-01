@@ -687,6 +687,35 @@ SPENDING = named_spec(
 )
 
 
+#: Buses that each get their need from every bus, `peer` being the alias of `bus`.
+PEERS = named_spec('solve_over_alias')
+
+#: [`PEERS`][]'s data. The zones come with a column named after the alias, which nothing declares.
+PEER_SOURCES = {
+    'bus': ['a', 'b', 'c'],
+    'zone': ['n', 's'],
+    'bus.zone': pl.DataFrame({'bus': ['a', 'b', 'c'], 'zone': ['n', 'n', 's'], 'peer': ['c', 'c', 'c']}),
+    'need': {'a': 6.0, 'b': 9.0, 'c': 1.0},
+    'cost': {'a': 1.0, 'b': 3.0, 'c': 2.0},
+    'least': pl.DataFrame({'bus': ['b', 'c'], 'peer': ['c', 'b'], 'value': [0.5, 1.5]}),
+    'room': {'n': 4.0, 's': 3.0},
+    'link': pl.DataFrame({'peer': ['b', 'c', 'a', 'a'], 'bus': ['a', 'a', 'b', 'c']}),
+}
+
+
+#: [`PEERS`][] with no parameter over `peer`, so nothing in the data says which peers there are.
+PEERS_WITHOUT_DATA = named_spec(
+    'solve_over_alias',
+    {
+        'parameters': {'cost': None, 'least': None, 'room': None},
+        'variables': {'sent': {'bounds': {'lower': 'need'}}},
+        'constraints': {'within': None, 'floor': None, 'floor_added_up': None},
+        'expressions': {'paid': None},
+        'objective': {'expression': 'sum(sent)'},
+    },
+)
+
+
 #: Every model above, so a model a test shares is one every solver has answered.
 MODELS = tuple(model for model in list(globals().values()) if isinstance(model, Model))
 
