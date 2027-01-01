@@ -47,7 +47,7 @@ from specsolve._collect import collected
 from specsolve._encoding import refuse_unknown_statuses, start_parameter
 from specsolve._inputs import as_spec, as_table
 from specsolve._names import PublicColumn, refuse_reserved
-from specsolve._sources import as_parameter_source, as_sources
+from specsolve._sources import as_parameter_source, as_sources, labels_of
 from specsolve._sweep.axes import (
     Axis,
     CarryRule,
@@ -60,7 +60,7 @@ from specsolve._sweep.axes import (
     with_aliases_uncut,
     with_member_column,
 )
-from specsolve._sweep.sweep import SliceFiles, Sweep, slice_tables
+from specsolve._sweep.sweep import SliceFiles, Sweep
 from specsolve.errors import DataError, SpecsolveError, SpecsolveWarning
 
 if TYPE_CHECKING:
@@ -203,15 +203,25 @@ def solve_over(
         earlier_sweep(reuse, spec, axis.to_dict(), options.outputs) as earlier,
         sweep_archive(out, spec, tables, axis.to_dict(), keys, slicing.stitch, options.outputs) as answer,
     ):
-        on_disk = SliceFiles(answer, keys, program)
+        on_disk = SliceFiles(answer, keys, program, _time_zones(program, tables, keys))
         if earlier is not None:
             _copy_unchanged(earlier, on_disk, spec, axis)
         warn_of_other_settings(answer, options.settings)
         sweep = _swept(slicing, axis, options, starts, executor, on_disk)
         sweep = replace(sweep, sources=carried_sources(out, tables))
         if out.suffix == '.zip':
-            sweep = replace(sweep, _slices=slice_tables(answer, program, keys.name, eager=True))
+            sweep = replace(sweep, _slices=on_disk.tables(eager=True))
     return sweep
+
+
+def _time_zones(program: Program, tables: Mapping[str, pl.DataFrame], keys: pl.Series) -> dict[str, str]:
+    """The time zone of each column of labels in the answer that has one: of *keys*, and of the dimensions of *program* in its *tables*."""
+    labels = [keys, *(labels_of(program, tables, dim) for dim in program.dimensions)]
+    return {
+        column.name: column.dtype.time_zone
+        for column in labels
+        if isinstance(column.dtype, pl.Datetime) and column.dtype.time_zone
+    }
 
 
 def _copy_unchanged(earlier: Path, on_disk: SliceFiles, spec: Spec, axis: Axis) -> None:
@@ -301,7 +311,7 @@ def _swept(
     if on_disk is None:
         per_name = _collected_per_name(tables)
     else:
-        per_name = slice_tables(on_disk.directory, slicing.program, keys.name, eager=False)
+        per_name = on_disk.tables(eager=False)
         reasons = read_reasons(on_disk.directory)
     return Sweep(
         key_name=keys.name,

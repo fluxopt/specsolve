@@ -191,16 +191,20 @@ def read_answer(under: Path, program: Program, *, eager: bool) -> Answer:
 
 
 def write_whole(table: pl.DataFrame | pl.LazyFrame, path: Path) -> None:
-    """*table* at *path* in types parquet readers agree on, written beside it and renamed into place so it arrives whole.
+    """*table* at *path* [`as_written`][], written beside it and renamed into place so it arrives whole."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + '.part')
+    parquet.write(as_written(table), part)
+    part.replace(path)
+
+
+def as_written(table: pl.DataFrame | pl.LazyFrame) -> pl.LazyFrame:
+    """*table* in the types parquet readers agree on, which every file here is written in.
 
     An unsigned integer up to ``UInt32`` becomes ``Int64``; ``UInt64`` stays,
     as ``Int64`` cannot hold it. A timestamp in a time zone becomes UTC.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(path.name + '.part')
-    agreed = table.lazy().with_columns(
+    return table.lazy().with_columns(
         cs.by_dtype(pl.UInt8, pl.UInt16, pl.UInt32).cast(pl.Int64),
         cs.datetime(time_zone='*').dt.convert_time_zone('UTC'),
     )
-    parquet.write(agreed, part)
-    part.replace(path)

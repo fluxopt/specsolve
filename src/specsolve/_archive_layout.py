@@ -30,6 +30,7 @@ from specsolve._answer.layout import (
     MANIFEST_FILE,
     METRICS_FILE,
     RECORD_FILE,
+    as_written,
     other_layout,
     read_outputs,
     table_at,
@@ -303,7 +304,7 @@ def _refuse_other_inputs(
         f'{SOURCES_DIR}/{name}.parquet'
         for name in sorted(stored.keys() | tables.keys())
         if name not in stored.keys() & tables.keys()
-        or not parquet.read(stored[name]).equals(tables[name].lazy().pipe(collected))
+        or not parquet.read(stored[name]).equals(as_written(tables[name]).pipe(collected))
     ]
     if differ:
         raise SpecsolveError(
