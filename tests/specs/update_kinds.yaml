@@ -1,0 +1,13 @@
+# Entries of a kind that run along t, with a cost each, one price, a floor per kind and step, and a ramp.
+dimensions: {g: {dtype: str}, kind: {dtype: str, one_of: [main, spare]}, t: {dtype: int, ordered: true}}
+mappings: {g: {kind: {dim: kind}}}
+parameters:
+  'on': {dims: [g], dtype: bool}
+  price: {dims: []}
+  cost: {dims: [g], missing: 1}
+  floor: {dims: [t], missing: 1}
+variables: {x: {dims: [g, t], where: 'on', bounds: {lower: 0}}}
+constraints:
+  least: {dims: [kind, t], expression: 'sum(x, over=g, by=g[kind]) >= floor'}
+  ramp: {dims: [g, t], expression: 'x - shift(x, along=t, offset=1, edge=0) <= 20'}
+objective: {sense: minimize, expression: sum(x * cost) + price * sum(x)}

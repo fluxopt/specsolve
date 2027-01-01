@@ -474,6 +474,25 @@ def _first_difference(got: Any, expected: Any, path: Path) -> str | None:
     return None if len(lines[0]) == len(lines[1]) else f'{len(lines[0])} lines, a fresh build writes {len(lines[1])}'
 
 
+UPDATE_KINDS = named_spec('update_kinds')
+KINDS_MOVED = {'g': ['a', 'b', 'c'], 'kind': ['spare', 'main', 'spare']}
+
+
+def rewritten_sources() -> dict[str, Any]:
+    """The first data of `UPDATE_KINDS`: a and c of the main kind and b a spare, all on, with no cost for c."""
+    labels = ['a', 'b', 'c']
+    return {
+        'g': labels,
+        'kind': ['main', 'spare'],
+        't': pl.DataFrame({'t': [0, 1]}),
+        'g.kind': pl.DataFrame({'g': labels, 'kind': ['main', 'spare', 'main']}),
+        'on': pl.DataFrame({'g': labels, 'value': [True, True, True]}),
+        'price': 1.0,
+        'cost': pl.DataFrame({'g': ['a', 'b'], 'value': [4.0, 2.0]}),
+        'floor': pl.DataFrame({'t': [0, 1], 'value': [6.0, 8.0]}),
+    }
+
+
 class TestContract:
     class TestAnUpdateAnswersWhatAFreshBuildAnswers:
         @pytest.mark.parametrize(('model_name', 'change', 'keeps'), RUNGS)
@@ -1112,6 +1131,44 @@ class TestEdgeCases:
                 assert model.update({'load': load}).solve().objective == pytest.approx(expected), (
                     'as a fresh build answers'
                 )
+
+        @pytest.mark.parametrize('update', [{'price': 3.0}, {'on': [False, True, True]}], ids=['numbers', 'condition'])
+        @pytest.mark.parametrize(
+            ('name', 'rewritten', 'patch'),
+            [
+                pytest.param('g.kind', KINDS_MOVED, {}, id='mapping-in-a-sum'),
+                pytest.param(
+                    'g.kind', KINDS_MOVED, {'parameters': {'cost': {'where': "g[kind] == 'main'"}}},
+                    id='mapping-in-the-where-of-a-parameter',
+                ),
+                pytest.param(
+                    'g.kind', KINDS_MOVED,
+                    {'parameters': {'cost': {'missing': {'by': 'g[kind]', 'fill': {'main': 5, 'spare': 7}}}}},
+                    id='mapping-that-fills-a-missing-row',
+                ),
+                pytest.param('t', {'t': [1, 0]}, {}, id='dimension-reordered'),
+                pytest.param('t', {'t': [0, 1, 2]}, {}, id='dimension-with-a-label-more'),
+            ],
+        )  # fmt: skip
+        def test_an_update_after_a_file_of_labels_or_links_is_rewritten_answers_what_a_fresh_build_does(
+            self, tmp_path, name, rewritten, patch, update
+        ):
+            """An update that did not name the file kept what the first build read from it (#2566)."""
+            spec, path = override(UPDATE_KINDS, [patch]), tmp_path / 'rewritten.parquet'
+            sources = rewritten_sources()
+            sources[name].write_parquet(path)
+            sources[name] = path
+            if 'on' in update:
+                update = {'on': pl.DataFrame({'g': ['a', 'b', 'c'], 'value': update['on']})}
+            with sps.build(spec, sources) as model:
+                model.solve()
+                pl.DataFrame(rewritten).write_parquet(path)
+                with sps.build(spec, sources | update) as fresh:
+                    difference = _first_difference(model.update(update), fresh, tmp_path)
+                    assert difference is None, f'the update does not build what the new data does: {difference}'
+                    assert model.solve().objective == pytest.approx(fresh.solve().objective), (
+                        'the solver already loaded takes the model built again'
+                    )
 
         def test_an_update_keeps_a_filled_parameter_with_the_coordinates_its_data_gave(self):
             """`derate` is `missing: 1` with a row for `gas` alone, so `where: derate` caps only `gas`, after the update too."""
