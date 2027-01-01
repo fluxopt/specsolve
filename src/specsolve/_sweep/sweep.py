@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
+import polars.selectors as cs
+
 from specsolve import _parquet as parquet
 from specsolve._answer import (
     ENTRIES,
@@ -66,6 +68,8 @@ class SliceFiles:
     #: Every slice's key, whose type is every file's, never decided per file.
     keys: pl.Series
     program: Program
+    #: The time zone of each column of labels that the data has in one; in the files each is in UTC.
+    zones: Mapping[str, str]
 
     def write(self, position: int, key: Label, answer: Answer) -> Answer:
         """*answer* keyed and on disk, returned with its tables released.
@@ -112,11 +116,22 @@ class SliceFiles:
             row_of(Metrics, stored(self.directory, METRICS_FILE, position)),
             {
                 'primal': {
-                    name: parquet.read(file).select(columns[name]).lazy()
+                    name: self._in_zones(parquet.read(file).select(columns[name]).lazy())
                     for name, file in files.items()
                     if file.exists()
                 }
             },
+        )
+
+    def tables(self, *, eager: bool) -> dict[str, dict[str, pl.LazyFrame]]:
+        """The [`slice_tables`][] of what is on disk, in the time zones of the data."""
+        read = slice_tables(self.directory, self.program, self.keys.name, eager=eager)
+        return {kind: {name: self._in_zones(table) for name, table in named.items()} for kind, named in read.items()}
+
+    def _in_zones(self, table: pl.LazyFrame) -> pl.LazyFrame:
+        """*table* with its labels in the time zones of the data, as the sweep matches them with the data's."""
+        return table.with_columns(
+            cs.by_name(column, require_all=False).dt.convert_time_zone(zone) for column, zone in self.zones.items()
         )
 
 

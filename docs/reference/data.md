@@ -217,7 +217,9 @@ each goes back into `sources` as it is.
 | `UInt8`, `UInt16` or `UInt32` | `Int64` (a `UInt64` stays, as `Int64` cannot hold it) |
 | a timestamp in a time zone other than UTC | the same instant in UTC |
 
-A table read back from an archive attaches as the original did.
+A table read back from an archive attaches as the original did. The sweep that
+`solve_over(archive=)` returns has its labels in the time zones of your data, as
+it has without an archive. Read from the archive, the same sweep has them in UTC.
 
 ### Columns an answer is read by
 

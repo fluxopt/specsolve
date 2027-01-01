@@ -87,6 +87,22 @@ def _archiving(directory, **kwargs):
     return sps.solve_over(SPENDING, span_sources(12), SOLVE_OVER_ARCHIVE_CARRIED, archive=directory, **kwargs)
 
 
+#: The storage window over hours, with a price on the energy its store keeps, which leaves it one optimum.
+BY_THE_HOUR = named_spec(
+    'solve_over_window_by_the_hour', {'objective': {'expression': 'sum(p * cost) + sum(soc) * 0.01'}}
+)
+BY_THE_HOUR_AXIS = sps.EachWindow('snapshot', horizon=4, lookahead=2)
+BY_THE_HOUR_CARRIED = replace(BY_THE_HOUR_AXIS, carry={'soc_initial': 'soc'})
+
+
+def _by_the_hour(zone: str | None) -> dict[str, object]:
+    """`span_sources` over twelve hours, in *zone* where one is given."""
+    hours = pl.Series('snapshot', [datetime(2030, 1, 1, hour) for hour in range(12)])
+    hours = hours if zone is None else hours.dt.replace_time_zone(zone)
+    sources = span_sources(12)
+    return {**sources, 'snapshot': hours, 'load': sources['load'].with_columns(hours)}
+
+
 def _the_files_under(directory):
     return {
         str(file.relative_to(directory)): file.read_bytes() for file in sorted(directory.rglob('*')) if file.is_file()
@@ -334,6 +350,21 @@ class TestContract:
                 '000002.parquet',
             ], 'one file per slice, numbered by position'
 
+        @pytest.mark.parametrize(
+            'axis', [pytest.param(BY_THE_HOUR_AXIS, id='windows'), pytest.param(BY_THE_HOUR_CARRIED, id='a-carry')]
+        )
+        @pytest.mark.parametrize('archive', ['run', 'run.zip'])
+        @pytest.mark.parametrize('zone', [pytest.param('Europe/Berlin', id='berlin'), pytest.param(None, id='none')])
+        def test_an_archived_sweep_answers_in_the_time_zone_of_its_data(self, axis, archive, zone, tmp_path):
+            """An archive has its timestamps in UTC, and the sweep that wrote it could not read its own answer (#2568)."""
+            given = (BY_THE_HOUR, _by_the_hour(zone), axis)
+            archived, whole = sps.solve_over(*given, archive=tmp_path / archive), sps.solve_over(*given)
+            for name, kind in (('soc', 'primal'), ('balance', 'dual')):
+                table = archived.scan(name, kind).collect()
+                assert table.equals(whole.scan(name, kind).collect()), f'the {kind} is as without archive='
+            per_window = archived.primal('p', per_window=True)
+            assert per_window.equals(whole.primal('p', per_window=True)), 'and so is the key of each window'
+
     class TestResuming:
         @pytest.mark.parametrize(
             ('stamped', 'refusal'),
@@ -396,6 +427,23 @@ class TestContract:
             assert len(built) == 1, 'the slice without its record is the one built'
             assert resumed.keys == ['low', 'mid', 'high'], 'the sweep comes back whole and in order'
             assert {file.name: file.stat().st_mtime_ns for file in inputs} == written, 'no input was written again'
+
+        @pytest.mark.parametrize(
+            'axis', [pytest.param(BY_THE_HOUR_AXIS, id='windows'), pytest.param(BY_THE_HOUR_CARRIED, id='a-carry')]
+        )
+        @pytest.mark.parametrize('reused', [pytest.param(False, id='resumed'), pytest.param(True, id='reused')])
+        def test_a_slice_in_another_time_zone_than_utc_is_read_back(self, axis, reused, tmp_path):
+            """An archive has its timestamps in UTC, so a slice it read back did not match data in another zone (#2568)."""
+            given = (BY_THE_HOUR, _by_the_hour('Europe/Berlin'), axis)
+            first = sps.solve_over(*given, archive=tmp_path / 'first')
+            (tmp_path / 'first' / 'answer' / 'record' / '000001.parquet').unlink()
+            where = {'archive': tmp_path / 'next', 'reuse': tmp_path / 'first'}
+            again = sps.solve_over(*given, **(where if reused else {'archive': tmp_path / 'first'}))
+            kept = again.records['solved_at'].is_in(first.records['solved_at'].implode()).to_list()
+            assert kept == [True, False, True], 'only the slice without its record is solved'
+            whole = sps.solve_over(*given)
+            assert answer_of(again).equals(answer_of(whole)), 'the keys are in the zone of the data'
+            assert again.primal('soc').equals(whole.primal('soc')), 'and so is the answer'
 
         @pytest.mark.parametrize(
             ('first', 'second', 'named'),
@@ -1317,7 +1365,7 @@ class TestEdgeCases:
             landed = []
             with pytest.MonkeyPatch.context() as patched:
                 patched.setattr(sweep_module, 'write_whole', lambda table, path: landed.append(path.parent.name))
-                copied = sweep_module.SliceFiles(tmp_path / 'after', pl.Series(), as_program(SCENARIO_DISPATCH))
+                copied = sweep_module.SliceFiles(tmp_path / 'after', pl.Series(), as_program(SCENARIO_DISPATCH), {})
                 copied.copy(tmp_path / 'before' / 'answer', {0: 1})
             assert set(landed) == {'metrics', 'record', 'p', 'balance'}, 'every file of the slice, by its directory'
             assert landed.index('record') == len(landed) - 1, 'the record lands after every other file'
