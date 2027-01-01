@@ -12,7 +12,7 @@ One file, `pathway.yaml`, over every period. The driver says how they are solved
 
 The periods run in the order of the `year` labels, which the spec declares
 `ordered: true`. `total` is over `(year, generator)` and `existing` over
-`(generator)`, so the carry drops the year and hands on the whole fleet, as
+`(generator)`, so the carry drops the year and takes the whole fleet, as
 the rolling horizon (`examples/rolling/`) drops the hour it cuts.
 
 **The accumulation is in the YAML.** `carry` copies; it never adds.

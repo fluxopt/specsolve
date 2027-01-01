@@ -38,11 +38,11 @@ from specsolve._answer.layout import (
 from specsolve._answer.records import Metrics, Record
 from specsolve._answer.result import read_result
 from specsolve._api import build
-from specsolve._archive_layout import ANSWER_DIR, AXIS_MEMBER, INPUTS_LAYOUT, SOURCES_DIR, SPEC_MEMBER, opened
+from specsolve._archive_layout import ANSWER_DIR, AXIS_FILE, INPUTS_LAYOUT, SOURCES_DIR, SPEC_FILE, opened
 from specsolve._collect import collected
 from specsolve._inputs import as_program, expression_node
 from specsolve._sweep.axes import Stitch, as_built, axis_from
-from specsolve._sweep.solve_over import slice_sources
+from specsolve._sweep.solve_over import cut_sources
 from specsolve._sweep.sweep import Sweep, slice_tables
 from specsolve.errors import LayoutError, SpecsolveError
 
@@ -99,8 +99,8 @@ def read_inputs(path: str | Path, into: str | Path | None = None) -> ArchivedInp
             they were written.
         zipfile.BadZipFile: A file that is not a zip archive.
     """
-    with opened(Path(path), into) as under:
-        return _inputs(under, Path(path), eager=True)
+    with opened(Path(path), into) as tree:
+        return _inputs(tree, Path(path), eager=True)
 
 
 def read_archive(path: str | Path, into: str | Path | None = None) -> Result | Sweep:
@@ -135,15 +135,15 @@ def read_archive(path: str | Path, into: str | Path | None = None) -> Result | S
             beside it.
         zipfile.BadZipFile: A file that is not a zip archive.
     """
-    with opened(Path(path), into) as under:
-        return _read(under, Path(path), eager=True)
+    with opened(Path(path), into) as tree:
+        return _read(tree, Path(path), eager=True)
 
 
 def scan_archive(path: str | Path, into: str | Path | None = None) -> Result | Sweep:
     """Read an archive back off disk: the sources as paths, each table read at the call that asks for it.
 
     As [`read_archive`][], except that *into* is required for a zip, and kept,
-    since the members have to outlive the value; a zip with no *into* raises
+    since the files have to outlive the value; a zip with no *into* raises
     ``LayoutError``. Of a sweep's table it opens the first slice alone, so
     polars refuses a later one short of a column at the call that reads it.
     """
@@ -153,45 +153,44 @@ def scan_archive(path: str | Path, into: str | Path | None = None) -> Result | S
             f'{str(archive)!r} is one file, so reading it needs somewhere to unpack: pass into=. A directory '
             f'archive is read where it lies and needs none.'
         )
-    with opened(archive, into) as under:
-        return _read(under, archive, eager=False)
+    with opened(archive, into) as tree:
+        return _read(tree, archive, eager=False)
 
 
-def _inputs(under: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
-    """The inputs the archive *under* holds, its sources as tables where *eager*, else as paths."""
-    if (other := other_layout(under, INPUTS_LAYOUT)) is not None:
+def _inputs(tree: Path, archive: Path, *, eager: bool) -> ArchivedInputs:
+    """The inputs the archive unpacked at *tree* holds, its sources as tables where *eager*, else as paths."""
+    if (other := other_layout(tree, INPUTS_LAYOUT)) is not None:
         raise LayoutError(
             f'{str(archive)!r} holds a spec and sources {other} and this package reads layout '
             f'{INPUTS_LAYOUT}. The layout changes before 1.0 and nothing reads another one back. The files are '
             f"plain: 'spec.yaml' is the spec, and each 'sources/<key>.parquet' is one source as the solve read "
             f'it. Read the spec with mathspec.to_spec, pass each source as its path, and solve again. A sweep '
             f"archive also holds 'axis.json', which names the axis and the carry the sweep ran with. A .zip "
-            f'archive holds the same files as members.'
+            f'archive holds the same files.'
         )
-    spec = to_spec(under / SPEC_MEMBER)
+    spec = to_spec(tree / SPEC_FILE)
     sources: dict[str, Source] = {
-        member.stem: parquet.read(member) if eager else member
-        for member in sorted((under / SOURCES_DIR).glob('*.parquet'))
+        file.stem: parquet.read(file) if eager else file for file in sorted((tree / SOURCES_DIR).glob('*.parquet'))
     }
-    axis_member = under / AXIS_MEMBER
-    axis = axis_from(json.loads(axis_member.read_text())) if axis_member.is_file() else None
+    axis_file = tree / AXIS_FILE
+    axis = axis_from(json.loads(axis_file.read_text())) if axis_file.is_file() else None
     return ArchivedInputs(spec, sources, axis)
 
 
-def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
-    """The answer the archive *under* holds, carrying its inputs, an undeclared expression evaluated on a rebuilt model."""
-    inputs = _inputs(under, archive, eager=eager)
+def _read(tree: Path, archive: Path, *, eager: bool) -> Result | Sweep:
+    """The answer the archive unpacked at *tree* holds, carrying its inputs, an undeclared expression evaluated on a rebuilt model."""
+    inputs = _inputs(tree, archive, eager=eager)
     spec, sources = inputs.spec, inputs.sources
-    saved = under / ANSWER_DIR
-    if (other := other_layout(saved)) is not None:
+    directory = tree / ANSWER_DIR
+    if (other := other_layout(directory)) is not None:
         raise LayoutError(
             f'{str(archive)!r} holds an answer {other} and this package reads layout {ANSWER_LAYOUT}, so it '
             f'does not read the answer back. The spec and the data are in a layout this package reads: '
             f'sps.read_inputs({str(archive)!r}) returns them, to solve again.'
         )
     if inputs.axis is not None:
-        return _read_sweep(saved, inputs, eager=eager)
-    answer = replace(read_result(saved, as_program(spec), eager=eager), _spec=spec, _sources=sources)
+        return _read_sweep(directory, inputs, eager=eager)
+    answer = replace(read_result(directory, as_program(spec), eager=eager), _spec=spec, _sources=sources)
     if not answer.has_primal:
         return answer
     tables = answer._readable('primal', 'the solution')
@@ -210,57 +209,57 @@ def _read(under: Path, archive: Path, *, eager: bool) -> Result | Sweep:
     )
 
 
-def _read_sweep(under: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
-    """The sweep an archive holds under *under*, read now where *eager*, else scanned, so *under* has to outlive it.
+def _read_sweep(directory: Path, inputs: ArchivedInputs, *, eager: bool) -> Sweep:
+    """The sweep whose answer is in *directory*, read now where *eager*, else scanned, so *directory* has to outlive it.
 
     An undeclared expression is valued on each slice's rebuilt model.
     """
-    manifest = under / MANIFEST_FILE
+    manifest = directory / MANIFEST_FILE
     if not manifest.is_file():
         raise LayoutError(
-            f'{str(under)!r} holds no {MANIFEST_FILE!r}, so it is not a sweep this package wrote. A single '
+            f'{str(directory)!r} holds no {MANIFEST_FILE!r}, so it is not a sweep this package wrote. A single '
             f'solve writes no manifest.'
         )
     found = json.loads(manifest.read_text())
     key_name = found['key_name']
-    keys = table_at([under / KEYS_FILE], [key_name], eager=True).pipe(collected).to_series()
+    keys = table_at([directory / KEYS_FILE], [key_name], eager=True).pipe(collected).to_series()
     spec, sources, axis = inputs.spec, inputs.sources, inputs.axis
     assert axis is not None, 'an archive is read as a sweep only where it carries an axis'
     sweep = Sweep(
         key_name=key_name,
-        records=_slice_rows(under, RECORD_FILE, Record, found['keys'], keys),
-        metrics=_slice_rows(under, METRICS_FILE, Metrics, found['keys'], keys),
+        records=_slice_rows(directory, RECORD_FILE, Record, found['keys'], keys),
+        metrics=_slice_rows(directory, METRICS_FILE, Metrics, found['keys'], keys),
         spec=spec,
         sources=sources,
         axis=axis,
-        _slices=slice_tables(under, as_program(spec), key_name, eager=eager),
-        _reasons=read_reasons(under),
-        _outputs=read_outputs(under),
-        _stitch=None if found['stitch'] is None else _stitch(under, key_name, found['stitch']['dim']),
+        _slices=slice_tables(directory, as_program(spec), key_name, eager=eager),
+        _reasons=read_reasons(directory),
+        _outputs=read_outputs(directory),
+        _stitch=None if found['stitch'] is None else _stitch(directory, key_name, found['stitch']['dim']),
     )
     return replace(sweep, _evaluate=_sweep_evaluator(sweep, spec, sources, axis))
 
 
-def _stitch(under: Path, key_name: str, dim: str) -> Stitch:
-    """The way back over *dim* from the windows of the sweep an archive holds under *under*."""
-    return Stitch(dim, table_at([under / HORIZON_FILE], [key_name, dim], eager=True).pipe(collected))
+def _stitch(directory: Path, key_name: str, dim: str) -> Stitch:
+    """The stitch over *dim* of the sweep whose answer is in *directory*."""
+    return Stitch(dim, table_at([directory / HORIZON_FILE], [key_name, dim], eager=True).pipe(collected))
 
 
 def _slice_rows(
-    under: Path, file: str, row_type: type[Record] | type[Metrics], written: list[str], keys: pl.Series
+    directory: Path, file: str, row_type: type[Record] | type[Metrics], written: list[str], keys: pl.Series
 ) -> pl.DataFrame:
     """Every slice's row of *file*, a *row_type*, under its typed key.
 
     The key is matched on the text each row's ``slice`` holds rather than
-    placed by position, so an interrupted fold's archive reads back the slices
+    placed by position, so an interrupted sweep's archive reads back the slices
     it finished; *written* holds the keys as the solve wrote them, and a
     datetime key archived in UTC has another text of its own.
     """
-    apart = stored(under, file, 0).parent
+    apart = stored(directory, file, 0).parent
     if not (files := sorted(apart.glob('*.parquet'))):
         raise LayoutError(
-            f'{str(under)!r} holds no slice under {apart.name!r}, so it is not a sweep this package wrote, or '
-            f'its first slice never landed. Every record here is written as the fold goes, one file per slice, '
+            f'{str(directory)!r} holds no slice under {apart.name!r}, so it is not a sweep this package wrote, or '
+            f'its first slice never finished. Every record here is written as the sweep goes, one file per slice, '
             f'whether or not a slice produced values.'
         )
     typed = pl.col('slice').replace_strict(written, keys, return_dtype=keys.dtype).alias(keys.name)
@@ -282,17 +281,17 @@ def _sweep_evaluator(
 
     def evaluate(expression: str | Mapping[str, object]) -> pl.DataFrame:
         _refuse_carried(spec, axis, expression)
-        slicing = slice_sources(spec, sources, axis)
-        solved = _solved_by_slice(sweep, slicing.program)
+        cut = cut_sources(spec, sources, axis)
+        solved = _solved_by_slice(sweep, cut.program)
         pieces = []
         no_duals = whole_kind_reason(sweep._reasons, 'dual')
-        for current in as_built(slicing.slices, slicing.carry, lambda before: solved[before.key]['primal']):
+        for current in as_built(cut.slices, cut.carry, lambda before: solved[before.key]['primal']):
             answered = solved.get(current.key, {})
             if not answered.get('primal'):
-                if slicing.carry:
+                if cut.carry:
                     break
                 continue
-            one = build(slicing.slice_spec, current.sources)._evaluator(
+            one = build(cut.slice_spec, current.sources)._evaluator(
                 answered['primal'], answered['dual'] or None, no_duals
             )
             key = pl.lit(current.key, dtype=sweep.records.schema[key_name]).alias(key_name)

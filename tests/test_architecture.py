@@ -402,8 +402,8 @@ class TestTheSinksAndTheSharedFunctions:
         described |= {f'writer {suffix}': found.capabilities for suffix, found in WRITERS.items()}
         for sink, capabilities in described.items():
             assert isinstance(capabilities, Capabilities), f'{sink} declares no capabilities'
-            strangers = sorted(set(capabilities.supports) - set(CAPABILITIES))
-            assert not strangers, f'{sink} names capabilities the vocabulary has not got: {strangers}'
+            unknown = sorted(set(capabilities.supports) - set(CAPABILITIES))
+            assert not unknown, f'{sink} names capabilities the vocabulary has not got: {unknown}'
 
     def test_the_door_takes_the_dtype_vocabulary_the_language_declares(self):
         """Every declared dtype has a column, and ``int`` for ``float`` is the only widening."""
@@ -456,8 +456,8 @@ class TestTheSinksAndTheSharedFunctions:
         described |= {f'writer {suffix}': found.capabilities for suffix, found in WRITERS.items()}
         for sink, capabilities in described.items():
             assert isinstance(capabilities, Capabilities), f'{sink} declares no capabilities'
-            strangers = sorted(set(capabilities.supports) - set(CAPABILITIES))
-            assert not strangers, f'{sink} names capabilities the vocabulary has not got: {strangers}'
+            unknown = sorted(set(capabilities.supports) - set(CAPABILITIES))
+            assert not unknown, f'{sink} names capabilities the vocabulary has not got: {unknown}'
             for combination in capabilities.excludes:
                 unsupported = sorted(combination - capabilities.supports)
                 assert not unsupported, (

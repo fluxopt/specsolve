@@ -445,7 +445,7 @@ class Model:
         """[`solve`][] with its options already checked; starts no clock, so its laps run on from the build or update.
 
         An archive's metrics row is written last, so its ``archive_seconds``
-        covers every other member; writing and landing it are in [`timings`][],
+        covers every other file; writing and landing it are in [`timings`][],
         not in the row.
         """
         out = None if archive is None else Path(archive)
@@ -483,7 +483,7 @@ class Model:
     def _archive(self, out: Path, answered: Result) -> Result:
         """Write this model, what is attached to it now, and *answered* to *out*; *answered* with the row it recorded.
 
-        The metrics row is the last member written, so its ``archive_seconds``
+        The metrics row is the last file written, so its ``archive_seconds``
         covers every other one.
         """
 
@@ -1005,8 +1005,8 @@ class Start(TypedDict, total=False):
     ``variable_basis`` and ``constraint_basis`` give a basis status in
     [`Result.variable_basis`][]'s words, as a string or as that ``Enum``. An
     earlier [`Result`][] is the same, from the tables it carries. Given to
-    [`solve_over`][specsolve._sweep.solve_over.solve_over], a table that carries the
-    sliced dimension is cut per slice, as a source is.
+    [`solve_over`][specsolve._sweep.solve_over.solve_over], a table over the cut
+    dimension is cut per slice, as a source is.
 
     Example::
 

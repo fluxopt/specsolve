@@ -1,4 +1,4 @@
-"""The fold: one plan per slice; what a sweep refuses and what a carry hands on are in ``tests/test_solve_over.py``."""
+"""The sweep: one plan per slice; what it refuses and what is carried are in ``tests/test_solve_over.py``."""
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ STORES = ['battery', 'pumped']
 
 
 def multi_store_sources() -> dict[str, object]:
-    """Two stores, each with a real starting level worth handing on at a horizon end."""
+    """Two stores, each with a real starting level worth carrying from a horizon end."""
     return {
         **span_sources(12),
         'storage': pl.DataFrame({'storage': STORES}),
@@ -321,13 +321,13 @@ class TestContract:
             runs = sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), sps.EachLabel('scenario'))
 
             assert len(runs) == 3, 'three slices'
-            assert len(built) == 1, f'{len(built)} builds for three slices — the fold stopped updating'
+            assert len(built) == 1, f'{len(built)} builds for three slices — the sweep stopped updating'
             seen = built[0].metrics()
             assert (seen.solver_instances, seen.solves) == (1, 3), (
                 'one solver load, the slices differing only in numbers'
             )
 
-        def test_a_pooled_fold_builds_per_slice(self, builds):
+        def test_a_pooled_sweep_builds_per_slice(self, builds):
             """The exception: a built model cannot be pickled, so a pooled slice builds its own."""
             built = builds(driver)
 
@@ -358,10 +358,10 @@ class TestContract:
             assert by_key['low'] < by_key['mid'] < by_key['high'], 'a bigger load is a costlier dispatch'
 
         def test_each_slice_matches_solving_that_slice_alone(self, sweep):
-            """The fold must not change the answer — the oracle is `solve` itself."""
-            folded = dict(zip(sweep.records['scenario'], sweep.records['objective'], strict=True))
+            """The sweep must not change the answer — the oracle is `solve` itself."""
+            swept = dict(zip(sweep.records['scenario'], sweep.records['objective'], strict=True))
 
-            for scenario, expected in folded.items():
+            for scenario, expected in swept.items():
                 with sps.solve(DISPATCH_SPEC, one_scenario(scenario)) as result:
                     assert result.objective == pytest.approx(expected), f'slice {scenario!r} is that slice solved alone'
 
@@ -494,33 +494,33 @@ class TestContract:
             keyed = priced.evaluate('window_spend', per_window=True)
             assert keyed.columns == ['snapshot_start', 'value'], 'keyed by where each window started'
             assert keyed.height == len(priced), 'one total per window, keyed like objective'
-            with pytest.raises(sps.errors.SpecsolveError, match=r'not over the windowed dimension.*per_window=True'):
+            with pytest.raises(sps.errors.SpecsolveError, match=r'not over the cut dimension.*per_window=True'):
                 priced.evaluate('window_spend')
             with pytest.raises(sps.errors.SpecsolveError, match="no named expression 'nope' in this sweep"):
                 priced.evaluate('nope')
 
             pytest.importorskip('xarray')
             price = priced.to_dataarray('balance', 'dual')
-            assert (price.name, price.dims) == ('balance', ('snapshot',)), 'over the dimension the axis sliced'
+            assert (price.name, price.dims) == ('balance', ('snapshot',)), 'over the cut dimension'
             spent = priced.to_dataset(kind='expression', per_window=True)
             assert set(spent.data_vars) == {'spend', 'window_spend'}, 'every expression the slices evaluated'
             assert spent['spend'].dims == ('snapshot_start', 'snapshot'), (
                 'per window, keyed by where each window started'
             )
             assert priced.to_dataset('spend', kind='expression')['spend'].dims == ('snapshot',), (
-                'over the sliced dimension'
+                'over the cut dimension'
             )
 
         def test_each_slice_expression_matches_solving_that_slice_alone(self):
-            """The fold must not change an expression's value — the oracle is `solve`."""
+            """The sweep must not change an expression's value — the oracle is `solve`."""
             spend = {'expressions': {'spend': 'sum(p * cost, over=generator)'}}
             runs = sps.solve_over(override(SCENARIO_DISPATCH, [spend]), scenario_sources(), sps.EachLabel('scenario'))
 
             for scenario in runs.keys:
                 with sps.solve(override(DISPATCH_SPEC, [spend]), one_scenario(scenario)) as result:
                     alone = result.evaluate('spend')
-                    folded = runs.evaluate('spend').filter(pl.col('scenario') == scenario).drop('scenario')
-                    assert folded['value'].to_list() == pytest.approx(alone['value'].to_list()), (
+                    swept = runs.evaluate('spend').filter(pl.col('scenario') == scenario).drop('scenario')
+                    assert swept['value'].to_list() == pytest.approx(alone['value'].to_list()), (
                         'a slice read out of the sweep is the slice solved alone'
                     )
 
@@ -546,7 +546,7 @@ class TestContract:
             ],
         )
         def test_a_window_spans_coordinates_whatever_they_are_and_the_stitch_recovers_them(self, coordinates):
-            """`horizon` counts coordinates, so `snapshot_start + t` means nothing and the stitch is the only way back."""
+            """`horizon` counts coordinates, so `snapshot_start + t` means nothing and the stitch alone gives one answer."""
             labels = list(coordinates)
             runs = sps.solve_over(
                 windowed(labels), coordinate_sources(coordinates), sps.EachWindow('snapshot', horizon=2, lookahead=0)
@@ -584,9 +584,7 @@ class TestContract:
             reaching = override(WINDOW, [{'constraints': {'soc_step': {'expression': ahead}}}])
 
             for horizon in (3, [1, 2, 3, 6]):
-                with pytest.raises(
-                    sps.errors.SpecsolveError, match=r'lookahead=0\) looks ahead by 0 label\(s\).*reads 1 ahead'
-                ):
+                with pytest.raises(sps.errors.SpecsolveError, match=r'sees 0 label\(s\) past .*reads 1 ahead'):
                     sps.solve_over(reaching, span_sources(12), sps.EachWindow('snapshot', horizon=horizon, lookahead=0))
 
                 runs = sps.solve_over(
@@ -613,7 +611,7 @@ class TestContract:
 
         @pytest.mark.parametrize('coordinates', COORDINATE_TYPES)
         def test_stitch_recovers_coordinates_no_arithmetic_could(self, coordinates):
-            """`snapshot_start + t` means nothing on a datetime or a string axis, so the stitch is the only way back."""
+            """`snapshot_start + t` means nothing on a datetime or a string axis, so the stitch alone gives one answer."""
             runs = sps.solve_over(
                 windowed(coordinates),
                 coordinate_sources(coordinates, load=10.0),
@@ -801,7 +799,7 @@ class TestContract:
 
             monkeypatch.setattr(SOLVERS['gurobi'], 'requires', ('a_package_no_environment_has',))
             monkeypatch.setattr(
-                sps.EachLabel, '_slice', lambda *_a, **_k: pytest.fail('a slice was cut before the refusal')
+                sps.EachLabel, '_cut', lambda *_a, **_k: pytest.fail('a slice was cut before the refusal')
             )
             monkeypatch.setattr(driver, 'build', lambda *_a, **_k: pytest.fail('a slice was built before the refusal'))
             with pytest.raises((sps.errors.SpecsolveError, ModuleNotFoundError), match=re.escape(refusal)):
@@ -857,7 +855,7 @@ class TestContract:
         """The row at the horizon end is handed to the next window as a parameter."""
 
         def test_a_carry_collapses_one_dimension_and_every_other_rides_along(self):
-            """`soc` is over `(snapshot, storage)` and `soc_initial` over `(storage)`, so each store hands on its own."""
+            """`soc` is over `(snapshot, storage)` and `soc_initial` over `(storage)`, so each store carries its own."""
             runs = sps.solve_over(
                 MULTI_STORE, multi_store_sources(), replace(WINDOW_AXIS, carry={'soc_initial': 'soc'})
             )
@@ -897,7 +895,7 @@ class TestContract:
             )
 
         def test_the_carried_row_is_the_horizon_end_and_not_the_last_one_solved(self):
-            """Under a lookahead the store empties into rows the next window recomputes, so the horizon end is handed on."""
+            """Under a lookahead the store empties into rows the next window recomputes, so the horizon end is carried."""
             runs = sps.solve_over(
                 WINDOW,
                 charging_at_each_horizon_end(),
@@ -950,9 +948,9 @@ class TestContract:
             crossed: list[object] = []
             original = driver._encode
 
-            def spy(sliced, memo):
+            def spy(sources, memo):
                 """Record what `p_max` crossed as; the same helper also encodes answers back."""
-                encoded = original(sliced, memo)
+                encoded = original(sources, memo)
                 if 'p_max' in encoded:
                     crossed.append(encoded['p_max'])
                 return encoded
@@ -1067,7 +1065,7 @@ class TestContract:
             """A stitched price comes back as an array over time, and every expression per window is one dataset."""
             pytest.importorskip('xarray')
             price = priced.to_dataarray('balance', 'dual')
-            assert price.dims == ('snapshot',), 'the answer is over the dimension the axis sliced'
+            assert price.dims == ('snapshot',), 'the answer is over the cut dimension'
             assert price.name == 'balance'
             spent = priced.to_dataset(kind='expression', per_window=True)
             assert set(spent.data_vars) == {'spend', 'window_spend'}, 'every expression the slices evaluated'
@@ -1075,7 +1073,7 @@ class TestContract:
                 'per window, keyed by where each window started'
             )
             assert priced.to_dataset('spend', kind='expression')['spend'].dims == ('snapshot',), (
-                'and the answer of one that keeps the windowed dimension is over the dimension the axis sliced'
+                'and the answer of one that keeps the cut dimension is over it'
             )
             with pytest.raises(sps.errors.SpecsolveError, match='primal, dual, expression'):
                 priced.to_pandas('soc', 'objective')
@@ -1194,7 +1192,7 @@ class TestEdgeCases:
             runs = sps.solve_over(WINDOW, span_sources(), replace(WINDOW_AXIS, carry={'soc_initial': 'soc'}))
 
             assert runs.keys == [0, 4, 8], 'three windows, keyed by where each starts'
-            assert len(built) == 1, f'{len(built)} builds for three windows — the carry cost the fold its fast path'
+            assert len(built) == 1, f'{len(built)} builds for three windows — the carry cost the sweep its fast path'
 
         @pytest.mark.parametrize(
             'swept',
@@ -1251,7 +1249,7 @@ class TestEdgeCases:
             """Only the last horizon can overshoot and it is trimmed to what is left, so the tail window is kept whole."""
             probe = sps.EachWindow('snapshot', horizon=horizon, lookahead=0)
             program = as_program(WINDOW)
-            slices, stitch = probe._slice(program, as_sources(program, span_sources(12)), 'snapshot_start')
+            slices, stitch = probe._cut(program, as_sources(program, span_sources(12)), 'snapshot_start')
             recorded = stitch.horizon.group_by('snapshot_start', maintain_order=True).len()['len'].to_list()
             assert recorded == lengths, 'each horizon is trimmed to what the axis has left'
             for current in slices:
@@ -1286,7 +1284,7 @@ class TestEdgeCases:
             axis = sps.EachWindow('snapshot', horizon=horizon, lookahead=0)
 
             program = as_program(WINDOW)
-            slices, stitch = axis._slice(program, as_sources(program, span_sources(periods)), 'snapshot_start')
+            slices, stitch = axis._cut(program, as_sources(program, span_sources(periods)), 'snapshot_start')
             horizons = stitch.horizon.group_by('snapshot_start', maintain_order=True).len()['len'].to_list()
             assert horizons == expected, 'each horizon is trimmed to what the axis has left'
             assert sum(horizons) == periods, 'and together they cover it exactly once'

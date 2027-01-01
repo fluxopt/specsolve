@@ -76,7 +76,7 @@ def rolling(horizon: int, lookahead: int) -> sps.types.Sweep:
     """Windows whose horizon is *horizon* coordinates, each seeing *lookahead* beyond it.
 
     The carry names no coordinate: `soc` is over `(snapshot)` and `soc_initial`
-    over `()`, so `snapshot` is what it collapses, and the row handed on is the
+    over `()`, so `snapshot` is what it collapses, and the row carried is the
     window's *horizon end* rather than the last row it solved. With lookahead
     those differ, and the last solved row is a level the next window is about
     to recompute.

@@ -654,7 +654,7 @@ def span_sources(periods: int = 12) -> dict[str, object]:
 
 
 def charging_at_each_horizon_end() -> dict[str, object]:
-    """`span_sources` with a low load at rows 2, 5 and 8, so under a horizon of three the store is charging, not empty, where a window hands its state on."""
+    """`span_sources` with a low load at rows 2, 5 and 8, so under a horizon of three the store is charging, not empty, where a window's state is carried."""
     load = [5.0, 9.0, 8.0, 40.0, 6.0, 8.0, 35.0, 45.0, 7.0, 10.0, 25.0, 50.0]
     return span_sources(12) | {'load': pl.DataFrame({'snapshot': range(12), 'value': load})}
 

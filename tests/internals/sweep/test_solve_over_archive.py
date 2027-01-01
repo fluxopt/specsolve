@@ -1,4 +1,4 @@
-"""A sweep and its archive: written as the fold goes, resumed, rebuilt slice by slice and asked for a quantity."""
+"""A sweep and its archive: written as the sweep goes, resumed, rebuilt slice by slice and asked for a quantity."""
 
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ def _stopped_at_the_second_window(archived) -> tuple[sps.EachWindow, dict[str, o
 def _cuts(axis, spec, sources) -> list[dict[str, object]]:
     """The sources of each slice *axis* cuts for *spec*, in slice order."""
     program = as_program(spec)
-    slices, _ = axis._slice(program, as_sources(program, sources), 'key')
+    slices, _ = axis._cut(program, as_sources(program, sources), 'key')
     return [dict(current.sources) for current in slices]
 
 
@@ -145,7 +145,7 @@ def _attached_differently(spec, sources, archived: sps.types.Sweep) -> list[tupl
     ]
 
 
-#: The window model with a capacity that is not over the windowed dimension,
+#: The window model with a capacity that is not over the cut dimension,
 #: so each window solves one and it has no answer over `snapshot`.
 CAPPED = override(
     WINDOW,
@@ -162,7 +162,7 @@ CAPPED = override(
 
 
 class TestContract:
-    class TestArchivingAsTheFoldGoes:
+    class TestArchivingAsTheSweepGoes:
         def test_an_archived_sweep_holds_every_kind_keeps_nothing_in_memory_and_is_done_when_asked_again(
             self, priced, builds, tmp_path
         ):
@@ -173,7 +173,7 @@ class TestContract:
                 'dual', 'expression', 'format.json', 'horizon.parquet', 'keys.parquet', 'metrics', 'primal', 'record',
                 'sweep.json',
             ], (
-                'the three kinds, the record, the manifest, the keys, the layout it is in, and the way back; the spec is '
+                'the three kinds, the record, the manifest, the keys, the layout it is in, and the stitch; the spec is '
             "the archive's, beside answer/"
             )  # fmt: skip
             assert not list(tmp_path.rglob('*.part')), 'every file landed under its final name'
@@ -236,7 +236,7 @@ class TestContract:
                 'dual', 'expression', 'format.json', 'horizon.parquet', 'keys.parquet', 'metrics', 'primal', 'record',
                 'sweep.json',
             ], (
-                'the three kinds, the record, the manifest, the keys, the layout it is in, and the way back; the spec is '
+                'the three kinds, the record, the manifest, the keys, the layout it is in, and the stitch; the spec is '
             "the archive's, beside answer/"
             )  # fmt: skip
             assert sorted(p.name for p in (out / 'expression').iterdir()) == ['spend', 'window_spend'], (
@@ -287,14 +287,14 @@ class TestContract:
             one = pl.read_parquet(tmp_path / 'low' / 'answer' / 'record.parquet')
 
             assert one.columns == [column for column in sweep.records.columns if column != sweep.key_name], (
-                'the fold keys the record it writes; a lone solve writes the same columns unkeyed'
+                'the sweep keys the record it writes; a lone solve writes the same columns unkeyed'
             )
             row = one.row(0, named=True)
             slice_of_the_fold = sweep.records.filter(pl.col('scenario') == 'low').drop('scenario').row(0, named=True)
             assert (row['status'], row['termination_condition']) == (
                 slice_of_the_fold['status'],
                 slice_of_the_fold['termination_condition'],
-            ), 'the lone solve and the slice of the fold terminated the same way'
+            ), 'the lone solve and the slice of the sweep terminated the same way'
             assert row['objective'] == pytest.approx(slice_of_the_fold['objective']), (
                 'and reached the same number, the two being the same model over the same numbers'
             )
@@ -439,7 +439,7 @@ class TestContract:
             [
                 pytest.param('a file of its own', 'already holds something', id='a-file-of-the-callers'),
                 pytest.param('a single solve', 'already holds something', id='a-single-solve'),
-                pytest.param('another sweep', 'holds a sweep keyed by', id='another-sweep'),
+                pytest.param('another sweep', 'holds another sweep: spec.yaml, axis.json', id='another-sweep'),
             ],
         )
         def test_a_directory_that_holds_something_else_is_refused_and_left_as_found(self, there, refusal, tmp_path):
@@ -473,50 +473,55 @@ class TestContract:
             }
             with pytest.raises(sps.errors.SpecsolveError) as refused:
                 sps.solve_over(SCENARIO_DISPATCH, other, SCENARIO, archive=tmp_path)
-            assert 'holds a sweep keyed by' in str(refused.value), 'the other sweep is named, not the NaN in p_max'
+            assert 'holds another sweep: keys differ' in str(refused.value), (
+                'the other sweep is named, not the NaN in p_max'
+            )
 
         def test_an_archive_solved_with_other_outputs_is_refused_rather_than_resumed(self, tmp_path):
             """A slice on disk carries what it was solved with, so a resume asking for more would mix two answers."""
             at = tmp_path / 'run'
             sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, archive=at)
             with pytest.raises(
-                sps.errors.SpecsolveError, match=r"outputs=\[\], and this run asks for outputs=\['activity'\]"
+                sps.errors.SpecsolveError,
+                match=r"outputs \(holding \[\], and this call asks for \['activity'\]\) differ",
             ):
                 sps.solve_over(
                     SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, archive=at, outputs={'activity'}
                 )
 
         @pytest.mark.parametrize(
-            ('first', 'second', 'named'),
+            ('first', 'second', 'kept', 'given'),
             [
                 pytest.param(
                     {'solver_options': {'mip_rel_gap': 0.5, 'presolve': 'off'}}, {'solver_options': {'mip_rel_gap': 0.0}},
-                    "solved with mip_rel_gap=0.5, presolve='off', and this call asks for mip_rel_gap=0.0, no presolve",
+                    "{'mip_rel_gap': 0.5, 'presolve': 'off'}", "{'mip_rel_gap': 0.0}",
                     id='another-value-and-one-left-out',
                 ),
                 pytest.param(
                     {}, {'solver_options': {'time_limit': 60.0}},
-                    'solved with no time_limit, and this call asks for time_limit=60.0', id='one-given-later',
+                    "{}", "{'time_limit': 60.0}", id='one-given-later',
                 ),
                 pytest.param(
                     {'solver_name': 'highs'}, {'solver_name': 'gurobi'},
-                    "solved with solver_name='highs', and this call asks for solver_name='gurobi'", id='another-solver',
+                    "solver_name='highs'.*", "solver_name='gurobi'.*", id='another-solver',
                     marks=pytest.mark.skipif(not SOLVERS['gurobi'].is_available(), reason='gurobi is not installed'),
                 ),
                 pytest.param(
                     {'solver_options': {'mip_max_nodes': 5}, 'also_record': ['mip_max_nodes']},
                     {'solver_options': {'mip_max_nodes': 9}, 'also_record': ['mip_max_nodes']},
-                    'solved with mip_max_nodes=5, and this call asks for mip_max_nodes=9', id='one-the-caller-records',
+                    "{'mip_max_nodes': 5}", "{'mip_max_nodes': 9}", id='one-the-caller-records',
                 ),
             ],
         )  # fmt: skip
         def test_a_resume_with_another_solver_or_other_options_warns_which_slices_it_reads_back(
-            self, first, second, named, tmp_path
+            self, first, second, kept, given, tmp_path
         ):
             """A resume read the slices of the earlier solver options back without a message (#2561)."""
             earlier = sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, **first)
             (tmp_path / 'answer' / 'record' / '000000.parquet').unlink()
-            with pytest.warns(sps.errors.SpecsolveWarning, match=re.escape(f"slice 'mid' and 1 more: {named}")):
+            with pytest.warns(
+                sps.errors.SpecsolveWarning, match=f"slice 'mid' and 1 more: .*{kept}\n  this call: .*{given}\n"
+            ):
                 resumed = sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path, **second)
             settings, columns = resumed.records, ['solver', 'solver_options']
             asked = sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, **second).records
@@ -556,8 +561,9 @@ class TestContract:
                 warnings.simplefilter('always')
                 sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), SCENARIO, archive=tmp_path)
             (message,) = [str(w.message) for w in warned if issubclass(w.category, sps.errors.SpecsolveWarning)]
-            assert "slice 'low' and 1 more: solved with mip_rel_gap=0.5, and this call asks for no mip_rel" in message
-            assert "slice 'high': solved with time_limit=60.0, and this call asks for no time_limit" in message
+            assert "slice 'low' and 1 more: solver_name='highs', solver_options={'mip_rel_gap': 0.5}\n" in message
+            assert "slice 'high': solver_name='highs', solver_options={'time_limit': 60.0}\n" in message
+            assert "this call: solver_name='highs', solver_options={}\n" in message
             assert warned[0].filename == __file__, 'the warning points at the call'
 
         def test_an_archive_whose_answer_is_deleted_solves_every_slice_again(self, recwarn, tmp_path):
@@ -653,7 +659,7 @@ class TestContract:
             ('over', 'without', 'key', 'refusal'),
             [
                 pytest.param('snapshot', None, 0, 'over= takes EachLabel or EachWindow', id='no-axis'),
-                pytest.param(sps.EachWindow('generator', horizon=1, lookahead=0), None, 'wind', "EachWindow('generator') reads the order of 'generator', which is not declared ordered", id='an-axis-the-spec-does-not-allow'),
+                pytest.param(sps.EachWindow('generator', horizon=1, lookahead=0), None, 'wind', "EachWindow('generator', …) reads the order of 'generator', which is not declared ordered", id='an-axis-the-spec-does-not-allow'),
                 pytest.param(SOLVE_OVER_ARCHIVE_CARRIED, 'soc_initial', 0, "supply 'soc_initial' in sources as the seed", id='a-carry-with-no-seed'),
                 pytest.param(sps.EachWindow('snapshot', horizon=3, lookahead=0, key_name='snapshot'), None, 0, "key_name='snapshot' is a dimension the spec declares", id='a-key-name-that-is-a-dimension'),
                 pytest.param(sps.EachWindow('snapshot', horizon=3, lookahead=0), None, 99, 'key=99 is no slice of this axis, whose 4 slices are keyed 0, 3, 6, 9.', id='a-key-that-is-no-slice-of-few'),
@@ -828,7 +834,7 @@ class TestContract:
             assert study.axis == axis, 'the axis comes back as the value it went in as'
             assert study.records.equals(runs.records), 'the records are the ones the sweep in memory has'
             assert study.sources['load'].columns == ['scenario', 'snapshot', 'value'], (
-                'the sliced source is archived whole and tidy, the column the axis cuts on first'
+                'the cut source is archived whole and tidy, the column the axis cuts on first'
             )
             differing = _attached_differently(DISPATCH_BY_SCENARIO, sources, study)
             assert not differing, f'(slice, source) pairs the archive attaches differently: {differing}'
@@ -855,7 +861,7 @@ class TestContract:
         def test_a_windowed_sweep_runs_again_from_its_archive_whatever_shape_a_source_over_the_window_took(
             self, price: object, horizon: int | tuple[int, ...], tmp_path: Path
         ) -> None:
-            """A source over the windowed dimension is cut per window whatever shape it arrived in, and archived whole."""
+            """A source over the cut dimension is cut per window whatever shape it arrived in, and archived whole."""
             spec = override(
                 WINDOW,
                 [
@@ -894,22 +900,22 @@ class TestContract:
             assert saved.metrics.equals(runs.metrics), 'and the metrics are the slices own'
             assert saved.records.equals(runs.records), 'as the record is'
 
-        def test_an_archive_read_whole_owes_the_members_nothing_and_a_scanned_one_owes_them_everything(
+        def test_an_archive_read_whole_owes_the_files_nothing_and_a_scanned_one_owes_them_everything(
             self, tmp_path: Path
         ) -> None:
-            """`read_archive` holds sources and answer in memory; `scan_archive` reads them off the members."""
+            """`read_archive` holds sources and answer in memory; `scan_archive` reads them off the files."""
             sps.solve(DISPATCH_YAML, dispatch_table_inputs(), archive=tmp_path / 'case.zip')
             loaded = sps.read_archive(tmp_path / 'case.zip', tmp_path / 'out')
             scanned = sps.scan_archive(tmp_path / 'case.zip', tmp_path / 'out')
             expected = loaded.primal('p')
 
-            assert isinstance(loaded.sources['load'], pl.DataFrame), 'a source read whole is the table the member holds'
+            assert isinstance(loaded.sources['load'], pl.DataFrame), 'a source read whole is the table its file holds'
             assert scanned.sources['load'] == tmp_path / 'out' / 'sources' / 'load.parquet', (
                 'a scanned one is the path to it'
             )
             shutil.rmtree(tmp_path / 'out')
 
-            assert loaded.primal('p').equals(expected), 'the answer was read whole before the members went'
+            assert loaded.primal('p').equals(expected), 'the answer was read whole before the files went'
             with pytest.raises(FileNotFoundError):
                 scanned.primal('p')
 
@@ -971,7 +977,7 @@ class TestContract:
             )
             runs = rolling_archive(tmp_path, window_total)
             for sweep in (runs, sps.read_archive(tmp_path / 'roll.zip', tmp_path / 'loaded')):
-                with pytest.raises(sps.errors.SpecsolveError, match=r'window_spend.*not over the windowed dimension'):
+                with pytest.raises(sps.errors.SpecsolveError, match=r'window_spend.*not over the cut dimension'):
                     sweep.to_dataset(kind='expression')
 
         def test_a_rolling_horizon_zip_unpacked_once_reads_back_whole_and_scanned(self, tmp_path: Path) -> None:
@@ -1028,7 +1034,7 @@ class TestContract:
 
         @pytest.mark.parametrize('suffix', ['.zip', ''], ids=['a-zip', 'a-directory'])
         def test_a_rolling_horizon_archive_reads_its_windows_back(self, suffix: str, tmp_path: Path) -> None:
-            """`per_window=True` reads off the archive, a zip packed at the end or a directory written as the fold went."""
+            """`per_window=True` reads off the archive, a zip packed at the end or a directory written as the sweep went."""
             out = tmp_path / f'roll{suffix}'
             runs = sps.solve_over(WINDOW, span_sources(12), CARRIED_AXIS, archive=out)
             into = {'into': tmp_path / 'loaded'} if suffix else {}
@@ -1103,7 +1109,7 @@ class TestContract:
             runs = rolling_archive(tmp_path, spec)
             loaded = sps.read_archive(tmp_path / 'roll.zip', tmp_path / 'loaded')
 
-            with pytest.raises(sps.errors.SpecsolveError, match=r'not over the windowed dimension.*per_window=True'):
+            with pytest.raises(sps.errors.SpecsolveError, match=r'not over the cut dimension.*per_window=True'):
                 read(loaded, False)
             assert read(loaded, True).equals(read(runs, True)), 'per window it is all there'
 
@@ -1123,12 +1129,12 @@ class TestContract:
             assert live.equals(archived), 'the same answer, read live or off the archive'
             assert unstitchable not in live.data_vars, 'the name with no answer over the window is left out of both'
             assert unstitchable in runs.to_dataset(kind=kind, per_window=True).data_vars, 'and per window it is read'
-            with pytest.raises(sps.errors.SpecsolveError, match='not over the windowed dimension'):
+            with pytest.raises(sps.errors.SpecsolveError, match='not over the cut dimension'):
                 runs.to_dataset(unstitchable, kind=kind)
 
 
 class TestRefusals:
-    class TestArchivingAsTheFoldGoes:
+    class TestArchivingAsTheSweepGoes:
         def test_a_sweep_its_assumptions_refuse_leaves_no_archive_behind(self, tmp_path):
             """The inputs were written before the first slice refused the data, so the corrected call was refused too."""
             assumed = override(SCENARIO_DISPATCH, [LOAD_IS_NON_NEGATIVE])
@@ -1171,7 +1177,7 @@ class TestRefusals:
 
         @pytest.mark.parametrize('lost', ['record', 'metrics'], ids=str)
         def test_a_sweep_directory_missing_its_record_is_refused_by_name(self, lost: str, tmp_path) -> None:
-            """Both are written per slice as the fold goes, so a directory with one and not the other was interrupted."""
+            """Both are written per slice as the sweep goes, so a directory with one and not the other was interrupted."""
             out = tmp_path / 'sweep'
             sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), sps.EachLabel('scenario'), archive=out)
             assert sps.read_archive(out).records.height == 3, 'the whole one reads back first'
@@ -1191,7 +1197,7 @@ class TestRefusals:
 
 
 class TestEdgeCases:
-    class TestArchivingAsTheFoldGoes:
+    class TestArchivingAsTheSweepGoes:
         def test_an_archived_sweep_evaluates_each_slice_by_the_key_its_rows_carry(self, monkeypatch, tmp_path):
             """A name is stored per slice that produced it, so evaluate reads the key off the rows and skips a slice with none."""
             answered = Answer.in_memory
@@ -1361,8 +1367,8 @@ class TestEdgeCases:
             read = sps.read_archive(tmp_path / 'study').evaluate('state + q').sort('draw')
             assert read['value'].to_list() == [3.0, 4.0], 'each draw read against the model it was solved as'
 
-        def test_a_slice_is_built_from_its_cut_and_what_the_one_before_handed_on(self):
-            """`as_built` threads a carry for every caller, and asks for a slice's primal only when the next is wanted."""
+        def test_a_slice_is_built_from_its_cut_and_what_it_carries_from_the_one_before(self):
+            """`as_built` carries for every caller, and asks for a slice's primal only when the next is wanted."""
             slices = [Slice(key, {'seed': f'the seed of {key}', 'own': key}, lambda table: table, key) for key in 'abc']
             asked: list[object] = []
 
@@ -1378,7 +1384,7 @@ class TestEdgeCases:
             rest = list(walk)
             assert asked == ['a', 'b'], 'each slice is asked once the next one is, and the last never'
             assert [built.sources['seed'].item() for built in rest] == [1.0, 2.0], (
-                'each takes what the one before it handed on'
+                'each carries what the one before it left'
             )
             assert [built.sources['own'] for built in rest] == ['b', 'c'], 'beside its own cut of everything else'
 

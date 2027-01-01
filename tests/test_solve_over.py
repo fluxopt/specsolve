@@ -1,4 +1,4 @@
-"""solve_over: what a sweep refuses before it cuts a slice, the key a slice is read under, and what a carry hands on."""
+"""solve_over: what a sweep refuses before it cuts a slice, the key a slice is read under, and what is carried."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ UNORDERED_PATHWAY = override(
     ],
 )
 
-#: [`UNORDERED_PATHWAY`][] with its periods in order, so one hands its capacity on to the next.
+#: [`UNORDERED_PATHWAY`][] with its periods in order, so one carries its capacity to the next.
 PATHWAY = override(UNORDERED_PATHWAY, [{'dimensions': {'period': {'ordered': True}}}])
 
 #: Each period on its own, handed what the one before it built.
@@ -341,11 +341,13 @@ class TestContract:
             spec = named_spec('solve_over_unordered')
             with pytest.raises(
                 sps.errors.SpecsolveError,
-                match=re.escape("EachWindow('snapshot') reads the order of 'snapshot', which is not declared ordered"),
+                match=re.escape(
+                    "EachWindow('snapshot', …) reads the order of 'snapshot', which is not declared ordered"
+                ),
             ) as refused:
                 sps.solve_over(spec, DISPATCH.sources, {**WINDOWS, 'horizon': 2})
             assert "'snapshot: {ordered: true}'" in str(refused.value), 'the refusal names the rewrite'
-            assert 'EachLabel solves each label on its own' in str(refused.value), 'and the axis that needs no order'
+            assert 'an EachLabel without carry= needs no order' in str(refused.value), 'and the axis that needs none'
 
     class TestEachLabel:
         @pytest.mark.parametrize('shape', sweep_shapes())
@@ -478,25 +480,25 @@ class TestContract:
                         ],
                     ),
                     {},
-                    r"reads 1 label\(s\) ahead.*EachWindow\('period', horizon=1, lookahead=1\)",
+                    r"reads 1 ahead along 'period'.*EachWindow\('period', horizon=…, lookahead=1\)",
                     id='a-row-that-reads-the-next-label',
                 ),
                 pytest.param(
                     UNORDERED_PATHWAY,
                     {'carry': {'existing': 'total'}},
-                    r"'period' is not declared ordered.*Declare 'period: \{ordered: true\}'",
+                    r"'period', which is not declared ordered.*Declare 'period: \{ordered: true\}'",
                     id='a-carry-along-labels-in-no-order',
                 ),
                 pytest.param(
                     override(PATHWAY, [{'parameters': {'existing': {'dims': ['generator', 'period']}}}]),
                     {'carry': {'existing': 'total'}},
-                    "carry 'existing' <- 'total' keeps 'period', the dimension the sweep cuts",
+                    "carry 'existing' <- 'total' keeps 'period', the cut dimension",
                     id='a-carry-that-keeps-the-dimension',
                 ),
             ],
         )
         def test_what_no_label_can_be_solved_alone_for_is_refused(self, spec, over: dict, refusal: str) -> None:
-            """What the model ties together, reads ahead or hands on in no order is refused before a slice is taken."""
+            """What the model ties together, reads ahead or carries in no order is refused before a slice is taken."""
             with pytest.raises(sps.errors.SpecsolveError, match=refusal):
                 sps.solve_over(spec, _pathway(), {'each': 'label', 'dim': 'period', **over})
 
@@ -591,7 +593,7 @@ class TestContract:
         @pytest.mark.parametrize(
             ('lookahead', 'refused'),
             [
-                pytest.param(0, 'looks ahead by 0 label(s), and the model reads 2 ahead', id='refused'),
+                pytest.param(0, "sees 0 label(s) past a slice's horizon, and the model reads 2 ahead", id='refused'),
                 pytest.param(2, None, id='covered'),
             ],
         )
@@ -624,7 +626,7 @@ class TestContract:
             with pytest.raises(sps.errors.SpecsolveError, match=refused):
                 sps.solve_over(DELAYED, sources, axis)
 
-    class TestWhatACarryHandsOn:
+    class TestWhatIsCarried:
         @pytest.mark.parametrize(
             ('spec', 'sources', 'over', 'patterns'),
             [
@@ -674,7 +676,7 @@ class TestContract:
                         'budget': pl.DataFrame({'value': [1.0]}),
                     },
                     {**WINDOWS, 'carry': {'budget': 'built'}},
-                    ("collapses 'storage', and this axis advances along 'snapshot'", 'Reduce'),
+                    ("collapses 'storage', and this axis cuts 'snapshot'", 'Reduce'),
                     id='a-window-collapsing-a-dimension-that-is-not-its-own',
                 ),
             ],
@@ -682,7 +684,7 @@ class TestContract:
         def test_a_carry_that_cannot_line_up_says_so_before_anything_solves(
             self, spec: dict, sources: dict, over: dict, patterns: tuple[str, ...]
         ) -> None:
-            """Whether a carry lines up is answerable from its two entries and the axis, which advances along one dimension."""
+            """Whether a carry lines up is answerable from its two entries and the axis, which cuts one dimension."""
             with pytest.raises(sps.errors.SpecsolveError) as refused:
                 sps.solve_over(spec, sources, over)
             _refused_by(refused, patterns)
@@ -785,7 +787,7 @@ class TestRefusals:
 
     class TestHowFarAWindowReads:
         def test_a_reach_a_mapping_decides_is_refused_with_the_table_named(self) -> None:
-            """A shift within the groups of a mapping reaches as far as the groups do, which the driver does not compute."""
+            """A shift within the groups of a mapping reaches as far as the groups do, which a sweep does not compute."""
             spec = override(
                 WINDOW,
                 [
@@ -808,10 +810,10 @@ class TestRefusals:
             with pytest.raises(sps.errors.SpecsolveError, match=re.escape("constraint 'extra': through snapshot[day]")):
                 sps.solve_over(spec, span_sources(8), WINDOWS)
 
-    class TestWhatACarryHandsOn:
+    class TestWhatIsCarried:
         @pytest.mark.parametrize('carry', [pytest.param({'soc_initial': 'nope'}, id='a-name-neither-side-declares')])
         def test_a_carry_that_cannot_line_up_says_so_before_anything_solves(self, carry: dict) -> None:
-            """Whether a carry lines up is answerable from its two entries and the axis, which advances along one dimension."""
+            """Whether a carry lines up is answerable from its two entries and the axis, which cuts one dimension."""
             with pytest.raises(sps.errors.SpecsolveError, match='does not declare'):
                 sps.solve_over(WINDOW, span_sources(12), {**WINDOWS, 'carry': carry})
 

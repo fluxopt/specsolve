@@ -99,12 +99,12 @@ def _encoded_parameter(
     return table
 
 
-def start_parameter(program: Program, reader: str, name: str) -> tuple[Parameter, str]:
-    """The parameter a ``start=`` table of *name* under *reader* is read as, and what a refusal calls it."""
-    per = ENTRIES[reader]
+def start_parameter(program: Program, kind: str, name: str) -> tuple[Parameter, str]:
+    """The parameter a ``start=`` table of *name* under *kind* is read as, and what a refusal calls it."""
+    per = ENTRIES[kind]
     declared = program.constraints if per == 'constraint' else program.variables
-    values = Parameter(dims=declared[name].dims, dtype='float' if reader == 'primal' else 'str')
-    return values, f'start= under {reader!r} for {per}'
+    values = Parameter(dims=declared[name].dims, dtype='float' if kind == 'primal' else 'str')
+    return values, f'start= under {kind!r} for {per}'
 
 
 def read_start(
@@ -119,19 +119,19 @@ def read_start(
     """
     read: dict[str, dict[str, pl.LazyFrame]] = {}
     labels = {d: labels_of(program, tidy, d) for d in program.dimensions}
-    for reader, tables in start.items():
-        read[reader] = {}
+    for kind, tables in start.items():
+        read[kind] = {}
         for name, obj in tables.items():
-            values, kind = start_parameter(program, reader, name)
+            values, entry = start_parameter(program, kind, name)
             shaped = parameter_table(
-                name, values, as_parameter_source(program, name, values.dims, obj, kind), labels, kind
+                name, values, as_parameter_source(program, name, values.dims, obj, entry), labels, entry
             )
-            table = checked_parameter(name, values, shaped, labels, kind)
+            table = checked_parameter(name, values, shaped, labels, entry)
             encoded = _in_dimension_types(table, [(d, d) for d in values.dims], dimensions)
-            _refuse_unknown_or_repeated_coordinates(name, kind, values.dims, table, encoded, dimensions)
-            if reader != 'primal':
-                refuse_unknown_statuses(kind, name, table)
-            read[reader][name] = table.lazy()
+            _refuse_unknown_or_repeated_coordinates(name, entry, values.dims, table, encoded, dimensions)
+            if kind != 'primal':
+                refuse_unknown_statuses(entry, name, table)
+            read[kind][name] = table.lazy()
     return read
 
 

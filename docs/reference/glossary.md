@@ -207,14 +207,15 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
 : What [`solve_over`](sweeps.md) returns when it solves one spec once per
   slice. It has `Result`'s readers.
 
-**Axis** · **slice** · **key**
-: An axis, such as `EachWindow`, says how the sources split. A slice is one
-  set of sources, solved as one model, and its key names it in every table.
+**Axis** · **cut dimension** · **slice** · **key**
+: An axis, such as `EachWindow`, cuts the sources along one dimension of the
+  spec, the cut dimension. A slice is one set of sources cut so, solved as one
+  model, and its key names it in every table.
 
 **Window** · **horizon** · **lookahead**
-: `EachWindow` cuts the windowed dimension into windows. A window's horizon is
-  the labels it keeps in the answer, its first `horizon=`. Its lookahead is
-  the `lookahead=` labels it solves beyond them and drops, which the next
+: `EachWindow` cuts its dimension into windows. A window's horizon is the
+  labels it keeps in the answer, its first `horizon=`. Its lookahead is the
+  `lookahead=` labels it solves beyond them and drops, which the next
   window solves again. PyPSA's `horizon=` is `horizon + lookahead` here, and
   its `overlap=` is `lookahead`.
 
@@ -223,15 +224,15 @@ spec ──▶ build ──▶ Model ──▶ solve ──▶ Result
   there.
 
 **resume** · **reuse**
-: Both read a slice back rather than solve it. A resume finishes an
+: Both read a finished slice back rather than solve it. A resume finishes an
   interrupted sweep in its own directory. `reuse=` copies the slices whose
   [data did not change](sweeps.md#solving-again-from-changed-data) from an
   earlier archive into a new one.
 
 **carry**
-: An axis's `carry={parameter: variable}` hands one slice's solution to the
-  next as data: the value at a window's horizon end becomes the next window's
-  initial condition.
+: An axis's `carry={parameter: variable}` copies one slice's solution into the
+  next slice's data: the value at a window's horizon end becomes the next
+  window's initial condition.
 
 ## Words this project does not use
 
@@ -266,6 +267,10 @@ word to write. A plural is refused with its word.
 | `model tables`, `indexed table` | sink tables, index table |
 | `door` | the function by name: `tidy_sources`, `as_program` |
 | `held sweep`, `spilled sweep` | a sweep in memory, an archived sweep |
+| `windowed dimension`, `sliced dimension`, `swept dimension` | the cut dimension |
+| `the fold` | the sweep |
+| `hands on`, `handed on` | carries, carried |
+| `stranger` | an unknown label, or an unknown name |
 | `held` | loaded, for a solver kept between solves; stored, in a file or as a dtype; shaped, to declared columns and dtypes; answered, by a sweep; collected, into memory |
 
 A dimension's labels are its labels, never its index: an index is a solver's

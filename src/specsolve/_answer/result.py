@@ -696,7 +696,7 @@ class Result:
     def _save(self, out: Path) -> Path:
         """This answer into an archive's *out*; a solve that left no values writes the record alone; the archive holds the spec.
 
-        The metrics are the archive's to write, once every other member is.
+        The metrics are the archive's to write, once every other file is.
         """
         self._unclosed('the solution')
         write_format(out, frozenset(OUTPUT_KINDS[kind].output for kind in self._answer.tables if kind in OUTPUT_KINDS))

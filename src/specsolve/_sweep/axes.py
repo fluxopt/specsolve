@@ -3,8 +3,8 @@
 Both cut a dimension the spec declares, out of the sources a single solve
 takes. An [`EachLabel`][] axis solves each label on its own, and each slice is
 a whole answer. An [`EachWindow`][] axis solves windows of consecutive labels.
-An axis's ``carry=`` is threaded here too: [`as_built`][] gives each slice as
-it is built.
+[`as_built`][] gives each slice as it is built, with what an axis's ``carry=``
+gives it.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ class Slice(NamedTuple):
 
 @dataclass(frozen=True)
 class Stitch:
-    """The way from a windowed sweep's tables to its answer over the dimension it cut."""
+    """What stitches the tables of a sweep's windows into its answer over the cut dimension."""
 
     dim: str
     #: ``(key, dim)`` for the labels of each window's horizon; the lookahead rows are not in it.
@@ -64,13 +64,13 @@ class Stitch:
         if self.dim in table.collect_schema().names():
             return None
         return (
-            f'this has no answer over {self.dim!r}: the quantity is not over the windowed dimension, so '
+            f'this has no answer over {self.dim!r}: the quantity is not over the cut dimension, so '
             f'each row covers a whole window, lookahead included under an overlapping window. Read it '
             f'with per_window=True for the value of each window, or read a quantity that keeps '
             f'{self.dim!r} and aggregate its answer.'
         )
 
-    def restore(self, table: pl.LazyFrame, key_name: str) -> pl.LazyFrame:
+    def stitched(self, table: pl.LazyFrame, key_name: str) -> pl.LazyFrame:
         """*table* without its key and its lookahead rows, sorted on [`dim`][].
 
         Raises:
@@ -92,7 +92,7 @@ class CarryRule:
     """One carry checked against the program: the variable that moves into a parameter, and the dimension it collapses."""
 
     variable: str
-    #: The one dimension the carry collapses, the one the axis advances along; ``None`` where the whole table moves.
+    #: The one dimension the carry collapses, the cut one; ``None`` where the whole table moves.
     dropped: str | None
 
     @classmethod
@@ -114,9 +114,8 @@ class CarryRule:
         if len(dropped) > 1:
             raise SpecsolveError(
                 f'carry {parameter!r} <- {variable!r} would collapse {dropped} at once: {variable!r} is over '
-                f'{source} and {parameter!r} over {over}. A carry collapses the one dimension the sweep '
-                f'advances along, so reduce the others in the YAML — a derived variable is where the linopy lane '
-                f'can see the math.'
+                f'{source} and {parameter!r} over {over}. A carry collapses the cut dimension alone, so reduce the '
+                f'others in the YAML — a derived variable is where the linopy lane can see the math.'
             )
         return cls(variable, dropped[0] if dropped else None)
 
@@ -131,22 +130,21 @@ class CarryRule:
             )
         if cut in program.parameters[parameter].dims:
             raise SpecsolveError(
-                f'carry {parameter!r} <- {self.variable!r} keeps {cut!r}, the dimension the sweep cuts, '
+                f'carry {parameter!r} <- {self.variable!r} keeps {cut!r}, the cut dimension, '
                 f'and no two slices hold the same labels: the rows one slice solved are at labels the next '
                 f'does not have. Carry into a parameter that is not over {cut!r}, which takes the row at '
                 f"a slice's horizon end."
             )
         if self.dropped is not None and self.dropped != cut:
             raise SpecsolveError(
-                f'carry {parameter!r} <- {self.variable!r} collapses {self.dropped!r}, and this axis advances '
-                f"along {cut!r}: a carry hands on the row at a slice's horizon end, so it can only collapse the "
-                f'dimension the sweep advances along. Reduce {self.dropped!r} in the YAML — a derived variable is '
-                f'where the linopy lane can see the math — so that {parameter!r} and {self.variable!r} are over the '
-                f'same dimensions.'
+                f'carry {parameter!r} <- {self.variable!r} collapses {self.dropped!r}, and this axis cuts {cut!r}: a '
+                f"carry takes the row at a slice's horizon end, so it can only collapse the cut dimension. Reduce "
+                f'{self.dropped!r} in the YAML — a derived variable is where the linopy lane can see the math — so '
+                f'that {parameter!r} and {self.variable!r} are over the same dimensions.'
             )
 
-    def handed_on(self, parameter: str, before: Slice, primals: Mapping[str, pl.DataFrame]) -> pl.DataFrame:
-        """What *before* hands the next slice through this carry: the row at its horizon end, never a lookahead row."""
+    def carried(self, parameter: str, before: Slice, primals: Mapping[str, pl.DataFrame]) -> pl.DataFrame:
+        """What this carry gives the slice after *before*: the row at its horizon end, never a lookahead row."""
         table = primals[self.variable]
         if self.dropped is None:
             return table
@@ -155,7 +153,7 @@ class CarryRule:
             raise SpecsolveError(
                 f'carry {parameter!r} <- {self.variable!r} has nothing to copy: slice {before.key!r} built no '
                 f'{self.variable!r} at {self.dropped} == {before.horizon_end!r}, its horizon end, so there is no '
-                f'value there to hand forward.'
+                f'value there to carry.'
             )
         return picked
 
@@ -184,7 +182,7 @@ class EachLabel:
     """
 
     dim: str
-    #: ``{parameter: variable}`` handed from each slice to the next; empty for
+    #: ``{parameter: variable}`` carried from each slice to the next; empty for
     #: slices that do not depend on one another.
     carry: Mapping[str, str] = field(default_factory=dict, kw_only=True, hash=False)
 
@@ -200,27 +198,9 @@ class EachLabel:
         written: dict[str, object] = {'each': 'label', 'dim': self.dim}
         return {**written, 'carry': dict(self.carry)} if self.carry else written
 
-    def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, ReadSource]) -> None:
-        """Refuse a *program* no label can be solved alone in: *dim* without labels to cut, unordered under a carry, or its labels tied."""
-        dim = self.dim
-        _refuse_a_dimension_without_labels(f"EachLabel('{dim}')", program, dim)
-        if self.carry and not program.dimensions[dim].ordered:
-            raise SpecsolveError(
-                f"EachLabel('{dim}', carry=…) hands each label's answer to the next label, and '{dim}' is not "
-                f'declared ordered, so the chain would follow the row order of the data. Declare '
-                f"'{dim}: {{ordered: true}}' under dimensions:."
-            )
-        verdict = _resolved_separability(program, sources, dim)
-        _refuse_tied_labels(f"EachLabel('{dim}')", verdict)
-        if verdict.ahead:
-            raise SpecsolveError(
-                f"EachLabel('{dim}') solves each label on its own, and the model reads {verdict.ahead} label(s) "
-                f"ahead along '{dim}'. Solve it with EachWindow('{dim}', horizon=1, lookahead={verdict.ahead})."
-            )
-
-    def _slice(self, program: Program, sources: Mapping[str, ReadSource], key_name: str) -> tuple[list[Slice], None]:
+    def _cut(self, program: Program, sources: Mapping[str, ReadSource], key_name: str) -> tuple[list[Slice], None]:
         """One slice per label, cut as a window of one and keyed by it; no stitch, the slices being the answer."""
-        return EachWindow(self.dim, horizon=1, lookahead=0)._slice(program, sources, key_name)[0], None
+        return EachWindow(self.dim, horizon=1, lookahead=0)._cut(program, sources, key_name)[0], None
 
 
 @dataclass(frozen=True)
@@ -256,7 +236,7 @@ class EachWindow:
     ``carry={parameter: variable}`` chains the windows in order: each window's
     answer is copied into the next window's data. Where the two are over
     different dimensions, the dropped one is *dim*, and the row at the
-    window's horizon end is handed on. The first window takes the parameter
+    window's horizon end is carried. The first window takes the parameter
     from the sources as its seed.
 
     ``per_window=True`` reads each window under the key column, named
@@ -266,7 +246,7 @@ class EachWindow:
     dim: str
     horizon: int | Sequence[int] = field(kw_only=True)
     lookahead: int = field(kw_only=True)
-    #: ``{parameter: variable}`` handed from each window to the next; empty for
+    #: ``{parameter: variable}`` carried from each window to the next; empty for
     #: windows that do not depend on one another.
     carry: Mapping[str, str] = field(default_factory=dict, kw_only=True, hash=False)
     #: What to call the key column in every table of the answer; ``None``
@@ -298,21 +278,20 @@ class EachWindow:
         written |= {'carry': dict(self.carry), 'key_name': self.key_name}
         return {key: value for key, value in written.items() if value not in ({}, None)}
 
-    def _slice(self, program: Program, sources: Mapping[str, ReadSource], key_name: str) -> tuple[list[Slice], Stitch]:
-        """One slice per window, keyed by its first label, and the way back from the windows to one answer.
+    def _cut(self, program: Program, sources: Mapping[str, ReadSource], key_name: str) -> tuple[list[Slice], Stitch]:
+        """One slice per window, keyed by its first label, and the stitch of the windows into one answer.
 
         An ``int`` horizon repeats, the last window taking what is left; a
         sequence that stops short is refused, once the tables are cut.
 
         A table over *dim* is cut on the columns that hold its labels, and
-        keeps its strangers in every window; a table short of such a column
-        is kept whole, for attach to refuse as it does for one solve.
+        keeps its unknown labels in every window; a table short of such a
+        column is kept whole, for attach to refuse as it does for one solve.
         """
         dim = self.dim
         labels = dimension_labels(program, sources, dim).to_list()
-        tables = _tables_over(program, sources, dim, labels)
-        uncut, onto_dim = _sources_of_the_aliases(program, sources, dim, labels)
-        tables |= onto_dim
+        whole, tables = _sources_of_the_aliases(program, sources, dim, labels)
+        tables |= _tables_over(program, sources, dim, labels)
         horizons = [self.horizon] * -(-len(labels) // self.horizon) if isinstance(self.horizon, int) else self.horizon
         if sum(horizons) < len(labels):
             raise DataError(
@@ -328,55 +307,31 @@ class EachWindow:
                 break
             length = min(horizon, len(labels) - start)
             window = labels[start : start + length + self.lookahead]
-            cut: dict[str, ReadSource] = {dim: pl.Series(dim, window)}
-            cut.update({name: table.within(window) for name, table in tables.items()})
-            cut.update(uncut | _links_to_the_aliases(program, dim, window))
-            out.append(Slice(window[0], {**sources, **cut}, partial(_cut, dim, window), window[length - 1]))
+            cut = {name: table.within(window) for name, table in tables.items()}
+            narrowed = {**sources, **whole, dim: pl.Series(dim, window), **cut}
+            out.append(Slice(window[0], narrowed, partial(_rows_at, dim, window), window[length - 1]))
             kept.extend({key_name: window[0], dim: label} for label in window[:length])
             start += length
         return out, Stitch(dim, pl.DataFrame(kept))
 
-    def _refuse_an_uncuttable_program(self, program: Program, sources: Mapping[str, ReadSource]) -> None:
-        """Refuse a *program* no window can hold whole: *dim* without labels to cut, unordered, or its rows tied along *dim*.
-
-        Read off the program's separability; a reach the data decides is
-        resolved from the parameter's least value in *sources*.
-        """
-        dim = self.dim
-        _refuse_a_dimension_without_labels(f"EachWindow('{dim}', …)", program, dim)
-        if not program.dimensions[dim].ordered:
-            raise SpecsolveError(
-                f'EachWindow({dim!r}) reads the order of {dim!r}, which is not declared ordered, so '
-                f'the windows would come from the row order of the data. Declare '
-                f"'{dim}: {{ordered: true}}' under dimensions:. EachLabel solves each label on its own, in any order."
-            )
-        verdict = _resolved_separability(program, sources, dim)
-        _refuse_tied_labels(f"EachWindow('{dim}', …)", verdict)
-        if self.lookahead < verdict.ahead:
-            raise SpecsolveError(
-                f'EachWindow(lookahead={self.lookahead}) looks ahead by {self.lookahead} label(s), and '
-                f"the model reads {verdict.ahead} ahead along '{dim}' — a row near a window's end would "
-                f'read past it. Raise lookahead to at least {verdict.ahead}.'
-            )
-
 
 @dataclass(frozen=True)
-class _WindowedTable:
-    """A source a window cuts: its table, its columns holding labels of the windowed dimension, and its strangers.
+class _CutTable:
+    """A source each window takes its rows of: its table, its columns holding labels of the cut dimension, and its unknown rows.
 
-    The strangers, rows holding a null or a label the dimension lacks, are
+    The unknown rows, which hold a null or a label the dimension lacks, are
     found once and kept by every window, for attach to refuse as it does for
     one solve.
     """
 
     table: pl.LazyFrame
     columns: tuple[str, ...]
-    strangers: pl.DataFrame
+    unknown: pl.DataFrame
 
     @classmethod
     def of(
         cls, subject: str, table: pl.LazyFrame, columns: tuple[str, ...], labels: Sequence[Label]
-    ) -> _WindowedTable | None:
+    ) -> _CutTable | None:
         """*table* cut on *columns*, or ``None`` where it lacks one, for every window to keep whole."""
         schema = table.collect_schema()
         if not set(columns) <= set(schema.names()):
@@ -384,17 +339,44 @@ class _WindowedTable:
         if finer := [column for column in columns if schema[column] == pl.Datetime('ns')]:
             in_microseconds(table.select(finer).unique().pipe(collected), subject)
         shaped = _as_the_labels_hold(table, columns, labels)
-        strange = pl.any_horizontal(~pl.col(column).is_in(labels).fill_null(False) for column in columns)
-        return cls(shaped, columns, shaped.filter(strange).pipe(collected))
+        unknown = pl.any_horizontal(~pl.col(column).is_in(labels).fill_null(False) for column in columns)
+        return cls(shaped, columns, shaped.filter(unknown).pipe(collected))
 
     def within(self, window: Sequence[Label]) -> pl.LazyFrame:
-        """The rows whose label columns all hold a label of *window*, and the strangers."""
+        """The rows whose label columns all hold a label of *window*, and the unknown ones."""
         inside = self.table.filter(pl.all_horizontal(pl.col(column).is_in(window) for column in self.columns))
-        return pl.concat([inside, self.strangers.lazy()]) if self.strangers.height else inside
+        return pl.concat([inside, self.unknown.lazy()]) if self.unknown.height else inside
 
 
 #: An axis that cuts one set of sources into slices.
 Axis = EachLabel | EachWindow
+
+
+def refuse_an_uncuttable_program(axis: Axis, program: Program, sources: Mapping[str, ReadSource]) -> None:
+    """Refuse an *axis* no slice of *program* can be solved alone along: a dimension without labels to cut, or unordered, or with its labels tied.
+
+    Read off the program's separability; a reach the data decides is resolved
+    from the parameter's least value in *sources*.
+    """
+    dim = axis.dim
+    given, lookahead = (
+        (f'EachLabel({dim!r})', 0) if isinstance(axis, EachLabel) else (f'EachWindow({dim!r}, …)', axis.lookahead)
+    )
+    _refuse_a_dimension_without_labels(given, program, dim)
+    if (axis.carry or isinstance(axis, EachWindow)) and not program.dimensions[dim].ordered:
+        raise SpecsolveError(
+            f'{given} reads the order of {dim!r}, which is not declared ordered, so its slices would follow the row '
+            f"order of the data. Declare '{dim}: {{ordered: true}}' under dimensions:. Only an EachLabel without "
+            f'carry= needs no order.'
+        )
+    verdict = _resolved_separability(program, sources, dim)
+    _refuse_tied_labels(given, verdict)
+    if lookahead < verdict.ahead:
+        raise SpecsolveError(
+            f"{given} sees {lookahead} label(s) past a slice's horizon, and the model reads {verdict.ahead} ahead along "
+            f'{dim!r}, so a row near the horizon end would read past it. Cut with EachWindow({dim!r}, horizon=…, '
+            f'lookahead={verdict.ahead}).'
+        )
 
 
 def _refuse_a_dimension_without_labels(axis: str, program: Program, dim: str) -> None:
@@ -421,7 +403,7 @@ def _refuse_a_dimension_without_labels(axis: str, program: Program, dim: str) ->
 def _refuse_tied_labels(axis: str, verdict: Separability) -> None:
     """Refuse a *verdict* that ties labels of the dimension *axis* cuts, or reaches along it through a table.
 
-    A slice that splits such rows would build each of them short of what it reads.
+    A cut through such rows would build each of them short of what it reads.
     """
     dim = verdict.dimension
     if verdict.coupled:
@@ -434,7 +416,7 @@ def _refuse_tied_labels(axis: str, verdict: Separability) -> None:
         undecided = '\n'.join(f'  {r.label}: through {r.name}' for r in verdict.undecided)
         raise SpecsolveError(
             f"{axis} cuts '{dim}', which the model reaches along through a table whose groups a slice may "
-            f'split, and this driver does not resolve a reach the table decides:\n{undecided}\n'
+            f'split, and a sweep does not resolve a reach the table decides:\n{undecided}\n'
             f'Cut a dimension the table does not group.'
         )
 
@@ -487,24 +469,24 @@ def as_built(
     carry: Mapping[str, CarryRule],
     primals_of: Callable[[Slice], Mapping[str, pl.DataFrame]],
 ) -> Iterator[Slice]:
-    """Each slice as it is built: its cut, and what the slice before it handed on.
+    """Each slice as it is built: its cut, and what it carries from the slice before it.
 
-    The one place a carry is threaded, whether the slices are solved, read
+    The one place a value is carried, whether the slices are solved, read
     back on a resume, or rebuilt from an archive. *primals_of* is asked for a
     slice's primal only once the slice after it is wanted, so a caller that
     solves as it goes has it by then.
     """
-    handed: dict[str, pl.DataFrame] = {}
+    carried: dict[str, pl.DataFrame] = {}
     before: Slice | None = None
     for current in slices:
         if before is not None and carry:
             primals = primals_of(before)
-            handed = {parameter: rule.handed_on(parameter, before, primals) for parameter, rule in carry.items()}
-        yield current._replace(sources={**current.sources, **handed})
+            carried = {parameter: rule.carried(parameter, before, primals) for parameter, rule in carry.items()}
+        yield current._replace(sources={**current.sources, **carried})
         before = current
 
 
-def _cut(dim: str, labels: Sequence[Label], table: pl.LazyFrame) -> pl.LazyFrame:
+def _rows_at(dim: str, labels: Sequence[Label], table: pl.LazyFrame) -> pl.LazyFrame:
     """*table*'s rows at *labels* along its *dim* column."""
     return _as_the_labels_hold(table, [dim], labels).filter(pl.col(dim).is_in(labels))
 
@@ -530,7 +512,7 @@ def with_aliases_uncut(spec: Spec, dim: str) -> Spec:
     reads through an alias is a mapping here: the mappings of *dim*, and the
     two columns between the alias and *dim*. One that gives a label of *dim*
     is absent where the slice lacks that label. [`_sources_of_the_aliases`][]
-    and [`_links_to_the_aliases`][] are their data.
+    is their data.
     """
     if not (aliases := _aliases_of(spec.program, dim)):
         return spec
@@ -547,16 +529,20 @@ def with_aliases_uncut(spec: Spec, dim: str) -> Spec:
 
 def _sources_of_the_aliases(
     program: Program, sources: Mapping[str, ReadSource], dim: str, labels: Sequence[Label]
-) -> tuple[dict[str, ReadSource], dict[str, _WindowedTable]]:
+) -> tuple[dict[str, ReadSource], dict[str, _CutTable]]:
     """What the slices give each alias of *dim*, by source name: what each has whole, and what a window cuts.
 
     All of *labels* and each mapping of *dim*, as the alias's own, are whole.
-    A mapping of *dim* onto itself is cut on the label it gives.
+    A table that gives a label of *dim* is cut on it: a mapping of *dim* onto
+    itself, and the two columns that send each label of *dim* to itself as
+    the alias's, and back.
     """
-    found: dict[str, ReadSource] = {}
-    onto_dim: dict[str, _WindowedTable] = {}
+    whole: dict[str, ReadSource] = {}
+    cut: dict[str, _CutTable] = {}
     for alias in _aliases_of(program, dim):
-        found[alias] = pl.Series(alias, labels)
+        whole[alias] = pl.Series(alias, labels)
+        if link := _CutTable.of(f'alias {alias!r}', pl.LazyFrame({dim: labels, alias: labels}), (dim,), labels):
+            cut |= {mapping_source(alias, dim): link, mapping_source(dim, alias): link}
         for mapping in program.mappings_of(dim):
             source, own = mapping_source(dim, mapping), mapping_source(alias, mapping)
             if source not in sources or (table := as_table(sources[source])) is None:
@@ -564,14 +550,14 @@ def _sources_of_the_aliases(
             declared = program.dimension_tables[dim]
             if mapping not in declared.partial:
                 _refuse_a_label_without_a_row(source, table, dim, labels)
-            whole = table.drop(alias, strict=False).rename({dim: alias}, strict=False)
+            renamed = table.drop(alias, strict=False).rename({dim: alias}, strict=False)
             if dict(declared.columns)[mapping] == dim and (
-                cut := _WindowedTable.of(f"mapping '{source}'", whole, (mapping,), labels)
+                onto_dim := _CutTable.of(f"mapping '{source}'", renamed, (mapping,), labels)
             ):
-                onto_dim[own] = cut
+                cut[own] = onto_dim
             else:
-                found[own] = whole
-    return found, onto_dim
+                whole[own] = renamed
+    return whole, cut
 
 
 def _refuse_a_label_without_a_row(source: str, table: pl.LazyFrame, dim: str, labels: Sequence[Label]) -> None:
@@ -587,48 +573,31 @@ def _refuse_a_label_without_a_row(source: str, table: pl.LazyFrame, dim: str, la
         raise DataError(missing_row_message('mapping', source, coordinate_text({dim: missing[0]}), len(missing)))
 
 
-def _links_to_the_aliases(program: Program, dim: str, window: Sequence[Label]) -> dict[str, ReadSource]:
-    """The two columns between *dim* and each of its aliases in one slice, each label of *window* sent to itself."""
-    found: dict[str, ReadSource] = {}
-    for alias in _aliases_of(program, dim):
-        link = pl.LazyFrame({dim: window, alias: window})
-        found |= {mapping_source(alias, dim): link, mapping_source(dim, alias): link}
-    return found
-
-
 def _tables_over(
     program: Program, sources: Mapping[str, ReadSource], dim: str, labels: Sequence[Label]
-) -> dict[str, _WindowedTable]:
+) -> dict[str, _CutTable]:
     """Each source a window cuts, by name.
 
-    A parameter is cut on its *dim* column, which [`with_member_column`][]
-    gives one over a dimension with *dim* among its members; and a dimension's
-    tuples or a mapping on every column over *dim*. One number is every window's number and is
-    not cut. A mapping or a sequence is spread over all of *labels* first, so a
-    window cuts the table a single solve attaches. A table short of a column it
-    is cut on is left out.
+    A parameter over *dim*, or over a dimension with *dim* among its members,
+    is cut on its *dim* column, as the table a single solve attaches; a
+    dimension's tuples or a mapping on every column over *dim*. One number is
+    every window's number and is not cut. A table short of a column it is cut
+    on is left out.
     """
-    found = {**_parameters_over(program, sources, dim, labels), **_table_sources_over(program, sources, dim)}
-    windowed = {
-        name: _WindowedTable.of(f"{kind} '{name}'", table, columns, labels)
-        for name, (table, columns, kind) in found.items()
-    }
-    return {name: table for name, table in windowed.items() if table is not None}
-
-
-def _parameters_over(
-    program: Program, sources: Mapping[str, ReadSource], dim: str, labels: Sequence[Label]
-) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]]:
-    """Each parameter over *dim*, or over a dimension with *dim* among its members, that *sources* gives as more than one number, as the table a single solve attaches."""
     listed = {dim: pl.Series(dim, labels)}
-    found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
+    found: dict[str, _CutTable | None] = {}
     for name, parameter in program.parameters.items():
-        if name not in sources or isinstance(sources[name], (bool, int, float)):
-            continue
-        if dim in parameter.dims or any(dim in program.dimensions[d].over for d in parameter.dims):
+        over = dim in parameter.dims or any(dim in program.dimensions[d].over for d in parameter.dims)
+        if over and name in sources and not isinstance(sources[name], (bool, int, float)):
             table = parameter_table(name, parameter, sources[name], listed)
-            found[name] = (with_member_column(program, table, parameter.dims, dim), (dim,), 'parameter')
-    return found
+            table = with_member_column(program, table, parameter.dims, dim)
+            found[name] = _CutTable.of(f"parameter '{name}'", table, (dim,), labels)
+    for name, declared in table_sources(program).items():
+        columns = tuple(column for column, over in declared if over == dim)
+        if columns and name in sources and (table := as_table(sources[name])) is not None:
+            kind = 'dimension' if name in program.dimensions else 'mapping'
+            found[name] = _CutTable.of(f"{kind} '{name}'", table, columns, labels)
+    return {name: table for name, table in found.items() if table is not None}
 
 
 def with_member_column(program: Program, table: pl.LazyFrame, dims: Sequence[str], dim: str) -> pl.LazyFrame:
@@ -646,15 +615,3 @@ def with_member_column(program: Program, table: pl.LazyFrame, dims: Sequence[str
     if not isinstance(dtype, pl.Struct) or dim not in {field.name for field in dtype.fields}:
         return table
     return table.with_columns(pl.col(over).struct.field(dim).alias(dim))
-
-
-def _table_sources_over(
-    program: Program, sources: Mapping[str, ReadSource], dim: str
-) -> dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]]:
-    """Each dimension's tuples or mapping *sources* gives as a table, with its columns over *dim*, where it has one."""
-    found: dict[str, tuple[pl.LazyFrame, tuple[str, ...], str]] = {}
-    for name, declared in table_sources(program).items():
-        columns = tuple(column for column, over in declared if over == dim)
-        if columns and name in sources and (table := as_table(sources[name])) is not None:
-            found[name] = (table, columns, 'dimension' if name in program.dimensions else 'mapping')
-    return found

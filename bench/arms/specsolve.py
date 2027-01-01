@@ -241,7 +241,7 @@ def _under_each_scenario(spec: Path, sources: dict[str, str]) -> tuple[Spec, dic
 
 
 def sweep(sink: str, prepared: tuple[Path, dict[str, str]]) -> Counts:
-    """``solve_over`` across scenarios of the rung's own data, folded in order on one model.
+    """``solve_over`` across scenarios of the rung's own data, solved in order on one model.
 
     Every scenario carries the same values, so the first loads the solver and
     the rest push. The solver runs on every slice, and ``phases`` sums the

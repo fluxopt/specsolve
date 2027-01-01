@@ -181,7 +181,7 @@ class TestContract:
 
     class TestWhichRowsAndColumnsExist:
         def test_a_where_naming_an_undeclared_label_admits_nothing(self) -> None:
-            """A quoted label the dimension does not carry holds nowhere, compared as a string since the Enum would refuse the stranger."""
+            """A quoted label the dimension does not carry holds nowhere, compared as a string since the Enum would refuse it."""
             sources = {'g': ['a', 'b'], 'cap': pl.DataFrame({'g': ['a', 'b'], 'value': [1.0, 2.0]})}
             with sps.solve(UNDECLARED_LABEL, sources) as result:
                 assert result.metrics.rows == 0, 'no g is called zzz'

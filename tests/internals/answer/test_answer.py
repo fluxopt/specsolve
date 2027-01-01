@@ -321,7 +321,8 @@ class TestContract:
             )
             assert again.activity('balance').equals(first.activity('balance'))
             with pytest.raises(
-                sps.errors.SpecsolveError, match=r"outputs=\['activity'\], and this run asks for outputs=\[\]"
+                sps.errors.SpecsolveError,
+                match=r"outputs \(holding \['activity'\], and this call asks for \[\]\) differ",
             ):
                 sps.solve_over(SCENARIO_DISPATCH, scenario_sources(), OUTPUTS_SCENARIO, archive=at)
 
